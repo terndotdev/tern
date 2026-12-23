@@ -101,16 +101,6 @@ impl Step<'_> {
     }
 }
 
-/// The step of `steps` to look at first: the one that asks for the user, else
-/// one that failed, else one that is under way. `None` before the first and
-/// once all is done.
-pub fn current<'s, 'a>(steps: &'s [Step<'a>]) -> Option<&'s Step<'a>> {
-    let first = |is: fn(&Step) -> bool| steps.iter().find(|step| is(step));
-    first(|step| step.state == StepState::NeedsYou)
-        .or_else(|| first(|step| matches!(step.state, StepState::Failed | StepState::Interrupted)))
-        .or_else(|| first(|step| step.is_under_way()))
-}
-
 /// The steps of `detail` in the order of its plan. Those the plan lacks, as
 /// all do on a server without it, come after in the order they started.
 pub fn steps(detail: &WorkflowRunDetail) -> Vec<Step<'_>> {

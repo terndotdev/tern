@@ -11,15 +11,20 @@ use tern_scheduled::workflows::Listed;
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::steps::{self, Step};
 use tern_ui::look::{self, SkeletonShape::*};
+use tern_ui::redraw;
 
 use super::list::try_again;
+use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, activity, flow, marks};
+use super::{WorkflowsPage, activity, marks};
 use crate::host;
 
 /// The widest the run's lines go. A flow can be wider.
 pub(super) const WIDTH: f32 = 720.;
+
+/// Around the run's parts from side to side, and from top to bottom, in rems.
+pub(super) const VIEW_PADDING: [f32; 2] = [3., 2.5];
 
 /// `child` as wide as the run's lines go.
 fn column(child: impl IntoElement) -> AnyElement {
@@ -32,18 +37,16 @@ fn column(child: impl IntoElement) -> AnyElement {
 }
 
 impl WorkflowsPage {
-    /// `open` in `width`, with the way back to the list when it takes the
-    /// list's place.
+    /// `open`, with the way back to the list when it takes the list's place.
     pub(super) fn render_run(
         &mut self,
         workflows: &Workflows,
         open: &OpenRun,
         back: bool,
-        width: Pixels,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        // Each part is a child of the scrolled element, so a step can be
+        // Each part is a child of the scrolled element, so the flow can be
         // scrolled to.
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(listed) = workflows.listed(open.id()) {
@@ -67,7 +70,7 @@ impl WorkflowsPage {
         }
         match open.detail() {
             Some(detail) => {
-                self.render_steps(detail, open, width, &mut parts, window, cx);
+                self.render_steps(detail, open, &mut parts, window, cx);
                 parts.push(column(activity::render(detail, cx)));
             }
             None if open.failure().is_none() && *workflows.standing() != Standing::Disconnected => {
@@ -102,27 +105,32 @@ impl WorkflowsPage {
             }))
             .child(
                 div()
-                    .id("workflow-run")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.steps.scroll)
-                    .px_6()
-                    .pt_4()
-                    .pb_6()
-                    .children(parts),
+                    .child(redraw::measure(self.view.clone(), cx.entity_id()))
+                    .child(
+                        div()
+                            .id("workflow-run")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.steps.scroll)
+                            // As `VIEW_PADDING` says.
+                            .px_6()
+                            .pt_4()
+                            .pb_6()
+                            .children(parts),
+                    ),
             )
             .into_any_element()
     }
 
     /// Adds the steps to the `parts` of the run: their heading, then their flow
-    /// and what there is to say of the picked one, or a list of them where
-    /// `width` has no room for the flow.
+    /// and what there is to say of the picked one.
     fn render_steps(
         &mut self,
         detail: &WorkflowRunDetail,
         open: &OpenRun,
-        width: Pixels,
         parts: &mut Vec<AnyElement>,
         window: &Window,
         cx: &Context<Self>,
@@ -143,12 +151,10 @@ impl WorkflowsPage {
                 .child(text.no_plan)
         }));
         parts.push(column(heading.pb(px(6.))));
-        self.flow.hide();
-        // The page has no width yet when it is first drawn.
-        let wide = width == px(0.) || flow::fits(width);
-        if !wide || steps.is_empty() {
-            let rows = self.render_rows(&steps, &shown, parts.len(), window, cx);
-            parts.extend(rows.into_iter().map(column));
+        if steps.is_empty() {
+            // None of another run's are left for the keys to go to.
+            self.steps
+                .draw(Vec::new(), Place::After(parts.len()), None, window, cx);
             return;
         }
         parts.push(self.render_flow(detail, &shown, parts.len(), window, cx));
@@ -188,65 +194,33 @@ impl WorkflowsPage {
         let id = open.map(OpenRun::id);
         if self.shown.as_ref() != id {
             self.shown = id.cloned();
-            self.opened = true;
-            self.flow.hide();
             self.steps.scroll.set_offset(Point::default());
-            self.flow.scroll.set_offset(Point::default());
         }
     }
 
-    /// The step to scroll to, once the server sent the run and the page has a
-    /// width: the one that was picked before that, or the one the run is at when
-    /// it was just opened.
-    pub(super) fn take_target(&mut self, open: Option<&OpenRun>) -> Option<Target> {
-        let open = open.filter(|_| self.bounds.get().size.width > px(0.))?;
-        let detail = open.detail()?;
-        let (arrived, opened) = (
-            std::mem::take(&mut self.reveal),
-            std::mem::take(&mut self.opened),
-        );
-        match open.step().filter(|_| arrived) {
-            Some(step) => Some(Target::Picked(step.to_owned())),
-            None if arrived || opened => {
-                let steps = steps::steps(detail);
-                steps::current(&steps).map(|step| Target::Current(step.name.to_owned()))
-            }
-            None => None,
+    /// The step to show, picked before the server sent the run it is in. It
+    /// waits for that, and for the page to know how large the flow can be.
+    pub(super) fn take_revealed(&mut self, open: Option<&OpenRun>) -> Option<String> {
+        let open = open.filter(|open| open.detail().is_some())?;
+        if self.view.get().size.width == px(0.) {
+            return None;
         }
+        std::mem::take(&mut self.reveal)
+            .then(|| open.step().map(str::to_owned))
+            .flatten()
     }
 
-    /// Scrolls to `target`. The one that was picked gets the focus too, unless
-    /// the user went elsewhere in the meantime.
-    pub(super) fn reveal(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        match target {
-            Target::Picked(step) => {
-                if self.focus.contains_focused(window, cx) {
-                    self.steps.focus(&step, window, cx);
-                }
-                self.scroll_to_step(&step);
-            }
-            // Its run was opened at the top, and stays there.
-            Target::Current(step) => self.flow.show(&step),
+    /// Scrolls to the flow that `step` is in, and focuses the step unless the
+    /// user went elsewhere in the meantime.
+    pub(super) fn reveal(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let step = step.to_owned();
+        if self.focus.contains_focused(window, cx) {
+            self.steps.focus(&step, window, cx);
+        } else {
+            self.steps.scroll_to(&step);
         }
         cx.notify();
     }
-
-    /// Scrolls to the step named `step`, in the flow or in the list.
-    pub(super) fn scroll_to_step(&self, step: &String) {
-        if self.flow.shows() {
-            self.flow.show_in(&self.steps.scroll, step);
-        } else {
-            self.steps.scroll_to(step);
-        }
-    }
-}
-
-/// A step to scroll to, by name.
-pub(super) enum Target {
-    /// The one that the run was opened at.
-    Picked(String),
-    /// The one that the run is at.
-    Current(String),
 }
 
 fn render_heading(listed: &Listed, cx: &App) -> AnyElement {

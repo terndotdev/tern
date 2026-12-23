@@ -179,22 +179,6 @@ fn a_step_takes_time_until_it_ends_or_its_run_does() {
 }
 
 #[test]
-fn a_run_is_looked_at_where_it_needs_the_user_most() {
-    let current = |detail: &WorkflowRunDetail| {
-        let steps = steps(detail);
-        current(&steps).map(|step| step.name.to_owned())
-    };
-    let mut detail = joined_run(Timestamp::UNIX_EPOCH);
-    assert_eq!(current(&detail).as_deref(), Some("second-implementation"));
-    detail.steps[3].status = WorkflowStepStatus::Failed;
-    assert_eq!(current(&detail).as_deref(), Some("first-checks"));
-    detail.steps[4].kind = WorkflowStepKind::Ask;
-    assert_eq!(current(&detail).as_deref(), Some("second-implementation"));
-    detail.steps.clear();
-    assert_eq!(current(&detail), None);
-}
-
-#[test]
 fn a_result_reads_as_text_and_a_question_has_its_decision() {
     let mut detail = detail();
     let result = |detail: &WorkflowRunDetail| steps(detail)[0].result();

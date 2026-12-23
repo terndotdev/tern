@@ -2,30 +2,26 @@
 //! one: a card for each step, with lines for the ways between them. Where each
 //! sits, `tern_scheduled::workflows::layout` says.
 //!
-//! A flow wider than the page scrolls sideways in its box. It opens at the
-//! step the run is at, and stays where the user scrolled it while the run goes
-//! on.
+//! All of it shows at once: a flow with no room at its full size is drawn
+//! smaller, its text with it, and grows back with the page. What a card then
+//! says too small to read, its tooltip and the step's own box say.
 
-use std::ops::Range;
-
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::workflow::WorkflowRunDetail;
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
 use tern_scheduled::workflows::steps::StepState;
+use tern_ui::zoom::zoomed;
 
-use super::run::WIDTH;
+use super::rows::Place;
+use super::run::{VIEW_PADDING, WIDTH};
 use super::steps::{INDENT, Shown, render_state};
 use super::text::t;
-use super::{LIST_WIDTH, NARROW, WorkflowsPage, marks};
+use super::{WorkflowsPage, marks};
 
-/// The least room for the run that its flow shows in: as much as the run has
-/// beside the list. With less, its steps are a list.
-const ROOM: f32 = NARROW - LIST_WIDTH;
-
-/// Three columns fit in the width of the run's lines.
+/// A flow at its full size, with 16px text. Three columns fit in the width of
+/// the run's lines.
 const METRICS: Metrics = Metrics {
     step_width: 200.,
     step_height: 78.,
@@ -36,89 +32,11 @@ const METRICS: Metrics = Metrics {
 /// Around the flow in its box.
 const PADDING: f32 = 18.;
 
-/// How much shows beside a step that was scrolled to: some of the way to the
-/// next one.
-const BESIDE: f32 = 32.;
+/// The box's borders, which stay as wide as they are.
+const BORDERS: Pixels = px(2.);
 
 /// How round a line turns.
 const TURN: f32 = 8.;
-
-/// Where the flow was last drawn.
-#[derive(Default)]
-pub(super) struct FlowView {
-    pub(super) scroll: ScrollHandle,
-    /// Which part of the run it is.
-    part: usize,
-    /// Its steps by name, from the top left of the flow. Empty while the
-    /// steps are a list.
-    steps: Vec<(String, Bounds<Pixels>)>,
-}
-
-impl FlowView {
-    /// Whether the steps show as a flow, and not as a list.
-    pub(super) fn shows(&self) -> bool {
-        !self.steps.is_empty()
-    }
-
-    pub(super) fn hide(&mut self) {
-        self.steps.clear();
-    }
-
-    /// Scrolls sideways to the step named `step`.
-    pub(super) fn show(&self, step: &str) {
-        let (Some(at), Some(flow)) = (self.step(step), self.scroll.bounds_for_item(0)) else {
-            return;
-        };
-        let mut offset = self.scroll.offset();
-        let left = flow.left() + at.left() + offset.x;
-        let view = self.scroll.bounds();
-        let shift = into_view(left..left + at.size.width, view.left()..view.right());
-        offset.x += shift;
-        self.scroll.set_offset(offset);
-    }
-
-    /// Scrolls to the step named `step`, sideways and in `run`, which the flow
-    /// is a part of.
-    pub(super) fn show_in(&self, run: &ScrollHandle, step: &str) {
-        self.show(step);
-        let (Some(at), Some(flow), Some(part)) = (
-            self.step(step),
-            self.scroll.bounds_for_item(0),
-            run.bounds_for_item(self.part),
-        ) else {
-            return;
-        };
-        let mut offset = run.offset();
-        let inset = flow.top() - self.scroll.bounds().top();
-        let top = part.top() + inset + at.top() + offset.y;
-        let view = run.bounds();
-        offset.y += into_view(top..top + at.size.height, view.top()..view.bottom());
-        run.set_offset(offset);
-    }
-
-    fn step(&self, name: &str) -> Option<Bounds<Pixels>> {
-        let (_, at) = self.steps.iter().find(|(step, _)| step == name)?;
-        Some(*at)
-    }
-}
-
-/// How far to move `item` for it to show in `view` with some room beside it:
-/// not at all where it does, and to its start where it is larger.
-fn into_view(item: Range<Pixels>, view: Range<Pixels>) -> Pixels {
-    let (start, end) = (item.start - px(BESIDE), item.end + px(BESIDE));
-    if start < view.start || end - start > view.end - view.start {
-        view.start - start
-    } else if end > view.end {
-        view.end - end
-    } else {
-        px(0.)
-    }
-}
-
-/// Whether a run drawn `width` wide has room for its flow.
-pub(super) fn fits(width: Pixels) -> bool {
-    width >= px(ROOM)
-}
 
 /// The step that an arrow, `key`, leads to in the flow of `detail` from the one
 /// named `from`.
@@ -133,15 +51,14 @@ pub(super) fn beside(detail: &WorkflowRunDetail, from: &str, key: &str) -> Optio
     Some(flow.nodes[to].step.name.to_owned())
 }
 
-/// The flow's sizes, which grow with the text in its cards.
-fn metrics(window: &Window) -> Metrics {
-    let scale = window.rem_size() / px(16.);
-    Metrics {
-        step_width: METRICS.step_width * scale,
-        step_height: METRICS.step_height * scale,
-        column_gap: METRICS.column_gap * scale,
-        row_gap: METRICS.row_gap * scale,
-    }
+/// How much of its `full` size a flow is drawn at for all of it to show in
+/// `room`: at most all of it.
+fn fit(full: gpui_kit::Size<Pixels>, room: gpui_kit::Size<Pixels>) -> f32 {
+    // A page can be made too small for anything.
+    let of = |room: Pixels, full: Pixels| room.max(px(1.)) / full;
+    of(room.width, full.width)
+        .min(of(room.height, full.height))
+        .min(1.)
 }
 
 impl WorkflowsPage {
@@ -154,64 +71,66 @@ impl WorkflowsPage {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let metrics = metrics(window);
-        let flow = Flow::new(detail, &metrics);
-        let card = size(px(metrics.step_width), px(metrics.step_height));
-        let place = |node: &Node| Bounds::new(point(px(node.x), px(node.y)), card);
-        let nodes = flow.nodes.iter();
-        self.flow.part = before;
-        self.flow.steps = nodes
-            .map(|node| (node.step.name.to_owned(), place(node)))
-            .collect();
+        let flow = Flow::new(detail, &METRICS);
         let names = flow.nodes.iter();
         let names = names.map(|node| node.step.name.to_owned()).collect();
         let picked = shown.picked.map(str::to_owned);
-        let focuses = self.steps.draw(names, None, picked.as_ref(), window, cx);
+        let focuses = self
+            .steps
+            .draw(names, Place::In(before), picked.as_ref(), window, cx);
+        let rem = window.rem_size();
+        let zoom = self.zoom(&flow, rem);
+        let at = |length: f32| rem * (length / 16. * zoom);
         let theme = cx.theme();
-        // The border's 1px included.
-        let width = flow.width + 2. * (PADDING + 1.);
         div()
-            .relative()
+            .id("workflow-flow")
+            .debug_selector(|| "workflow-flow".into())
+            .role(Role::List)
+            .aria_label(t(cx).steps)
             .w_full()
-            .max_w(px(width.max(WIDTH)))
+            .max_w((at(flow.width + 2. * PADDING) + BORDERS).max(px(WIDTH)))
             .mx_auto()
+            .p(at(PADDING))
+            .flex()
+            .justify_center()
             .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
             .bg(theme.muted)
-            .debug_selector(|| "workflow-flow".into())
-            .child(
+            .child(zoomed(
+                at(16.),
                 div()
-                    .id("workflow-flow")
-                    .role(Role::List)
-                    .aria_label(t(cx).steps)
-                    .w_full()
-                    .flex()
-                    // A swipe up or down over the flow scrolls the page.
-                    .overflow_x_scroll()
-                    .lock_scroll_axis()
-                    .track_scroll(&self.flow.scroll)
-                    .p(px(PADDING))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .mx_auto()
-                            .w(px(flow.width))
-                            .h(px(flow.height))
-                            .child(lines(&flow, cx))
-                            .children(flow.nodes.iter().zip(focuses).map(|(node, focus)| {
-                                self.render_card(node, shown, focus, cx)
-                                    .absolute()
-                                    .left(px(node.x))
-                                    .top(px(node.y))
-                                    .w(card.width)
-                                    .h(card.height)
-                            })),
-                    ),
-            )
-            .horizontal_scrollbar(&self.flow.scroll)
+                    .relative()
+                    .flex_none()
+                    .w(at(flow.width))
+                    .h(at(flow.height))
+                    .child(lines(&flow, at(1.), cx))
+                    .children(flow.nodes.iter().zip(focuses).map(|(node, focus)| {
+                        self.render_card(node, shown, focus, cx)
+                            .rounded(theme.radius_lg * zoom)
+                            .absolute()
+                            .left(at(node.x))
+                            .top(at(node.y))
+                            .w(at(METRICS.step_width))
+                            .h(at(METRICS.step_height))
+                    })),
+            ))
             .into_any_element()
+    }
+
+    /// How much of its full size `flow` is drawn at, where one rem is `rem`.
+    fn zoom(&self, flow: &Flow, rem: Pixels) -> f32 {
+        let view = self.view.get().size;
+        // Until the run was measured, there is nothing to go by.
+        if view.width == px(0.) {
+            return 1.;
+        }
+        let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
+        let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
+        fit(
+            size(full(flow.width), full(flow.height)),
+            size(view.width - around[0], view.height - around[1]),
+        )
     }
 
     /// A step: its name and the thread it works in, then how far it is and
@@ -236,8 +155,8 @@ impl WorkflowsPage {
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         let model = shown.model(step);
         let kind = model.unwrap_or_else(|| (text.step_kind)(step.kind).to_owned());
-        // The card may cut both.
-        let tooltip = SharedString::from(format!("{}\n{kind}", step.name));
+        // The card may cut some of it, or be too small to read.
+        let tooltip = SharedString::from(shown.said_of(step, cx).join("\n"));
         // Outside the border, which tells the picked step.
         let ring = BoxShadow {
             color: theme.ring.opacity(0.6),
@@ -247,17 +166,19 @@ impl WorkflowsPage {
             inset: false,
         };
         let muted = theme.muted_foreground;
+        // The rows keep their heights when the borders, which never shrink,
+        // take a part of the padding below: those of all cards stay in line.
         let line = || {
             h_flex()
+                .flex_none()
                 .h_4()
-                .pl(px(INDENT))
+                .pl(rems(INDENT / 16.))
                 .gap_2()
                 .text_xs()
                 .text_color(muted)
         };
-        let card = v_flex().px(px(10.)).py(px(8.)).gap_0p5();
+        let card = v_flex().px_2p5().py_2().gap_0p5();
         self.step(card, step, shown, focus, cx)
-            .rounded(theme.radius_lg)
             .border_1()
             .border_color(border)
             .bg(theme.popover)
@@ -265,6 +186,7 @@ impl WorkflowsPage {
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .child(
                 h_flex()
+                    .flex_none()
                     .h_6()
                     .gap_2()
                     .child(marks::step_icon(step.state, cx))
@@ -302,8 +224,9 @@ impl WorkflowsPage {
     }
 }
 
-/// The ways between the steps: those the run went, over those it did not.
-fn lines(flow: &Flow, cx: &App) -> impl IntoElement + use<> {
+/// The ways between the steps: those the run went, over those it did not. Each
+/// of the flow's own pixels is as large as `unit`.
+fn lines(flow: &Flow, unit: Pixels, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let went = theme.muted_foreground;
     // Opaque, so that it is no stronger where two of them meet.
@@ -320,7 +243,7 @@ fn lines(flow: &Flow, cx: &App) -> impl IntoElement + use<> {
         move |bounds, (), window, _| {
             for (taken, points) in &lines {
                 let color = if *taken { went } else { other };
-                paint_line(points, bounds.origin, color, window);
+                paint_line(points, bounds.origin, unit, color, window);
             }
         },
     )
@@ -330,12 +253,18 @@ fn lines(flow: &Flow, cx: &App) -> impl IntoElement + use<> {
 
 /// Paints a line through `points` from `origin`, round where it turns, with a
 /// dot where it leaves a step and where it reaches one.
-fn paint_line(points: &[layout::Point], origin: Point<Pixels>, color: Hsla, window: &mut Window) {
-    let at = |x: f32, y: f32| origin + point(px(x), px(y));
+fn paint_line(
+    points: &[layout::Point],
+    origin: Point<Pixels>,
+    unit: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
+    let at = |x: f32, y: f32| origin + point(unit * x, unit * y);
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return;
     };
-    let mut line = PathBuilder::stroke(px(1.5));
+    let mut line = PathBuilder::stroke((unit * 1.5).max(px(0.5)));
     line.move_to(at(first.x, first.y));
     for turn in points.windows(3) {
         let [before, corner, after] = turn else {
@@ -355,25 +284,27 @@ fn paint_line(points: &[layout::Point], origin: Point<Pixels>, color: Hsla, wind
         window.paint_path(line, color);
     }
     for end in [first, last] {
-        let dot = Bounds::centered_at(at(end.x, end.y), size(px(7.), px(7.)));
-        window.paint_quad(fill(dot, color).corner_radii(px(3.5)));
+        let dot = Bounds::centered_at(at(end.x, end.y), size(unit * 7., unit * 7.));
+        window.paint_quad(fill(dot, color).corner_radii(unit * 3.5));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::px;
+    use gpui_kit::{px, size};
 
-    use super::into_view;
+    use super::fit;
 
     #[test]
-    fn a_step_moves_only_as_far_as_it_takes_to_show() {
-        let shift = |start: f32, end: f32| into_view(px(start)..px(end), px(100.)..px(500.));
-        assert_eq!(shift(150., 350.), px(0.));
-        assert_eq!(shift(-50., 150.), px(182.));
-        assert_eq!(shift(400., 600.), px(-132.));
-        // Its start shows when not all of it can.
-        assert_eq!(shift(0., 390.), px(132.));
-        assert_eq!(shift(300., 690.), px(-168.));
+    fn a_flow_is_as_large_as_all_of_it_can_be() {
+        let fit =
+            |width: f32, height: f32| fit(size(px(800.), px(200.)), size(px(width), px(height)));
+        assert_eq!(fit(800., 200.), 1.);
+        assert_eq!(fit(1600., 900.), 1.);
+        assert_eq!(fit(400., 900.), 0.5);
+        assert_eq!(fit(1600., 50.), 0.25);
+        assert_eq!(fit(400., 50.), 0.25);
+        // It is never gone or turned over.
+        assert!(fit(-20., 900.) > 0.);
     }
 }

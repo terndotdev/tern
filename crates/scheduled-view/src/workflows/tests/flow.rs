@@ -1,5 +1,4 @@
-//! The steps of the open run as a flow, and as a list where there is no room
-//! for one.
+//! The steps of the open run as a flow.
 
 use gpui_kit::{Bounds, Pixels, TestAppContext, point, px, size};
 use jiff::Timestamp;
@@ -31,8 +30,8 @@ impl<'a> Shown<'a> {
         shown
     }
 
-    fn resize(&mut self, width: f32) {
-        self.cx.simulate_resize(size(px(width), px(500.)));
+    fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width), px(height)));
         self.draw();
     }
 
@@ -41,10 +40,23 @@ impl<'a> Shown<'a> {
         bounds.unwrap_or_else(|| panic!("no {selector}"))
     }
 
-    /// Whether all of a step is in view.
-    fn in_view(&mut self, step: &'static str) -> bool {
-        let (flow, step) = (self.place("workflow-flow"), self.place(step));
-        flow.contains(&step.origin) && flow.contains(&step.bottom_right())
+    /// Where the steps of [`JOINED`] are in the flow, and how large.
+    fn places(&mut self) -> [Bounds<Pixels>; 7] {
+        let flow = self.place("workflow-flow").origin;
+        JOINED.map(|step| {
+            let step = self.place(step);
+            Bounds::new(point(step.left() - flow.x, step.top() - flow.y), step.size)
+        })
+    }
+
+    /// Whether all of the flow of [`JOINED`] is in the window.
+    fn in_view(&mut self) -> bool {
+        let window = self.cx.update(|window, _| window.viewport_size());
+        let window = Bounds::new(point(px(0.), px(0.)), window);
+        let flow = self.place("workflow-flow");
+        let within =
+            |inner: Bounds<Pixels>, outer: Bounds<Pixels>| inner.intersect(&outer) == inner;
+        within(flow, window) && JOINED.iter().all(|step| within(self.place(step), flow))
     }
 
     /// Takes in what the server sends of the open run after `change`.
@@ -60,14 +72,62 @@ impl<'a> Shown<'a> {
 }
 
 #[gpui_kit::test]
+fn all_of_a_flow_shows_at_any_size_of_the_page(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1600., "run-10", cx);
+    shown.resize(1600., 900.);
+    let full = shown.places();
+    assert!(shown.in_view());
+    assert_eq!(full[0].size, size(px(200.), px(78.)));
+
+    let mut before = full[0].size.width;
+    for (width, height) in [
+        (1100., 900.),
+        (800., 900.),
+        // The run is alone on the page from here on.
+        (420., 900.),
+        (200., 900.),
+    ] {
+        shown.resize(width, height);
+        assert!(shown.in_view(), "{width}");
+        let places = shown.places();
+        let step = places[0].size;
+        assert!(step.width < before, "{width}");
+        before = step.width;
+        // Smaller, but the same picture. What is drawn sits on whole pixels.
+        let zoom = step.width / full[0].size.width;
+        for (now, full) in places.iter().zip(&full) {
+            for (now, full) in [
+                (now.left() - places[0].left(), full.left() - px(18.)),
+                (now.top() - places[0].top(), full.top() - px(18.)),
+                (now.size.height, full.size.height),
+            ] {
+                assert!(
+                    (now - full * zoom).abs() <= px(2.),
+                    "{width}: {now} of {full}"
+                );
+            }
+        }
+        // What is in a card shrinks with it.
+        let card = shown.place("workflow-step-first-implementation");
+        let button = shown.place("workflow-step-thread-first-implementation");
+        assert_eq!(button.intersect(&card), button, "{width}");
+    }
+
+    // Low pages count too, and the flow grows back with the page.
+    shown.click("workflow-step-first-setup");
+    shown.resize(1600., 260.);
+    shown.press("down");
+    assert!(shown.in_view());
+    assert!(shown.places()[0].size.height < full[0].size.height);
+    shown.resize(1600., 900.);
+    assert_eq!(shown.places(), full);
+}
+
+#[gpui_kit::test]
 fn steps_stay_where_they_are_while_the_run_goes_on(cx: &mut TestAppContext) {
     let mut shown = Shown::at(1100., "run-10", cx);
     shown.click("workflow-step-first-checks");
-    let places = |shown: &mut Shown| JOINED.map(|step| shown.place(step));
-    let before = places(&mut shown);
-    // Its last step is out of view, and stays there.
-    assert!(!shown.in_view("workflow-step-comparison"));
-
+    let before = shown.places();
     shown.receive(|detail| {
         let step = &mut detail.steps[4];
         step.status = WorkflowStepStatus::Failed;
@@ -75,25 +135,12 @@ fn steps_stay_where_they_are_while_the_run_goes_on(cx: &mut TestAppContext) {
         step.detail = Some("The provider is not signed in. ".repeat(20));
         step.ended_at = Some(Timestamp::now().to_string());
     });
-    assert_eq!(places(&mut shown), before);
+    assert_eq!(shown.places(), before);
     assert_eq!(shown.picked().as_deref(), Some("first-checks"));
     shown.change(|workflows| {
         workflows.status(&ConnectionStatus::Disconnected("The network went.".into()));
     });
-    // Only the line that says so moves it down, all of it alike.
-    let moved = places(&mut shown);
-    let down = moved[0].top() - before[0].top();
-    for (before, now) in before.iter().zip(&moved) {
-        assert_eq!(now.origin, before.origin + point(px(0.), down));
-        assert_eq!(now.size, before.size);
-    }
-
-    // Another run opens anew.
-    shown.change(|workflows| {
-        let run = Some(WorkflowRunId("run-8".into()));
-        testing::open_workflow_run(workflows, run, Timestamp::now());
-    });
-    assert!(shown.in_view("workflow-step-setup"));
+    assert_eq!(shown.places(), before);
 }
 
 #[gpui_kit::test]
@@ -110,23 +157,25 @@ fn a_long_name_is_no_larger_than_any_other(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_run_opens_at_the_step_it_is_at(cx: &mut TestAppContext) {
-    // The approval is the fourth of five steps in a row.
-    let mut shown = Shown::at(1000., "run-9", cx);
-    assert!(shown.in_view("workflow-step-approval"));
-    assert!(!shown.in_view("workflow-step-implementation"));
+fn a_run_opened_at_a_step_scrolls_to_its_flow(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1000., "run-10", cx);
     // In a low window, the flow is below what the run says of itself.
-    shown.cx.simulate_resize(size(px(1000.), px(320.)));
-    shown.draw();
-    assert!(shown.place("workflow-step-implementation").bottom() > px(320.));
-    // Opened at a step, it shows that one, and the arrows go on from it.
-    shown.change(|workflows| workflows.pick_step(Some("implementation".into())));
+    shown.resize(1000., 320.);
+    assert!(!shown.in_view());
+    shown.change(|workflows| workflows.pick_step(Some("second-setup".into())));
     shown.page.update(shown.cx, super::WorkflowsPage::arrive);
     shown.draw();
-    assert!(shown.in_view("workflow-step-implementation"));
-    assert!(shown.place("workflow-step-implementation").bottom() < px(320.));
+    assert!(shown.in_view());
+    // The arrows go on from it.
     shown.press("right enter");
-    assert_eq!(shown.picked().as_deref(), Some("review"));
+    assert_eq!(shown.picked().as_deref(), Some("second-implementation"));
+
+    // Another run opens at its top.
+    shown.change(|workflows| {
+        let run = Some(WorkflowRunId("run-8".into()));
+        testing::open_workflow_run(workflows, run, Timestamp::now());
+    });
+    assert!(shown.place("workflow-run-title").top() > px(0.));
 }
 
 #[gpui_kit::test]
@@ -136,10 +185,8 @@ fn the_arrows_reach_every_step_and_follow_the_lines(cx: &mut TestAppContext) {
     assert!(shown.shows("workflow-picked-step"));
     shown.press("right right enter");
     assert_eq!(shown.picked().as_deref(), Some("comparison"));
-    assert!(shown.in_view("workflow-step-comparison"));
     shown.press("left left left enter");
     assert_eq!(shown.picked().as_deref(), Some("first-setup"));
-    assert!(shown.in_view("workflow-step-first-setup"));
     // Down goes through them in the order of the plan, as in a list.
     for step in JOINED {
         shown.press("enter");
@@ -148,32 +195,8 @@ fn the_arrows_reach_every_step_and_follow_the_lines(cx: &mut TestAppContext) {
         }
         let picked = shown.picked().unwrap();
         assert_eq!(format!("workflow-step-{picked}"), step);
-        assert!(shown.in_view(step), "{step}");
         shown.press("down");
     }
-}
-
-#[gpui_kit::test]
-fn a_page_too_narrow_for_the_flow_lists_the_same_steps(cx: &mut TestAppContext) {
-    let mut shown = Shown::at(390., "run-10", cx);
-    assert!(!shown.shows("workflow-flow"));
-    for (at, step) in JOINED.iter().enumerate().skip(1) {
-        assert!(shown.place(step).top() > shown.place(JOINED[at - 1]).top());
-    }
-    shown.press("down down enter");
-    assert_eq!(shown.picked().as_deref(), Some("second-setup"));
-    // There are no lines to follow.
-    shown.press("right enter");
-    assert_eq!(shown.picked(), None);
-    shown.press("enter");
-    assert!(!shown.shows("workflow-picked-step"));
-
-    // The flow has the same step picked, and the focus stays on it.
-    shown.resize(450.);
-    assert!(shown.shows("workflow-flow"));
-    assert!(shown.shows("workflow-picked-step"));
-    shown.press("right enter");
-    assert_eq!(shown.picked().as_deref(), Some("second-implementation"));
 }
 
 #[gpui_kit::test]

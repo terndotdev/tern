@@ -3,7 +3,8 @@
 //! panel, the message list, the icons, the hover card, the tooltip that keeps
 //! up with its row, the banners over a panel, the edge dragged to resize a
 //! pane, where palettes and dialogs open, the language a window shows its text
-//! in, and drawing a view again from what it measured.
+//! in, drawing a view again from what it measured, and drawing a part of one
+//! smaller than the rest.
 
 pub mod assets;
 pub mod avatar;
@@ -21,3 +22,4 @@ pub mod shortcut;
 pub mod surfaces;
 pub mod text;
 pub mod theme;
+pub mod zoom;

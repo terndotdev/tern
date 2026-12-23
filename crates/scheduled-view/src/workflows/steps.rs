@@ -1,6 +1,4 @@
-//! What the page says of a run's steps, whether they show as a flow or as a
-//! list, and that list: a row for each step, in the order of the plan, for a
-//! page too narrow for the flow.
+//! What the page says of a run's steps besides where each sits in the flow.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
@@ -66,8 +64,8 @@ impl Shown<'_> {
             .filter(|_| step.state != StepState::Ended)
     }
 
-    /// What a screen reader says of `step`.
-    pub(super) fn label(&self, step: &Step, cx: &App) -> String {
+    /// What its card says of `step`, each part of it for itself.
+    pub(super) fn said_of(&self, step: &Step, cx: &App) -> Vec<String> {
         let text = t(cx);
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         [
@@ -80,86 +78,11 @@ impl Shown<'_> {
         ]
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>()
-        .join(". ")
+        .collect()
     }
 }
 
 impl WorkflowsPage {
-    /// The steps as a list, drawn after `before` parts of the run.
-    pub(super) fn render_rows(
-        &mut self,
-        steps: &[Step],
-        shown: &Shown,
-        before: usize,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let names = steps.iter().map(|step| step.name.to_owned()).collect();
-        let picked = shown.picked.map(str::to_owned);
-        let focuses = self
-            .steps
-            .draw(names, Some(before), picked.as_ref(), window, cx);
-        steps
-            .iter()
-            .zip(focuses)
-            .map(|(step, focus)| self.render_row_of(step, shown, focus, cx))
-            .collect()
-    }
-
-    /// A step: how far it is, and the thread it works in. The picked one says
-    /// more.
-    fn render_row_of(
-        &self,
-        step: &Step,
-        shown: &Shown,
-        focus: FocusHandle,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let picked = shown.picked == Some(step.name);
-        let row = v_flex().w_full().px(px(7.)).py(px(5.)).gap_1();
-        let ring = theme.ring;
-        let row = look::picked(self.step(row, step, shown, focus, cx), picked, cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(
-                h_flex()
-                    .min_h(px(24.))
-                    .gap_2()
-                    .child(marks::step_icon(step.state, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(step.name.to_owned()),
-                    )
-                    .child(render_state(step, cx))
-                    // Kept free without a thread, so the words line up.
-                    .child(
-                        div()
-                            .flex_none()
-                            .size_6()
-                            .children(self.thread_button(step, cx)),
-                    ),
-            );
-        match picked {
-            true => row.child(
-                v_flex()
-                    .pl(px(INDENT))
-                    .pb_1()
-                    .gap_2()
-                    .children(render_why(step, shown, cx))
-                    .child(render_facts(step, shown, cx)),
-            ),
-            false => row.children(
-                render_why(step, shown, cx).map(|why| div().pl(px(INDENT)).pb_1().child(why)),
-            ),
-        }
-        .into_any_element()
-    }
-
     /// `element` as a step the user can pick and move to.
     pub(super) fn step(
         &self,
@@ -178,7 +101,7 @@ impl WorkflowsPage {
             .debug_selector(|| format!("workflow-step-{}", step.name))
             .track_focus(&focus)
             .role(Role::ListItem)
-            .aria_label(shown.label(step, cx))
+            .aria_label(shown.said_of(step, cx).join(". "))
             .aria_selected(picked)
             .cursor_pointer()
             .on_click(move |_, _, cx| app.pick_step(pick.clone(), cx))
