@@ -11,7 +11,7 @@ root=Path(os.environ["CODEX_HOME"])
 assert root==Path.cwd()
 assert not any(k in os.environ for k in ("OPENAI_API_KEY","CODEX_API_KEY","OPENAI_BASE_URL","RUST_LOG"))
 def log(line):
-    with (root/"requests").open("a") as out: print(line,file=out)
+    with (root/"requests").open("a",newline="\n") as out: print(line,file=out)
 if sys.argv[1:]==["login","--device-auth"]:
     log("login")
     sys.exit(0)
@@ -52,7 +52,7 @@ for line in sys.stdin:
 #[tokio::test]
 async fn shadow_turns_require_the_registered_workspace_and_resume_the_same_thread() {
     let root = tempfile::tempdir().unwrap();
-    let base = root.path().canonicalize().unwrap();
+    let base = tern_server_paths::canonicalize(root.path()).unwrap();
     let settings = Settings::open(base.join("userdata/settings.json"));
     let id = settings
         .create_codex_shadow("Work", "00000000-0000-4000-8000-000000000001")

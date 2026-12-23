@@ -35,6 +35,62 @@ pub(crate) fn reserved(id: &str) -> bool {
     })
 }
 
+/// What a Codex keeps of the server's environment, and the programs it finds:
+/// those only an administrator installs, so none that an agent put on PATH.
+#[cfg(unix)]
+mod platform {
+    pub(super) const KEPT: &[&str] = &[
+        "HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "LANG",
+        "TERM",
+    ];
+
+    pub(super) fn path() -> &'static str {
+        "/usr/bin:/bin"
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    pub(super) const KEPT: &[&str] = &[
+        // Programs, Codex among them, do not start or find their own folders without these.
+        "SystemRoot",
+        "SystemDrive",
+        "ComSpec",
+        "PATHEXT",
+        "ProgramData",
+        "ProgramFiles",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+    ];
+
+    /// Windows' own, and Git and PowerShell where their installers put them for every user.
+    pub(super) fn path() -> OsString {
+        let root = |variable, usual: &str| {
+            PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| usual.into()))
+        };
+        let windows = root("SystemRoot", r"C:\Windows");
+        let programs = root("ProgramFiles", r"C:\Program Files");
+        let folders = [
+            windows.join("System32"),
+            windows.join(r"System32\WindowsPowerShell\v1.0"),
+            windows.clone(),
+            programs.join(r"Git\cmd"),
+            programs.join(r"PowerShell\7"),
+        ];
+        // It fails only for a folder with a quote in its name, which Windows allows none.
+        std::env::join_paths(folders).unwrap_or_default()
+    }
+}
+
 pub(crate) struct Source {
     pub base: PathBuf,
     pub settings: Weak<Settings>,
@@ -94,16 +150,10 @@ impl Lease {
             .env_clear()
             .current_dir(home)
             .env("CODEX_HOME", home)
-            .env("PATH", "/usr/bin:/bin");
+            .env("PATH", platform::path());
         // Keep OS policy and access to the user's credential service. Codex scopes
         // the keyring entry by canonical CODEX_HOME.
-        for key in [
-            "HOME",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_RUNTIME_DIR",
-            "LANG",
-            "TERM",
-        ] {
+        for key in platform::KEPT {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }
@@ -138,7 +188,8 @@ impl Lease {
         .await
         .map_err(|_| ())?
         .map_err(|_| ())?;
-        if Path::new(&opened.1.codex_home) != self.home.path()
+        let home = tern_server_paths::plain(opened.1.codex_home.clone().into());
+        if home != self.home.path()
             || crate::adapter::handshake_version(&opened.1.user_agent).as_deref() != Some(VERSION)
         {
             return Err(());

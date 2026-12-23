@@ -122,13 +122,11 @@ async fn handle<T>(
         return Answer::Exit(Ok(json!({"supported":runtime.is_some()})));
     };
     let Some(_lease) = runtime else {
-        // The shadow runtime refuses every file on Windows (#1219).
-        let why = if cfg!(windows) {
-            "Codex accounts that tern keeps apart are not available on Windows yet."
-        } else {
-            "A verified Codex installation is required."
-        };
-        return setup_failure(SetupError::new("codex", "createShadow", why));
+        return setup_failure(SetupError::new(
+            "codex",
+            "createShadow",
+            "A verified Codex installation is required.",
+        ));
     };
     Answer::Exit(
         own.settings
