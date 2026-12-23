@@ -6,98 +6,6 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# Project folders resolve like Node's POSIX path.resolve and drop the drive
-# (C:\Users\… reads as /Users\…), so creating a project fails. (#1219)
-binary_id(tern-server) & test(/^own::scheduled_tasks_tests::/)
-binary_id(tern-server-projects) & test(=tests::a_project_with_threads_is_deleted_after_them_only_when_forced)
-binary_id(tern-server-projects) & test(=tests::files_are_written_in_the_current_and_former_worktrees_folders)
-binary_id(tern-server-projects) & test(=tests::the_event_projection_and_receipt_commit_together)
-binary_id(tern-server-projects) & test(/^scratch::tests::/)
-binary_id(tern-server::it) & test(/^antigravity_switch::/)
-binary_id(tern-server::it) & test(=own_agent_tools::thread_configuration_checks_write_access_live_runs_and_mode_ceilings)
-binary_id(tern-server::it) & test(=own_agent_tools::thread_search_defaults_to_the_callers_project_and_includes_messages)
-binary_id(tern-server::it) & test(/^own_agent_tools::background_wait::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::batch_creation::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::delegated_progress::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::delegated_wait::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::interrupt::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::metadata::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::new_thread_defaults::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::panel::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::preview::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::queue_order::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::queued_wake::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::remembered_options::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::scheduled::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::steering::/)
-binary_id(tern-server::it) & test(/^own_agent_tools::wait_hint::/)
-binary_id(tern-server::it) & test(/^own_delegation::/)
-binary_id(tern-server::it) & test(/^own_git_actions::/)
-binary_id(tern-server::it) & test(/^own_legacy_import::/)
-binary_id(tern-server::it) & test(/^own_pages::/)
-binary_id(tern-server::it) & test(/^own_scratch::/)
-binary_id(tern-server::it) & test(/^own_shell_reads::/)
-binary_id(tern-server::it) & test(/^own_stop::/)
-binary_id(tern-server::it) & test(/^own_thread_reads::/)
-binary_id(tern-server::it) & test(=own_threads::own_mode_matches_the_recorded_upstream)
-binary_id(tern-server::it) & test(=own_turn_failure::a_reported_usage_limit_keeps_its_diagnostic_and_retry)
-binary_id(tern-server::it) & test(=own_turn_failure::failed_turn_without_a_payload_has_a_durable_diagnostic)
-binary_id(tern-server::it) & test(/^project_thread_defaults::/)
-binary_id(tern-server::it) & test(=sessions::idle_release)
-binary_id(tern-server::it) & test(=sessions::launch_titles)
-binary_id(tern-server::it) & test(/^workspace::/)
-binary_id(tern-server::it) & test(=own::file_reads_are_answered_and_the_servers_own_files_are_refused)
-binary_id(tern-server::it) & test(=own::writes_files_only_in_folders_it_knows)
-
-# Folders reach git and child processes as \\?\ verbatim paths from
-# canonicalize, which git cannot use for worktrees, clones or remotes, and
-# file writes fail with error 123. (#1219)
-binary_id(tern-server-vcs) & test(=worktrees::tests::a_base_from_origin_is_fetched_and_a_gone_one_falls_back)
-binary_id(tern-server-vcs) & test(=worktrees::tests::a_failed_task_checkout_rolls_back_the_project_and_earlier_repositories)
-binary_id(tern-server-vcs) & test(=worktrees::tests::a_temporary_branch_gets_a_worktree_that_records_its_base)
-binary_id(tern-server-vcs) & test(=worktrees::tests::a_temporary_branch_is_renamed_to_a_free_name)
-binary_id(tern-server-vcs) & test(=worktrees::tests::a_worktree_in_the_former_folder_is_removed_with_its_branch)
-binary_id(tern-server-vcs) & test(=worktrees::tests::concurrent_tasks_keep_independent_branches_and_remove_only_their_own_checkouts)
-binary_id(tern-server-vcs) & test(=worktrees::tests::the_setting_moves_new_worktrees_out_of_the_default_folder)
-binary_id(tern-server::it) & test(/^own_source_control::/)
-binary_id(tern-server::it) & test(=own_vcs::a_checkout_a_thread_works_in_keeps_its_branch)
-binary_id(tern-server::it) & test(=own_vcs::own_mode_matches_the_recorded_upstream)
-binary_id(tern-server-projects) & test(/^write_file::tests::/)
-binary_id(tern-server-text-generation) & test(=run::process::tests::a_command_reads_its_input_in_its_folder_with_only_the_given_environment)
-
-# Paths are joined, compared and checked as POSIX strings, so a Windows folder
-# never counts as inside another, an image path in a page is not read and a
-# home path gains a backslash; the tests also expect POSIX paths. (#1219)
-binary_id(tern-server-acp-core) & test(=policy::tests::allows_mutations_only_inside_cwd_or_a_writable_root)
-binary_id(tern-server-acp-core) & test(=policy::tests::asks_about_a_path_that_may_mean_another_file_to_the_agent)
-binary_id(tern-server-acp-core) & test(=policy::tests::auto_accept_edits_approves_changes_inside_the_threads_folders_and_asks_for_the_rest)
-binary_id(tern-server-acp-core) & test(=policy::tests::does_not_approve_a_change_that_names_very_many_paths)
-binary_id(tern-server-acp-core) & test(=policy::tests::reads_diffs_and_raw_input_as_well_as_locations)
-binary_id(tern-server-projects) & test(=known::tests::a_folder_counts_inside_a_project_tracked_or_managed_folder)
-binary_id(tern-server-projects) & test(=known::tests::a_thread_worktree_counts_only_when_managed_or_listed_by_git)
-binary_id(tern-server-threads) & test(/^turns::stores::tests::/)
-binary_id(tern-server-usage) & test(=tests::names_codex_home_as_codex_does)
-binary_id(tern-server-usage) & test(=tests::reads_only_allowed_instances_and_asks_about_unanswered_ones)
-binary_id(tern-server-usage) & test(=antigravity::tests::sums_as_the_recorded_upstream_answer)
-binary_id(tern-server-claude) & test(=query::settings::tests::launch_settings_and_the_append_file_say_what_to_fix)
-binary_id(tern-server-claude) & test(=query::settings::tests::local_settings_live_at_the_main_checkout_unless_that_is_home)
-binary_id(tern-server-codex) & test(=provider::settings::tests::a_shadow_home_overlays_the_shared_one_and_keeps_its_bundled_plugins)
-binary_id(tern-server-acp-antigravity) & test(/^native::session_files::tests::/)
-binary_id(tern-server-acp-antigravity) & test(=tests::child_work::follows_an_auto_approved_call_id_through_its_planner_step_to_the_record)
-binary_id(tern-server-acp-antigravity) & test(=tests::child_work::reads_only_the_tail_of_a_large_transcript)
-binary_id(tern-server-acp-antigravity) & test(=tests::child_work::shares_one_transcript_budget_across_the_batch)
-binary_id(tern-server-acp-antigravity) & test(/^tests::client_files::/)
-binary_id(tern-server-agent-tools) & test(=html::tests::a_page_stays_within_its_size_however_often_it_names_an_image)
-binary_id(tern-server-assets) & test(=claims::tests::a_claim_that_fails_leaves_nothing_behind)
-binary_id(tern-server-assets) & test(=claims::tests::a_pending_upload_is_copied_under_the_threads_name)
-binary_id(tern-server-terminals) & test(=process::tests::builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm)
-
-# The tests name a folder with a newline, which Windows does not allow, and
-# the test of a reader that stops does not see the git failure it expects
-# there. (#1219)
-binary_id(tern-server-vcs) & test(=status::tests::ambiguous_repository_paths_stop_status_before_readers_start)
-binary_id(tern-server-vcs) & test(=status::tests::stopped_reader_fails_status_without_changing_the_worktree)
-
 # Commands are looked for in POSIX places (/usr/bin, /opt/homebrew, ~/.nvm)
 # and test paths are POSIX, so the lists and the absolute path checks differ
 # on Windows. (#1219)
@@ -162,9 +70,11 @@ binary_id(tern-server-terminals) & test(=scripts::tests::runs_sync_setup_script_
 binary_id(tern-server-terminals) & test(=ports::tests::localhost_probe_reaches_an_ipv6_only_listener)
 
 # Files from this computer are not shown in a thread on Windows, with an error
-# that says so. (#1219)
+# that says so, and an agent's page reads its images only from POSIX paths.
+# (#1219)
 binary_id(tern-server-assets) & test(=tests::a_media_url_serves_only_the_file_it_was_made_for)
 binary_id(tern-server-assets) & test(=tests::an_attachment_shown_inline_is_a_download_unless_a_preview_can_show_it)
+binary_id(tern-server-agent-tools) & test(=html::tests::a_page_stays_within_its_size_however_often_it_names_an_image)
 
 # The preview reads file addresses as POSIX paths, so a Windows file is
 # refused, blocked or left unnamed. (#1220)

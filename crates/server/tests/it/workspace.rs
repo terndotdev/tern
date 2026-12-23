@@ -23,7 +23,7 @@ struct Setup {
 
 async fn setup() -> TestResult<Setup> {
     let dir = tempfile::tempdir()?;
-    let scratch = dir.path().canonicalize()?;
+    let scratch = tern_server_files::canonicalize(dir.path())?;
     let root = scratch.join("workspace");
     std::fs::create_dir_all(root.join("main"))?;
     let base = scratch.join("own");
@@ -692,7 +692,7 @@ async fn tracked_folder_launch_and_settlement() -> TestResult {
         root,
         _dir,
     } = setup().await?;
-    let project = root.join("main").canonicalize()?;
+    let project = tern_server_files::canonicalize(root.join("main"))?;
     let first = project.join("nested/first");
     let excluded = project.join("nested/z-excluded");
     for repository in [&first, &excluded] {

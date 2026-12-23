@@ -374,7 +374,7 @@ fn normalized(
     observations
         .into_iter()
         .map(|(name, value)| {
-            let text = value.to_string().replace(&*home.to_string_lossy(), "/HOME");
+            let text = paths::hide(&value.to_string(), &home.to_string_lossy(), "/HOME");
             Ok((name, serde_json::from_str(&normalize(&text, root))?))
         })
         .collect()
@@ -393,7 +393,7 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
 async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
     let dir = tempfile::tempdir()?;
-    let dir = std::fs::canonicalize(dir.path())?;
+    let dir = tern_server_files::canonicalize(dir.path())?;
     let root = dir.join("workspace");
     let home = dir.join("home");
     std::fs::create_dir_all(&home)?;

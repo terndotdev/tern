@@ -40,7 +40,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(root: &Path) -> common::TestResult<Self> {
-        let root = root.canonicalize()?;
+        let root = tern_server_files::canonicalize(root)?;
         let home = root.join("home");
         let state = root.join("server/userdata");
         let managed_profile = state.join("providers/antigravity").join(SAVED_PROFILE);

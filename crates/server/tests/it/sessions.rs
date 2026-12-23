@@ -18,7 +18,7 @@ const LAUNCH: &str = "orchestration.launchThread";
 /// Own mode on a scratch folder with turns on the fake provider, and a project at `root/main`.
 async fn start() -> TestResult<(tempfile::TempDir, PathBuf, Arc<Own>, String)> {
     let dir = tempfile::tempdir()?;
-    let scratch = dir.path().canonicalize()?;
+    let scratch = tern_server_files::canonicalize(dir.path())?;
     let root = scratch.join("workspace");
     std::fs::create_dir_all(root.join("main"))?;
     let base = scratch.join("own");

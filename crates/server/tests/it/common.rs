@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 pub mod fake_provider;
+pub mod paths;
 pub mod replay;
 
 use futures_util::{SinkExt, StreamExt};
@@ -335,7 +336,7 @@ pub fn recorded_endpoint(address: &str) -> TestResult<(u16, &str)> {
 
 /// Text with the workspace root, times and random ids taken out.
 pub fn normalize(text: &str, root: &Path) -> String {
-    let text = text.replace(&*root.to_string_lossy(), ROOT);
+    let text = paths::hide(text, &root.to_string_lossy(), ROOT);
     let text = TIME.replace_all(&text, "<time>");
     let text = MILLIS.replace_all(&text, "<millis>");
     UUID.replace_all(&text, "<uuid>").into_owned()
@@ -563,7 +564,7 @@ pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
 /// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
 pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     let dir = tempfile::tempdir()?;
-    let path = dir.path().canonicalize()?;
+    let path = tern_server_files::canonicalize(dir.path())?;
     Ok((dir, path))
 }
 
@@ -719,7 +720,7 @@ pub fn load_rows(db: &Path, root: &Path, tables: &BTreeMap<String, Vec<Value>>) 
                             ),
                         },
                         Value::String(text) => {
-                            SqlValue::Text(text.replace(ROOT, &root.to_string_lossy()))
+                            SqlValue::Text(paths::show(text, &root.to_string_lossy(), ROOT))
                         }
                         _ => return Err(format!("unsupported SQLite value in {table}").into()),
                     })

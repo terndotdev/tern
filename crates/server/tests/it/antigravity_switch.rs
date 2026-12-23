@@ -34,7 +34,7 @@ fn pick(account: &str) -> Value {
 
 async fn start() -> TestResult<(tempfile::TempDir, Arc<Own>)> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
     let home = root.join("home");
     let base = root.join("own");
     std::fs::create_dir_all(&home)?;
@@ -83,7 +83,7 @@ async fn returning_to_a_google_profile_starts_another_native_conversation() -> T
         }
     })
     .await?;
-    let own = reopen(&dir.path().canonicalize()?)?;
+    let own = reopen(&tern_server_files::canonicalize(dir.path())?)?;
     send(&own, 2).await;
     send(&own, 3).await;
     let db = own.db.path();
