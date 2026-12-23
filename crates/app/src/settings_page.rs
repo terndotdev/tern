@@ -23,11 +23,12 @@ use gpui_kit::*;
 use tern_composer::dispatch::FollowUp;
 use tern_connections::servers::ServerProject;
 use tern_conversation::file_links::OpenWith;
+use tern_conversation::width::ChatWidth;
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::server::SettingsPatch;
 
 use crate::l10n::{Strings, t};
-use crate::prefs::{self, Appearance, ChatWidth, Language, Prefs, TextSize};
+use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use search::Searchable;
 use tern_composer_view::text::t as composer_text;
