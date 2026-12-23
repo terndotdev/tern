@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarHandle};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -450,7 +450,7 @@ impl RenderOnce for Scroller {
                     .min_h_0()
                     .min_w_0()
                     .child(list)
-                    .vertical_scrollbar(&scrollbar),
+                    .child(scrollbar_strip(&scrollbar)),
             )
             .when(jump_visibility > 0., |this| {
                 let state = self.state.clone();
@@ -482,6 +482,24 @@ impl RenderOnce for Scroller {
             })
             .refine_style(&self.style)
     }
+}
+
+/// The kit's scrollbar in a strip of its own at the list's right edge.
+///
+/// The kit's scrollbar takes the pointer over all of the place it is laid out
+/// in, not only over its track. A web view in a row, which the window draws
+/// beneath its own content, gets no press, drag or wheel under it, so the
+/// kit's `vertical_scrollbar`, laid out over the whole list, left the pages
+/// agents show dead to the pointer (#1399).
+fn scrollbar_strip(scrollbar: &ScrollbarMoves) -> impl IntoElement {
+    div()
+        .absolute()
+        .top_0()
+        .right_0()
+        .bottom_0()
+        .w(Scrollbar::width())
+        .debug_selector(|| "scrollbar-strip".into())
+        .child(Scrollbar::vertical(scrollbar).viewport_from_layout())
 }
 
 /// The list's handle for the kit's scrollbar, as the kit's own for a
@@ -634,6 +652,16 @@ mod tests {
     fn a_list_shows_its_newest_rows(cx: &mut TestAppContext) {
         let (rows, cx) = list(50, cx);
         assert_eq!(reading(&rows, cx), Some(49));
+    }
+
+    #[gpui_kit::test]
+    fn the_scrollbar_takes_the_pointer_only_at_the_edge_of_the_list(cx: &mut TestAppContext) {
+        let (_, cx) = list(50, cx);
+        let strip = cx.debug_bounds("scrollbar-strip").unwrap();
+        assert_eq!(strip.size, size(px(16.), px(400.)));
+        assert_eq!(strip.right(), px(600.));
+        // The kit's own place for it, which is over the whole list.
+        assert!(cx.debug_bounds("scrollbar-overlay").is_none());
     }
 
     #[gpui_kit::test]
