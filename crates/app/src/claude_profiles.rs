@@ -10,6 +10,8 @@
 //!
 //! Everything here blocks, so it runs off the UI thread.
 
+mod links;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -20,6 +22,8 @@ use tern_providers::claude_accounts::{self as logic, AccountError, Identity};
 use tern_providers::claude_folders::{self as folders, Share};
 
 use tern_core::dirs;
+
+use links::{Links, private_dir};
 
 /// The folder that holds the accounts' folders.
 pub fn profiles_dir() -> Option<PathBuf> {
@@ -59,55 +63,18 @@ pub fn identity_read(config: &Path) -> Result<Option<Identity>, AccountError> {
     Ok(logic::identity(&text))
 }
 
-#[cfg(unix)]
-mod platform {
-    use std::fs::DirBuilder;
-    use std::os::unix::fs::DirBuilderExt as _;
-    use std::path::Path;
-
-    /// A folder only the user can enter: mode 0700.
-    pub(super) fn private_dir() -> DirBuilder {
-        let mut builder = DirBuilder::new();
-        builder.mode(0o700);
-        builder
-    }
-
-    pub(super) fn link(source: &Path, target: &Path) -> std::io::Result<()> {
-        std::os::unix::fs::symlink(source, target)
-    }
-}
-
-// Windows lets only Developer Mode or an administrator make a link, so an
-// account folder cannot share the default one's content there yet (#1219).
-// A folder takes its parent's access list, which in the user's profile lets
-// in only the user, SYSTEM and administrators.
-#[cfg(windows)]
-mod platform {
-    use std::fs::DirBuilder;
-    use std::path::Path;
-
-    pub(super) fn private_dir() -> DirBuilder {
-        DirBuilder::new()
-    }
-
-    pub(super) fn link(_source: &Path, _target: &Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "More than one Claude account is not available on Windows yet.",
-        ))
-    }
-}
-
 /// Links what a folder shares from `default_home` into `folder` that it
 /// does not have yet. An entry the folder has of its own, as one Claude
 /// Code made before the link, is left as it is. Run when a folder is made
 /// and before Claude switches to it, so content the user added to the
 /// default home since is shared too.
 pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
+    let mut links = Links::of(folder)?;
     for (name, share) in folders::SHARED {
         let source = default_home.join(name);
         let target = folder.join(name);
         if target.symlink_metadata().is_ok() {
+            links.mend(name, &source, &target)?;
             continue;
         }
         match share {
@@ -115,9 +82,19 @@ pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
             Share::Content => {}
             // Made in the default home first, so both folders write the
             // same sessions from the start.
-            Share::Sessions => platform::private_dir().recursive(true).create(&source)?,
+            Share::Sessions => private_dir().recursive(true).create(&source)?,
         }
-        platform::link(&source, &target)?;
+        links.make(name, &source, &target)?;
+    }
+    Ok(())
+}
+
+/// Brings what Claude Code changed in `folder`, which it leaves, to the
+/// default home, where the two do not share a file through a link.
+pub fn bring_back(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
+    let links = Links::of(folder)?;
+    for (name, _) in folders::SHARED {
+        links.mend(name, &default_home.join(name), &folder.join(name))?;
     }
     Ok(())
 }
@@ -126,12 +103,12 @@ pub fn share(folder: &Path, default_home: &Path) -> Result<(), AccountError> {
 /// only by the user. Returns its name.
 pub fn make_folder(default_home: &Path) -> Result<String, AccountError> {
     let profiles = profiles_dir().ok_or_else(|| AccountError::Failed(dirs::UNKNOWN.to_owned()))?;
-    platform::private_dir().recursive(true).create(&profiles)?;
+    private_dir().recursive(true).create(&profiles)?;
     let mut name = folders::new_folder(Timestamp::now());
     let mut tries = 0;
     let folder = loop {
         let folder = profiles.join(&name);
-        match platform::private_dir().create(&folder) {
+        match private_dir().create(&folder) {
             Ok(()) => break folder,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tries < 5 => {
                 tries += 1;
@@ -236,8 +213,6 @@ pub fn discard_folder(name: &str, binary: &str) -> Result<(), AccountError> {
 mod tests {
     use super::*;
 
-    // Windows makes no links yet (`platform` above).
-    #[cfg(unix)]
     #[test]
     fn a_folder_shares_content_and_sessions_and_keeps_its_own() {
         let scratch = tempfile::tempdir().unwrap();
@@ -246,26 +221,40 @@ mod tests {
         fs::create_dir_all(home.join("skills")).unwrap();
         fs::create_dir_all(&folder).unwrap();
         fs::write(home.join("CLAUDE.md"), "default").unwrap();
+        fs::write(home.join("settings.json"), "{}").unwrap();
         fs::write(folder.join("CLAUDE.md"), "own").unwrap();
 
         share(&folder, &home).unwrap();
         // Again, as before every switch.
         share(&folder, &home).unwrap();
 
-        assert_eq!(
-            fs::read_link(folder.join("skills")).unwrap(),
-            home.join("skills")
-        );
+        fs::write(home.join("skills/one.md"), "skill").unwrap();
+        assert!(folder.join("skills/one.md").exists());
         assert_eq!(fs::read_to_string(folder.join("CLAUDE.md")).unwrap(), "own");
         // Content the default home does not have is not linked, but the
         // folder `--resume` reads is made there first.
         assert!(folder.join("agents").symlink_metadata().is_err());
         assert!(home.join("projects").is_dir());
+        fs::write(folder.join("projects/session.jsonl"), "{}").unwrap();
+        assert!(home.join("projects/session.jsonl").exists());
+        // The folder's settings are the default home's, whoever writes them.
         assert_eq!(
-            fs::read_link(folder.join("projects")).unwrap(),
-            home.join("projects")
+            fs::read_to_string(folder.join("settings.json")).unwrap(),
+            "{}"
+        );
+        fs::write(folder.join("settings.json"), r#"{"a":1}"#).unwrap();
+        bring_back(&folder, &home).unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join("settings.json")).unwrap(),
+            r#"{"a":1}"#
         );
         assert!(folder.join(".claude.json").symlink_metadata().is_err());
+
+        // The links go with the folder, never what they lead to.
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(home.join("skills/one.md").exists());
+        assert!(home.join("projects/session.jsonl").exists());
+        assert!(home.join("settings.json").exists());
     }
 
     #[test]

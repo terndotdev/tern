@@ -812,6 +812,18 @@ impl Workspace {
         self.account_step(
             move |list| {
                 let home = logic::switch_home(list, active.as_deref(), &target)?;
+                let left = active
+                    .as_deref()
+                    .and_then(|id| list.get(id)?.folder())
+                    .map(|folder| {
+                        profiles::bring_back(&profiles::profile_path(folder)?, &default_dir)
+                    });
+                if let Some(Err(error)) = left {
+                    // The switch goes on: the changes stay in the folder for the next one.
+                    switch_log::write(&format!(
+                        "bringing the settings of the account in use back failed: {error:?}"
+                    ));
+                }
                 if let Home::Profile { folder } = &home {
                     let path = profiles::profile_path(folder)?;
                     // A folder signed out outside tern needs a sign-in again.
