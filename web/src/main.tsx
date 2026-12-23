@@ -4,6 +4,7 @@ import dark from "../../assets/icons/tern-dark.svg";
 import light from "../../assets/icons/tern-light.svg";
 import { takePairingCode } from "./auth";
 import type { shell$ThreadShell } from "./protocol/generated";
+import { needsHttps, startPwa } from "./pwa";
 import { useSession } from "./session";
 import { activity, isUnread, type ShellRows } from "./shell";
 import { locale, messages } from "./status";
@@ -134,6 +135,7 @@ function App() {
 				<Mark size={56} />
 				<h1>{text.connectTitle}</h1>
 				<p>{text.connectHint}</p>
+				{needsHttps && <p>{text.installHttps}</p>}
 				<form onSubmit={submit}>
 					<label htmlFor="code">{text.code}</label>
 					<input
@@ -175,6 +177,7 @@ function App() {
 					{text.signOut}
 				</button>
 			</header>
+			{needsHttps && <p className="connection">{text.installHttps}</p>}
 			{!thread && (
 				<div className="workspace-title">
 					<h1>{text.threads}</h1>
@@ -209,6 +212,8 @@ function App() {
 		</main>
 	);
 }
+
+startPwa();
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<App />);

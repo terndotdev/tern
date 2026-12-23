@@ -7,6 +7,7 @@ import {
 	socketUrl,
 	takePairingCode,
 } from "./auth";
+import { allowShellCache, forgetShellCache } from "./pwa";
 import { ReconnectingRpc, type RpcConnection } from "./rpc";
 import { fullShell, Shell, type ShellRows, shellMethod } from "./shell";
 
@@ -62,8 +63,10 @@ export function useSession(linkCode: string | null) {
 				if (state === "expiredSession") {
 					setRows(undefined);
 					try {
-						if (localStorage.getItem(sessionKey) === session.stored)
+						if (localStorage.getItem(sessionKey) === session.stored) {
+							forgetShellCache();
 							localStorage.removeItem(sessionKey);
+						}
 						setSession(signedOut);
 						setStatus("expiredSession");
 					} catch {
@@ -122,7 +125,9 @@ export function useSession(linkCode: string | null) {
 			setPairing(false);
 			setRows(undefined);
 			setStatus("connecting");
-			setSession(readSession());
+			const saved = readSession();
+			if (!saved.token) forgetShellCache();
+			setSession(saved);
 		};
 		window.addEventListener("storage", sync);
 		return () => window.removeEventListener("storage", sync);
@@ -143,6 +148,7 @@ export function useSession(linkCode: string | null) {
 				// Another tab may have signed out before its storage event reaches us.
 				if (localStorage.getItem(sessionKey) !== previous.stored) return;
 				localStorage.setItem(sessionKey, JSON.stringify(grant));
+				allowShellCache();
 			} catch {
 				throw new ConnectionError("storageUnavailable");
 			}
@@ -173,6 +179,7 @@ export function useSession(linkCode: string | null) {
 	}, [connect, linkCode]);
 
 	function signOut() {
+		forgetShellCache();
 		exchange.current?.abort();
 		transport.current?.stop();
 		setPairing(false);

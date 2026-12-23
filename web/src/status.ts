@@ -5,6 +5,8 @@ export const messages = {
 		connectTitle: "Connect to tern",
 		connectHint: "Enter the pairing code from your tern server.",
 		code: "Pairing code",
+		installHttps:
+			"To install tern, open the server over HTTPS using remote access.",
 		connect: "Connect",
 		pairing: "Pairing…",
 		threads: "Threads",
@@ -41,6 +43,7 @@ export const messages = {
 		connectTitle: "tern에 연결",
 		connectHint: "tern 서버에서 발급한 연결 코드를 입력하세요.",
 		code: "연결 코드",
+		installHttps: "앱을 설치하려면 원격 접속의 HTTPS 주소를 여세요.",
 		connect: "연결",
 		pairing: "연결하는 중…",
 		threads: "스레드",
