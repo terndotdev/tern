@@ -6,9 +6,10 @@ use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
     ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, RESUME_WORKFLOW_RUN, START_WORKFLOW,
-    WITHDRAW_WORKFLOW_QUESTION, WorkflowResumeResult,
+    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowResumeResult,
 };
 
+use super::older::OlderPage;
 use super::state::{CommandId, Workflows};
 use super::{Command, Done, Failure};
 
@@ -34,6 +35,26 @@ pub fn reload(workflows: &mut Workflows, backend: &Backend) {
     if workflows.reload() {
         backend.follow_workflows();
     }
+}
+
+/// Asks for the next page of the runs that ended before those tern has, once
+/// the answer is awaited, which [`Workflows::take_older`] takes in. `None`
+/// while one is on its way, once there is no more, or without a connection.
+pub fn load_older(
+    workflows: &mut Workflows,
+    backend: &Backend,
+) -> Option<impl Future<Output = OlderPage> + use<>> {
+    let session = backend.session()?;
+    let (id, before) = workflows.begin_older()?;
+    Some(async move {
+        let input = WorkflowHistoryInput {
+            before: Some(before),
+        };
+        OlderPage {
+            id,
+            result: session.call(WORKFLOW_HISTORY, input).await,
+        }
+    })
 }
 
 /// Sends `command` on the connection that is up, once the answer is awaited,

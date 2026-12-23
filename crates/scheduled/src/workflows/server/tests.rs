@@ -21,7 +21,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::testing::{workflow_run, workflow_runs};
+use crate::testing::{older_workflow_runs, workflow_run, workflow_runs};
 use crate::workflows::Filter;
 use crate::workflows::state::Standing;
 
@@ -115,6 +115,11 @@ impl Server {
 
     /// Waits until the client asks for `method`, and gives its id.
     async fn ask(&mut self, method: &str) -> Value {
+        self.ask_with_input(method).await.0
+    }
+
+    /// As [`Self::ask`], with what the client sent along.
+    async fn ask_with_input(&mut self, method: &str) -> (Value, Value) {
         loop {
             let frame = tokio::time::timeout(WAIT, self.socket.next()).await;
             let text = frame.unwrap().unwrap().unwrap().into_text().unwrap();
@@ -123,7 +128,7 @@ impl Server {
                 let asked = message["tag"].as_str().unwrap().to_owned();
                 self.asked.push(asked.clone());
                 if asked == method {
-                    return message["id"].clone();
+                    return (message["id"].clone(), message["payload"].clone());
                 }
             }
         }
@@ -295,4 +300,31 @@ async fn runs_the_server_could_not_send_are_asked_for_again_on_request() {
     client
         .until(|workflows| *workflows.standing() == Standing::Loaded)
         .await;
+}
+
+#[tokio::test]
+async fn older_runs_are_asked_for_behind_the_last_one() {
+    let listener = listen().await;
+    let mut client = Client::start(&listener);
+    let mut server = Server::accept(&listener, true).await;
+    let now = Timestamp::UNIX_EPOCH;
+    let mut runs = workflow_runs(now);
+    let last = runs.runs.last().unwrap();
+    let cursor = json!({"endedAt": last.ended_at, "runId": last.run_id});
+    runs.history = serde_json::from_value(cursor.clone()).unwrap();
+    let asked = server.ask(SUBSCRIBE_WORKFLOWS).await;
+    server.chunk(&asked, json!(runs)).await;
+    client.until(|workflows| workflows.older().has_more()).await;
+
+    let page = load_older(&mut client.workflows, &client.backend).unwrap();
+    assert!(load_older(&mut client.workflows, &client.backend).is_none());
+    let page = tokio::spawn(page);
+    let (asked, input) = server.ask_with_input(WORKFLOW_HISTORY).await;
+    assert_eq!(input, json!({"before": cursor}));
+    server
+        .succeed(&asked, json!(older_workflow_runs(now)))
+        .await;
+    client.workflows.take_older(page.await.unwrap());
+    assert_eq!(client.workflows.list(Filter::All).len(), 7);
+    assert!(!client.workflows.older().has_more());
 }

@@ -11,6 +11,7 @@ use tern_protocol::workflow::{
 
 use super::*;
 use crate::testing::{workflow_run, workflow_runs};
+use crate::workflows::State;
 
 fn now() -> Timestamp {
     "2026-12-23T09:00:00Z".parse().unwrap()
@@ -171,6 +172,75 @@ fn lists_put_what_needs_a_person_first_and_the_last_change_first() {
     run.ended_at = Some(run.updated_at.clone());
     receive(&mut workflows, later);
     assert!(listed(&workflows, Filter::Running).is_empty());
+}
+
+#[test]
+fn a_list_opens_with_what_matters_most_or_with_what_holds_the_open_run() {
+    let mut workflows = loaded();
+    workflows.open(None);
+    assert_eq!(workflows.opening_filter(), Filter::NeedsYou);
+    for (run, filter) in [
+        ("run-1", Filter::NeedsYou),
+        ("run-2", Filter::Running),
+        ("run-4", Filter::All),
+        ("a run that ended long ago", Filter::All),
+    ] {
+        workflows.open(Some(id(run)));
+        assert_eq!(workflows.opening_filter(), filter, "{run}");
+    }
+
+    workflows.open(None);
+    let mut later = runs(11);
+    later.runs.retain(|run| run.run_id != id("run-3"));
+    later.questions.clear();
+    receive(&mut workflows, later.clone());
+    assert_eq!(workflows.opening_filter(), Filter::Running);
+    later.revision = 12;
+    later.runs.retain(has_ended);
+    receive(&mut workflows, later);
+    assert_eq!(workflows.opening_filter(), Filter::All);
+}
+
+#[test]
+fn a_run_is_said_to_need_a_person_only_while_it_does() {
+    let mut workflows = loaded();
+    let state = |workflows: &Workflows, run: &str| workflows.listed(&id(run)).unwrap().state();
+    for (run, expected) in [
+        ("run-1", State::NeedsYou),
+        ("run-2", State::Working),
+        ("run-3", State::Paused),
+        ("run-4", State::Completed),
+        ("run-5", State::Cancelled),
+    ] {
+        assert_eq!(state(&workflows, run), expected, "{run}");
+    }
+
+    // The answer was taken, and the runs still say what the run waited on.
+    let id = workflows.begin(answer("first")).unwrap();
+    finish(&mut workflows, id, Ok(Done::Decided(decision())));
+    assert_eq!(state(&workflows, "run-1"), State::Working);
+}
+
+#[test]
+fn a_step_stays_picked_until_another_run_is_opened() {
+    let mut workflows = Workflows::default();
+    let picked = |workflows: &Workflows| {
+        let open = workflows.open_run().unwrap();
+        open.step().map(str::to_owned)
+    };
+    // The run is opened from its step's thread before the server is heard.
+    workflows.open(Some(id("run-1")));
+    workflows.pick_step(Some("comparison".into()));
+    connect(&mut workflows, "home");
+    receive_run(&mut workflows, detail(10));
+    receive_run(&mut workflows, detail(11));
+    assert_eq!(picked(&workflows).as_deref(), Some("comparison"));
+    workflows.open(Some(id("run-1")));
+    connect(&mut workflows, "another");
+    assert_eq!(picked(&workflows).as_deref(), Some("comparison"));
+
+    workflows.open(Some(id("run-2")));
+    assert_eq!(picked(&workflows), None);
 }
 
 #[test]

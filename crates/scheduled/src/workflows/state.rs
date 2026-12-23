@@ -15,10 +15,11 @@ use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
-    WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot, WorkflowStepStatus,
-    WorkflowTemplate, supersedes,
+    WorkflowHistoryCursor, WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot,
+    WorkflowStepStatus, WorkflowTemplate, supersedes,
 };
 
+use super::older::{Older, OlderPage, PageId};
 use super::server::Answer;
 use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
 
@@ -42,6 +43,8 @@ pub enum Standing {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpenRun {
     id: WorkflowRunId,
+    /// The step that is picked in it, by name, also before `detail` has it.
+    step: Option<String>,
     detail: Option<WorkflowRunDetail>,
     /// Whether `detail` came on the connection that is up.
     fresh: bool,
@@ -52,6 +55,7 @@ impl OpenRun {
     fn new(id: WorkflowRunId) -> Self {
         Self {
             id,
+            step: None,
             detail: None,
             fresh: false,
             failure: None,
@@ -60,6 +64,11 @@ impl OpenRun {
 
     pub fn id(&self) -> &WorkflowRunId {
         &self.id
+    }
+
+    /// The step that is picked, by name.
+    pub fn step(&self) -> Option<&str> {
+        self.step.as_deref()
     }
 
     /// Its plan and steps, once the server sent them.
@@ -115,6 +124,8 @@ pub struct Workflows {
     /// The environment all of this is from.
     environment: Option<String>,
     runs: Option<WorkflowRunsSnapshot>,
+    /// The runs that ended before those of `runs`.
+    older: Older,
     open: Option<OpenRun>,
     /// The questions the server said are decided, while `runs` still has
     /// them.
@@ -170,10 +181,14 @@ impl Workflows {
     /// stays so, and the server says whether it has it.
     fn forget(&mut self) {
         self.runs = None;
+        self.older.forget();
         self.settled.clear();
         self.commands.clear();
         if let Some(open) = &mut self.open {
-            *open = OpenRun::new(open.id.clone());
+            *open = OpenRun {
+                step: open.step.take(),
+                ..OpenRun::new(open.id.clone())
+            };
         }
     }
 
@@ -211,6 +226,7 @@ impl Workflows {
                 .iter()
                 .any(|question| question.question_id == *settled)
         });
+        self.older.follow(self.runs.as_ref(), &runs);
         self.runs = Some(runs);
         self.standing = Standing::Loaded;
     }
@@ -224,6 +240,11 @@ impl Workflows {
         &self.standing
     }
 
+    /// Whether the server said which runs it has, if any.
+    pub fn has_runs(&self) -> bool {
+        self.runs.is_some()
+    }
+
     /// Whether there are runs from before that may have changed since.
     pub fn is_stale(&self) -> bool {
         self.runs.is_some() && self.standing != Standing::Loaded
@@ -232,6 +253,19 @@ impl Workflows {
     /// The templates a run can be started from.
     pub fn templates(&self) -> &[WorkflowTemplate] {
         self.runs.as_ref().map_or(&[], |runs| &runs.workflows)
+    }
+
+    /// The runs that ended before those the server sends by itself.
+    pub fn older(&self) -> &Older {
+        &self.older
+    }
+
+    /// Every run tern has, those of the server before the older ones.
+    fn runs(&self) -> impl Iterator<Item = &WorkflowRun> {
+        self.runs
+            .iter()
+            .flat_map(|runs| &runs.runs)
+            .chain(self.older.runs())
     }
 
     /// The run on screen, if one is.
@@ -248,8 +282,7 @@ impl Workflows {
 
     /// `run` as it was read last: among the runs, or with its steps.
     pub fn run(&self, run: &WorkflowRunId) -> Option<&WorkflowRun> {
-        let mut listed = self.runs.iter().flat_map(|runs| &runs.runs);
-        match listed.find(|listed| listed.run_id == *run) {
+        match self.runs().find(|listed| listed.run_id == *run) {
             Some(listed) => Some(self.latest(listed)),
             None => {
                 let detail = self.open.as_ref()?.detail()?;
@@ -266,14 +299,22 @@ impl Workflows {
             .unwrap_or(listed)
     }
 
+    /// `run` as it was read last, with the questions open on it.
+    pub fn listed(&self, run: &WorkflowRunId) -> Option<Listed<'_>> {
+        let run = self.run(run)?;
+        let asked = self.questions();
+        Some(Listed {
+            run,
+            questions: asked.filter(|asked| asked.run_id == run.run_id).collect(),
+        })
+    }
+
     /// The runs `filter` shows: those that need a person, those under way,
     /// then those that ended, the last to change first in each.
     pub fn list(&self, filter: Filter) -> Vec<Listed<'_>> {
         let questions: Vec<&WorkflowQuestion> = self.questions().collect();
         let mut listed: Vec<(Group, Listed<'_>)> = self
-            .runs
-            .iter()
-            .flat_map(|runs| &runs.runs)
+            .runs()
             .map(|run| {
                 let run = self.latest(run);
                 let asked = questions.iter().copied();
@@ -292,6 +333,22 @@ impl Workflows {
                 .then_with(|| b.run.updated_at.cmp(&a.run.updated_at))
         });
         listed.into_iter().map(|(_, listed)| listed).collect()
+    }
+
+    /// The filter a list opens with, as upstream's: what needs a person, else
+    /// what is under way, else every run. With a run open, the first of those
+    /// that shows it.
+    pub fn opening_filter(&self) -> Filter {
+        let opening = |filter: &Filter| match &self.open {
+            Some(open) => self
+                .listed(&open.id)
+                .is_some_and(|listed| filter.shows(listed.group())),
+            None => !self.list(*filter).is_empty(),
+        };
+        [Filter::NeedsYou, Filter::Running]
+            .into_iter()
+            .find(opening)
+            .unwrap_or(Filter::All)
     }
 
     /// The questions still open on all runs, the first asked first.
@@ -381,7 +438,7 @@ impl Workflows {
     }
 
     /// Puts `run` on screen, or no run.
-    pub(super) fn open(&mut self, run: Option<WorkflowRunId>) {
+    pub(crate) fn open(&mut self, run: Option<WorkflowRunId>) {
         let held = self.open.take();
         self.open = run.map(|run| {
             // Asked for again, it keeps what it has until the server sends it.
@@ -392,6 +449,29 @@ impl Workflows {
             open.failure = None;
             open
         });
+    }
+
+    /// Picks a step of the open run, by name, or none. The one the user came
+    /// for can be picked before the server sent the run.
+    pub fn pick_step(&mut self, step: Option<String>) {
+        if let Some(open) = &mut self.open {
+            open.step = step;
+        }
+    }
+
+    /// Takes in a page of older runs, or why it did not come.
+    pub fn take_older(&mut self, page: OlderPage) {
+        self.older.finish(page);
+    }
+
+    /// Takes the next page of older runs as on its way and says where it goes
+    /// on. `None` when there is nothing to ask for, and before the runs came
+    /// on this connection, which can be another server's.
+    pub(crate) fn begin_older(&mut self) -> Option<(PageId, WorkflowHistoryCursor)> {
+        if self.standing != Standing::Loaded {
+            return None;
+        }
+        self.older.begin()
     }
 
     /// Whether to ask for the runs again, which are then on their way.
