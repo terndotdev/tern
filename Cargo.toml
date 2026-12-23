@@ -59,6 +59,7 @@ tern-notifications-view = { path = "crates/notifications-view" }
 tern-panel-view = { path = "crates/panel-view" }
 tern-preview = { path = "crates/preview" }
 tern-preview-view = { path = "crates/preview-view" }
+tern-process-memory = { path = "crates/process-memory" }
 tern-protocol = { path = "crates/protocol" }
 tern-providers = { path = "crates/providers" }
 tern-providers-interface = { path = "crates/providers-interface" }

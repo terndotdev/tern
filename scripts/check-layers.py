@@ -66,7 +66,9 @@ TIER = {"core": 0, "feature": 1, "app": 2}
 IMPURE_CRATES = ("tokio", "rusqlite")
 IMPURE_CODE = re.compile(r"\bstd\s*::\s*fs\b|\btokio\s*::|\brusqlite\s*::")
 UI = "tern-ui"
-PROTOCOL = "tern-protocol"
+# What the server shares with the app: the wire types, and how much memory a process uses, which
+# both show side by side.
+SHARED = ("tern-protocol", "tern-process-memory")
 
 
 def metadata():
@@ -125,9 +127,9 @@ def broken_rule(source, target, tags, dev):
             if TIER.get(b.get("tier"), 0) > TIER.get(a.get("tier"), 0):
                 return f"points up the server from {a.get('tier')} to {b.get('tier')}"
             return None
-        if target == PROTOCOL:
+        if target in SHARED:
             return None
-        return "the server uses only its own crates and tern-protocol"
+        return f"the server uses only its own crates, {' and '.join(SHARED)}"
     if b["layer"] == "server":
         return "nothing outside the server may use it"
     if RANK[b["layer"]] > RANK[a["layer"]]:

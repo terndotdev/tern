@@ -71,7 +71,17 @@ Not ported, since tern's tab does not use them: the revision that tells an uncha
 
 ## Thread resource samples
 
-`tern.threadResources.subscribe` takes one thread ID and requires `orchestration:read`. One sampler reads local process trees every two seconds while any client follows them. It sums CPU and resident memory for the thread's provider and PTY roots, with a separate reading and thread count for each shared Codex app-server. The Claude bridge already supplies its CLI PID through `query.spawned`, which the server keeps with that query. The wire reports totals without process IDs, paths or command lines. Older servers refuse the method as unknown, so the client leaves the resource section out.
+`tern.threadResources.subscribe` takes one thread ID and requires `orchestration:read`. One sampler reads local process trees every two seconds while any client follows them. It sums CPU and memory for the thread's provider and PTY roots, with a separate reading and thread count for each shared Codex app-server. The Claude bridge already supplies its CLI PID through `query.spawned`, which the server keeps with that query. The wire reports totals without process IDs, paths or command lines. Older servers refuse the method as unknown, so the client leaves the resource section out.
+
+**Memory is what the system's own monitor counts** (`tern-process-memory`), not resident memory, which holds the clean pages of every file a process maps. The app reads itself the same way, and `residentBytes` on the wire carries it under its first name.
+
+| OS | Reading | Monitor it matches |
+| --- | --- | --- |
+| macOS | `ri_phys_footprint` of `proc_pid_rusage` | Activity Monitor, Memory; `top`, MEM |
+| Windows | `PrivateWorkingSetSize` of `GetProcessMemoryInfo` | Task Manager, Memory |
+| Linux | `RssAnon` and `RssShmem` in `/proc/<pid>/status` | GNOME System Monitor, Memory, which leaves the shared memory out too |
+
+A process the system does not say this about keeps its resident memory: another user's process on macOS or Windows, any process on Windows before its September 2023 update, or on a Linux kernel without those fields. Only the server and the processes under it are asked about.
 
 `tern.performance.subscribe` requires `orchestration:read`. Its `usage` stream reuses the process sampler for the server process, provider and terminal trees, and machine totals. Shared roots are counted once in provider totals and divided among their owning threads for the pressure ranking. The separate `pressure` stream sends changed levels and, during severe pressure, up to three of the heaviest agents. Linux reads memory and CPU PSI. macOS reads the kernel's memory pressure level. Both use load average with CPU utilization when CPU PSI is unavailable. Other platforms report pressure monitoring as unavailable.
 

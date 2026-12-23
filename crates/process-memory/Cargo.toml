@@ -1,0 +1,25 @@
+[package]
+name = "tern-process-memory"
+description = "How much memory a process uses, as each OS's own monitor counts it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "foundation"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# `libc`'s `proc_pid_rusage`, which the standard library has nothing for.
+nix = { version = "0.32", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

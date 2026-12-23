@@ -43,7 +43,7 @@ FEATURE_ORDER = [
     "sidebar",
 ]
 CORE_ORDER = ["tern-backend", "tern-core", "tern-command-output"]
-FOUNDATION_ORDER = ["tern-protocol", "tern-l10n", "tern-ui"]
+FOUNDATION_ORDER = ["tern-protocol", "tern-process-memory", "tern-l10n", "tern-ui"]
 PART_ROW = {"view": 0, "interface": 1, "logic": 2}
 
 COLUMN = 150
@@ -140,7 +140,7 @@ def layout(tags, packages):
 
     centered(ordered("foundation", FOUNDATION_ORDER), band("foundation", "Foundation", 1), left, width - left - MARGIN)
 
-    # The server stands apart, under the foundation it shares one crate of: a band per tier,
+    # The server stands apart, under the foundation it shares two crates of: a band per tier,
     # its features in rows by how many features each stands on, so that edges point down.
     def tier(name):
         return [n for n, t in tags.items() if t["layer"] == "server" and t.get("tier") == name]
