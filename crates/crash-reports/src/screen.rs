@@ -14,6 +14,7 @@ pub enum Page {
     Archive,
     PullRequests,
     Issues,
+    Workflows,
     Usage,
     Settings,
 }
@@ -27,6 +28,7 @@ impl Page {
             Self::Archive => "the archive",
             Self::PullRequests => "the pull requests",
             Self::Issues => "the issues",
+            Self::Workflows => "the workflows",
             Self::Usage => "the Usage page",
             Self::Settings => "the settings",
         }

@@ -1,0 +1,186 @@
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use jiff::Timestamp;
+use serde_json::json;
+use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
+use tern_connections::servers::ServerKey;
+use tern_core::Shell;
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::shell::WorkflowOrigin;
+use tern_scheduled::testing::workflow_runs;
+use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
+use tern_sidebar_view::footer::{Host as _, Page, Shown};
+
+use crate::workspace::Workspace;
+use crate::workspace::test_support::{self, SERVER, fake_server, open_window};
+
+const OTHER: &str = "wss://other.invalid";
+
+fn run(test: &str) {
+    test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+/// The run and the step the thread `a` works for.
+fn step() -> WorkflowOrigin {
+    WorkflowOrigin {
+        environment_id: "home".into(),
+        run_id: WorkflowRunId("run-1".into()),
+        workflow: "second-opinion".into(),
+        step: "comparison".into(),
+    }
+}
+
+/// A window on the thread `a`, a step of a run of its server, beside a second
+/// server.
+fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let config = json!({
+                "providers": [],
+                "environment": {
+                    "environmentId": "home", "capabilities": {"workflows": true},
+                },
+            });
+            let server = this.servers.active_mut().unwrap();
+            server.shell.threads[0].workflow_run = Some(step());
+            let runs = WorkflowEvent::Runs(Box::new(workflow_runs(Timestamp::now())));
+            let key = ServerKey(SERVER.into());
+            let config = serde_json::from_value(config).unwrap();
+            this.receive(&key, Event::Status(ConnectionStatus::Connected), cx);
+            this.receive(&key, Event::Config(config), cx);
+            this.receive(&key, Event::Workflows(runs), cx);
+            let (backend, _) = Backend::record_requests();
+            let other = fake_server(backend, Shell::default(), cx);
+            this.servers.insert(ServerKey(OTHER.into()), other);
+            this.select(Some(ThreadId("a".into())), cx);
+        });
+    });
+    (workspace, cx)
+}
+
+/// The run open on the server at `key`, and the step picked in it.
+fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
+    let server = this.servers.get(&ServerKey(key.into()))?;
+    let open = server.workflows.open_run()?;
+    Some((open.id().to_string(), open.step().map(str::to_owned)))
+}
+
+#[test]
+fn a_step_opens_its_run_and_leaving_lets_it_go() {
+    run("step_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn step_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let opened = Some(("run-1".into(), Some("comparison".into())));
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            assert!(this.render_workflows_section(cx).is_some());
+            this.show_workflow_step(step(), window, cx);
+            assert_eq!(this.shown(), Shown::Workflows);
+            assert_eq!(open_at(this, SERVER), opened);
+
+            // Another thread takes the page's place.
+            this.select(Some(ThreadId("b".into())), cx);
+            assert_eq!(this.shown(), Shown::Thread);
+            assert_eq!(open_at(this, SERVER), None);
+            assert!(this.render_workflows_section(cx).is_none());
+
+            // The same id on another machine is another run.
+            let server = this.servers.active_mut().unwrap();
+            let thread = &mut server.shell.threads[1];
+            thread.workflow_run = Some(WorkflowOrigin {
+                environment_id: "away".into(),
+                ..step()
+            });
+            assert!(this.render_workflows_section(cx).is_none());
+        });
+    });
+}
+
+#[test]
+fn pages_take_one_anothers_place_and_go_back_to_the_conversation() {
+    run("pages_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn pages_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let conversation = cx.focus_handle();
+            conversation.focus(window, cx);
+            let pages = [
+                (Page::Archive, Shown::Archive),
+                (Page::Workflows, Shown::Workflows),
+                (Page::Issues, Shown::Issues),
+                (Page::Workflows, Shown::Workflows),
+                (Page::Archive, Shown::Archive),
+                (Page::Workflows, Shown::Workflows),
+            ];
+            for (page, shown) in pages {
+                this.open_page(page, window, cx);
+                assert_eq!(this.shown(), shown);
+                assert!(!conversation.is_focused(window));
+            }
+            this.go_back(window, cx);
+            assert_eq!(this.shown(), Shown::Thread);
+            assert!(conversation.is_focused(window));
+
+            // The scheduled tasks stay in the settings, and the workflows
+            // come out from under them.
+            this.show_scheduled_tasks(window, cx);
+            assert_eq!(this.shown(), Shown::Settings);
+            this.open_page(Page::Workflows, window, cx);
+            assert_eq!(this.shown(), Shown::Workflows);
+            this.show_scheduled_tasks(window, cx);
+            this.open_page(Page::Workflows, window, cx);
+            assert_eq!(this.shown(), Shown::Workflows);
+            this.go_back(window, cx);
+            assert_eq!(this.shown(), Shown::Thread);
+            assert!(conversation.is_focused(window));
+        });
+    });
+}
+
+#[test]
+fn the_page_goes_on_to_the_next_servers_runs() {
+    run("servers_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn servers_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let (home, other) = (ServerKey(SERVER.into()), ServerKey(OTHER.into()));
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_workflow_step(step(), window, cx);
+        });
+        window.draw(cx).clear(cx);
+        workspace.update(cx, |this, cx| {
+            this.switch_to(&other, cx);
+            assert_eq!(this.shown(), Shown::Workflows);
+            assert_eq!(open_at(this, SERVER), None, "nothing follows it now");
+        });
+        window.draw(cx).clear(cx);
+        workspace.update(cx, |this, cx| {
+            // The runs of the server left are still taken in.
+            let mut runs = workflow_runs(Timestamp::now());
+            runs.revision += 1;
+            runs.runs.truncate(1);
+            let runs = WorkflowEvent::Runs(Box::new(runs));
+            this.receive(&home, Event::Workflows(runs), cx);
+            let kept = &this.servers.get(&home).unwrap().workflows;
+            assert_eq!(kept.list(tern_scheduled::workflows::Filter::All).len(), 1);
+
+            this.drop_server(&other, cx);
+            assert_eq!(this.shown(), Shown::Workflows);
+            this.drop_server(&home, cx);
+            assert_eq!(this.shown(), Shown::Thread, "the connect form shows");
+        });
+    });
+}

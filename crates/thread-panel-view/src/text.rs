@@ -25,6 +25,7 @@ pub struct Text {
     pub section_workspace: &'static str,
     pub section_git: &'static str,
     pub section_automations: &'static str,
+    pub section_workflows: &'static str,
     pub section_agents: &'static str,
     pub section_tasks: &'static str,
     pub usage_limits: &'static str,
@@ -81,6 +82,7 @@ static EN: Text = Text {
     },
     section_git: "Git",
     section_automations: "Automations",
+    section_workflows: "Workflows",
     section_agents: "Lineage",
     section_tasks: "Tasks",
     usage_limits: "Usage Limits",
@@ -142,6 +144,7 @@ static KO: Text = Text {
 
     section_git: "Git",
     section_automations: "자동화",
+    section_workflows: "워크플로우",
     section_agents: "에이전트",
     section_tasks: "할 일",
     usage_limits: "사용량 한도",

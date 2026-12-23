@@ -67,13 +67,14 @@ const FIND_CONTEXTS: &[(&str, FindSurface)] = &[
 enum FindCover {
     Modal,
     Settings,
-    Archive,
+    /// The archive or the workflows, which have nothing to find in.
+    Page,
     Listing(listings::ListingKind),
     MaximizedDock,
 }
 
 /// Resolves Find from the visible cover and the focused contexts, outermost
-/// first. The archive and list pages leave the sidebar on screen.
+/// first. The pages leave the sidebar on screen.
 fn find_surface(
     stack: impl IntoIterator<Item = Option<FindSurface>>,
     cover: Option<FindCover>,
@@ -87,10 +88,10 @@ fn find_surface(
         Some(FindCover::Modal) => FindSurface::Blocked,
         _ if focused == FindSurface::Blocked => FindSurface::Blocked,
         Some(FindCover::Settings) => FindSurface::Settings,
-        Some(FindCover::Archive | FindCover::Listing(_)) if focused == FindSurface::Sidebar => {
+        Some(FindCover::Page | FindCover::Listing(_)) if focused == FindSurface::Sidebar => {
             FindSurface::Sidebar
         }
-        Some(FindCover::Archive) => FindSurface::Blocked,
+        Some(FindCover::Page) => FindSurface::Blocked,
         Some(FindCover::Listing(kind)) => FindSurface::Listing(kind),
         Some(FindCover::MaximizedDock) if focused == FindSurface::Conversation => {
             FindSurface::Blocked
@@ -109,8 +110,8 @@ impl Workspace {
             Some(FindCover::Modal)
         } else if self.settings.is_some() {
             Some(FindCover::Settings)
-        } else if self.archive.is_some() {
-            Some(FindCover::Archive)
+        } else if self.archive.is_some() || self.workflows.is_some() {
+            Some(FindCover::Page)
         } else if let Some(listing) = &self.listing {
             Some(FindCover::Listing(listing.kind()))
         } else if self.dock_hides_conversation(cx) {
@@ -269,9 +270,9 @@ mod tests {
     }
 
     #[test]
-    fn the_sidebar_still_searches_threads_beside_a_list_or_archive() {
+    fn the_sidebar_still_searches_threads_beside_a_page() {
         for cover in [
-            FindCover::Archive,
+            FindCover::Page,
             FindCover::Listing(ListingKind::Pulls),
             FindCover::Listing(ListingKind::Issues),
         ] {
@@ -297,12 +298,13 @@ mod tests {
     }
 
     #[test]
-    fn archive_consumes_find_with_or_without_page_focus() {
-        for contexts in [[].as_slice(), &["Workspace", "ArchivePage"]] {
-            assert_eq!(
-                route(contexts, Some(FindCover::Archive)),
-                FindSurface::Blocked
-            );
+    fn a_page_without_a_search_consumes_find_with_or_without_focus() {
+        for contexts in [
+            [].as_slice(),
+            &["Workspace", tern_sidebar_view::archive::CONTEXT],
+            &["Workspace", tern_scheduled_view::workflows::CONTEXT],
+        ] {
+            assert_eq!(route(contexts, Some(FindCover::Page)), FindSurface::Blocked);
         }
     }
 

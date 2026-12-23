@@ -24,6 +24,7 @@ pub enum Shown {
     Archive,
     PullRequests,
     Issues,
+    Workflows,
     Settings,
 }
 
@@ -34,14 +35,15 @@ pub enum Page {
     PullRequests,
     Issues,
     Usage,
+    Workflows,
     Archive,
 }
 
 /// What the footer's bottom row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BottomRow {
-    /// Settings, Pull requests, Issues, Usage and the archive as icon
-    /// buttons.
+    /// Settings, Pull requests, Issues, Usage, Workflows and the archive as
+    /// icon buttons.
     Icons,
     /// One wide Back button to the view the page replaced, as upstream's
     /// footer on a utility page (`SidebarUtilityMenu`).
@@ -49,12 +51,14 @@ enum BottomRow {
 }
 
 /// The bottom row for what shows: the Back button on the archive and the
-/// Pull Requests and Issues pages, the icons otherwise, and none while
-/// Settings shows, which draws its own sidebar with its own way back.
+/// Pull Requests, Issues and Workflows pages, the icons otherwise, and none
+/// while Settings shows, which draws its own sidebar with its own way back.
 fn bottom_row(shown: Shown) -> Option<BottomRow> {
     match shown {
         Shown::Thread => Some(BottomRow::Icons),
-        Shown::Archive | Shown::PullRequests | Shown::Issues => Some(BottomRow::Back),
+        Shown::Archive | Shown::PullRequests | Shown::Issues | Shown::Workflows => {
+            Some(BottomRow::Back)
+        }
         Shown::Settings => None,
     }
 }
@@ -196,51 +200,70 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, cx: &mut Context<H>) -> Di
         })
 }
 
-/// Upstream's footer: 32px buttons, 4px apart, Settings then the workspace's
-/// pull requests and issues, then the archive. The thread's own pull request
+/// How many pages have a button in the footer.
+const PAGES: usize = 6;
+
+/// Upstream's footer: Settings, then the workspace's pull requests and
+/// issues, then the archive. Before the archive tern adds Usage and, right of
+/// it as the maintainer asked, the workflows. The thread's own pull request
 /// opens from the menus, the palette and the tool panel.
 fn icons<H: Host>(connected: bool, update: Option<AnyElement>, cx: &mut Context<H>) -> Div {
     let t = t(cx);
     let button = |id: &'static str, icon: Icon, tooltip: &'static str, page: Page| {
         look::icon_button(id, icon, tooltip)
-            .size(px(32.))
             // Only the settings open without a server.
             .disabled(!connected && page != Page::Settings)
             .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)))
     };
-    h_flex()
-        .px_2()
-        .gap_1()
-        .child(button(
+    let buttons = [
+        button(
             "sidebar-settings",
             IconName::Settings.into(),
             t.settings,
             Page::Settings,
-        ))
-        .child(button(
+        ),
+        button(
             "sidebar-pull-requests",
             Icon::empty().path("icons/git-pull-request.svg"),
             t.pull_requests,
             Page::PullRequests,
-        ))
-        .child(button(
+        ),
+        button(
             "sidebar-issues",
             Icon::empty().path("icons/circle-dot.svg"),
             t.issues,
             Page::Issues,
-        ))
-        .child(button(
+        ),
+        button(
             "sidebar-usage",
             Icon::empty().path("icons/chart-no-axes-column.svg"),
             t.usage,
             Page::Usage,
-        ))
-        .child(button(
+        ),
+        button(
+            "sidebar-workflows",
+            Icon::empty().path("icons/workflow.svg"),
+            t.workflows,
+            Page::Workflows,
+        ),
+        button(
             "sidebar-archive",
             IconName::Inbox.into(),
             t.archived_threads,
             Page::Archive,
-        ))
+        ),
+    ];
+    icon_row(buttons, update)
+}
+
+/// The pages' `buttons`, 32px and 4px apart from the left, whatever else
+/// shows and however wide the sidebar is. `tern_sidebar::width::MIN` has room
+/// for them and an update's button.
+fn icon_row(buttons: [Button; PAGES], update: Option<AnyElement>) -> Div {
+    h_flex()
+        .px_2()
+        .gap_1()
+        .children(buttons.map(|button| button.size(px(32.))))
         // Upstream's update pill, at the row's end once there is a
         // release to get. It is 32px and the server buttons above are
         // 24px, so it reaches 4px into the padding to line its icon up

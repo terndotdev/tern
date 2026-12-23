@@ -42,6 +42,7 @@ use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_interface::modes;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
+use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
 use tern_sidebar::title::{self, Outcome};
@@ -59,11 +60,12 @@ use crate::thread_view::{
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
-    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, OpenUsage, PreviousThread,
-    RegenerateTitle, StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices,
-    ToggleDocker, ToggleModePicker, ToggleModelPicker, TogglePin, ToggleProjectSearch,
-    TogglePullRequest, ToggleSettle, ToggleSidebar, ToggleSourceControl, ToggleSuggestions,
-    ToggleThreadPanel, ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
+    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, OpenUsage, OpenWorkflows,
+    PreviousThread, RegenerateTitle, StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges,
+    ToggleDevices, ToggleDocker, ToggleModePicker, ToggleModelPicker, TogglePin,
+    ToggleProjectSearch, TogglePullRequest, ToggleSettle, ToggleSidebar, ToggleSourceControl,
+    ToggleSuggestions, ToggleThreadPanel, ToggleWorkspacePicker, UndoThreadAction,
+    UsePreviousWorktree,
 };
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_conversation_view::file_panel::{self, FilePanel};
@@ -140,6 +142,7 @@ mod threads;
 mod title_bar;
 mod unsaved;
 mod usage;
+mod workflows;
 
 use dialogs::*;
 use menus::FileAction;
@@ -183,6 +186,8 @@ struct Server {
     terminals: terminals::ServerTerminals,
     /// The server's scheduled tasks.
     scheduled: ScheduledState,
+    /// The server's workflow runs, and the one that is open.
+    workflows: tern_scheduled::workflows::state::Workflows,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -245,6 +250,10 @@ pub struct Workspace {
     listing_link_menu: Option<LinkMenu>,
     /// Where focus was before the page opened, to go back to.
     focus_before_listing: Option<FocusHandle>,
+    /// The Workflows page while it shows in place of the conversation.
+    workflows: Option<Entity<tern_scheduled_view::workflows::WorkflowsPage>>,
+    /// Where focus was before the page opened, to go back to.
+    focus_before_workflows: Option<FocusHandle>,
     /// The Usage page while it shows over the window.
     usage: Option<Entity<tern_usage_view::page::UsagePage>>,
     /// Where focus was before the Usage page opened, to go back to.
@@ -635,6 +644,8 @@ impl Workspace {
             listing_panel_open: false,
             listing_link_menu: None,
             focus_before_listing: None,
+            workflows: None,
+            focus_before_workflows: None,
             usage: None,
             focus_before_usage: None,
             usage_reset: None,
@@ -723,6 +734,9 @@ impl Workspace {
                             || ticks.is_multiple_of(30)
                         {
                             cx.notify();
+                        }
+                        if ticks.is_multiple_of(30) {
+                            this.draw_workflows(cx);
                         }
                     });
                     if ticked.is_err() {
@@ -1077,6 +1091,7 @@ impl Workspace {
                 device_state_loaded: false,
                 terminals: Default::default(),
                 scheduled: ScheduledState::Loading,
+                workflows: Default::default(),
                 provider_setup: Default::default(),
                 setup_watched: Vec::new(),
                 card_refreshing: Default::default(),
@@ -1122,6 +1137,9 @@ impl Workspace {
         // The page lists the server it was opened on.
         self.listing = None;
         self.focus_before_listing = None;
+        // The Workflows page goes on to the next server's runs, and tern does
+        // not remember which was open on each.
+        self.follow_workflow_run(None);
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
@@ -1140,6 +1158,12 @@ impl Workspace {
         self.sync_files_tabs(cx);
         self.sync_stashes(cx);
         self.search_messages(cx);
+        if self.servers.is_empty() {
+            // The form that adds a server shows there.
+            self.workflows = None;
+            self.focus_before_workflows = None;
+        }
+        self.show_workflows_anew(cx);
         cx.notify();
     }
 
@@ -1845,6 +1869,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenIssues, window, cx| {
                 this.toggle_listing(listings::ListingKind::Issues, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &OpenWorkflows, window, cx| {
+                    this.toggle_workflows(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
             .on_action(
@@ -1943,11 +1972,14 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .children(sidebar)
-                        .map(|this| match &self.archive {
-                            Some(archive) => this.child(archive.clone()),
-                            None => this.children(main.map(|main| {
-                                div().flex_1().min_w_0().min_h_0().h_full().child(main)
-                            })),
+                        .map(|this| match (&self.archive, &self.workflows) {
+                            (Some(archive), _) => this.child(archive.clone()),
+                            (None, workflows) => {
+                                let page = workflows.clone().map(IntoElement::into_any_element);
+                                this.children(page.or(main).map(|shown| {
+                                    div().flex_1().min_w_0().min_h_0().h_full().child(shown)
+                                }))
+                            }
                         })
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(

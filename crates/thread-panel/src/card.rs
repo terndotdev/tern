@@ -62,13 +62,17 @@ impl PanelFlags {
 }
 
 /// The summary a section's heading shows: none for the usage limits, whose
-/// rows show every agent's windows, and the work space's only while folded,
-/// as its rows say the same.
+/// rows show every agent's windows, and only while folded for a section whose
+/// rows say the same.
 pub fn heading_summary(section: Section, summary: Option<String>, folded: bool) -> Option<String> {
     summary.filter(|summary| {
         !summary.is_empty()
             && section != Section::Limits
-            && (folded || !matches!(section, Section::Workspace | Section::Resources))
+            && (folded
+                || !matches!(
+                    section,
+                    Section::Workspace | Section::Resources | Section::Workflows
+                ))
     })
 }
 

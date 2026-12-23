@@ -17,6 +17,7 @@ impl Workspace {
             Shown::Archive => Page::Archive,
             Shown::PullRequests => Page::PullRequests,
             Shown::Issues => Page::Issues,
+            Shown::Workflows => Page::Workflows,
             Shown::Settings => Page::Settings,
         };
         let shells = self.servers.iter().map(|(_, server)| &server.shell);

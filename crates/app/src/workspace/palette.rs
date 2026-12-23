@@ -13,7 +13,8 @@ use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
     OpenFilesWithDefaultApp, OpenIssues, OpenLinksInBrowser, OpenLinksInTern, OpenPullRequests,
-    OpenScheduledTasks, OpenSettings, OpenUsage, Quit, ToggleNotifications, ToggleThreadPanel,
+    OpenScheduledTasks, OpenSettings, OpenUsage, OpenWorkflows, Quit, ToggleNotifications,
+    ToggleThreadPanel,
 };
 
 /// The commands that do something for what is on screen, in the menu bar's
@@ -62,6 +63,14 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             t.menu_go,
             Box::new(OpenUsage),
         ),
+        PaletteCommand {
+            keyword: workflows_text(cx).palette_keywords,
+            ..command(
+                workflows_text(cx).palette_open,
+                t.menu_go,
+                Box::new(OpenWorkflows),
+            )
+        },
         command(
             sidebar_text(cx).undo_thread_action,
             t.menu_edit,

@@ -13,14 +13,18 @@ fn the_usage_limits_heading_shows_no_usage() {
             Some("main".into())
         );
     }
-    assert_eq!(
-        heading_summary(Section::Workspace, Some("This Mac".into()), true),
-        Some("This Mac".into())
-    );
-    assert_eq!(
-        heading_summary(Section::Workspace, Some("This Mac".into()), false),
-        None
-    );
+}
+
+#[test]
+fn a_heading_repeats_its_rows_only_while_they_are_folded() {
+    for (section, summary) in [
+        (Section::Workspace, "This Mac"),
+        (Section::Workflows, "Needs you"),
+    ] {
+        let shown = |folded| heading_summary(section, Some(summary.into()), folded);
+        assert_eq!(shown(true).as_deref(), Some(summary));
+        assert_eq!(shown(false), None);
+    }
 }
 
 /// The card open beside a conversation with room for it.

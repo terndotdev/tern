@@ -72,14 +72,7 @@ impl Workspace {
             listing.refresh(cx);
             return;
         }
-        // The page takes the archive's or the other page's place, and going
-        // back goes where that would have.
-        if self.archive.take().is_some() {
-            self.focus_before_listing = self.focus_before_archive.take();
-        } else if self.listing.take().is_none() {
-            self.focus_before_listing = window.focused(cx);
-        }
-        self.reset_listing_panel();
+        self.focus_before_listing = self.replace_page(window, cx);
         self.error = None;
         let project = self.opening_project(cx);
         let page = match kind {

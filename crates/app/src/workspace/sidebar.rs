@@ -196,6 +196,8 @@ impl Workspace {
             Shown::PullRequests
         } else if self.listing_shows(listings::ListingKind::Issues) {
             Shown::Issues
+        } else if self.workflows.is_some() {
+            Shown::Workflows
         } else {
             Shown::Thread
         }
@@ -237,6 +239,7 @@ impl footer::Host for Workspace {
             Page::Settings => self.open_settings(window, cx),
             Page::PullRequests => self.toggle_listing(listings::ListingKind::Pulls, window, cx),
             Page::Issues => self.toggle_listing(listings::ListingKind::Issues, window, cx),
+            Page::Workflows => self.toggle_workflows(window, cx),
             Page::Usage => self.toggle_usage(window, cx),
             Page::Archive => self.toggle_archive(window, cx),
         }
@@ -245,6 +248,8 @@ impl footer::Host for Workspace {
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.archive.is_some() {
             self.close_archive(window, cx);
+        } else if self.workflows.is_some() {
+            self.close_workflows(window, cx);
         } else {
             self.close_listing(window, cx);
         }

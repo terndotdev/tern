@@ -15,6 +15,7 @@ use crate::prefs;
 use crate::*;
 use tern_conversation_view::file_panel;
 use tern_l10n::Locale;
+use tern_scheduled_view::workflows::CloseWorkflows;
 use tern_search_view::RevealPickedFile;
 use tern_sidebar_interface::{
     JumpToThread1, JumpToThread2, JumpToThread3, JumpToThread4, JumpToThread5, JumpToThread6,
@@ -116,7 +117,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 79] = [
+pub static SHORTCUTS: [Shortcut; 81] = [
     shortcut!(
         General,
         "app.quit",
@@ -437,6 +438,22 @@ pub static SHORTCUTS: [Shortcut; 79] = [
         Some(tern_usage_view::CONTEXT),
         tern_usage_view::ShowLimits,
         |locale l| (tern_usage_view::text::text(l).show_metric)(tern_usage::metric::Metric::Limits)
+    ),
+    shortcut!(
+        Threads,
+        "workflows.open",
+        None,
+        None,
+        OpenWorkflows,
+        |locale l| tern_scheduled_view::workflows::text::text(l).palette_open
+    ),
+    shortcut!(
+        Threads,
+        "workflows.close",
+        Some("escape"),
+        Some(tern_scheduled_view::workflows::CONTEXT),
+        CloseWorkflows,
+        |locale l| tern_scheduled_view::workflows::text::text(l).close
     ),
     shortcut!(
         Threads,
