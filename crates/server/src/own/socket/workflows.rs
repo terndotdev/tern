@@ -50,6 +50,13 @@ pub(super) async fn runs(socket: &Socket, id: &RequestKey, acks: mpsc::Unbounded
     stream(socket, id, acks, || workflows.overview(), |_| false).await;
 }
 
+/// `workflows.subscribeTriggers`: the schedules that start workflows, for as long as the client
+/// listens.
+pub(super) async fn triggers(socket: &Socket, id: &RequestKey, acks: mpsc::UnboundedReceiver<()>) {
+    let workflows = &socket.own.workflows;
+    stream(socket, id, acks, || workflows.schedules(), |_| false).await;
+}
+
 /// `workflows.subscribeRun`: one run, until it has ended and nothing is left of its worktrees.
 pub(super) async fn run(
     socket: &Socket,

@@ -907,7 +907,10 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | workflow::CANCEL_WORKFLOW_RUN
         | workflow::ANSWER_WORKFLOW_QUESTION
         | workflow::WITHDRAW_WORKFLOW_QUESTION
-        | workflow::REMOVE_WORKFLOW_WORKTREE => {
+        | workflow::REMOVE_WORKFLOW_WORKTREE
+        | workflow::SAVE_WORKFLOW_TRIGGER
+        | workflow::SET_WORKFLOW_TRIGGER_ENABLED
+        | workflow::DELETE_WORKFLOW_TRIGGER => {
             let method = tag.to_owned();
             start_unary(socket, id, |socket, id| async move {
                 workflows::call(&socket, &id, &method, payload.as_deref()).await;
@@ -917,6 +920,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         workflow::SUBSCRIBE_WORKFLOWS => {
             start_stream(socket, id, |socket, id, acks| async move {
                 workflows::runs(&socket, &id, acks).await;
+            })
+            .await;
+        }
+        workflow::SUBSCRIBE_WORKFLOW_TRIGGERS => {
+            start_stream(socket, id, |socket, id, acks| async move {
+                workflows::triggers(&socket, &id, acks).await;
             })
             .await;
         }

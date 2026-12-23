@@ -1,7 +1,8 @@
 //! Workflows over the connection: what a client may ask for and what it is refused, how it follows
-//! a run through its decision, and what it holds after it was away. `worktrees` has the worktrees a
-//! run made.
+//! a run through its decision, and what it holds after it was away. `schedules` has the schedules
+//! that start runs, and `worktrees` the worktrees a run made.
 
+mod schedules;
 mod worktrees;
 
 use std::path::Path;
@@ -95,7 +96,11 @@ const DRAFT_INPUTS: &[Parameter] = &[
 ];
 
 fn templates() -> Templates {
-    Templates::new(vec![
+    Templates::new(offered())
+}
+
+fn offered() -> Vec<Template> {
+    vec![
         Template {
             workflow: "draft",
             version: 1,
@@ -108,7 +113,7 @@ fn templates() -> Templates {
             parameters: &[],
             plan: approval,
         },
-    ])
+    ]
 }
 
 /// A server on a scratch folder with project `p`, whose agents' turns the test ends one by one.
@@ -357,8 +362,23 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
     let (mut reader, _) = server.client("Reader", &[READ]).await?;
     let (mut other, _) = server.client("Other", &["terminal:operate"]).await?;
     let (mut operator, _) = server.client("Operator", &[READ, OPERATE]).await?;
-    let acts = ["start", "resume", "cancel", "answer", "withdraw"];
-    let reads = ["subscribe", "subscribeRun", "history", "plan"];
+    let acts = [
+        "start",
+        "resume",
+        "cancel",
+        "answer",
+        "withdraw",
+        "saveTrigger",
+        "setTriggerEnabled",
+        "deleteTrigger",
+    ];
+    let reads = [
+        "subscribe",
+        "subscribeRun",
+        "subscribeTriggers",
+        "history",
+        "plan",
+    ];
     let input = start("approval", "k", json!({}));
     let refused = |method: &str, exit: &Value, scope: &str| {
         let error = &exit["cause"][0]["error"];
