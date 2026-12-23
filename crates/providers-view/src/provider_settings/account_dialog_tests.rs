@@ -351,44 +351,42 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
     }
 }
 
+fn publish_overview(visual: &mut gpui_kit::VisualTestContext, state: &ProvidersState) {
+    visual.update(|_, cx| ProvidersShown::publish(state.clone(), cx));
+    visual.run_until_parked();
+}
+
+fn overview_count(
+    visual: &mut gpui_kit::VisualTestContext,
+    service: Service,
+    title: &str,
+    expected: &str,
+) {
+    visual.update(|window, _| {
+        let id = format!("accounts-{}", service.driver());
+        let row = gpui_kit::base::test_support::find(window, &[], &id.into()).unwrap();
+        assert_eq!(row.role(), Some(gpui_kit::Role::Button));
+        let (label, description) = row.label().unwrap().split_once(". ").unwrap();
+        assert_eq!(label, title);
+        assert_eq!(
+            description.split_once(". ").map_or("", |(_, count)| count),
+            expected
+        );
+    });
+}
+
 #[gpui_kit::test]
-fn codex_overview_updates_saved_and_additional_account_counts(cx: &mut TestAppContext) {
-    use gpui_kit::base::test_support;
+fn codex_overview_counts_registrations_and_separate_homes_once(cx: &mut TestAppContext) {
     use serde_json::json;
 
     init(cx);
-    let (view, cx) = cx.add_window_view(ProvidersView::new);
-    cx.simulate_resize(size(px(760.), px(820.)));
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
     let mut state = ProvidersState {
         origin: "fake-server".into(),
         connected: true,
         providers: Some(tern_providers::testing::providers()),
-        saved: [(
-            "codex".into(),
-            json!({"driver":"codex","config":{"setupMode":"managed"}}),
-        )]
-        .into_iter()
-        .collect(),
         ..Default::default()
-    };
-    let mut accounts = vec![
-        json!({"methodId":"fake-a","displayName":"First","active":true,"canSelect":false}),
-        json!({"methodId":"fake-b","displayName":"Second","active":false,"canSelect":true}),
-    ];
-    let mut check = |state: &ProvidersState, expected_counts: &str| {
-        cx.update(|_, cx| ProvidersShown::publish(state.clone(), cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            assert!(!view.read(cx).account_page_open());
-            let row = test_support::find(window, &[], &"accounts-codex".into()).unwrap();
-            assert_eq!(row.role(), Some(gpui_kit::Role::Button));
-            let (label, counts) = row.label().unwrap().split_once(". ").unwrap();
-            assert_eq!(label, "Codex accounts");
-            assert_eq!(
-                counts.split_once(". ").map_or("", |(_, counts)| counts),
-                expected_counts
-            );
-        });
     };
     let auth = |accounts: &[serde_json::Value]| super::SetupState {
         auth: Some(
@@ -399,21 +397,132 @@ fn codex_overview_updates_saved_and_additional_account_counts(cx: &mut TestAppCo
         ),
         install: None,
     };
+    let accounts = [
+        json!({"methodId":"fake-a","displayName":"First","active":true,"canSelect":false}),
+        json!({"methodId":"fake-b","displayName":"Second","active":false,"canSelect":false}),
+    ];
+    let mut check = |state: &ProvidersState, expected: &str| {
+        publish_overview(visual, state);
+        overview_count(visual, Service::Codex, "Codex accounts", expected);
+    };
 
+    check(&state, "1 account");
+    let signed_in = state.providers.as_mut().unwrap()[0].auth.take();
     check(&state, "");
+    state.saved.insert(
+        "codex".into(),
+        json!({"driver":"codex","config":{"setupMode":"managed"}}),
+    );
+    check(&state, "");
+    state.providers.as_mut().unwrap()[0].auth = signed_in;
     state.setup.insert("codex".into(), auth(&accounts));
-    check(&state, "2 saved accounts");
+    check(&state, "2 accounts");
+    state.saved.insert(
+        "codex_shadow_00000000-0000-4000-8000-000000000001".into(),
+        json!({"driver":"codex","config":{"setupMode":"shadow"}}),
+    );
+    check(&state, "3 accounts");
+    state.refreshing.insert("codex".into());
+    check(&state, "3 accounts");
+    state.connected = false;
+    check(&state, "");
+    state.connected = true;
+    check(&state, "3 accounts");
+    state.setup.insert("codex".into(), auth(&accounts[..1]));
+    check(&state, "2 accounts");
+    state.setup.insert("codex".into(), auth(&[]));
+    check(&state, "1 account");
     state
         .saved
-        .insert("extra".into(), json!({"driver":"codex"}));
-    check(&state, "2 saved accounts. 1 additional account");
-    accounts.pop();
-    state.setup.insert("codex".into(), auth(&accounts));
-    check(&state, "1 saved account. 1 additional account");
-    state.saved.remove("extra");
-    check(&state, "1 saved account");
-    state.setup.insert("codex".into(), auth(&[]));
+        .remove("codex_shadow_00000000-0000-4000-8000-000000000001");
     check(&state, "");
+}
+
+#[gpui_kit::test]
+fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    init(cx);
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "fake-server".into(),
+        connected: true,
+        ..Default::default()
+    };
+    publish_overview(visual, &state);
+    visual.update(|window, _| {
+        use gpui_kit::base::test_support::find;
+        assert!(find(window, &[], &"accounts-codex".into()).is_none());
+        assert!(find(window, &[], &"accounts-antigravity".into()).is_none());
+    });
+    let mut check = |state: &ProvidersState, expected: &str| {
+        publish_overview(visual, state);
+        overview_count(visual, Service::Google, "Google accounts", expected);
+    };
+    state.providers = Some(tern_providers::testing::providers());
+    check(&state, "");
+    let config = tern_providers::testing::google_account_config();
+    state.providers = Some(config.providers);
+    check(&state, "1 account");
+    state.saved = config.settings.provider_instances;
+    check(&state, "3 accounts");
+    state.saved.retain(|id, _| id == "antigravity");
+    check(&state, "1 account");
+
+    let first = state
+        .providers
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p.instance_id == "antigravity")
+        .unwrap();
+    first.auth = None;
+    check(&state, "1 account");
+    state.saved.clear();
+    check(&state, "");
+    state.saved.insert(
+        "antigravity_work".into(),
+        json!({"driver":"antigravity","config":{"setupMode":"managed"}}),
+    );
+    check(&state, "1 account");
+}
+
+#[gpui_kit::test]
+fn claude_overview_counts_listed_accounts_in_both_languages(cx: &mut TestAppContext) {
+    use crate::host::AccountsShown;
+    use tern_ui::text::ChosenLocale;
+
+    init(cx);
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut accounts = tern_providers::testing::claude_accounts(jiff::Timestamp::UNIX_EPOCH);
+    let show = |visual: &mut gpui_kit::VisualTestContext, accounts: Vec<_>, loading, locale| {
+        visual.update(|_, cx| {
+            cx.set_global(ChosenLocale(Some(locale)));
+            cx.set_global(AccountsShown {
+                accounts,
+                loading,
+                ..Default::default()
+            });
+        });
+        visual.run_until_parked();
+    };
+    use tern_l10n::Locale::{English, Korean};
+    show(visual, accounts.clone(), true, English);
+    // Claude's local list is available even before there is a server.
+    overview_count(visual, Service::Claude, "Claude Code accounts", "");
+    show(visual, accounts.split_off(3), false, English);
+    overview_count(visual, Service::Claude, "Claude Code accounts", "1 account");
+    show(visual, accounts.clone(), false, English);
+    overview_count(
+        visual,
+        Service::Claude,
+        "Claude Code accounts",
+        "3 accounts",
+    );
+    show(visual, accounts, false, Korean);
+    overview_count(visual, Service::Claude, "Claude Code 계정", "계정 3개");
 }
 
 #[gpui_kit::test]
