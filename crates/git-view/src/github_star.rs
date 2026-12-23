@@ -3,54 +3,67 @@
 //! The star is the user's, so the card asks this Mac's server, which tern runs here on the user's
 //! own account, and never a server on another computer that may be someone else's. That server
 //! holds tern's GitHub connection: a token, a GitHub App sign-in, or its `gh`. What the card
-//! decides is in [`state`]; this draws it and runs the calls.
+//! decides is in [`tern_git::github_star`]; this draws it and runs the calls.
 
-mod state;
-
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_core::RpcError;
-use tern_protocol::source_control::{STAR, STARRED, StarError, StarredInput};
+use tern_backend::Backend;
+use tern_git::github_star::{Answer, Card, Problem, StarState, reply_of};
+use tern_protocol::source_control::{STAR, STARRED, StarredInput};
 use tern_ui::look::{self, Lucide};
-use tokio::sync::oneshot;
 
-use super::SettingsPage;
-use crate::l10n::t;
-use crate::workspace;
-use state::{Answer, Card, Problem, StarState};
+use crate::text::t;
+
+/// How often the card looks for this Mac's server while it waits for it.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+/// How the card reaches this Mac's server.
+#[derive(Clone, Copy)]
+pub struct Host {
+    /// This Mac's server, while it is connected.
+    pub local_backend: fn(&App) -> Option<Backend>,
+    /// Whether the server on screen is this Mac's.
+    pub on_local_server: fn(&App) -> bool,
+}
+
+/// The card asks for the source control settings, where GitHub is connected.
+pub struct OpenSourceControl;
+
+/// The card. What it knows is kept while tern runs, apart from it.
+pub struct StarCard {
+    host: Host,
+    /// Looks again now and then while the card waits for this Mac's server.
+    watch: Option<Task<()>>,
+    _star: Subscription,
+}
+
+impl EventEmitter<OpenSourceControl> for StarCard {}
 
 /// The card's state, kept while tern runs so reopening the settings does not
 /// ask GitHub again.
 #[derive(Default)]
-pub(super) struct GithubStar(StarState);
+struct GithubStar(StarState);
 
 impl Global for GithubStar {}
 
-/// Sets up the card's state once.
-pub(super) fn init(cx: &mut App) {
-    if !cx.has_global::<GithubStar>() {
-        cx.set_global(GithubStar::default());
-    }
-}
-
 /// Forgets what the last check found, so the card asks again the next time
 /// it shows: the user went to connect GitHub.
-pub(super) fn forget(cx: &mut App) {
+pub fn forget(cx: &mut App) {
     if cx.has_global::<GithubStar>() {
         cx.update_global::<GithubStar, _>(|star, _| star.0.forget());
     }
 }
 
 /// Asks this Mac's server whether tern is starred.
-fn check(backend: tern_backend::Backend, cx: &mut App) {
+fn check(backend: Backend, cx: &mut App) {
     let ticket = cx.update_global::<GithubStar, _>(|star, _| star.0.begin_check());
     let reply = backend.call::<_, bool>(STARRED, StarredInput::TERN);
     cx.spawn(async move |cx| {
-        let answer = Answer::from_check(reply_of(reply.await));
+        let answer = Answer::from_check(reply_of(reply.await.ok()));
         cx.update(|cx| {
             cx.update_global::<GithubStar, _>(|star, _| {
                 star.0.finish_check(ticket, answer, Instant::now())
@@ -61,8 +74,8 @@ fn check(backend: tern_backend::Backend, cx: &mut App) {
 }
 
 /// Stars tern through this Mac's server, from the card's button only.
-fn star(cx: &mut App) {
-    let Some(backend) = workspace::local_backend(cx) else {
+fn star(host: Host, cx: &mut App) {
+    let Some(backend) = (host.local_backend)(cx) else {
         return;
     };
     let now = Instant::now();
@@ -71,7 +84,7 @@ fn star(cx: &mut App) {
     }
     let reply = backend.call::<_, bool>(STAR, StarredInput::TERN);
     cx.spawn(async move |cx| {
-        let answer = Answer::from_star(reply_of(reply.await));
+        let answer = Answer::from_star(reply_of(reply.await.ok()));
         cx.update(|cx| {
             cx.update_global::<GithubStar, _>(|star, _| star.0.finish_star(answer, Instant::now()))
         });
@@ -79,30 +92,55 @@ fn star(cx: &mut App) {
     .detach();
 }
 
-/// The server's answer, with its error read as a star error when it is one.
-/// Any other failure, such as a closed connection or an older server's own
-/// error, is one the card cannot name.
-fn reply_of(
-    reply: Result<Result<bool, RpcError>, oneshot::error::RecvError>,
-) -> Result<bool, Option<StarError>> {
-    match reply {
-        Ok(Ok(starred)) => Ok(starred),
-        Ok(Err(RpcError::Failed(error))) => Err(serde_json::from_value(error).ok()),
-        Ok(Err(_)) | Err(_) => Err(None),
+impl StarCard {
+    pub fn new(host: Host, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<GithubStar>() {
+            cx.set_global(GithubStar::default());
+        }
+        Self {
+            host,
+            watch: None,
+            _star: cx.observe_global::<GithubStar>(|_, cx| cx.notify()),
+        }
+    }
+
+    /// While the card shows without this Mac's server, draws it again every
+    /// few seconds, so it finds the server once it is connected: nothing
+    /// tells the card when another server's connection changes. A card that
+    /// no longer shows is not drawn, so it stops looking.
+    fn watch_for_server(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if !waiting {
+            self.watch = None;
+        } else if self.watch.is_none() {
+            self.watch = Some(cx.spawn(async |card, cx| {
+                cx.background_executor().timer(LOOK_AGAIN).await;
+                let _ = card.update(cx, |card, cx| {
+                    card.watch = None;
+                    cx.notify();
+                });
+            }));
+        }
     }
 }
 
-/// Draws the card, and asks this Mac's server when there is no answer yet or
-/// the last one has run out.
-pub(super) fn card(cx: &mut Context<SettingsPage>) -> AnyElement {
-    let backend = workspace::local_backend(cx);
+impl Render for StarCard {
+    /// Draws the card, and asks this Mac's server when there is no answer
+    /// yet or the last one has run out.
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let backend = (self.host.local_backend)(cx);
+        self.watch_for_server(backend.is_none(), cx);
+        card(self.host, backend, cx)
+    }
+}
+
+fn card(host: Host, backend: Option<Backend>, cx: &mut Context<StarCard>) -> Div {
     let reachable = backend.is_some();
     let now = Instant::now();
     if let Some(backend) = backend.filter(|_| cx.global::<GithubStar>().0.needs_check(true, now)) {
         check(backend, cx);
     }
     let shown = cx.global::<GithubStar>().0.card(reachable, now);
-    let on_local = workspace::on_local_server(cx);
+    let on_local = (host.on_local_server)(cx);
     let t = t(cx);
     let theme = cx.theme();
 
@@ -148,7 +186,7 @@ pub(super) fn card(cx: &mut Context<SettingsPage>) -> AnyElement {
             // Not connected leaves the button where it is, and says why
             // beside it.
             .disabled(shown != Card::NotStarred)
-            .on_click(|_, _, cx| star(cx))
+            .on_click(move |_, _, cx| star(host, cx))
     });
     let retry = match shown {
         Card::CheckFailed(_) => Some(
@@ -163,7 +201,7 @@ pub(super) fn card(cx: &mut Context<SettingsPage>) -> AnyElement {
                 .outline()
                 .small()
                 .label(t.github_star_retry)
-                .on_click(|_, _, cx| star(cx)),
+                .on_click(move |_, _, cx| star(host, cx)),
         ),
         _ => None,
     };
@@ -210,15 +248,12 @@ pub(super) fn card(cx: &mut Context<SettingsPage>) -> AnyElement {
                             .outline()
                             .small()
                             .label(t.github_star_open_source_control)
-                            .on_click(cx.listener(|page, _, window, cx| {
-                                page.show_source_control(window, cx)
-                            })),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSourceControl))),
                     )
                 })
                 .children(retry)
                 .children(star_button),
         )
-        .into_any_element()
 }
 
 /// What went wrong, and what to do.

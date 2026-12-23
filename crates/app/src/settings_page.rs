@@ -8,7 +8,6 @@
 
 mod custom_hooks;
 mod custom_skills;
-mod github_star;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
 pub(crate) mod performance;
@@ -39,6 +38,7 @@ use tern_devices_view::xcode::XcodeCheck;
 use tern_docker_view::cli_setting::DockerCliSetting;
 use tern_docker_view::text::t as docker_text;
 use tern_git_view::cli_setting::GitCliSetting;
+use tern_git_view::github_star::{self, StarCard};
 use tern_git_view::text::t as git_text;
 use tern_notifications_view::notify::{DesktopDelivery, NotificationPermission};
 use tern_notifications_view::settings::Item as NotificationsItem;
@@ -573,9 +573,8 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// Scrolls the account page independently of the provider list.
     provider_detail_scroll: ScrollHandle,
-    /// Looks again now and then while the GitHub star card waits for this
-    /// Mac's server.
-    star_watch: Option<Task<()>>,
+    /// The card under Appearance that stars tern on GitHub.
+    star: Entity<StarCard>,
     performance: performance::Performance,
     _changes: [Subscription; 11],
 }
@@ -618,8 +617,20 @@ impl SettingsPage {
         let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
         let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
         let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
-        github_star::init(cx);
-        let star = cx.observe_global::<github_star::GithubStar>(|_, cx| cx.notify());
+        let star = cx.new(|cx| {
+            let host = github_star::Host {
+                local_backend: workspace::local_backend,
+                on_local_server: workspace::on_local_server,
+            };
+            StarCard::new(host, cx)
+        });
+        let connecting = cx.subscribe_in(
+            &star,
+            window,
+            |this, _, _: &github_star::OpenSourceControl, window, cx| {
+                this.show_source_control(window, cx)
+            },
+        );
         // Whether macOS lets tern notify, which the user may have changed.
         tern_notifications_view::notify::refresh_permission(cx);
         let asking = cx.observe_global::<NotificationPermission>(|_, cx| cx.notify());
@@ -672,7 +683,7 @@ impl SettingsPage {
             themes: themes::view(cx),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
-            star_watch: None,
+            star,
             performance: Default::default(),
             _changes: [
                 typing,
@@ -685,7 +696,7 @@ impl SettingsPage {
                 usage_providers,
                 account_page,
                 accounts,
-                star,
+                connecting,
             ],
         }
     }
@@ -777,27 +788,6 @@ impl SettingsPage {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
-    }
-
-    /// While the GitHub star card shows without this Mac's server, draws the
-    /// page again every few seconds, so the card finds the server once it is
-    /// connected: tern does not tell the page when another server's
-    /// connection changes.
-    fn watch_for_local_server(&mut self, waiting: bool, cx: &mut Context<Self>) {
-        if !waiting {
-            self.star_watch = None;
-        } else if self.star_watch.is_none() {
-            self.star_watch = Some(cx.spawn(async |page, cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_secs(5))
-                        .await;
-                    if page.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
     }
 
     /// Stops recording a shortcut, leaving it as it was.
@@ -1427,11 +1417,7 @@ impl Render for SettingsPage {
                         .collect()
                 };
                 let show_star_prompt = section == Section::Appearance && query.trim().is_empty();
-                self.watch_for_local_server(
-                    show_star_prompt && workspace::local_backend(cx).is_none(),
-                    cx,
-                );
-                let star_card = show_star_prompt.then(|| github_star::card(cx));
+                let star_card = show_star_prompt.then(|| self.star.clone());
                 let theme = cx.theme();
                 (
                     Some(title),
