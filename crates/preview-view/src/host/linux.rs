@@ -22,8 +22,11 @@ use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
-use tern_preview::host::{Answer, Detail, Edit, Frame, HostEvent, HostEvents, Still, WebView};
+use tern_preview::host::{
+    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Pointer, Still, WebView,
+};
 use tern_preview::navigation::PAGE_URL;
+use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
 
@@ -200,8 +203,13 @@ impl WebView for LinuxWebView {
         self.surface.view.set_zoom_level(scale);
     }
 
-    fn share_wheel(&mut self, share: bool) {
-        self.surface.shares_wheel.set(share);
+    fn share_wheel(&mut self, wheel: Option<SharedWheel>) {
+        let events = self.state.events.clone();
+        *self.surface.wheel.borrow_mut() = wheel.map(|wheel| (wheel, events));
+    }
+
+    fn point(&mut self, pointer: Pointer) {
+        input::point(&self.surface, pointer);
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {

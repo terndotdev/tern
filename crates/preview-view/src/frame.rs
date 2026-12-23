@@ -9,6 +9,7 @@
 //! away once the page keeps still.
 
 mod cover;
+mod press;
 pub mod viewer;
 
 use std::cell::RefCell;
@@ -23,13 +24,15 @@ use gpui_kit::*;
 use tern_preview::automation::{World, parse};
 use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
 use tern_preview::page::{self, LIVE, Measured, News, ROOM, Room, Theme};
+use tern_preview::wheel::SharedWheel;
 use tern_ui::look::{self, Lucide};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{PAGE_APPEARANCE, Storage};
+use crate::host::{Host, PAGE_APPEARANCE, Storage};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
 use crate::text::t;
 use cover::Cover;
+use press::Press;
 
 /// The least a page is given, in CSS pixels, as upstream's.
 const SHORTEST: f32 = 80.;
@@ -40,6 +43,8 @@ const SHORTEST: f32 = 80.;
 const TALLEST: f32 = 20_000.;
 #[cfg(target_os = "linux")]
 const TALLEST: f32 = crate::host::linux::MAX_SIZE as f32;
+/// How far a line of the wheel goes, as GPUI's lists take it.
+const LINE: Pixels = px(20.);
 /// How long a page that was drawn waits for its web view to say it shows
 /// before it shows anyway.
 const PRESENTED: Duration = Duration::from_millis(200);
@@ -59,7 +64,8 @@ pub enum FrameEvent {
     /// nothing when the page is too tall to picture whole, is not laid out,
     /// or gave no picture.
     Pictured(Option<Picture>),
-    /// The wheel turned this far over the page, down it when negative.
+    /// The wheel turned this far over the page, which left it, down the page
+    /// when negative.
     Wheel(Pixels),
     /// The page has another height now, [`PageFrame::page_height`].
     Resized,
@@ -169,6 +175,13 @@ pub struct PageFrame {
     /// Whether the page scrolls up and down in itself: it is taller than
     /// [`TALLEST`].
     scrolls: bool,
+    /// Where the wheel over the page goes, while the page does not scroll in
+    /// itself.
+    wheel: SharedWheel,
+    /// Whether the page's scripts ran, so it hears what the reader does.
+    ready: bool,
+    /// The press of the left button the window took for the page.
+    press: Option<Press>,
     zoom: f32,
     /// Whether it offers the page over the whole window.
     expands: bool,
@@ -200,8 +213,23 @@ impl EventEmitter<FrameEvent> for PageFrame {}
 impl PageFrame {
     /// Shows `html`, `height` CSS pixels tall until it is measured.
     pub fn new(html: Rc<str>, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (sender, mut events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::unbounded_channel();
         let host = crate::host::open(window, cx, sender, Storage::None);
+        Self::over(host, events, html, height, window, cx)
+    }
+
+    /// Shows `html` in the web view of `host`, which reports to `events`.
+    fn over(
+        host: Host,
+        mut events: mpsc::UnboundedReceiver<HostEvent>,
+        html: Rc<str>,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Only a page tern draws itself follows the window.
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
         let follow = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
                 if this.update(cx, |this, cx| this.receive(event, cx)).is_err() {
@@ -231,6 +259,9 @@ impl PageFrame {
             height,
             measured: None,
             scrolls: false,
+            wheel: SharedWheel::default(),
+            ready: false,
+            press: None,
             zoom: 1.,
             expands: false,
             over_page: false,
@@ -291,6 +322,12 @@ impl PageFrame {
             return focus.is_focused(window);
         }
         (self.page.as_ref()).is_some_and(|page| page.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// Hears that the reader scrolled what holds the page, which the page
+    /// under the pointer does not stop.
+    pub fn scrolled_past(&self) {
+        self.wheel.borrow_mut().scrolled(Instant::now());
     }
 
     /// Whether the page shows.
@@ -454,7 +491,10 @@ impl PageFrame {
         self.showing.clear();
         // The page loaded anew measures itself anew, and does not scroll.
         (self.measured, self.scrolls) = (None, false);
+        self.ready = false;
+        self.wheel.borrow_mut().answers(false);
         let mut view = self.view.borrow_mut();
+        view.share_wheel(Some(self.wheel.clone()));
         if PAGE_APPEARANCE {
             view.set_dark(self.theme.dark);
         }
@@ -482,6 +522,7 @@ impl PageFrame {
     fn fail(&mut self, why: String, cx: &mut Context<Self>) {
         self.listening = None;
         self.showing.clear();
+        self.press = None;
         // One that paints has nothing to picture.
         if self.paints {
             self.picturing = None;
@@ -531,6 +572,18 @@ impl PageFrame {
                 }
             }
             News::Over(over) => self.over_page = over,
+            News::Ready => {
+                self.ready = true;
+                self.wheel.borrow_mut().answers(true);
+            }
+            News::Wheel(took) => {
+                let left = self.wheel.borrow_mut().answered(took);
+                if let Some(by) = left {
+                    cx.emit(FrameEvent::Wheel(px(by as f32)));
+                }
+                // Nothing of the frame shows it.
+                return;
+            }
         }
         cx.notify();
     }
@@ -552,7 +605,7 @@ impl PageFrame {
         // wheel itself.
         let scrolls = measured.height > TALLEST;
         let mut view = self.view.borrow_mut();
-        view.share_wheel(!scrolls);
+        view.share_wheel((!scrolls).then(|| self.wheel.clone()));
         if scrolls != self.scrolls {
             self.scrolls = scrolls;
             let (answer, _) = oneshot::channel();
@@ -670,9 +723,26 @@ impl PageFrame {
                 }
             });
         }
+        // Likewise once the page shows where it was pressed.
+        if self.press.is_some() {
+            cx.defer_in(window, |this, window, cx| this.hand_press(window, cx));
+        }
         if self.page.is_some() && matches!(self.state, State::Shown) {
             self.follow_move(bounds, shows, window, cx);
         }
+    }
+
+    /// Keeps a press on the page until the page shows.
+    fn press_early(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(placed) = self.placed {
+            self.press(event.position - placed.origin, event, window, cx);
+        }
+    }
+
+    /// Leaves the wheel over a page that does not show yet to what holds it.
+    fn scroll_early(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(FrameEvent::Wheel(event.delta.pixel_delta(LINE).y));
+        cx.stop_propagation();
     }
 
     fn render_page(&self) -> Option<AnyElement> {
@@ -716,7 +786,8 @@ impl Render for PageFrame {
                     .child(reload),
             );
         }
-        let this = cx.weak_entity();
+        let (this, pressed) = (cx.weak_entity(), self.is_pressed());
+        let frame_of = this.clone();
         let cover = self.cover.picture();
         let expand = self.expands && (self.over_page || self.over_button);
         frame
@@ -739,6 +810,9 @@ impl Render for PageFrame {
                         if let Some((place, image)) = cover {
                             paint(place + bounds.origin, image, window);
                         }
+                        if pressed {
+                            Self::follow_press(&frame_of, window);
+                        }
                     },
                 )
                 .absolute()
@@ -746,8 +820,19 @@ impl Render for PageFrame {
             )
             // A web view is white until its page comes: the page's picture
             // stands in for it, where there is one of its width.
+            // Until then the page hears nothing: the wheel is what holds the
+            // page's, and a press waits for the page.
             .when(matches!(self.state, State::Loading), |this| {
-                this.child(div().absolute().inset_0().bg(look.background))
+                let behind = div().absolute().inset_0().bg(look.background);
+                let behind = if self.paints {
+                    behind
+                } else {
+                    behind
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::press_early))
+                        .on_scroll(cx.listener(Self::scroll_early))
+                };
+                this.child(behind)
                     .children(self.stand_in.as_ref().map(Picture::element))
             })
             .when(expand, |this| {

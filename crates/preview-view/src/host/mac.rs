@@ -27,13 +27,17 @@ use gpui_kit::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventPhase, NSImage};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventPhase,
+    NSEventType, NSImage,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{
     NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
-    NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+    NSObjectNSKeyValueObserverRegistration, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
+    NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -45,10 +49,11 @@ use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, PICTURE, Still, WebView,
+    Answer, Detail, Does, Edit, Frame, HostEvent, HostEvents, Keys, Navigation, PICTURE, Pointer,
+    Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
-use tern_preview::wheel::{Swipe, WheelLatch, WheelTo};
+use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
 use super::Storage;
@@ -280,10 +285,9 @@ define_class!(
 struct Placement {
     placed: Cell<Option<NSRect>>,
     size: Cell<Option<NSSize>>,
-    /// Where the wheel goes, when the page shares it.
-    wheel: RefCell<Option<HostEvents>>,
-    /// Which way the swipe under way goes, when the page shares the wheel.
-    latch: RefCell<WheelLatch>,
+    /// Where the wheel goes, when the page shares it, and what hears of the
+    /// wheel the page leaves.
+    wheel: RefCell<Option<(SharedWheel, HostEvents)>>,
 }
 
 define_class!(
@@ -310,25 +314,34 @@ define_class!(
         // SAFETY: the signature is NSResponder's.
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            let (x, y) = (event.scrollingDeltaX(), event.scrollingDeltaY());
-            if let Some(events) = &*self.ivars().wheel.borrow()
-                && self
-                    .ivars()
-                    .latch
-                    .borrow_mut()
-                    .route(x, y, swipe(event), Instant::now())
-                    == WheelTo::Holder
-            {
+            if let Some((wheel, events)) = &*self.ivars().wheel.borrow() {
                 // A wheel with steps counts lines, which GPUI takes as 20 points.
                 let line = if event.hasPreciseScrollingDeltas() { 1. } else { 20. };
-                let _ = events.send(HostEvent::Wheel((y * line) as f32));
-                return;
+                let (x, y) = (event.scrollingDeltaX() * line, event.scrollingDeltaY() * line);
+                let to = wheel.borrow_mut().route(x, y, swipe(event), Instant::now());
+                if let WheelTo::Holder(by) = to {
+                    let _ = events.send(HostEvent::Wheel(by as f32));
+                    return;
+                }
             }
             // SAFETY: `scrollWheel:` is a WKWebView method, on the main thread.
             unsafe { msg_send![super(self), scrollWheel: event] }
         }
     }
 );
+
+fn modifier_flags(keys: Keys) -> NSEventModifierFlags {
+    let flags = [
+        (keys.shift, NSEventModifierFlags::Shift),
+        (keys.control, NSEventModifierFlags::Control),
+        (keys.alt, NSEventModifierFlags::Option),
+        (keys.command, NSEventModifierFlags::Command),
+    ];
+    flags
+        .into_iter()
+        .filter(|(held, _)| *held)
+        .fold(NSEventModifierFlags::empty(), |all, (_, flag)| all | flag)
+}
 
 /// Where `event` stands in its swipe, as AppKit tells.
 fn swipe(event: &NSEvent) -> Swipe {
@@ -647,9 +660,41 @@ impl WebView for MacWebView {
         self.view.set_size(size);
     }
 
-    fn share_wheel(&mut self, share: bool) {
+    fn share_wheel(&mut self, wheel: Option<SharedWheel>) {
         let events = self.delegate.ivars().events.clone();
-        *self.view.ivars().wheel.borrow_mut() = share.then_some(events);
+        *self.view.ivars().wheel.borrow_mut() = wheel.map(|wheel| (wheel, events));
+    }
+
+    fn point(&mut self, pointer: Pointer) {
+        let Some(window) = self.view.window() else {
+            return;
+        };
+        // The web view measures itself in the page's points.
+        let at = NSPoint::new(pointer.at.0.into(), pointer.at.1.into());
+        let (kind, pressure) = match pointer.does {
+            Does::Press => (NSEventType::LeftMouseDown, 1.),
+            Does::Drag => (NSEventType::LeftMouseDragged, 1.),
+            Does::Release => (NSEventType::LeftMouseUp, 0.),
+        };
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            self.view.convertPoint_toView(at, None),
+            modifier_flags(pointer.keys),
+            NSProcessInfo::processInfo().systemUptime(),
+            window.windowNumber(),
+            None,
+            0,
+            pointer.clicks as isize,
+            pressure,
+        );
+        let Some(event) = event else {
+            return;
+        };
+        match pointer.does {
+            Does::Press => self.view.mouseDown(&event),
+            Does::Drag => self.view.mouseDragged(&event),
+            Does::Release => self.view.mouseUp(&event),
+        }
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {

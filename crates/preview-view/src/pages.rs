@@ -256,6 +256,9 @@ impl Pages {
         if before.is_none_or(|before| before == at) || follows {
             return;
         }
+        for live in &self.frames {
+            live.frame.read(cx).scrolled_past();
+        }
         self.resting = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(RESTS).await;
             let _ = view.update(cx, |view, cx| {
@@ -629,6 +632,7 @@ impl Pages {
             // The page says where the pointer is once it moves on it; until
             // then, the window does.
             let here = frame.is_over()
+                || frame.is_pressed()
                 || frame.has_focus(window, cx)
                 || !frame.is_shown()
                 || self.pointer_on_page(&live.page, window, cx);
@@ -842,7 +846,7 @@ impl Pages {
     /// Notes how wide the row draws its page, and has the view drawn again
     /// when that changed, so the painter lays its pages out as wide. Gives the
     /// page's place to `then` too.
-    fn measure<V: Host, F: Fn(gpui_kit::Size<Pixels>, &mut Window, &mut App) + 'static>(
+    fn measure<V: Host, F: Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static>(
         &self,
         view: &WeakEntity<V>,
         then: F,
@@ -858,7 +862,7 @@ impl Pages {
                         let _ = view.update(cx, |_, cx| cx.notify());
                     });
                 }
-                then(bounds.size, window, cx);
+                then(bounds, window, cx);
             },
             |_, _, _, _| {},
         )
@@ -878,10 +882,13 @@ impl Pages {
     ) -> AnyElement {
         let view = view.downgrade();
         let (fits, page) = (picture.clone(), attachment.clone());
+        let origin = Rc::new(Cell::new(Point::default()));
+        let placed = origin.clone();
         let redraw = {
             let painter = view.clone();
             self.measure(&view, move |place, window, cx| {
-                if fits.fits_size(place) {
+                placed.set(place.origin);
+                if fits.fits_size(place.size) {
                     return;
                 }
                 let (view, page) = (painter.clone(), page.clone());
@@ -905,9 +912,16 @@ impl Pages {
                         .reach_page(on.clone(), height, *hovered, window, cx)
                 });
             })
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                let on_page = event.position - origin.get();
                 let _ = click.update(cx, |view, cx| {
-                    view.pages().open_page(at.clone(), height, window, cx)
+                    let pages = view.pages();
+                    pages.open_page(at.clone(), height, window, cx);
+                    // The page takes the press the reader made on its picture.
+                    if let Some(live) = pages.live(&at) {
+                        live.frame
+                            .update(cx, |frame, cx| frame.press(on_page, event, window, cx));
+                    }
                 });
             })
             .child(

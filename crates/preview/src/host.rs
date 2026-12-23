@@ -17,6 +17,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, Found, Marks};
+use crate::wheel::SharedWheel;
 use tern_protocol::preview_automation::{Dialog, Screenshot};
 
 /// Where the page is drawn, in the window's points from its top left.
@@ -83,10 +84,14 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
-    /// Hands the wheel over the page to what the page is in, but for a swipe
-    /// to the side, which the page keeps ([`crate::wheel`]). A web view that
-    /// takes the wheel from the system reports it as [`HostEvent::Wheel`].
-    fn share_wheel(&mut self, share: bool);
+    /// Sends the wheel over the page where `wheel` says, to the page or to
+    /// what the page is in ([`crate::wheel`]), or all of it to the page without
+    /// one. A web view that takes the wheel from the system reports what is
+    /// not the page's as [`HostEvent::Wheel`].
+    fn share_wheel(&mut self, wheel: Option<SharedWheel>);
+    /// Presses, drags or releases the left button in the page, for a press the
+    /// window took while the page did not show yet.
+    fn point(&mut self, pointer: Pointer);
     /// Runs the function with body `script` in the page and answers the text it
     /// returns, once any promise in it settles. A page that could not run it
     /// answers why.
@@ -109,6 +114,34 @@ pub trait WebView {
     /// Runs `edit` in the page, for a key such as Cmd-C that the page saw
     /// first and left, as a browser does next.
     fn edit(&mut self, edit: Edit);
+}
+
+/// The left button over a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointer {
+    pub does: Does,
+    /// Where on the page, in CSS pixels from the top left of what shows of it.
+    pub at: (f32, f32),
+    /// How many clicks in a row a press makes: 2 for a double click.
+    pub clicks: usize,
+    pub keys: Keys,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Does {
+    Press,
+    Drag,
+    Release,
+}
+
+/// The keys held with the button.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keys {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    /// Command on a Mac, and the Windows or Super key elsewhere.
+    pub command: bool,
 }
 
 /// Where a web view sends what a call came to. The tab gives up on one that
@@ -158,7 +191,7 @@ pub enum HostEvent {
     /// The page asked for a link only another app opens, such as
     /// `mailto:`, which the tab hands to the desktop.
     OpenElsewhere(String),
-    /// The wheel turned this far over a page that shares it, in points, down the
+    /// The wheel turned this far over a page that left it, in points, down the
     /// page when negative.
     Wheel(f32),
     /// What a find answered. A page that could not run it answers nothing.

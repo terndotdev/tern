@@ -59,6 +59,12 @@ pub enum News {
     Open(String),
     /// The pointer came over the page, or left it.
     Over(bool),
+    /// Whether the page took the wheel that just turned up or down over it
+    /// ([`crate::wheel`]).
+    Wheel(bool),
+    /// The page is read whole and its scripts ran, so it hears what the reader
+    /// does.
+    Ready,
 }
 
 /// How tall a page is, as laid out at a width, both in CSS pixels.
