@@ -6,7 +6,12 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::own::Own;
+use crate::own::{Own, identity};
+use tern_server_scheduled::workflows::engine::{Template, Templates};
+use tern_server_scheduled::workflows::plan::{
+    Ask, Choice, End, Ending, Plan, PlanStep, Source, Target, Transition,
+};
+use tern_server_scheduled::workflows::triggers::Configuration;
 use tern_server_scheduled::*;
 use tern_server_wire::Answer;
 
@@ -16,11 +21,16 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(Templates::builtin()).await
+}
+
+async fn fixture_with(templates: Templates) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("base");
     let folder = dir.path().join("main");
     std::fs::create_dir_all(&folder).unwrap();
-    let own = Own::open(&base, &base).unwrap();
+    let tools = identity::Tools::system();
+    let own = Own::open_with_workflows(&base, &base, tools, templates).unwrap();
     let created = own
         .projects
         .mutate(&json!({
@@ -336,6 +346,14 @@ async fn a_run_own_mode_refuses_records_why_and_moves_on() {
     );
 }
 
+/// Turns workflows on or off in the settings, as a person does.
+fn set_workflows(own: &Own, on: bool) {
+    let path = own.settings.path().to_owned();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, json!({ "workflowsEnabled": on }).to_string()).unwrap();
+    own.settings.reload();
+}
+
 /// Waits until the workflow runner is on or off.
 async fn workflows_turn(own: &Own, on: bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -361,10 +379,79 @@ async fn the_workflow_runner_starts_beside_the_tasks_and_follows_its_setting() {
     // it on (#1185), the settings file does.
     assert!(!own.workflows.enabled());
     for on in [true, false] {
-        let path = own.settings.path().to_owned();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, json!({ "workflowsEnabled": on }).to_string()).unwrap();
-        own.settings.reload();
+        set_workflows(own, on);
         workflows_turn(own, on).await;
     }
+}
+
+/// Only a question, so a run waits for a person as soon as it starts.
+fn approval(_: &Value) -> Result<Plan, String> {
+    let end = |ending| Target::End(End::new(ending));
+    let ask = Ask::new(Source::Value(json!("Go on?")), vec![Choice::new("yes")]);
+    let choices = Transition::choices(vec![("yes", end(Ending::Completed))], end(Ending::Skipped));
+    Ok(Plan::new(
+        Target::step("decide"),
+        vec![PlanStep::ask("decide", ask).then(choices)],
+    ))
+}
+
+#[tokio::test]
+async fn a_workflow_schedule_starts_its_run_and_leaves_the_tasks_alone() {
+    let fixture = fixture_with(Templates::new(vec![Template {
+        workflow: "approval",
+        version: 1,
+        parameters: &[],
+        plan: approval,
+    }]))
+    .await;
+    let own = &fixture.own;
+    save(own, json!({})).await.unwrap();
+    let tasks = own.scheduled_tasks.list().unwrap();
+    let configuration = Configuration {
+        workflow: "approval".to_owned(),
+        template_version: 1,
+        title: "Hourly check".to_owned(),
+        input: json!({}),
+        subject: None,
+        schedule: json!({ "type": "interval", "everyMs": 3_600_000 }),
+        enabled: true,
+    };
+    let saved = own
+        .workflows
+        .save_trigger("check", None, configuration)
+        .await
+        .unwrap();
+    // Its time came while the server was down.
+    own.db
+        .write(|transaction| {
+            transaction.execute(
+                "UPDATE workflow_triggers SET next_at = '2026-12-01T00:30:00.000Z'",
+                [],
+            )
+        })
+        .unwrap();
+    set_workflows(own, true);
+    own.run_scheduled_tasks();
+
+    let mut changes = own.workflows.store().changes();
+    let run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let run = own.workflows.store().runs(None, 10).unwrap().pop();
+            if let Some(run) = run {
+                return run;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the schedule starts its run");
+    assert_eq!(run.title, "Hourly check");
+    assert_eq!(
+        run.idempotency_key,
+        "trigger:check:2026-12-01T00:30:00.000Z"
+    );
+    let after = own.workflows.triggers().await.unwrap().remove(0);
+    assert_eq!(after.last_run.unwrap().run_id, run.id);
+    assert!(after.next_at >= saved.next_at);
+    assert_eq!(own.scheduled_tasks.list().unwrap(), tasks);
 }
