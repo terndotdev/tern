@@ -4,7 +4,8 @@
 //! - A client names a template and its inputs, and each input is checked here as the template
 //!   declares it ([`Parameter`]): a project and a provider instance this server has, and words of a
 //!   length it takes. An input the template does not declare is refused, so nothing that looks like
-//!   a plan, a path or a command gets any further.
+//!   a plan, a path or a command gets any further. A model the project can stand in for is filled
+//!   in here, so the run keeps the one it started with.
 //! - What a request changes is carried through on a task of its own, so a client that goes away
 //!   right after asking leaves nothing half done, such as a cancelled run whose agents work on.
 //! - A refusal says what went wrong and what to do next ([`WorkflowRequestError`]). What failed
@@ -30,6 +31,7 @@ use tern_protocol::workflow::{
 };
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::model_selection;
+use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::schema::js_trim;
 
 use super::engine::{Engine, EngineError, Parameter, ParameterKind, Template};
@@ -294,9 +296,15 @@ async fn checked(
     let mut inputs = Map::new();
     let mut subject = None;
     for parameter in template.parameters {
-        let value = given
+        let mut value = given
             .shift_remove(parameter.name)
             .filter(|value| !value.is_null());
+        if value.is_none()
+            && parameter.kind == ParameterKind::ProjectModel
+            && let Some(project) = &subject
+        {
+            value = Some(project_model(engine, threads, parameter, project).await?);
+        }
         let Some(value) = value else {
             if parameter.required {
                 return Err(invalid(format!(
@@ -308,7 +316,9 @@ async fn checked(
         };
         let value = match parameter.kind {
             ParameterKind::Text { limit } => Value::String(words(parameter, value, limit)?),
-            ParameterKind::Model => model(threads, parameter, &value)?,
+            ParameterKind::Model | ParameterKind::ProjectModel => {
+                model(threads, parameter, &value)?
+            }
             ParameterKind::Project => {
                 let about = project(engine, words(parameter, value, KEY_LIMIT)?).await?;
                 let id = Value::String(about.key.clone());
@@ -391,6 +401,52 @@ async fn project(engine: &Arc<Engine>, id: String) -> Asked<Subject> {
         key: id,
         title,
         url: None,
+    })
+}
+
+/// The model new threads of the `project` take: its own, or the one the settings give it.
+async fn project_model(
+    engine: &Arc<Engine>,
+    threads: &Threads,
+    parameter: &Parameter,
+    project: &Subject,
+) -> Asked<Value> {
+    let key = project.key.clone();
+    let own = engine
+        .store()
+        .blocking(move |store| {
+            store.snapshot(|transaction| {
+                transaction
+                    .prepare_cached(
+                        "SELECT default_model_selection_json FROM projection_projects \
+                         WHERE project_id = ?1",
+                    )?
+                    .query_row([&key], |row| row.get::<_, Option<String>>(0))
+                    .optional()
+                    .map_err(StoreError::from)
+            })
+        })
+        .await?
+        .flatten();
+    let own = own.and_then(|own| serde_json::from_str::<Value>(&own).ok());
+    let settings = threads.settings();
+    [
+        own.as_ref(),
+        Some(project_setting(
+            &settings,
+            &project.key,
+            "defaultModelSelection",
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|model| !model.is_null())
+    .cloned()
+    .ok_or_else(|| {
+        invalid(format!(
+            "The project {} has no model of its own to use for the input {}. Pick a model.",
+            project.title, parameter.name
+        ))
     })
 }
 

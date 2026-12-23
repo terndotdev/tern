@@ -42,6 +42,7 @@ use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
 use super::pools::{self, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
+use super::templates;
 use super::{NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread};
 
 /// How long a run paused by a failing retryable step rests before it is resumed by itself, per
@@ -90,6 +91,9 @@ pub enum ParameterKind {
     Project,
     /// A provider instance of this server, its model and the options chosen for it.
     Model,
+    /// As `Model`, and when a start leaves it out, the model new threads of its project take,
+    /// which the run then keeps. The template declares its project before it.
+    ProjectModel,
     /// Words, of at most `limit` UTF-16 units, as upstream counts them.
     Text { limit: usize },
 }
@@ -102,10 +106,9 @@ impl Templates {
         Self(templates)
     }
 
-    /// tern's own templates. There are none yet: the first comes with the Second opinion
-    /// workflow (#1185).
+    /// tern's own templates ([`templates`]).
     pub fn builtin() -> Self {
-        Self(Vec::new())
+        Self(templates::builtin())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Template> {

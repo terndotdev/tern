@@ -1,7 +1,9 @@
 //! A workflow's agent steps in threads of their own, on an in-process provider: the threads they
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
-//! `worktrees` has the steps that work in worktrees of their run's own.
+//! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion` tern's
+//! template of that name.
 
+mod second_opinion;
 mod worktrees;
 
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use tern_server_scheduled::workflows::agent::{AgentStep, AgentSteps, Environment
 use tern_server_scheduled::workflows::engine::{BuiltinSteps, Engine, Template, Templates};
 use tern_server_scheduled::workflows::plan::{Plan, Source, Target, Transition};
 use tern_server_scheduled::workflows::store::WorkflowStore;
+use tern_server_scheduled::workflows::templates;
 use tern_server_scheduled::workflows::workspace::Workspaces;
 use tern_server_scheduled::workflows::{
     NewRun, Outcome, Run, RunStatus, Step, StepKind, StepStatus, StepThread,
@@ -30,7 +33,7 @@ use crate::common::fake_provider::{self, Turn};
 use crate::common::{TestResult, scratch_tools};
 
 const PATIENCE: Duration = Duration::from_secs(30);
-const WORKFLOW: &str = "second-opinion";
+const WORKFLOW: &str = "review";
 
 /// A review, and, when the run asks for one, a check of what it answered.
 fn plan(input: &Value) -> Result<Plan, String> {
@@ -97,12 +100,11 @@ impl Server {
             parameters: &[],
             plan,
         };
-        let templates = Templates::new(vec![
-            template(WORKFLOW, plan),
-            template(worktrees::WORKFLOW, worktrees::plan),
-        ]);
+        let mut templates = templates::builtin();
+        templates.push(template(WORKFLOW, plan));
+        templates.push(template(worktrees::WORKFLOW, worktrees::plan));
         Self {
-            engine: Engine::new(store, templates, Arc::new(steps)),
+            engine: Engine::new(store, Templates::new(templates), Arc::new(steps)),
             worktrees,
             own,
             turns,

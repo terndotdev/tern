@@ -20,6 +20,7 @@ mod thread_interrupt;
 mod thread_metadata;
 mod thread_settings;
 mod timeline;
+mod workflow_step;
 
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
@@ -323,6 +324,9 @@ impl AgentTools<'_> {
                 "This environment is not linked to the requested environment.".to_owned(),
             )));
         }
+        if let Err(refusal) = self.check_step(tool).await {
+            return Ok(tool_result(Err(refusal)));
+        }
         if name == "tool_search" && self.exposure_mode.is_some() {
             return Ok(tool_result(Ok(self.search(text(input, "query")))));
         }
@@ -453,13 +457,25 @@ impl AgentTools<'_> {
         })))
     }
 
+    /// The thread as its shell reads, or `null` when there is none the caller may see: a workflow
+    /// step sees no other step's.
     async fn shell(&self, id: &str) -> ToolResult {
         let shell = self.shell.clone();
         let id = id.to_owned();
-        let found = tokio::task::spawn_blocking(move || shell.thread_shell(&id))
-            .await
-            .map_err(|_| "The operation could not be completed.".to_owned())??;
-        Ok(found)
+        let other = self.caller.thread_id().filter(|caller| *caller != id);
+        let other = other.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            let found = shell.thread_shell(&id)?;
+            if let Some(caller) = other
+                && workflow_step::is_step(&found)
+                && workflow_step::is_step(&shell.thread_shell(&caller)?)
+            {
+                return Ok(Value::Null);
+            }
+            Ok(found)
+        })
+        .await
+        .map_err(|_| "The operation could not be completed.".to_owned())?
     }
 
     async fn caller_shell(&self, write: bool) -> ToolResult {

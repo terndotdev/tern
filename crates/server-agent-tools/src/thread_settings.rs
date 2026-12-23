@@ -5,7 +5,10 @@ use tern_server_projection::search::threads;
 use tern_server_threads::turns::intake::model_selection;
 use tern_server_wire::schema::{js_trim, utf16_len};
 
-use super::{AgentTools, ToolResult, answer, check_limit, command_id, project::check_model, text};
+use super::{
+    AgentTools, ToolResult, answer, check_limit, command_id, project::check_model, text,
+    workflow_step::is_step,
+};
 
 impl AgentTools<'_> {
     pub(crate) async fn search_threads(&self, input: &Value) -> ToolResult {
@@ -22,6 +25,7 @@ impl AgentTools<'_> {
         let project = project.map(str::to_owned);
         let query = query.to_owned();
         let limit = input["limit"].as_u64().map(|limit| limit as usize);
+        let step = is_step(&caller).then(|| text(&caller, "id").to_owned());
         let db = self.threads.db().clone();
         let mut matches = tokio::task::spawn_blocking(move || {
             threads::search(
@@ -29,6 +33,7 @@ impl AgentTools<'_> {
                 &query,
                 limit,
                 project.as_deref(),
+                step.as_deref(),
                 jiff::Timestamp::now().as_millisecond() as f64,
             )
         })

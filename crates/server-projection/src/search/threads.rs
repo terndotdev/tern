@@ -8,7 +8,11 @@ use tern_server_store::Source;
 
 use super::{DEFAULT_LIMIT, Input, Matcher, Refusal, message_matches, query};
 
-fn candidates(connection: &Connection, project: Option<&str>) -> rusqlite::Result<Vec<Candidate>> {
+fn candidates(
+    connection: &Connection,
+    project: Option<&str>,
+    step: Option<&str>,
+) -> rusqlite::Result<Vec<Candidate>> {
     let mut statement = connection.prepare_cached(
         "SELECT t.thread_id, t.project_id, t.title,
                 json_extract(t.payload_json, '$.branch'), p.title, t.updated_at,
@@ -20,10 +24,12 @@ fn candidates(connection: &Connection, project: Option<&str>) -> rusqlite::Resul
           WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND p.deleted_at IS NULL
             AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
             AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
-            AND (?1 IS NULL OR t.project_id = ?1)",
+            AND (?1 IS NULL OR t.project_id = ?1)
+            AND (?2 IS NULL OR t.thread_id = ?2
+                 OR json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1)",
     )?;
     statement
-        .query_map([project], |row| {
+        .query_map([project, step], |row| {
             let pull_requests = |column| -> rusqlite::Result<Value> {
                 Ok(row
                     .get::<_, Option<String>>(column)?
@@ -46,11 +52,13 @@ fn candidates(connection: &Connection, project: Option<&str>) -> rusqlite::Resul
 }
 
 /// Find active top-level threads, with one result per thread and space for matching messages.
+/// When the thread `step` asks, a workflow step's, the threads of other steps are left out.
 pub fn search<S: Source>(
     store: &S,
     query: &str,
     limit: Option<usize>,
     project: Option<&str>,
+    step: Option<&str>,
     now: f64,
 ) -> Result<Vec<Value>, Refusal> {
     let limit = limit.unwrap_or(DEFAULT_LIMIT);
@@ -59,7 +67,7 @@ pub fn search<S: Source>(
         return Ok(Vec::new());
     }
     let matcher = Matcher::new(query)?;
-    let candidates = store.view(|snapshot| candidates(snapshot, project))?;
+    let candidates = store.view(|snapshot| candidates(snapshot, project, step))?;
     let metadata = metadata(&candidates, &folded, &matcher);
     let excluded: Vec<_> = metadata.iter().map(|(row, _)| row.id.as_str()).collect();
     let input = Input {
