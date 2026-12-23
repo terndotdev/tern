@@ -274,6 +274,23 @@ impl Server {
         .await
     }
 
+    /// Waits until the thread's provider has the prompt of its running turn, as recorded: a turn
+    /// cut before that is asked for again after a restart, and one cut later is continued.
+    async fn begun(&self, thread: &str) -> TestResult {
+        self.until(&format!("{thread} having a turn under way"), |server| {
+            let begun: bool = read_only(server.own.db.path())?.query_row(
+                "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs AS run \
+                 JOIN orchestration_v2_projection_provider_turns AS turn \
+                   ON turn.run_attempt_id = json_extract(run.payload_json, '$.activeAttemptId') \
+                 WHERE run.thread_id = ?1 AND run.status = 'running')",
+                [thread],
+                |row| row.get(0),
+            )?;
+            Ok(begun.then_some(()))
+        })
+        .await
+    }
+
     fn thread(&self, id: &str) -> TestResult<Option<Value>> {
         let payload: Option<String> = read_only(self.own.db.path())?
             .query_row(
@@ -776,7 +793,7 @@ async fn a_restart_goes_on_with_the_turn_it_cut() -> TestResult {
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
 
     let mut server = Server::restarted(dir.path(), &base).await?;
@@ -803,7 +820,7 @@ async fn a_cut_turn_that_nothing_continues_waits_for_a_person() -> TestResult {
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
 
     let mut server = Server::restarted(dir.path(), &base).await?;
@@ -829,7 +846,7 @@ async fn a_restart_stops_the_turn_of_a_run_cancelled_as_it_was_killed() -> TestR
         .run(json!({ "review": model("codex", "gpt-5.4") }))
         .await?;
     let cut = server.turn().await?;
-    server.runs_are(&cut.thread, &["running"]).await?;
+    server.begun(&cut.thread).await?;
     let base = server.killed(dir.path())?;
     {
         // The cancel was recorded, and nothing had been stopped yet.
