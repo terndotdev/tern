@@ -58,12 +58,11 @@ pub(super) fn open(
                     .child(provider.clone())
                     .children(share),
             );
-        let dialog = tern_ui::surfaces::dialog(dialog, cx)
-            .w(px(WIDTH))
-            .p_6()
-            .title(title)
-            .child(content.clone());
-        if row.unpriced_tokens > 0.0 {
+        let unpriced = row.unpriced_tokens > 0.0;
+        let dialog = tern_ui::surfaces::dialog(dialog, title, content.clone(), cx);
+        let dialog =
+            tern_ui::surfaces::dialog_padding(dialog, rems(1.5), unpriced, cx).w(px(WIDTH));
+        if unpriced {
             let page = page.clone();
             let model = row.model.clone();
             dialog.footer(

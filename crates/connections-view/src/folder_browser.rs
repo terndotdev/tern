@@ -244,9 +244,7 @@ pub fn open(backend: Backend, window: &mut Window, cx: &mut App) {
         }
         let can_add = browser.read(cx).chosen(cx).is_some();
         let (on_ok, on_button) = (browser.clone(), browser.clone());
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(t(cx).add_project)
-            .child(browser.clone())
+        tern_ui::surfaces::dialog(dialog, t(cx).add_project, browser.clone(), cx)
             .on_ok(move |_, window, cx| {
                 if add(&on_ok, cx) {
                     window.close_dialog(cx);

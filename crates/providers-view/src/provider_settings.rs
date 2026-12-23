@@ -610,68 +610,59 @@ impl ProvidersView {
             let (start_instance, remove_instance) = (instance.clone(), instance.clone());
             let (start_chosen, remove_chosen) = (chosen.clone(), chosen.clone());
             let remove_picker = picker.clone();
-            tern_ui::surfaces::dialog(dialog, cx)
-                .title(pt.picker_title)
-                .child(picker.clone())
-                .footer(
-                    DialogFooter::new()
-                        .when(removable, |footer| {
-                            footer.child(
-                                Button::new("picker-remove")
-                                    .ghost()
-                                    .label(pt.picker_remove)
-                                    .on_click(move |_, _, cx| {
-                                        if remove_server.current(cx).is_none() {
-                                            return;
-                                        }
-                                        let input =
-                                            tern_protocol::provider_setup::AuthRemoveMethodInput {
-                                                instance_id: remove_instance.clone(),
-                                                method_id: remove_chosen.clone(),
-                                            };
-                                        let _ = remove.update(cx, |view, cx| {
-                                            view.run_on(
-                                                Some(&remove_server),
-                                                SetupCall::RemoveAccount(input),
-                                                cx,
-                                            )
-                                        });
-                                        remove_picker.update(cx, |picker, cx| {
-                                            picker
-                                                .methods
-                                                .retain(|method| method.id != remove_chosen);
-                                            picker.chosen =
-                                                settings::picked_account(&picker.methods, None);
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                        })
-                        .child(tern_ui::surfaces::dialog_cancel(t(cx).cancel))
-                        .child(
-                            Button::new("picker-continue")
-                                .primary()
-                                .icon(codex_icon(14., cx))
-                                .label(pt.picker_continue)
-                                .on_click(move |_, window, cx| {
-                                    if start_server.current(cx).is_none() {
+            tern_ui::surfaces::dialog(dialog, pt.picker_title, picker.clone(), cx).footer(
+                DialogFooter::new()
+                    .when(removable, |footer| {
+                        footer.child(
+                            Button::new("picker-remove")
+                                .ghost()
+                                .label(pt.picker_remove)
+                                .on_click(move |_, _, cx| {
+                                    if remove_server.current(cx).is_none() {
                                         return;
                                     }
-                                    let input = AuthStartInput {
-                                        instance_id: start_instance.clone(),
-                                        method_id: Some(start_chosen.clone()),
-                                    };
-                                    let _ = start.update(cx, |view, cx| {
+                                    let input =
+                                        tern_protocol::provider_setup::AuthRemoveMethodInput {
+                                            instance_id: remove_instance.clone(),
+                                            method_id: remove_chosen.clone(),
+                                        };
+                                    let _ = remove.update(cx, |view, cx| {
                                         view.run_on(
-                                            Some(&start_server),
-                                            SetupCall::SignIn(input),
+                                            Some(&remove_server),
+                                            SetupCall::RemoveAccount(input),
                                             cx,
                                         )
                                     });
-                                    window.close_dialog(cx);
+                                    remove_picker.update(cx, |picker, cx| {
+                                        picker.methods.retain(|method| method.id != remove_chosen);
+                                        picker.chosen =
+                                            settings::picked_account(&picker.methods, None);
+                                        cx.notify();
+                                    });
                                 }),
-                        ),
-                )
+                        )
+                    })
+                    .child(tern_ui::surfaces::dialog_cancel(t(cx).cancel))
+                    .child(
+                        Button::new("picker-continue")
+                            .primary()
+                            .icon(codex_icon(14., cx))
+                            .label(pt.picker_continue)
+                            .on_click(move |_, window, cx| {
+                                if start_server.current(cx).is_none() {
+                                    return;
+                                }
+                                let input = AuthStartInput {
+                                    instance_id: start_instance.clone(),
+                                    method_id: Some(start_chosen.clone()),
+                                };
+                                let _ = start.update(cx, |view, cx| {
+                                    view.run_on(Some(&start_server), SetupCall::SignIn(input), cx)
+                                });
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
         });
     }
 

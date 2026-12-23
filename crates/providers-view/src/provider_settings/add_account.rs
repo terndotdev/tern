@@ -97,12 +97,10 @@ pub(super) fn open(server: AccountServer, service: Service, window: &mut Window,
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             ),
         };
-        tern_ui::surfaces::dialog(dialog, cx)
+        tern_ui::surfaces::dialog(dialog, title, form.clone(), cx)
             // The input handles Enter. The dialog must stay alive for the
             // save reply and the Codex setup that follows it.
             .on_ok(|_, _, _| false)
-            .title(title)
-            .child(form.clone())
             .footer(footer)
     });
 }

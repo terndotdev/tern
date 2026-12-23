@@ -55,14 +55,11 @@ pub fn ask(
             answer(Answer::Save),
             answer(Answer::Discard),
         );
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(title.clone())
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t.unsaved_body),
-            )
+        let body = div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(t.unsaved_body);
+        tern_ui::surfaces::dialog(dialog, title.clone(), body, cx)
             .on_ok(move |_, window, cx| {
                 enter(window, cx);
                 false

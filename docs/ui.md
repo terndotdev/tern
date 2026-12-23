@@ -49,7 +49,7 @@ Dialogs and palettes are placed against the whole window, not the main area besi
 
 - **Backdrop:** covers the window and fades in over 200ms. Clicking it closes the dialog or palette. It holds its color when the appearance changes between light and dark.
 - **Corners:** content that fills a palette, a dialog or a page's panel to its edges leaves the fill to the rounded surface (`surfaces::unfilled`). GPUI clips a child to its parent's rectangle, not its rounded corners, so a fill of the content's own shows as a square past each corner.
-- **Dialog:** centered both ways, at most 32rem wide.
+- **Dialog:** centered both ways, at most 32rem wide. Its title and everything under it go to `surfaces::dialog`, not to `.title` and `.child`: the kit clips a dialog's body, and the helper keeps room in it for the focus ring of a field or a button at its top or bottom, taken from the gaps around the body so nothing moves. A dialog with a padding of its own, or with no footer, sets that with `surfaces::dialog_padding`. A long form scrolls in `surfaces::form_body`, which keeps the same room.
 - **Palette:** centered across the window. Its top sits at about a quarter of the window height, never closer than 10% of the height or just under the title bar. It is at most 36rem wide and 420px tall, and its list scrolls inside.
 - **Look and motion:** both have rounded corners (1rem), a border and the popover background. They enter from opacity 0 at 98% scale over 200ms, ease-in-out. They never slide in from an edge.
 
@@ -176,7 +176,7 @@ Upstream's desktop sizes (its `sm:` sizes), from `components/ui/button.tsx` and 
 - **Hover:** a ghost control fills with `accent` and its text turns `foreground`, as upstream's `hover:bg-accent`. Rows that open something without being picked do the same with `look::hover_fill`, which is `accent` in both modes.
 - **Picked:** a row or tab picked from a list is drawn as the thread sidebar's row, upstream's `SidebarThreadRow`, through `look::picked`: 6px corners (`RADIUS_MD`) and a 1px border that always keeps its room, so picking never moves the text; the picked one is `sidebar_accent` with `sidebar_accent_foreground` text, ringed with `sidebar_border` at 70% in light and with no ring in dark, and the rest fill with `sidebar_accent` at 50% under the pointer. The thread sidebar, the settings' section list, the right panel's tabs, and the rows of Files, Changes, the stashes, Search, Docker's containers and the Pull requests and Issues lists all use it; their padding counts the border's 1px.
 - **Pressed or open:** the same `accent` fill stays.
-- **Focused:** gpui-component's focus ring in `ring`. Keep a few pixels of room around a control so the ring is not clipped.
+- **Focused:** gpui-component's focus ring in `ring`. Keep a few pixels of room around a control so the ring is not clipped. In a dialog, `surfaces::dialog` keeps it (see Placing dialogs and palettes).
 - **Disabled:** 50% opacity, no hover.
 - **Tooltip:** shows once the pointer has rested on a control for 500ms, and goes at the next frame when the pointer leaves the control or the window. Another control the pointer reaches within 300ms shows its own without the wait and without moving from the last one's place. The app's `tooltips` sets this for every tooltip, so a control never sets its own.
 - **Shown on hover:** a message's actions (copy, fork, rewind) and its time, and a step's chevron, keep their room and only appear while the pointer is on the row, so the row does not change height.

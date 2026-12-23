@@ -119,39 +119,33 @@ pub fn commit_dialog(
         let note = default_branch
             .as_deref()
             .map(|branch| (t.pushes_to_default_branch)(branch));
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(t.commit_changes)
+        let body = v_flex()
+            .gap_2()
             .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t.commit_changes_body),
-                    )
-                    .children(
-                        note.map(|note| div().text_sm().text_color(cx.theme().warning).child(note)),
-                    )
-                    .child(Textarea::new(&field)),
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t.commit_changes_body),
             )
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                    .when(can_branch, |footer| {
-                        footer.child(
-                            Button::new("commit-on-new-branch")
-                                .label(t.commit_on_new_branch)
-                                .on_click(run(true)),
-                        )
-                    })
-                    .child(
-                        Button::new("commit")
-                            .primary()
-                            .label(label)
-                            .on_click(run(false)),
-                    ),
-            )
+            .children(note.map(|note| div().text_sm().text_color(cx.theme().warning).child(note)))
+            .child(Textarea::new(&field));
+        tern_ui::surfaces::dialog(dialog, t.commit_changes, body, cx).footer(
+            DialogFooter::new()
+                .child(tern_ui::surfaces::dialog_cancel(t.cancel))
+                .when(can_branch, |footer| {
+                    footer.child(
+                        Button::new("commit-on-new-branch")
+                            .label(t.commit_on_new_branch)
+                            .on_click(run(true)),
+                    )
+                })
+                .child(
+                    Button::new("commit")
+                        .primary()
+                        .label(label)
+                        .on_click(run(false)),
+                ),
+        )
     });
 }
 

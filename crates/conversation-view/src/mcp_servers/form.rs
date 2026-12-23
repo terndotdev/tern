@@ -468,10 +468,8 @@ pub(super) fn open(form: Entity<McpServerForm>, window: &mut Window, cx: &mut Ap
         };
         let saving = state.saving;
         let save = form.clone();
-        tern_ui::surfaces::dialog(dialog, cx)
-            .title(title)
-            .child(form.clone())
-            .footer(tern_ui::surfaces::form_footer(
+        tern_ui::surfaces::dialog(dialog, title, form.clone(), cx).footer(
+            tern_ui::surfaces::form_footer(
                 state.error.clone(),
                 t.cancel,
                 Button::new("mcp-server-save")
@@ -483,6 +481,7 @@ pub(super) fn open(form: Entity<McpServerForm>, window: &mut Window, cx: &mut Ap
                         save.update(cx, |form, cx| form.save(window, cx))
                     }),
                 cx,
-            ))
+            ),
+        )
     });
 }
