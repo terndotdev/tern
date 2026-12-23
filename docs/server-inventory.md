@@ -334,7 +334,7 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `workflows.saveDefinition` | unary | `terminal:operate` | web | Workflow definition files | Not ported | — |
 | `workflows.subscribe` | stream | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Rust | #1180 |
 
-tern's server answers five workflow methods upstream has not, so they are not counted above: `workflows.start`, `workflows.plan`, `workflows.history`, `workflows.withdraw` and `workflows.subscribeRun`. The last takes the place of `workflows.get`, and the snapshots of `workflows.subscribe` hold what `workflows.counts` streams. See [Workflows on the connection](server-orchestration.md#workflows-on-the-connection).
+tern's server answers six workflow methods upstream has not, so they are not counted above: `workflows.start`, `workflows.plan`, `workflows.history`, `workflows.withdraw`, `workflows.removeWorktree` and `workflows.subscribeRun`. The last takes the place of `workflows.get`, and the snapshots of `workflows.subscribe` hold what `workflows.counts` streams. See [Workflows on the connection](server-orchestration.md#workflows-on-the-connection).
 
 ### Pull requests, issues and source control
 
