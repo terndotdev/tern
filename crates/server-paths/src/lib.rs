@@ -14,6 +14,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod access;
 pub mod links;
 #[cfg(any(not(windows), test))]
 mod posix;

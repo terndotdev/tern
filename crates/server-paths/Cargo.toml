@@ -15,20 +15,24 @@ tier = "core"
 # Paths of the OS a test runs on, for the tests of the crates that read them.
 testing = []
 
-# Whether this user may run a file.
+# Whether this user may run a file, and which files are the user's.
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["fs"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "user"] }
 
-# Junctions, whether two names are one file, and the `PATH` installers write.
+# Junctions, whether two names are one file, whom a file lets in, and the
+# `PATH` installers write.
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
 windows-registry = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_SystemServices",
+    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
