@@ -1,7 +1,6 @@
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
-use serde_json::json;
-use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
+use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
@@ -11,7 +10,7 @@ use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
 
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window};
+use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -35,20 +34,9 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
     let (workspace, cx) = open_window(cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let config = json!({
-                "providers": [],
-                "environment": {
-                    "environmentId": "home", "capabilities": {"workflows": true},
-                },
-            });
             let server = this.servers.active_mut().unwrap();
             server.shell.threads[0].workflow_run = Some(step());
-            let runs = WorkflowEvent::Runs(Box::new(workflow_runs(Timestamp::now())));
-            let key = ServerKey(SERVER.into());
-            let config = serde_json::from_value(config).unwrap();
-            this.receive(&key, Event::Status(ConnectionStatus::Connected), cx);
-            this.receive(&key, Event::Config(config), cx);
-            this.receive(&key, Event::Workflows(runs), cx);
+            receive_workflows(this, &ServerKey(SERVER.into()), cx);
             let (backend, _) = Backend::record_requests();
             let other = fake_server(backend, Shell::default(), cx);
             this.servers.insert(ServerKey(OTHER.into()), other);

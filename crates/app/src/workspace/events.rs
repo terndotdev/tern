@@ -173,6 +173,7 @@ impl Workspace {
                 server.check_limits_prompt(&config.providers);
                 server.workflows.config(&config);
                 server.config = Some(config);
+                self.tell_of_workflows(from, cx);
                 self.sync_model_options(from);
                 self.limits_arrived(from, cx);
                 self.sidebar_epoch += 1;
@@ -278,6 +279,8 @@ impl Workspace {
             }
             Event::Workflows(event) => {
                 server.workflows.receive(event);
+                // Any server's runs can notify, as the page shows one's.
+                self.tell_of_workflows(from, cx);
                 if active {
                     self.draw_workflows(cx);
                     // The thread panel says how the thread's run stands.

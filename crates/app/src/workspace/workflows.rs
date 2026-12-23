@@ -1,7 +1,7 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
 //! conversation, over the active server's workflow runs. It opens from the
-//! sidebar's footer, the Go menu, the command palette, and from the thread
-//! panel of a run's step.
+//! sidebar's footer, the Go menu, the command palette, from the thread panel
+//! of a run's step, and from an alert about a run.
 
 use std::rc::Rc;
 
@@ -57,6 +57,23 @@ impl Workspace {
         match self.focus_before_workflows.take() {
             Some(before) => before.focus(window, cx),
             None => self.focus_handle.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Opens a run of the active server on the page.
+    pub(super) fn open_workflow_run(
+        &mut self,
+        run: WorkflowRunId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_workflows(window, cx);
+        self.follow_workflow_run(Some(run));
+        self.show_workflows_anew(cx);
+        // It may have been open, without the keys.
+        if let Some(page) = &self.workflows {
+            page.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
     }
@@ -194,6 +211,8 @@ impl Host for WorkspaceHost {
         self.change(cx, |server| {
             server::open(&mut server.workflows, &server.backend, run)
         });
+        // The alerts about it have been seen.
+        self.update(cx, |_, cx| cx.notify());
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {

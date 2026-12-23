@@ -9,11 +9,12 @@ use gpui_kit::component::Root;
 use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::{Backend, ConnectionStatus};
+use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
 use tern_protocol::shell::ThreadShell;
+use tern_scheduled::testing::workflow_runs;
 use tern_scheduled_view::host::ScheduledState;
 
 use super::{Server, Workspace};
@@ -95,6 +96,7 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         status: ConnectionStatus::Connected,
         shell,
         notifier: Default::default(),
+        workflow_notifier: Default::default(),
         limited_runs: Default::default(),
         config: None,
         usage_prompt: None,
@@ -114,6 +116,26 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         _reset_timer: None,
         _follow: cx.spawn(async |_, _| {}),
     }
+}
+
+/// Has the server at `key` say what it can do and which workflow runs it has,
+/// those of [`workflow_runs`].
+pub(super) fn receive_workflows(
+    this: &mut Workspace,
+    key: &ServerKey,
+    cx: &mut Context<Workspace>,
+) {
+    let config = json!({
+        "providers": [],
+        "environment": {
+            "environmentId": "home", "capabilities": {"workflows": true},
+        },
+    });
+    let config = serde_json::from_value(config).unwrap();
+    let runs = WorkflowEvent::Runs(Box::new(workflow_runs(Timestamp::now())));
+    this.receive(key, Event::Status(ConnectionStatus::Connected), cx);
+    this.receive(key, Event::Config(config), cx);
+    this.receive(key, Event::Workflows(runs), cx);
 }
 
 /// An idle thread of the project.

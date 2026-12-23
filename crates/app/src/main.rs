@@ -420,9 +420,9 @@ fn find_without_workspace_focus(cx: &mut App) {
     });
 }
 
-/// Brings tern forward on the thread a clicked notification is about.
+/// Brings tern forward on what a clicked notification is about.
 fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
-    let open_thread = |cx: &mut App| {
+    let open = |cx: &mut App| {
         let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() else {
             return false;
         };
@@ -431,9 +431,9 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
             .update(cx, |workspace, cx| workspace.open_notified(&click.key, cx))
             .unwrap_or(false)
     };
-    // On Linux a dismissed banner or a thread that has disappeared must
+    // On Linux a dismissed banner or a thread or run that is gone must
     // not bring the app to the front.
-    if cfg!(target_os = "linux") && (!click.is_current() || !open_thread(cx)) {
+    if cfg!(target_os = "linux") && (!click.is_current() || !open(cx)) {
         return;
     }
     cx.activate(true);
@@ -441,11 +441,11 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
         let _ = window.update(cx, |_, window, _| click.activate(window));
     }
     if !cfg!(target_os = "linux") {
-        open_thread(cx);
+        open(cx);
     }
 }
 
-fn open_toast_thread(key: &str, cx: &mut App) {
+fn open_toast(key: &str, cx: &mut App) {
     let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() else {
         return;
     };
@@ -454,9 +454,7 @@ fn open_toast_thread(key: &str, cx: &mut App) {
     };
     let workspace = workspace.clone();
     let _ = window.update(cx, |_, window, cx| {
-        let _ = workspace.update(cx, |workspace, cx| {
-            workspace.open_toast_thread(key, window, cx)
-        });
+        let _ = workspace.update(cx, |workspace, cx| workspace.open_toast(key, window, cx));
     });
 }
 
@@ -473,7 +471,7 @@ fn main() -> std::process::ExitCode {
         .with_assets(tern_ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            tern_notifications_view::toast::install(open_toast_thread, cx);
+            tern_notifications_view::toast::install(open_toast, cx);
             tooltips::install(cx);
             cx.on_action(|_: &Quit, cx| workspace::quit_when_saved(cx));
             // Heard wherever focus is. Deferred, because a shortcut runs while
