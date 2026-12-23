@@ -10,6 +10,9 @@
 //!   the message are named for the run, the step and the attempt, so an attempt the server lost
 //!   sight of is found again by them: it is followed on when it was sent, and starts over when it
 //!   was not. A thread is never asked twice for one attempt.
+//! - An agent is told of an earlier step only what the plan gives it: its prompt can quote what
+//!   earlier agent steps answered ([`AgentStep::plan_quoting`]), each an input of the step, so the
+//!   step runs after them.
 //! - The step's output is what the agent said last, with the thread, the run and the model it
 //!   came from. A provider's failure, a usage limit, a turn that takes too long or one a person
 //!   stops fails the step, which pauses the run and says why. The step stays with its provider,
@@ -38,7 +41,7 @@ use tern_server_threads::turns::selection::selections_equal;
 use self::turn::{End, Turn};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{InputKind, PlanStep, Source};
-use super::store::{StoreError, WorkflowStore};
+use super::store::{StoreError, WorkflowStore, cut};
 use super::workspace::{Workspaces, Worktree};
 use super::{StepKind, StepThread, sentence};
 use crate::{RUN_OUTCOME_WAIT, failure_message, outcome};
@@ -53,6 +56,12 @@ const INTERACTION_MODE: &str = "interactionMode";
 const PROMPT: &str = "prompt";
 const TIMEOUT_MINUTES: &str = "timeoutMinutes";
 const BASE_REF: &str = "baseRef";
+/// What the name of an input that holds an earlier step's output starts with; its tag follows.
+const QUOTED: &str = "quoted:";
+
+/// How much of an earlier step's answer a prompt quotes, in UTF-16 units. Two of them leave room
+/// for the rest of the prompt in the 120,000 units upstream lets a message have.
+const QUOTED_LIMIT: usize = 45_000;
 
 /// How long the engine waits for a turn it stops. The turn is seen to its end after that too.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -112,6 +121,19 @@ impl AgentStep {
             None => step,
         }
     }
+
+    /// The plan's step `id` that asks it once other agent steps have answered. Its prompt ends
+    /// with what each of them said, in the order of `answers`, which name a step and the tag its
+    /// answer is quoted in.
+    pub fn plan_quoting(self, id: &str, answers: &[(&str, &str)]) -> PlanStep {
+        answers.iter().fold(self.plan(id), |step, (of, tag)| {
+            step.after(of).input(
+                &format!("{QUOTED}{tag}"),
+                InputKind::Object,
+                Source::output(of, ""),
+            )
+        })
+    }
 }
 
 /// A step's inputs, read.
@@ -153,12 +175,18 @@ impl Asked {
                     format!("its input {TIMEOUT_MINUTES} is {minutes}, which is no length of time.")
                 })?,
         };
+        let mut prompt = words(PROMPT)?;
+        for (name, output) in input {
+            if let Some(tag) = name.strip_prefix(QUOTED) {
+                prompt.push_str(&quoted(tag, output)?);
+            }
+        }
         Ok(Self {
             project_id: words(PROJECT)?,
             model_selection,
             runtime_mode: words(RUNTIME_MODE)?,
             interaction_mode: words(INTERACTION_MODE)?,
-            prompt: words(PROMPT)?,
+            prompt,
             timeout,
             base_ref: match input.get(BASE_REF) {
                 Some(_) => Some(words(BASE_REF)?),
@@ -172,6 +200,28 @@ impl Asked {
             .as_str()
             .unwrap_or_default()
     }
+}
+
+/// What an agent step answered, from its `output`, as a prompt quotes it in `tag`. An agent that
+/// gets only part of an answer is told so.
+fn quoted(tag: &str, output: &Value) -> Result<String, String> {
+    let answer = output["answer"]
+        .as_str()
+        .ok_or_else(|| format!("its input {QUOTED}{tag} holds no answer."))?;
+    let start = cut(answer, QUOTED_LIMIT);
+    let mut quote = format!("\n\n<{tag}>\n{start}\n</{tag}>");
+    if start.len() < answer.len() {
+        quote.push_str(&format!(
+            "\n\nOnly the start of {tag} is quoted, because it is too long."
+        ));
+    }
+    if let Some(notice) = output["notice"].as_str() {
+        quote.push_str(&format!(
+            "\n\nThe provider ended {tag} early, so it may stop short: {}",
+            sentence(notice)
+        ));
+    }
+    Ok(quote)
 }
 
 /// The turn an attempt asks for: its thread, and the id of the message that asks.
@@ -873,6 +923,42 @@ mod tests {
         assert_eq!(
             Asked::read(&unnamed).unwrap_err(),
             "its input modelSelection names no provider and model."
+        );
+    }
+
+    #[test]
+    fn a_prompt_quotes_earlier_answers_and_says_when_one_stops_short() {
+        let source = || Source::Value(Value::Null);
+        let step = AgentStep {
+            project_id: source(),
+            model_selection: source(),
+            runtime_mode: source(),
+            interaction_mode: source(),
+            prompt: source(),
+            timeout_minutes: None,
+            worktree: None,
+        }
+        .plan_quoting("compare", &[("b", "second"), ("a", "first")]);
+        assert_eq!(step.after, ["b", "a"]);
+
+        // The engine hands the step its inputs by the names the plan gives them, in its order.
+        let long = "가".repeat(QUOTED_LIMIT + 1);
+        let answers = [
+            json!({ "answer": long }),
+            json!({ "answer": "No.", "notice": "It reached its output limit" }),
+        ];
+        let mut asked = input();
+        for (quoted, answer) in step.inputs[5..].iter().zip(answers) {
+            asked.insert(quoted.name.clone(), answer);
+        }
+        let start = "가".repeat(QUOTED_LIMIT);
+        assert_eq!(
+            Asked::read(&asked).unwrap().prompt,
+            format!(
+                "Review it.\n\n<second>\n{start}\n</second>\n\nOnly the start of second is quoted, \
+                 because it is too long.\n\n<first>\nNo.\n</first>\n\nThe provider ended first early, \
+                 so it may stop short: It reached its output limit."
+            )
         );
     }
 }
