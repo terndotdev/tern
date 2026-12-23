@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -133,7 +134,7 @@ class Events(Repository):
         group = {"base_sha": self.base, "head_sha": head}
         return pull_request, self.select("merge_group", {"merge_group": group})
 
-    def test_shared_code_leaves_macos_to_the_merge_queue(self):
+    def test_shared_code_leaves_macos_to_main(self):
         for path in ("crates/usage-view/src/lib.rs", "crates/app/src/host/shared.rs"):
             with self.subTest(path=path):
                 pull_request, queued = self.both(**{path: "pub fn changed() {}\n"})
@@ -252,7 +253,7 @@ class Rules(unittest.TestCase):
     def test_web_build_includes_generated_types_and_their_schema(self):
         for path in ("web/src/main.tsx", "web/package-lock.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
-            self.assertEqual(ci_changes.job_names(selection), ["web", "bridge"])
+            self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
         self.assertEqual(ci_changes.needs_of("web/src/protocol/generated.ts"), {"web", "lint", "bridge"})
         for path in ("protocol.txt", "server-wire.txt"):
@@ -270,7 +271,7 @@ class Rules(unittest.TestCase):
             "packaging/linux/PKGBUILD",
         ):
             with self.subTest(path=path):
-                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["bridge"])
+                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-bridge"])
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
@@ -332,12 +333,15 @@ class Selection(unittest.TestCase):
         self.assertEqual(outputs["server"], "")
         self.assertEqual((outputs["node"], outputs["bridge"]), ("false", "false"))
 
-    def test_the_adapter_runs_the_node_tests_on_every_platform_without_a_crate(self):
-        selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
-        self.assertEqual(selection["crates"], set())
-        self.assertEqual(
-            ci_changes.job_names(selection), ["server", "macos", "windows-server", "bridge"]
-        )
+    def test_the_adapter_runs_the_node_tests_without_a_crate(self):
+        # On Windows only once the list of tests it leaves out lets one run.
+        for windows, jobs in ((False, []), (True, ["windows-server-test"])):
+            with patch.object(ci_changes, "windows_runs_node_tests", return_value=windows):
+                selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
+            self.assertEqual(selection["crates"], set())
+            self.assertEqual(
+                ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", *jobs]
+            )
 
     def test_a_folder_no_crate_claims_selects_everything(self):
         selection = ci_changes.select(["crates/gone/src/lib.rs"], fake_graph)
@@ -358,11 +362,11 @@ def lock(ring="0.17.8", tern="1.20261219.1"):
 
 
 class PullRequest(unittest.TestCase):
-    """Whether a pull request runs macos, or leaves it to the merge queue."""
+    """Whether a pull request runs macos, or leaves it to the push to main."""
 
     def macos(self, path, before=None, after=None):
         """Whether a change of the file at `path` from one text to the other
-        runs macos on a pull request. A queue entry always runs it for these."""
+        runs macos on a pull request. A queue entry always selects it for these."""
         self.assertTrue(ci_changes.select([path], fake_graph)["macos"], path)
         sides = [{path: text}.get for text in (before, after)]
         return ci_changes.select([path], fake_graph, sides)["macos"]
@@ -417,6 +421,60 @@ class PullRequest(unittest.TestCase):
         self.assertFalse(ci_changes.select(["docs/ci.md"], fake_graph, [read, read])["macos"])
 
 
+class WindowsNode(unittest.TestCase):
+    """Whether the Windows jobs need Node, from the list of tests they leave out."""
+
+    def runs(self, left_out):
+        with tempfile.TemporaryDirectory() as folder:
+            skips = Path(folder, "skips.txt")
+            skips.write_text(
+                "".join(f"binary_id(tern-server::it) & test(={name})\n" for name in left_out)
+            )
+            with patch.object(ci_changes, "WINDOWS_SKIPS", str(skips)):
+                return ci_changes.windows_runs_node_tests()
+
+    def test_windows_needs_node_once_one_of_the_tests_is_not_left_out(self):
+        names = ci_changes.WINDOWS_NODE_TESTS
+        self.assertFalse(self.runs(names))
+        for name in names:
+            self.assertTrue(self.runs(set(names) - {name}), name)
+
+    def test_the_names_are_the_servers_tests_that_need_node_and_build_on_windows(self):
+        tests = Path(__file__).parents[1] / "crates/server/tests/it"
+        modules = (tests / "main.rs").read_text(encoding="utf-8")
+        unix = set(re.findall(r"#\[cfg\(unix\)\]\nmod (\w+);", modules))
+        found = set()
+        for path in tests.rglob("*.rs"):
+            text = path.read_text(encoding="utf-8")
+            module = path.relative_to(tests).with_suffix("").parts
+            if module[0] in unix or "#![cfg(unix)]" in text:
+                continue
+            for name in re.findall(r'#\[ignore = "needs Node[^"]*"\]\n(?:async )?fn (\w+)', text):
+                found.add("::".join((*module, name)))
+        self.assertEqual(found, set(ci_changes.WINDOWS_NODE_TESTS))
+
+
+class Workflow(unittest.TestCase):
+    """The jobs in ci.yml, which the script and scripts/verify name."""
+
+    WORKFLOW = Path(__file__).parents[1] / ".github/workflows/ci.yml"
+    # The selector, the retry of a macOS job no runner took, and the required status.
+    OTHERS = {"changes", "macos-recovery", "macos-retry", "check"}
+
+    def setUp(self):
+        _, text = self.WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n")
+        parts = re.split(r"^  ([\w-]+):\n", text, flags=re.MULTILINE)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def test_the_script_names_every_job(self):
+        names = ci_changes.job_names(ci_changes.everything(fake_graph))
+        self.assertEqual(sorted(names), sorted(set(self.jobs) - self.OTHERS))
+
+    def test_the_required_status_needs_every_other_job(self):
+        needs = re.search(r"^    needs: \[(.*)\]$", self.jobs["check"], flags=re.MULTILINE)
+        self.assertEqual(sorted(needs[1].split(", ")), sorted(set(self.jobs) - {"check"}))
+
+
 class Workspace(unittest.TestCase):
     """The selections docs/ci.md promises, on this workspace's own crates."""
 
@@ -468,7 +526,7 @@ class Workspace(unittest.TestCase):
 
     def test_the_windows_zip_is_checked_by_its_own_workflow(self):
         for path in ("scripts/bundle-windows.sh", "scripts/smoke-windows.py"):
-            self.assertEqual(ci_changes.job_names(self.select(path)), ["lint"], path)
+            self.assertEqual(ci_changes.job_names(self.select(path)), ["common-lint"], path)
 
     def test_the_windows_skip_list_selects_every_crate_on_windows_only(self):
         for path in ("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"):
@@ -476,10 +534,16 @@ class Workspace(unittest.TestCase):
             self.assertEqual(selection["crates"], set(), path)
             self.assertEqual(selection["windows"], self.crates, path)
             self.assertFalse(selection["node"])
-            self.assertTrue(selection["windows-node"])
+            self.assertEqual(selection["windows-node"], ci_changes.windows_runs_node_tests())
             self.assertEqual(
                 ci_changes.job_names(selection),
-                ["lint", "windows-client-clippy", "windows-client-test", "windows-server"],
+                [
+                    "common-lint",
+                    "windows-client-clippy",
+                    "windows-client-test",
+                    "windows-server-clippy",
+                    "windows-server-test",
+                ],
             )
 
 

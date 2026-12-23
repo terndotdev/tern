@@ -419,19 +419,21 @@ def left_to_ci(owned, others, changed, nextest, crates):
     skipped = []
     if changed:
         jobs = ci_jobs(owned, crates)
-        compiling = [job for job in jobs if job not in ("lint", "bridge", "web")]
+        compiling = [job for job in jobs if not job.startswith("common-")]
         skipped.append({"what": "clippy and tests of the crates that use them", "jobs": compiling})
         skipped.append({"what": "code only another platform compiles", "jobs": compiling})
         if nextest:
             skipped.append({"what": "doc tests", "jobs": compiling})
         if "tern-server" in workspace_crates.affected(changed, crates):
-            node = [job for job in compiling if job in ("server", "macos", "windows-server")]
+            node = ["linux-server", "macos"]
+            if ci_changes.windows_runs_node_tests():
+                node.append("windows-server-test")
             skipped.append({"what": "tern-server's tests that need Node", "jobs": node})
-        skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["lint"]})
-        if "web" in jobs:
-            skipped.append({"what": "web client checks and build", "jobs": ["web"]})
-        if "bridge" in jobs:
-            skipped.append({"what": "tern-server started with the adapter", "jobs": ["bridge"]})
+        skipped.append({"what": "colors, crate layers and the wire schema", "jobs": ["common-lint"]})
+        if "common-web" in jobs:
+            skipped.append({"what": "web client checks and build", "jobs": ["common-web"]})
+        if "common-bridge" in jobs:
+            skipped.append({"what": "tern-server started with the adapter", "jobs": ["common-bridge"]})
     groups = {}
     for path in others:
         groups.setdefault(tuple(ci_jobs([path], crates)), []).append(path)

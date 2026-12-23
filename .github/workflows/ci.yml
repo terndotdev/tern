@@ -27,7 +27,13 @@ permissions:
 
 # Debug info comes from `[profile.dev]` in Cargo.toml, as in local builds:
 # line tables for tern's crates and none for dependencies. Do not override it
-# here, or CI's builds stop matching the ones developers make.
+# here, or CI's builds stop matching the ones developers make. Only Windows'
+# test jobs do, where it saves a sixth to a third of the build (docs/ci.md,
+# "Speed").
+
+# A job's name starts with the platform it checks, `linux-`, `macos` or
+# `windows-`, or with `common-` when no platform makes a difference. Each job
+# that builds crates has a cache of its own, named after it (`shared-key`).
 
 jobs:
   # Which jobs the change needs and which crates they check, from the paths
@@ -85,7 +91,7 @@ jobs:
   # Formatting, colors from the theme only (docs/ui.md), crate layers
   # and sizes (docs/crates.md), the wire schema (docs/ci.md) and the scripts'
   # own tests. Nothing compiles.
-  lint:
+  common-lint:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
@@ -107,7 +113,7 @@ jobs:
   # tern-server's tests that need Node, with the Claude adapter's packages,
   # which own mode runs from source, when tern-server is affected or the
   # adapter changed. No GPUI, so no system libraries.
-  server:
+  linux-server:
     needs: changes
     if: needs.changes.outputs.server != '' || needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
@@ -120,6 +126,7 @@ jobs:
       # 10 GB, so caches saved by PRs pushed main's out. PRs restore main's.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: linux-server
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
@@ -144,7 +151,7 @@ jobs:
   # side: clippy with -D warnings, and every test and the doc tests
   # (scripts/ci-rust.sh), with the system libraries GPUI's Linux backend
   # links against (scripts/ci-gpui-packages.sh).
-  client-clippy:
+  linux-client-clippy:
     needs: changes
     if: needs.changes.outputs.client != ''
     runs-on: ubuntu-latest
@@ -157,11 +164,12 @@ jobs:
       - run: ./scripts/ci-gpui-packages.sh start
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: linux-client-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/ci-gpui-packages.sh wait
       - run: ./scripts/ci-rust.sh clippy "$CRATES"
 
-  client-test:
+  linux-client-test:
     needs: changes
     if: needs.changes.outputs.client != ''
     runs-on: ubuntu-latest
@@ -175,6 +183,7 @@ jobs:
       - run: ./scripts/ci-gpui-packages.sh start
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: linux-client-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
@@ -202,9 +211,10 @@ jobs:
       server-doc: ${{ needs.changes.outputs.server-doc }}
       node: ${{ needs.changes.outputs.node }}
 
-  # The affected crates on Windows 11 x86_64 (#1167), split as on Linux:
-  # the client's clippy and its tests side by side, and the server's in one
-  # job, with the same checks. The tests that do not pass on Windows yet are
+  # The affected crates on Windows 11 x86_64 (#1167), with the same checks as
+  # on Linux, in two jobs that run side by side for each of the client and the
+  # server: clippy, and the tests. Building and linking takes longer here, and
+  # a pull request waits for its slowest job. The tests that do not pass on Windows yet are
   # left out (scripts/windows-test-skips.txt), and a change to that list
   # selects every crate here. Windows checks out text with CRLF line ends
   # unless told not to, and the fixtures and the formatter read bytes, so it
@@ -239,6 +249,10 @@ jobs:
       CRATES: ${{ needs.changes.outputs.windows-client }}
       DOC_CRATES: ${{ needs.changes.outputs.windows-client-doc }}
       TERN_KEYCHAIN: "off"
+      # The toolchain's own linker and no debug info, which take less time than
+      # link.exe and line tables (docs/ci.md, "Speed").
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -253,7 +267,29 @@ jobs:
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
 
-  windows-server:
+  windows-server-clippy:
+    needs: changes
+    if: needs.changes.outputs.windows-server != ''
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      CRATES: ${{ needs.changes.outputs.windows-server }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-server-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./scripts/ci-rust.sh clippy "$CRATES"
+
+  # The tests that need Node run here too, but not while the list of tests
+  # Windows leaves out holds all of them: `windows-node` is then false, so
+  # neither Node nor the adapter's packages are installed, and a change to
+  # the adapter alone skips the job (#1219).
+  windows-server-test:
     needs: changes
     if: needs.changes.outputs.windows-server != '' || needs.changes.outputs.windows-node == 'true'
     runs-on: windows-latest
@@ -264,18 +300,20 @@ jobs:
       CRATES: ${{ needs.changes.outputs.windows-server }}
       DOC_CRATES: ${{ needs.changes.outputs.windows-server-doc }}
       TERN_KEYCHAIN: "off"
+      # The toolchain's own linker and no debug info, which take less time than
+      # link.exe and line tables (docs/ci.md, "Speed").
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-server
+          shared-key: windows-server-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - if: env.CRATES != ''
-        run: ./scripts/ci-rust.sh clippy "$CRATES"
       - if: env.CRATES != ''
         run: ./scripts/ci-rust.sh test "$CRATES"
       - if: env.DOC_CRATES != ''
@@ -290,7 +328,7 @@ jobs:
       - if: needs.changes.outputs.windows-node == 'true'
         run: ./scripts/ci-rust.sh node "$CRATES"
 
-  web:
+  common-web:
     needs: changes
     if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
@@ -315,7 +353,7 @@ jobs:
   # says the SDK is missing, then with the pinned SDK where its install puts it
   # checks Claude through it, and the pack answers its handshake on Node
   # 18.14.0, the SDK's floor.
-  bridge:
+  common-bridge:
     needs: changes
     if: needs.changes.outputs.bridge == 'true'
     runs-on: ubuntu-latest
@@ -332,7 +370,7 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: bridge
+          shared-key: common-bridge
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: ${{ !cancelled() }}
         run: |
@@ -354,20 +392,21 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, web]
+    needs: [changes, common-lint, common-bridge, common-web, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
       contains(fromJSON('["abandoned","cancelled"]'), needs.macos.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.lint.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.server.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.client-clippy.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.client-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-lint.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-bridge.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-web.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.linux-client-clippy.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.linux-client-test.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.linux-server.result) &&
       contains(fromJSON('["success","skipped"]'), needs.windows-client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.windows-client-test.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.windows-server.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.bridge.result) &&
-      contains(fromJSON('["success","skipped"]'), needs.web.result)
+      contains(fromJSON('["success","skipped"]'), needs.windows-server-clippy.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.windows-server-test.result)
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -406,7 +445,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, lint, server, client-clippy, client-test, macos, windows-client-clippy, windows-client-test, windows-server, bridge, web, macos-recovery, macos-retry]
+    needs: [changes, common-lint, common-bridge, common-web, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

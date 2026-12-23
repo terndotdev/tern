@@ -101,7 +101,7 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
    - It downloads each ready platform's artifact by its returned ID.
    - It checks that the files match the table exactly, that every file matches `SHA256SUMS-<id>`, that the signature verifies against `tern-release.asc`, which must hold the pinned key alone, and that every platform carries the same `tern-release.asc`.
    - It then uploads the files to a draft and publishes it, with the retry, conflict and permission rules [CI](ci.md#release-workflow) lists.
-6. **Tests.** `scripts/test_release_workflow.py` refuses an unknown platform, two platforms with the same file name, a file missing from `SHA256SUMS-<id>`, a tampered file, a bad signature and a sign stage without its secrets. The checks that need GnuPG run where it is installed, as in CI's `lint` job.
+6. **Tests.** `scripts/test_release_workflow.py` refuses an unknown platform, two platforms with the same file name, a file missing from `SHA256SUMS-<id>`, a tampered file, a bad signature and a sign stage without its secrets. The checks that need GnuPG run where it is installed, as in CI's `common-lint` job.
 
 ## Signing in CI
 

@@ -19,15 +19,18 @@ post-merge on pushes to main instead.
 
 It prints, as GitHub Actions takes outputs:
 
-  lint, bridge, web, macos    true or false: whether that job runs
+  lint, bridge, web      true or false: whether common-lint, common-bridge and
+                         common-web run
+  macos                  true or false: whether macos runs
   node                   true or false: whether tern-server's tests that need
                          Node run, which they do when tern-server is affected or
                          the Claude adapter changed
   client, server         each side's affected crates, as cargo's `-p` arguments,
                          empty when none is
   client-doc, server-doc those of them that have a library, so doc tests
-  windows-*              the same four for Windows, which checks every crate
-                         when the list of tests it leaves out changes
+  windows-*              the same for Windows, which checks every crate when the
+                         list of tests it leaves out changes, and needs Node
+                         only once that list lets a test that needs it run
 
 With `--event`, it reads the GitHub Actions event (`GITHUB_EVENT_NAME` and
 `GITHUB_EVENT_PATH`) and diffs the commits the event compares: a pull request's
@@ -79,8 +82,17 @@ MACOS = "macos"
 EVERY_CRATE = (LINT, BRIDGE, WEB, NODE, EVERY)
 EVERYTHING = (*EVERY_CRATE, MACOS)
 
-# The crate whose tests need Node and whose smoke run the bridge job makes.
+# The crate whose tests need Node and whose smoke run common-bridge makes.
 SERVER = "tern-server"
+
+# Its tests that need Node and build on Windows, and the list of the tests Windows
+# leaves out. While the list holds all of them, Windows has no use for Node.
+WINDOWS_NODE_TESTS = (
+    "claude_pipe::node_pipe",
+    "claude_pipe::the_adapter_runs_the_sdk_the_server_installed",
+    "terminals::terminals",
+)
+WINDOWS_SKIPS = os.path.join(ROOT, "scripts", "windows-test-skips.txt")
 
 # The workspace's own files, which name its crates and what they use.
 WORKSPACE = ("Cargo.toml", "Cargo.lock")
@@ -96,10 +108,10 @@ RULES = [
         ("docs/*", "*.md", "LICENSE", ".github/dependabot.yml", ".github/readme/*", ".gitignore"),
         (),
     ),
-    # The crates, client and server alike: lint reads them too.
+    # The crates, client and server alike: common-lint reads them too.
     (("crates/*",), (LINT, CRATE)),
     # The tests the Windows jobs leave out, and the filter they make of them,
-    # whose own tests lint runs.
+    # whose own tests common-lint runs.
     (("scripts/windows-test-skips.txt", "scripts/windows-test-filter.py"), (LINT, WINDOWS)),
     # The Claude adapter, which tern-server's tests that need Node run from source.
     (("bridge/*",), (BRIDGE, NODE)),
@@ -110,9 +122,10 @@ RULES = [
     ),
     # Upstream's baseline and how to fetch it, which only porting reads.
     (("scripts/fetch-upstream.sh", "UPSTREAM_REF"), ()),
-    # Finds cargo for the scripts, and its tests run in lint.
+    # Finds cargo for the scripts, and its tests run in common-lint.
     (("scripts/cargo-path.sh",), (LINT,)),
-    # What lint checks besides the crates, and the scripts' own tests, which lint runs.
+    # What common-lint checks besides the crates, and the scripts' own tests, which
+    # it runs.
     (
         (
             "scripts/base_commit.py",
@@ -152,11 +165,11 @@ RULES = [
         ),
         (BRIDGE,),
     ),
-    # The Windows zip and its check run in windows-zip.yml, not in ci.yml. Lint
-    # runs the check's own tests.
+    # The Windows zip and its check run in windows-zip.yml, not in ci.yml.
+    # common-lint runs the check's own tests.
     (("scripts/bundle-windows.sh", "scripts/smoke-windows.py"), (LINT,)),
-    # The release contract: lint runs test_release_workflow.py on the platform
-    # table, the signing scripts and the version bump the Cut release workflow runs.
+    # The release contract: common-lint runs test_release_workflow.py on the
+    # platform table, the signing scripts and the version bump the Cut release workflow runs.
     (
         (
             ".github/release-platforms.json",
@@ -252,6 +265,16 @@ def changes_macos_code(path, need, before, after):
     return any(macos_code.touches(path, read) for read in (before, after))
 
 
+def windows_runs_node_tests():
+    """Whether Windows runs any of tern-server's tests that need Node: one that
+    scripts/windows-test-skips.txt does not leave out by its name."""
+    with open(WINDOWS_SKIPS, encoding="utf-8") as file:
+        skips = {line.strip() for line in file}
+    return any(
+        f"binary_id({SERVER}::it) & test(={name})" not in skips for name in WINDOWS_NODE_TESTS
+    )
+
+
 def resolve(needs, changed, graph):
     """The selection that `needs` and the crates in `changed` make."""
     every = EVERY in needs
@@ -262,12 +285,13 @@ def resolve(needs, changed, graph):
     else:
         crates = set()
     windows = set(graph()) if every or WINDOWS in needs else crates
+    windows_node = NODE in needs or SERVER in windows
     return {
         "lint": LINT in needs,
         "web": WEB in needs,
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
-        "windows-node": NODE in needs or SERVER in windows,
+        "windows-node": windows_node and windows_runs_node_tests(),
         "macos": bool(crates) or NODE in needs,
         "crates": crates,
         "windows": windows,
@@ -314,24 +338,25 @@ def outputs(selection, crates):
 
 
 def job_names(selection):
-    """The ci.yml jobs a selection runs, besides `changes` and `check`. A push
-    to `main` skips macos all the same, and a pull request's own selection may
-    leave it to the merge queue."""
+    """The ci.yml jobs a selection runs, besides `changes` and `check`. The merge
+    queue skips macos all the same, and a pull request's own selection may leave
+    it to the push to `main`."""
     client = [name for name in selection["crates"] if not is_server(name)]
     server = [name for name in selection["crates"] if is_server(name)]
     windows_client = [name for name in selection["windows"] if not is_server(name)]
     windows_server = [name for name in selection["windows"] if is_server(name)]
     jobs = [
-        ("lint", selection["lint"]),
-        ("server", server or selection["node"]),
-        ("client-clippy", client),
-        ("client-test", client),
+        ("common-lint", selection["lint"]),
+        ("common-bridge", selection["bridge"]),
+        ("common-web", selection["web"]),
+        ("linux-client-clippy", client),
+        ("linux-client-test", client),
+        ("linux-server", server or selection["node"]),
         ("macos", selection["macos"]),
         ("windows-client-clippy", windows_client),
         ("windows-client-test", windows_client),
-        ("windows-server", windows_server or selection["windows-node"]),
-        ("web", selection["web"]),
-        ("bridge", selection["bridge"]),
+        ("windows-server-clippy", windows_server),
+        ("windows-server-test", windows_server or selection["windows-node"]),
     ]
     return [job for job, runs in jobs if runs]
 
