@@ -100,18 +100,22 @@ fn searches() -> Vec<Value> {
     searches
 }
 
-/// Waits until a snapshot names the identity of `project`, whose lookup a read or its creation
-/// asked for, and a moment more for the other lookups asked for with it.
-async fn warm(socket: &mut Socket, project: &str) -> TestResult {
+/// Waits until a snapshot names the identity of every project with a remote, whose lookups a read
+/// or their creation asked for, and a moment more for the other lookups asked for with them.
+async fn warm(socket: &mut Socket) -> TestResult {
     let started = Instant::now();
     loop {
         let exit = call(socket, 1, ARCHIVED, &json!({})).await?;
-        let known = exit["value"]["projects"]
+        let projects = exit["value"]["projects"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .any(|shell| shell["id"] == project && !shell["repositoryIdentity"].is_null());
-        if known {
+            .ok_or_else(|| format!("no projects: {exit}"))?;
+        let unknown = projects.iter().any(|shell| {
+            let has_remote = PROJECTS
+                .iter()
+                .any(|(id, _, remote)| shell["id"] == *id && remote.is_some());
+            has_remote && shell["repositoryIdentity"].is_null()
+        });
+        if !unknown {
             break;
         }
         assert!(
@@ -209,7 +213,7 @@ async fn reads(
     items: &[(String, String, bool)],
 ) -> TestResult<Vec<Observation>> {
     let mut socket = open(address).await?;
-    warm(&mut socket, "p-main").await?;
+    warm(&mut socket).await?;
     let mut observations = Vec::new();
     let mut id = 10;
     let mut next = || {
@@ -219,7 +223,7 @@ async fn reads(
     let mut seeded_high = 0;
     for round in ["seeded", "after commands"] {
         if round == "after commands" {
-            warm(&mut socket, "p-new").await?;
+            warm(&mut socket).await?;
         }
         let exit = call(&mut socket, next(), ARCHIVED, &json!({})).await?;
         observations.push((format!("{round}: archived"), exit));

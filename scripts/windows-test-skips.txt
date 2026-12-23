@@ -58,8 +58,12 @@ binary_id(tern-server-codex) & test(/^adapter::shadow_tests::/)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::shadow_requires_a_server_row_and_never_uses_a_personal_launch)
 binary_id(tern-server::it) & test(/^codex_shadow_switch::/)
 
-# Terminals refuse to start on Windows, with an error that says so, and the
-# IPv6 localhost probe does not reach a listener there. (#1219)
+# Terminals refuse to start on Windows, with an error that says so, a
+# worktree's setup script and the settlement of busy threads run in them, and
+# the IPv6 localhost probe does not reach a listener there. (#1219)
+binary_id(tern-server::it) & test(=workspace::automatic_settlement)
+binary_id(tern-server::it) & test(=workspace::terminals)
+binary_id(tern-server::it) & test(=workspace::worktree_launches)
 binary_id(tern-server-terminals) & test(=manager::tests::attach::attach_applies_smaller_shared_grid_from_second_viewer)
 binary_id(tern-server-terminals) & test(=manager::tests::attach::attach_cancellation_mid_startup_completes_for_reconnect)
 binary_id(tern-server-terminals) & test(=manager::tests::attach::opens_writes_clears_reattaches_with_history_and_closes)
@@ -69,12 +73,18 @@ binary_id(tern-server-terminals) & test(/^manager::tests::paste::/)
 binary_id(tern-server-terminals) & test(=scripts::tests::runs_sync_setup_script_and_observes_exit_code)
 binary_id(tern-server-terminals) & test(=ports::tests::localhost_probe_reaches_an_ipv6_only_listener)
 
+# A task folder links the files of a folder that holds several repositories,
+# which it refuses on Windows, with an error that says so. (#1219)
+binary_id(tern-server::it) & test(=workspace::tracked_folder_launch_and_settlement)
+binary_id(tern-server-vcs) & test(=worktrees::tests::concurrent_tasks_keep_independent_branches_and_remove_only_their_own_checkouts)
+
 # Files from this computer are not shown in a thread on Windows, with an error
 # that says so, and an agent's page reads its images only from POSIX paths.
 # (#1219)
 binary_id(tern-server-assets) & test(=tests::a_media_url_serves_only_the_file_it_was_made_for)
 binary_id(tern-server-assets) & test(=tests::an_attachment_shown_inline_is_a_download_unless_a_preview_can_show_it)
 binary_id(tern-server-agent-tools) & test(=html::tests::a_page_stays_within_its_size_however_often_it_names_an_image)
+binary_id(tern-server::it) & test(=own_agent_tools::preview::an_agent_drives_the_tabs_of_the_app_that_shows_its_thread)
 
 # The preview reads file addresses as POSIX paths, so a Windows file is
 # refused, blocked or left unnamed. (#1220)

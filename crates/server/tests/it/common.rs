@@ -53,6 +53,29 @@ pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
     run_git(command, dir, args)
 }
 
+/// Makes the folder at `link` lead to `target`: a symlink, or on Windows, where a symlink needs
+/// Developer Mode, a junction.
+#[cfg(unix)]
+pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+#[cfg(windows)]
+pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([link, target])
+        .output()?;
+    if made.status.success() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "mklink /J {}: {}",
+        link.display(),
+        String::from_utf8_lossy(&made.stderr)
+    )))
+}
+
 fn run_git(mut command: Command, dir: &Path, args: &[&str]) -> std::io::Result<()> {
     use std::io::{Read, Seek};
     // A pipe can fill before the parent finishes waiting.

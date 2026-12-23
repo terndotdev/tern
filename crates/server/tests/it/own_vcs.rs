@@ -86,8 +86,7 @@ fn build(root: &Path) -> TestResult {
     write(&plain.join("nested/sub/keep.txt"), "x\n")?;
     recorded_git(&plain, &["add", "nested/sub/keep.txt"])?;
     recorded_git(&plain, &["commit", "-q", "-m", "nested"])?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&plain, root.join("link"))?;
+    link_folder(&plain, &root.join("link"))?;
 
     // Ahead by two and, after a fetch, behind by one.
     let tracked = clone(root, "origin.git", "tracked")?;

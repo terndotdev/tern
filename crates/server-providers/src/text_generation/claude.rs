@@ -102,6 +102,7 @@ mod tests {
     use std::collections::HashMap;
 
     use tern_server_claude::adapter::instance::resolve;
+    use tern_server_paths::testing::local;
 
     use super::*;
 
@@ -127,7 +128,7 @@ mod tests {
 
     #[test]
     fn a_launch_carries_the_catalogs_model_and_effort_and_claudes_settings() {
-        let host = HashMap::from([("HOME".to_owned(), "/home/me".to_owned())]);
+        let host = HashMap::from([("HOME".to_owned(), local("/home/me"))]);
         let entry = json!({
             "driver": "claudeAgent",
             "config": {
@@ -155,7 +156,7 @@ mod tests {
         assert_eq!(prepared["driver"], "claudeAgent");
         assert_eq!(prepared["modelSelection"], selection);
         let launch = &prepared["launch"];
-        assert_eq!(launch["binary"], "/home/me/bin/claude");
+        assert_eq!(launch["binary"], local("/home/me/bin/claude"));
         assert_eq!(launch["titleDirectory"], "/base/caches/claude-title");
         assert_eq!(launch["model"], "claude-opus-5-5");
         assert_eq!(launch["effort"], "xhigh");

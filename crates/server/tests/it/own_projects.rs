@@ -49,7 +49,7 @@ fn build_workspace(root: &Path) -> std::io::Result<()> {
         "{ // folders\n  \"folders\": [\n    { \"path\": \"a-repo\", \"name\": \"Listed A\" },\n    { \"path\": \"../outside\" },\n  ],\n}\n",
     )?;
     repository(&root.join("outside-repo"))?;
-    std::os::unix::fs::symlink(root.join("outside-repo"), alpha.join("linked"))?;
+    link_folder(&root.join("outside-repo"), &alpha.join("linked"))?;
     std::fs::create_dir_all(root.join("outside"))?;
     for plain in ["beta", "gamma", "delta"] {
         std::fs::create_dir_all(root.join(plain))?;

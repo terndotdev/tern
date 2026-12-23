@@ -38,9 +38,9 @@ pub fn hide(text: &str, root: &str, name: &str) -> String {
 }
 
 /// A recorded text for the folder at `root`: what [`hide`] took out put back, in the OS's own
-/// form. JSON stays JSON.
+/// form. JSON stays JSON, and a text that names no path stays as it was written.
 pub fn show(text: &str, root: &str, name: &str) -> String {
-    if !root.contains('\\') {
+    if !root.contains('\\') || !text.contains(name) {
         return text.replace(name, root);
     }
     match serde_json::from_str::<Value>(text) {
@@ -91,4 +91,6 @@ fn a_windows_folder_reads_as_the_recordings_write_it() {
     assert_eq!(show(&recorded, root, "/W"), text);
     assert_eq!(hide("no C:/T/W 1/x here", root, "/W"), "no /W/x here");
     assert_eq!(show("/W/x", "/tmp/w", "/W"), "/tmp/w/x");
+    let output = "{\n  \"stdout\": \"hi\"\n}\n";
+    assert_eq!(show(output, root, "/W"), output);
 }
