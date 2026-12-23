@@ -27,6 +27,7 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 - A folder of this PC can be added as a project. Its files, its branches and what Git changed show when [Git for Windows](https://git-scm.com/downloads/win) is installed. It opens in File Explorer and in the editors found on the PC.
 - A thread runs [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex) when its CLI is installed on the PC and signed in there. Settings, Providers says what is missing. Stopping the thread or quitting tern leaves nothing the agent started in Task Manager.
 - A terminal opens with PowerShell 7, or with the PowerShell in Windows where that is not installed. To open another shell, such as Git Bash, set the environment variable `TERN_TERMINAL_SHELL` to its path and start tern again. Closing a terminal ends what runs in it, and leaves a program with a window of its own, such as an editor opened from it.
+- A server started in a terminal, such as `npm run dev`, is listed as that thread's local server within a few seconds, and stopping it there ends it. Windows cannot ask it to clean up first.
 - Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
 - `%LOCALAPPDATA%\tern` holds `settings.json`, `server.json`, `tern-server.log` and `server`. No `Library` folder appears in the user's folder.
 - After a restart, the window opens where it was, and the settings are kept.
@@ -37,7 +38,7 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Antigravity, a Codex that tern installs and signs in itself, the local servers a terminal runs (their list and stopping one), and files from this PC in a thread | #1219 |
+| Antigravity, a Codex that tern installs and signs in itself, and files from this PC in a thread | #1219 |
 | The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 
