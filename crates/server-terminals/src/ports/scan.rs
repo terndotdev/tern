@@ -1,14 +1,21 @@
-//! Listener scans: lsof, /proc and agent ownership of listening processes.
+//! Listener scans: lsof, /proc, netstat on Windows, and agent ownership of listening processes.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(windows))]
 use std::time::Duration;
 
+#[cfg(not(windows))]
 use crate::process::AGENT_THREAD_ENV;
-use crate::util::{CommandFailure, LockExt, output_within};
+use crate::util::LockExt;
+#[cfg(not(windows))]
+use crate::util::{CommandFailure, output_within};
 
 use super::probe::WebProbeSnapshot;
 use super::{AgentOwner, DiscoveredLocalServer, PortDiscovery, TerminalOwner};
+
+#[cfg(any(windows, test))]
+mod windows;
 
 const LSOF_LOCAL_HOSTS: &[&str] = &[
     "localhost",
@@ -26,6 +33,7 @@ const SOCKET_OWNER_ATTEMPTS: usize = 3;
 #[cfg(target_os = "linux")]
 const PROC_FD_WALK_LIMIT: usize = 50_000;
 
+#[cfg(not(windows))]
 const LSOF_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +42,7 @@ pub(super) struct ServerOwner {
     pub(super) agent: Option<AgentOwner>,
 }
 
+#[cfg(any(not(windows), test))]
 impl ServerOwner {
     fn unowned() -> Self {
         Self {
@@ -62,6 +71,7 @@ pub fn parse_port_from_lsof_name(name: &str) -> Option<u16> {
     (port > 0).then_some(port)
 }
 
+#[cfg(not(windows))]
 fn lsof_process_ids(raw: &str) -> Vec<u32> {
     let mut pids = HashSet::new();
     let mut pid: Option<u32> = None;
@@ -78,6 +88,7 @@ fn lsof_process_ids(raw: &str) -> Vec<u32> {
     pids.into_iter().collect()
 }
 
+#[cfg(any(not(windows), test))]
 pub(super) fn parse_lsof_output(
     raw: &str,
     owners: &HashMap<u32, ServerOwner>,
@@ -291,7 +302,15 @@ async fn read_agent_threads_os(
         }
         out
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let Some(threads) = windows::read_agent_threads(pids.to_vec()).await else {
+            agent_scan_pending.store(true, Ordering::SeqCst);
+            return HashMap::new();
+        };
+        threads
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let pid_list = pids
             .iter()
@@ -309,6 +328,7 @@ async fn read_agent_threads_os(
     }
 }
 
+#[cfg(not(windows))]
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn parse_ps_environment_threads(raw: &str, server_pid: u32) -> HashMap<u32, Option<AgentListener>> {
     let prefix = format!("{AGENT_THREAD_ENV}=");
@@ -388,16 +408,49 @@ impl PortDiscovery {
             };
         }
 
+        let listeners = self.scan_listeners(terminal_owners, agents_possible).await;
+        self.probe_web_servers(&listeners, configured_urls).await
+    }
+
+    #[cfg(windows)]
+    async fn scan_listeners(
+        &self,
+        terminal_owners: HashMap<u32, ServerOwner>,
+        agents_possible: bool,
+    ) -> Vec<DiscoveredLocalServer> {
+        let Some(listeners) = windows::listeners().await else {
+            return Vec::new();
+        };
+        let pids: Vec<u32> = listeners
+            .iter()
+            .filter_map(|listener| listener.pid)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let owners = if agents_possible {
+            self.with_agent_owners(terminal_owners, &pids).await
+        } else {
+            terminal_owners
+        };
+        windows::servers(&listeners, &owners, &windows::names(pids).await)
+    }
+
+    #[cfg(not(windows))]
+    async fn scan_listeners(
+        &self,
+        terminal_owners: HashMap<u32, ServerOwner>,
+        agents_possible: bool,
+    ) -> Vec<DiscoveredLocalServer> {
         #[cfg(target_os = "linux")]
         if let Some(servers) = self
             .scan_proc_listeners(&terminal_owners, agents_possible)
             .await
         {
-            return self.probe_web_servers(&servers, configured_urls).await;
+            return servers;
         }
 
         if self.lsof_missing.load(Ordering::SeqCst) {
-            return self.probe_web_servers(&[], configured_urls).await;
+            return Vec::new();
         }
 
         let mut cmd = tokio::process::Command::new("lsof");
@@ -406,12 +459,12 @@ impl PortDiscovery {
             Ok(output) => output,
             Err(CommandFailure::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
                 self.lsof_missing.store(true, Ordering::SeqCst);
-                return self.probe_web_servers(&[], configured_urls).await;
+                return Vec::new();
             }
-            _ => return self.probe_web_servers(&[], configured_urls).await,
+            _ => return Vec::new(),
         };
         if output.stdout.len() > 1024 * 1024 {
-            return self.probe_web_servers(&[], configured_urls).await;
+            return Vec::new();
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let pids = lsof_process_ids(&stdout);
@@ -420,8 +473,7 @@ impl PortDiscovery {
         } else {
             terminal_owners
         };
-        let listeners = parse_lsof_output(&stdout, &owners);
-        self.probe_web_servers(&listeners, configured_urls).await
+        parse_lsof_output(&stdout, &owners)
     }
 
     async fn with_agent_owners(

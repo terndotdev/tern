@@ -1,4 +1,4 @@
-//! Local server port discovery and process-group stopping.
+//! Local server port discovery and stopping.
 //!
 //! Ported from `upstream/apps/server/src/preview/PortScanner.ts`.
 
@@ -10,7 +10,7 @@ mod tests;
 
 pub use probe::normalize_configured_urls;
 pub use scan::parse_port_from_lsof_name;
-pub use stop::{ProcessTableRow, stoppable_process_group};
+pub use stop::{ProcessTableRow, stoppable_process_group, terminal_command};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -26,6 +26,7 @@ use crate::util::{LockExt, now_iso};
 use self::probe::{WebProbeCacheEntry, project_web_probe_snapshot};
 use self::scan::AgentListener;
 
+#[cfg(not(windows))]
 const PS_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -73,7 +74,6 @@ pub struct DiscoveredLocalServerList {
 pub enum StopLocalServerError {
     NotFound,
     SharedGroup,
-    Unsupported,
     SignalFailed(String),
 }
 
@@ -84,10 +84,6 @@ impl StopLocalServerError {
             Self::SharedGroup => (
                 "shared-group",
                 "This server shares a process group with tern, an agent, or a terminal shell, so it can't be stopped on its own.",
-            ),
-            Self::Unsupported => (
-                "unsupported",
-                "Stopping servers is not supported on this environment's platform.",
             ),
             Self::SignalFailed(_) => (
                 "signal-failed",
@@ -149,6 +145,7 @@ pub struct PortDiscovery {
     retain_count: AtomicUsize,
     running_agents: AtomicUsize,
     agent_scan_pending: AtomicBool,
+    #[cfg(not(windows))]
     lsof_missing: AtomicBool,
     web_probe_cache: Mutex<HashMap<String, WebProbeCacheEntry>>,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -184,6 +181,7 @@ impl PortDiscovery {
             retain_count: AtomicUsize::new(0),
             running_agents: AtomicUsize::new(0),
             agent_scan_pending: AtomicBool::new(true),
+            #[cfg(not(windows))]
             lsof_missing: AtomicBool::new(false),
             web_probe_cache: Mutex::default(),
             socket_owners: Mutex::default(),

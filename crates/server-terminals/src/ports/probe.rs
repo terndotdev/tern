@@ -11,6 +11,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::task::JoinSet;
 use url::Url;
 
 use crate::util::LockExt;
@@ -24,6 +25,9 @@ const MAX_CONFIGURED_URLS: usize = 32;
 const WEB_PROBE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 const WEB_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How long one address of `localhost` has to answer alone.
+const CONNECT_STAGGER: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub(super) struct WebProbeCacheEntry {
@@ -161,13 +165,28 @@ pub(super) async fn probe_web_url_with_tls(raw: &str, tls: &Arc<rustls::ClientCo
         .unwrap_or(false)
 }
 
+/// Connects to the first of `addrs` that answers. The next one is tried once one fails, and after
+/// [`CONNECT_STAGGER`] beside one that has not answered: Windows takes two seconds to say that
+/// nothing listens on a port of this computer.
 async fn connect_first(addrs: &[SocketAddr]) -> Option<TcpStream> {
-    for addr in addrs {
-        if let Ok(stream) = TcpStream::connect(addr).await {
+    let mut untried = addrs.iter().copied();
+    let mut attempts = JoinSet::new();
+    loop {
+        if let Some(addr) = untried.next() {
+            attempts.spawn(TcpStream::connect(addr));
+        }
+        let answered = if untried.len() == 0 {
+            attempts.join_next().await?
+        } else {
+            match tokio::time::timeout(CONNECT_STAGGER, attempts.join_next()).await {
+                Ok(answered) => answered?,
+                Err(_) => continue,
+            }
+        };
+        if let Ok(Ok(stream)) = answered {
             return Some(stream);
         }
     }
-    None
 }
 
 async fn probe_http<S>(stream: S, path: &str, host: &str) -> Option<bool>

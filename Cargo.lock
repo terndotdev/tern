@@ -9372,6 +9372,7 @@ dependencies = [
  "sysinfo 0.40.5",
  "tempfile",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-store",
  "tern-server-wire",
  "tokio",

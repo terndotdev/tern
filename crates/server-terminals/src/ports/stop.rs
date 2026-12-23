@@ -1,59 +1,30 @@
-//! Stopping a local server's process group.
+//! Stopping a local server with what runs beside it: its process group, and on Windows, which has
+//! none, the command it belongs to in its terminal.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
-use crate::util::{CommandFailure, LockExt, output_within};
+use crate::process::ProcessTable;
+use crate::util::LockExt;
 
-use super::{PS_TIMEOUT, PortDiscovery, StopLocalServerError};
+use super::{PortDiscovery, StopLocalServerError};
 
-const STOP_POLL_INTERVAL: Duration = Duration::from_millis(250);
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
 
-const STOP_GRACE: Duration = Duration::from_secs(3);
+#[cfg(unix)]
+use unix as platform;
+#[cfg(windows)]
+use windows as platform;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ProcessTableRow {
     pub pid: u32,
     pub ppid: u32,
     pub pgid: i32,
-}
-
-async fn read_process_table() -> Result<HashMap<u32, ProcessTableRow>, StopLocalServerError> {
-    let mut cmd = tokio::process::Command::new("ps");
-    cmd.args(["-A", "-o", "pid=,ppid=,pgid="]);
-    let output = output_within(&mut cmd, PS_TIMEOUT)
-        .await
-        .map_err(|failure| {
-            StopLocalServerError::SignalFailed(match failure {
-                CommandFailure::TimedOut => "ps timed out".to_owned(),
-                CommandFailure::Io(e) => e.to_string(),
-            })
-        })?;
-    if !output.status.success() {
-        return Err(StopLocalServerError::SignalFailed(
-            "ps exited with error".to_owned(),
-        ));
-    }
-    Ok(parse_process_table(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
-}
-
-fn parse_process_table(raw: &str) -> HashMap<u32, ProcessTableRow> {
-    let mut rows = HashMap::new();
-    for line in raw.lines() {
-        let mut cols = line.split_whitespace();
-        if let (Some(Ok(pid)), Some(Ok(ppid)), Some(Ok(pgid))) = (
-            cols.next().map(str::parse::<u32>),
-            cols.next().map(str::parse::<u32>),
-            cols.next().map(str::parse::<i32>),
-        ) {
-            rows.insert(pid, ProcessTableRow { pid, ppid, pgid });
-        }
-    }
-    rows
 }
 
 pub fn stoppable_process_group(
@@ -89,34 +60,33 @@ pub fn stoppable_process_group(
     Some(group)
 }
 
-/// How a server's group is asked to stop, then made to.
-#[derive(Clone, Copy)]
-enum Stop {
-    Ask,
-    Force,
-}
-
-/// Signals every process in `group`: SIGTERM to ask, SIGKILL to force.
-/// Whether the group was still there.
-#[cfg(unix)]
-fn signal_group(group: i32, stop: Stop) -> Result<bool, StopLocalServerError> {
-    use nix::sys::signal::{Signal, kill};
-    let signal = match stop {
-        Stop::Ask => Signal::SIGTERM,
-        Stop::Force => Signal::SIGKILL,
+/// The command server `pid` belongs to in a terminal whose processes are `terminal`: the program
+/// its shell started, such as the `npm` a development server runs under. `None` when `pid` is the
+/// shell or is not in the terminal.
+pub fn terminal_command(table: &ProcessTable, pid: u32, terminal: &HashSet<u32>) -> Option<u32> {
+    let parent = |pid: u32| {
+        table
+            .children_by_parent
+            .iter()
+            .find(|(parent, children)| terminal.contains(parent) && children.contains(&pid))
+            .map(|(parent, _)| *parent)
     };
-    match kill(nix::unistd::Pid::from_raw(-group), signal) {
-        Ok(()) => Ok(true),
-        Err(nix::errno::Errno::ESRCH) => Ok(false),
-        Err(err) => Err(StopLocalServerError::SignalFailed(err.to_string())),
+    // The server first, and the shell, which nothing in the terminal started, last.
+    let mut above = vec![pid];
+    while let Some(parent) = parent(*above.last()?) {
+        if above.contains(&parent) {
+            return None;
+        }
+        above.push(parent);
     }
-}
-
-/// Windows has no process groups to signal; [`PortDiscovery::stop_server`]
-/// says so before it gets here (#1219).
-#[cfg(windows)]
-fn signal_group(_group: i32, _stop: Stop) -> Result<bool, StopLocalServerError> {
-    Err(StopLocalServerError::Unsupported)
+    let shell = above.pop()?;
+    let command = above.pop()?;
+    // Git's `bin\bash.exe` only starts the bash the terminal shows.
+    let is_shell = table.command_by_pid.get(&command) == table.command_by_pid.get(&shell);
+    match above.pop() {
+        Some(started) if is_shell => Some(started),
+        _ => Some(command),
+    }
 }
 
 impl PortDiscovery {
@@ -125,9 +95,6 @@ impl PortDiscovery {
         pid: u32,
         port: u16,
     ) -> Result<(), StopLocalServerError> {
-        if cfg!(windows) {
-            return Err(StopLocalServerError::Unsupported);
-        }
         {
             let _guard = self.scan_lock.lock().await;
             self.socket_owners
@@ -141,46 +108,19 @@ impl PortDiscovery {
             .scan(&[])
             .await
             .into_iter()
-            .any(|server| server.pid == Some(pid) && server.port == port && server.is_owned());
-        if !listed {
+            .find(|server| server.pid == Some(pid) && server.port == port && server.is_owned());
+        let Some(listed) = listed else {
             return Err(StopLocalServerError::NotFound);
-        }
-
-        let table = read_process_table().await?;
-        if !table.contains_key(&pid) {
-            return Ok(());
-        }
-        let Some(group) = stoppable_process_group(&table, pid, std::process::id(), None) else {
-            return Err(StopLocalServerError::SharedGroup);
         };
-        let members: Vec<u32> = table
-            .values()
-            .filter(|row| row.pgid == group)
-            .map(|row| row.pid)
-            .collect();
+        let terminal = listed.terminal.and_then(|owner| {
+            self.terminal_processes
+                .lock_unpoisoned()
+                .values()
+                .find(|registered| registered.owner == owner)
+                .map(|registered| registered.process_ids.clone())
+        });
 
-        if !signal_group(group, Stop::Ask)? {
-            if self.retain_count.load(Ordering::SeqCst) > 0 {
-                self.poll_tick().await;
-            }
-            return Ok(());
-        }
-        let deadline = Instant::now() + STOP_GRACE;
-        while Instant::now() < deadline {
-            tokio::time::sleep(STOP_POLL_INTERVAL).await;
-            if let Ok(current) = read_process_table().await {
-                let alive = members
-                    .iter()
-                    .any(|member| current.get(member).is_some_and(|r| r.pgid == group));
-                if !alive {
-                    if self.retain_count.load(Ordering::SeqCst) > 0 {
-                        self.poll_tick().await;
-                    }
-                    return Ok(());
-                }
-            }
-        }
-        let _ = signal_group(group, Stop::Force)?;
+        platform::stop(pid, terminal.as_ref()).await?;
         if self.retain_count.load(Ordering::SeqCst) > 0 {
             self.poll_tick().await;
         }

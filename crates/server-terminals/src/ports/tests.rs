@@ -250,3 +250,46 @@ fn refuses_shared_server_or_shell_process_group_when_stopping() {
     assert_eq!(stoppable_process_group(&table, 30, 10, None), Some(30));
     assert_eq!(stoppable_process_group(&table, 31, 10, None), None);
 }
+
+#[test]
+fn a_terminals_server_stops_with_the_command_it_belongs_to() {
+    let table = |rows: &[(u32, u32, &str)]| {
+        let mut table = crate::process::ProcessTable::default();
+        for &(pid, parent, name) in rows {
+            table.command_by_pid.insert(pid, name.to_owned());
+            table
+                .children_by_parent
+                .entry(parent)
+                .or_default()
+                .push(pid);
+        }
+        table
+    };
+    // `npm run dev` in PowerShell, under the server that opened the terminal.
+    let rows = table(&[
+        (10, 1, "tern-server.exe"),
+        (20, 10, "powershell.exe"),
+        (30, 20, "node.exe"),
+        (31, 30, "cmd.exe"),
+        (32, 31, "node.exe"),
+    ]);
+    let terminal = HashSet::from([20, 30, 31, 32]);
+    assert_eq!(terminal_command(&rows, 32, &terminal), Some(30));
+    assert_eq!(terminal_command(&rows, 30, &terminal), Some(30));
+    assert_eq!(terminal_command(&rows, 20, &terminal), None);
+    assert_eq!(terminal_command(&rows, 10, &terminal), None);
+
+    // The bash of Git Bash runs under one that only started it.
+    let rows = table(&[
+        (20, 10, "bash.exe"),
+        (21, 20, "bash.exe"),
+        (30, 21, "node.exe"),
+    ]);
+    let terminal = HashSet::from([20, 21, 30]);
+    assert_eq!(terminal_command(&rows, 30, &terminal), Some(30));
+
+    // A script in the shell's own language can be the server itself.
+    let rows = table(&[(20, 10, "pwsh.exe"), (30, 20, "pwsh.exe")]);
+    let terminal = HashSet::from([20, 30]);
+    assert_eq!(terminal_command(&rows, 30, &terminal), Some(30));
+}
