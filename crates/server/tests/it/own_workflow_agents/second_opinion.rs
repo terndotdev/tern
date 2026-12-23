@@ -67,7 +67,7 @@ impl Server {
         })
     }
 
-    async fn step_is(&self, run: &str, name: &str, status: StepStatus) -> TestResult {
+    pub(super) async fn step_is(&self, run: &str, name: &str, status: StepStatus) -> TestResult {
         self.until(&format!("{name} being {status:?}"), |server| {
             Ok((server.step(run, name)?.status == status).then_some(()))
         })
