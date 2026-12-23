@@ -519,7 +519,10 @@ async fn exercise_session(scratch: &Path, node: &Path, case: CloseCase) -> TestR
             matches!(notification, Event::Notification { method, .. } if method == "test/unsubscribeReceived")
         );
         if matches!(case, CloseCase::LateRejection | CloseCase::LateNotLoaded) {
+            // Past the 30 seconds a request waits. The paused clock moves by itself only while
+            // nothing reads in a blocking task, as Windows reads a program's pipes.
             tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
             let result = close.await;
             tokio::time::resume();
             assert!(
