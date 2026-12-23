@@ -17,6 +17,7 @@ export const PROTOCOL_TEXTS = [
   "file-manager",
   "fresh",
   "history",
+  "https://chatgpt.com/#settings/Usage",
   "invalidWindow",
   "local",
   "missing",
@@ -2177,6 +2178,7 @@ export type usage_limits$Unavailable = {
 export type usage_limits$UnavailableReason = "unsupported" | "probeFailed" | "other" | string;
 export type usage_limits$UsageLimits = {
   "checkedAt": string;
+  "accountVerified"?: boolean;
   "windows"?: Array<usage_limits$UsageWindow>;
   "resetCredits"?: usage_limits$ResetCredits | null;
   "externalUsage"?: usage_limits$ExternalUsage | null;
