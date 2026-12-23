@@ -17,11 +17,18 @@ pub const CHECK_CLAUDE_ACCOUNT: &str = "server.checkClaudeAccount";
 /// Takes a [`ConsumeResetCreditInput`] and returns a [`ConsumeResetCreditResult`].
 pub const CONSUME_RESET_CREDIT: &str = "provider.consumeResetCredit";
 
+/// ChatGPT's usage settings for the account signed into the browser.
+pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/#settings/Usage";
+
 /// A provider's limits, as its latest check found them.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageLimits {
     pub checked_at: String,
+    /// Codex read the account identity with this quota, rather than receiving an
+    /// unbound quota notification from an already running session.
+    #[serde(default)]
+    pub account_verified: bool,
     #[serde(default)]
     pub windows: Vec<UsageWindow>,
     #[serde(default)]

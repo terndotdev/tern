@@ -340,6 +340,7 @@ fn a_sessions_reading_keeps_what_it_does_not_carry() {
     let other = json!({ "auth": { "status": "authenticated", "type": "apiKey" } });
     assert!(apply_account_patch(&mut row, &other));
     assert_eq!(row["auth"], other["auth"]);
+    assert!(row.get("usageLimits").is_none());
 
     let mut managed = json!({ "auth": { "subscriptionSharing": true } });
     assert!(!apply_account_patch(&mut managed, &patch));

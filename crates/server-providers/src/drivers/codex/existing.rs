@@ -311,11 +311,16 @@ impl Check for ExistingCheck {
                 .helper
                 .usage(existing.helper_identity(), existing.timeout())
                 .await;
-            reading.map_or_else(UsageProbe::default, |reading| UsageProbe {
-                limits: Some(reading.limits),
-                email: reading.email,
-                workspace_id: reading.workspace_id,
-                label: reading.label,
+            reading.map_or_else(UsageProbe::default, |mut reading| {
+                if reading.email.is_some() {
+                    reading.limits["accountVerified"] = json!(true);
+                }
+                UsageProbe {
+                    limits: Some(reading.limits),
+                    email: reading.email,
+                    workspace_id: reading.workspace_id,
+                    label: reading.label,
+                }
             })
         })
     }

@@ -213,6 +213,13 @@ pub fn resolve_after_probe(published: Option<&Value>, probed: Option<&Value>) ->
             let mut kept = probed.clone();
             kept["checkedAt"] = published["checkedAt"].clone();
             kept["windows"] = published["windows"].clone();
+            if let Some(kept) = kept.as_object_mut() {
+                // The newer windows can come from a session that did not identify its account.
+                kept.shift_remove("accountVerified");
+                if let Some(verified) = published.get("accountVerified") {
+                    kept.insert("accountVerified".into(), verified.clone());
+                }
+            }
             return Some(kept);
         }
     }

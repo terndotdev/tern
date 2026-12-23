@@ -352,6 +352,71 @@ fn codex_setup_requires_a_successful_create_on_the_original_server(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn codex_overview_updates_saved_and_additional_account_counts(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support;
+    use serde_json::json;
+
+    init(cx);
+    let (view, cx) = cx.add_window_view(ProvidersView::new);
+    cx.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "fake-server".into(),
+        connected: true,
+        providers: Some(tern_providers::testing::providers()),
+        saved: [(
+            "codex".into(),
+            json!({"driver":"codex","config":{"setupMode":"managed"}}),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let mut accounts = vec![
+        json!({"methodId":"fake-a","displayName":"First","active":true,"canSelect":false}),
+        json!({"methodId":"fake-b","displayName":"Second","active":false,"canSelect":true}),
+    ];
+    let mut check = |state: &ProvidersState, expected_counts: &str| {
+        cx.update(|_, cx| ProvidersShown::publish(state.clone(), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(!view.read(cx).account_page_open());
+            let row = test_support::find(window, &[], &"accounts-codex".into()).unwrap();
+            assert_eq!(row.role(), Some(gpui_kit::Role::Button));
+            let (label, counts) = row.label().unwrap().split_once(". ").unwrap();
+            assert_eq!(label, "Codex accounts");
+            assert_eq!(
+                counts.split_once(". ").map_or("", |(_, counts)| counts),
+                expected_counts
+            );
+        });
+    };
+    let auth = |accounts: &[serde_json::Value]| super::SetupState {
+        auth: Some(
+            serde_json::from_value(json!({
+                "instanceId":"codex", "phase":"idle", "accounts":accounts,
+            }))
+            .unwrap(),
+        ),
+        install: None,
+    };
+
+    check(&state, "");
+    state.setup.insert("codex".into(), auth(&accounts));
+    check(&state, "2 saved accounts");
+    state
+        .saved
+        .insert("extra".into(), json!({"driver":"codex"}));
+    check(&state, "2 saved accounts. 1 additional account");
+    accounts.pop();
+    state.setup.insert("codex".into(), auth(&accounts));
+    check(&state, "1 saved account. 1 additional account");
+    state.saved.remove("extra");
+    check(&state, "1 saved account");
+    state.setup.insert("codex".into(), auth(&[]));
+    check(&state, "");
+}
+
+#[gpui_kit::test]
 fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_failure(
     cx: &mut TestAppContext,
 ) {
@@ -515,4 +580,48 @@ fn missing_google_mode_uses_server_default_for_removal() {
     assert!(!state.removes_google_profile(id));
     state.saved.get_mut(id).unwrap()["config"]["setupMode"] = serde_json::json!("managed");
     assert!(state.removes_google_profile(id));
+}
+
+#[gpui_kit::test]
+fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support;
+    use serde_json::json;
+    use tern_protocol::usage_limits::CHATGPT_USAGE_URL;
+
+    init(cx);
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let mut view = ProvidersView::new(window, cx);
+        view.navigation.service = Some(Service::Codex);
+        view
+    });
+    visual.simulate_resize(size(px(680.), px(1100.)));
+    visual.update(|_, cx| {
+        ProvidersShown::publish(ProvidersState {
+            connected: true,
+            providers: Some(tern_providers::testing::providers()),
+            saved: [("codex".into(), json!({"driver":"codex","config":{"setupMode":"managed"}}))]
+                .into_iter().collect(),
+            setup: [("codex".into(), super::SetupState {
+                auth: Some(serde_json::from_value(json!({
+                    "instanceId":"codex","phase":"idle",
+                    "accounts":[{"methodId":"fake","displayName":"private@example.invalid · Connection 2","active":false,"canSelect":true}]
+                })).unwrap()),
+                install: None,
+            })].into(),
+            ..Default::default()
+        }, cx);
+    });
+    visual.run_until_parked();
+    let point = visual.update(|window, _| {
+        let button =
+            test_support::find(window, &[], &"manage-chatgpt-usage-codex-0".into()).unwrap();
+        let label = button.label().unwrap();
+        assert!(label.contains("Connection 2") && label.contains("your browser"));
+        assert!(!label.contains("private@"));
+        button.bounds().center()
+    });
+    visual.simulate_click(point, Default::default());
+    visual.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some(CHATGPT_USAGE_URL));
+    cx.update(|cx| assert!(cx.global::<Writes>().0.borrow().is_empty()));
 }

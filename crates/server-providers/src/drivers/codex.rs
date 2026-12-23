@@ -394,6 +394,14 @@ fn apply_account_patch(row: &mut Value, patch: &Value) -> bool {
         return false;
     }
     let mut changed = false;
+    let same_login = patch.get("auth").is_none_or(|auth| {
+        ["status", "type", "email"]
+            .iter()
+            .all(|key| row["auth"][key] == auth[key])
+    });
+    if !same_login && let Some(row) = row.as_object_mut() {
+        changed = row.shift_remove("usageLimits").is_some();
+    }
     if let Some(limits) = patch
         .get("usageLimits")
         .filter(|limits| *limits != &row["usageLimits"])
@@ -409,9 +417,6 @@ fn apply_account_patch(row: &mut Value, patch: &Value) -> bool {
     }
     if let Some(auth) = patch.get("auth") {
         let mut next = auth.clone();
-        let same_login = ["status", "type", "email"]
-            .iter()
-            .all(|key| row["auth"][key] == next[key]);
         if same_login {
             for key in [
                 "label",

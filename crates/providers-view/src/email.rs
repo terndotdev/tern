@@ -36,6 +36,41 @@ pub fn masked(email: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// `email`, masked until the cursor is over it. Both forms are stacked in
+/// one column. Both forms contribute their width before either one is
+/// truncated, and the whole address supplies the row's height.
+pub fn masked_in_account_row(email: &str) -> AnyElement {
+    let masked = mask_email(email);
+    div()
+        .group(GROUP)
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .min_w_0()
+        .max_w_full()
+        .whitespace_nowrap()
+        .child(div().h_0().invisible().child(masked.clone()))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .truncate()
+                .group_hover(GROUP, |style| style.invisible())
+                .child(masked),
+        )
+        .child(
+            div()
+                .truncate()
+                .invisible()
+                .group_hover(GROUP, |style| style.visible())
+                .child(email.to_owned()),
+        )
+        .into_any_element()
+}
+
 /// `email` masked in running text, whole while the cursor is over it. Unlike
 /// [`masked`] it keeps no room for the whole email, which would leave a gap
 /// in the sentence; the words after it move over instead.

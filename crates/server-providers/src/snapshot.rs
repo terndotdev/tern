@@ -455,16 +455,24 @@ fn after_check(
     keep_usage: bool,
 ) -> (Value, UsageLabel) {
     let current = &state.snapshot;
-    let switched = differs(
-        lowercase(auth_text(&probed, "email")).as_deref(),
-        lowercase(auth_text(current, "email")).as_deref(),
-    ) || auth_text(&probed, "workspaceId")
-        .is_some_and(|workspace| Some(workspace) != auth_text(current, "workspaceId"));
-    let published = usage_limits::limits_of(current).cloned();
+    let checked_email = lowercase(auth_text(&probed, "email"));
+    let current_email = lowercase(auth_text(current, "email"));
+    let switched = differs(checked_email.as_deref(), current_email.as_deref())
+        || auth_text(&probed, "workspaceId")
+            .is_some_and(|workspace| Some(workspace) != auth_text(current, "workspaceId"));
+    let current_limits = usage_limits::limits_of(current);
+    let mut published = current_limits.cloned();
+    if (checked_email.is_none() || checked_email != current_email)
+        && let Some(limits) = published.as_mut().and_then(Value::as_object_mut)
+    {
+        // Health checks may keep the last quota, but an unidentified login cannot
+        // carry that quota forward as verified for the next identified account.
+        limits.shift_remove("accountVerified");
+    }
     let probed_limits = usage_limits::limits_of(&probed).cloned();
     let (limits, from_probe) = if switched {
         (probed_limits.clone(), true)
-    } else if probed_limits.is_none() && (keep_usage || published.as_ref() != usage_before) {
+    } else if probed_limits.is_none() && (keep_usage || current_limits != usage_before) {
         (published.clone(), false)
     } else {
         let resolved =

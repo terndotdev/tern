@@ -10,6 +10,7 @@
 
 #[cfg(test)]
 mod account_dialog_tests;
+mod account_usage;
 pub mod accounts;
 mod add_account;
 mod claude_install;
@@ -104,6 +105,7 @@ pub struct ProvidersView {
     /// The accounts Claude Code keeps on this computer.
     accounts: Entity<accounts::ClaudeAccountsView>,
     navigation: navigation::AccountNavigation,
+    drop_marker: Option<order::DropMarker>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +170,7 @@ impl ProvidersView {
             errors: HashMap::new(),
             accounts: cx.new(|cx| accounts::ClaudeAccountsView::new(window, cx)),
             navigation: navigation::AccountNavigation::new(cx),
+            drop_marker: None,
             _subscriptions: subscriptions,
         };
         view.fill_paths(window, cx);
@@ -673,7 +676,7 @@ impl ProvidersView {
         &mut self,
         service: Service,
         card: provider_accounts::order::Card,
-        moves: Option<Div>,
+        reorder: Option<order::Row>,
         state: &ProvidersState,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -699,6 +702,7 @@ impl ProvidersView {
         let enabled = settings::is_enabled(saved, &driver);
         let setup = state.setup.get(&id).cloned().unwrap_or_default();
         let busy = self.busy.contains(&id) || !state.connected;
+        let handle = reorder.as_ref().map(|row| row.handle(&title, cx));
         let theme = cx.theme();
         let pt = pt(cx);
 
@@ -799,10 +803,24 @@ impl ProvidersView {
         // card, the other accounts' checks.
         let refreshing = state.refreshing.contains(&id)
             || shown_accounts.is_some_and(|shown| shown.checks.running());
+        let existing_account = (!shadow
+            && (service == Service::Google
+                || (service == Service::Codex
+                    && settings::codex_mode(saved) == CodexMode::Existing)))
+            .then_some(provider)
+            .flatten()
+            .filter(|provider| account_usage::signed_in(provider).is_some());
+        let (header_handle, account_handle) = if existing_account.is_some() {
+            (None, handle)
+        } else {
+            (handle, None)
+        };
         let header = h_flex()
             .w_full()
             .gap_3()
-            .px_4()
+            .pr_4()
+            .when(header_handle.is_none(), |header| header.pl_4())
+            .children(header_handle)
             .py_3()
             .child(mark(service, cx))
             .child(
@@ -868,7 +886,6 @@ impl ProvidersView {
                 h_flex()
                     .flex_none()
                     .gap_1()
-                    .children(moves)
                     .child(
                         look::icon_button(
                             SharedString::from(format!("refresh-{}", id)),
@@ -969,6 +986,9 @@ impl ProvidersView {
         // The accounts follow Claude's sign-in, or stand in for it.
         let mut accounts =
             (service == Service::Claude).then(|| self.accounts.clone().into_any_element());
+        let offers_extra_instances = primary
+            && provider_accounts::adds_instances(service)
+            && (service != Service::Google || google_mode == GoogleMode::Managed);
         if shadow {
             if status != Status::SignedIn {
                 rows.push(
@@ -981,6 +1001,9 @@ impl ProvidersView {
             }
             if let Some(provider) = provider {
                 rows.push(self.models_row(&id, provider, cx));
+            }
+            if offers_extra_instances {
+                rows.push(self.accounts_row(service, state, true, None, cx));
             }
         } else if let Some(provider) = provider {
             let codex_mode = settings::codex_mode(saved);
@@ -1010,22 +1033,44 @@ impl ProvidersView {
                 window,
                 cx,
             ));
+            let registrations = (service == Service::Codex)
+                .then(|| registrations::saved(state, &id))
+                .flatten();
+            let list = if let Some((auth, saved)) = registrations {
+                Some(if saved.is_empty() {
+                    help_text(t(cx).accounts.empty, cx)
+                } else {
+                    self.registrations(
+                        state,
+                        AccountServer::new(state, Some(&id)),
+                        &id,
+                        saved,
+                        busy || !enabled || auth.phase.is_active(),
+                        cx,
+                    )
+                })
+            } else {
+                existing_account.and_then(|provider| {
+                    account_usage::instance_account(service, provider, account_handle, cx)
+                })
+            };
+            if offers_extra_instances || list.is_some() {
+                accounts =
+                    Some(self.accounts_row(service, state, offers_extra_instances, list, cx));
+            }
             rows.extend(accounts.take());
             rows.push(self.models_row(&id, provider, cx));
+        } else if offers_extra_instances {
+            rows.push(self.accounts_row(service, state, true, None, cx));
         }
         rows.extend(accounts);
-        let offers_extra_instances = provider_accounts::adds_instances(service)
-            && (service != Service::Google || google_mode == GoogleMode::Managed);
-        if primary && offers_extra_instances {
-            rows.push(self.add_account_row(service, state, cx));
-        }
         if primary {
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
         let error = self.errors.get(&id).cloned();
         let theme = cx.theme();
-        v_flex()
+        let card = v_flex()
             .w_full()
             .rounded(px(look::RADIUS_XL))
             .border_1()
@@ -1049,36 +1094,48 @@ impl ProvidersView {
                     .text_color(theme.danger)
                     .child(error)
             }))
-            .children(rows)
-            .into_any_element()
+            .children(rows);
+        match reorder {
+            Some(row) => row
+                .target(div().w_full().child(card), self.drop_marker.as_ref(), cx)
+                .into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 
-    /// The row that adds another account of `service`, each an instance
-    /// of its own, as upstream's "Add ChatGPT account".
-    fn add_account_row(&self, service: Service, state: &ProvidersState, cx: &App) -> AnyElement {
+    fn accounts_row(
+        &self,
+        service: Service,
+        state: &ProvidersState,
+        offers_extra_instances: bool,
+        list: Option<AnyElement>,
+        cx: &App,
+    ) -> AnyElement {
         let pt = pt(cx);
-        let help = match service {
-            Service::Google => pt.other_accounts_google,
-            _ => pt.other_accounts_codex,
-        };
-        let server = AccountServer::new(state, None);
-        let button = Button::new(SharedString::from(format!(
-            "add-account-{}",
-            service.driver()
-        )))
-        .outline()
-        .small()
-        .icon(Lucide::UserPlus)
-        .label(pt.add_account)
-        .disabled(!state.connected)
-        .on_click(move |_, window, cx| add_account::open(server.clone(), service, window, cx));
-        row(
-            pt.other_accounts,
-            help_text(help, cx),
-            button.into_any_element(),
-            None,
-            cx,
-        )
+        let help = offers_extra_instances.then(|| {
+            help_text(
+                match service {
+                    Service::Google => pt.other_accounts_google,
+                    _ => pt.other_accounts_codex,
+                },
+                cx,
+            )
+        });
+        let add = offers_extra_instances.then(|| {
+            let server = AccountServer::new(state, None);
+            Button::new(SharedString::from(format!(
+                "add-account-{}",
+                service.driver()
+            )))
+            .outline()
+            .small()
+            .icon(Lucide::UserPlus)
+            .label(pt.add_account)
+            .disabled(!state.connected)
+            .on_click(move |_, window, cx| add_account::open(server.clone(), service, window, cx))
+            .into_any_element()
+        });
+        settings_row(t(cx).accounts.row, help, add, list, cx)
     }
 
     /// Confirms removal from an additional account card.
@@ -1517,57 +1574,35 @@ impl ProvidersView {
         }) {
             return claude_install::account_row(state, cx);
         }
-        let registrations = state.as_ref().and_then(|state| {
-            let auth = setup.auth.as_ref()?;
-            let accounts = auth.accounts.as_deref()?;
-            (service == Service::Codex
-                && auth.instance_id == instance
-                && settings::codex_mode(state.saved.get(instance)) == CodexMode::Managed
-                && !accounts.is_empty())
-            .then_some((state, auth, accounts))
-        });
+        let registrations = state
+            .as_ref()
+            .filter(|_| service == Service::Codex)
+            .and_then(|state| registrations::saved(state, instance))
+            .filter(|(_, accounts)| !accounts.is_empty());
+        let identity_in_list = match service {
+            Service::Google => true,
+            Service::Codex => {
+                registrations.is_some_and(|(_, saved)| saved.iter().any(|account| account.active))
+                    || (account_usage::signed_in(provider).is_some()
+                        && state.as_ref().is_some_and(|state| {
+                            settings::codex_mode(state.saved.get(instance)) == CodexMode::Existing
+                        }))
+            }
+            Service::Claude => false,
+        };
         let line: AnyElement = match &account.line {
-            // Keep the current connection visible even when its row is scrolled away.
-            AccountLine::SignedIn(_)
-                if provider.driver.as_deref() == Some(Service::Google.driver()) =>
-            {
-                let identity = provider_accounts::google_identity(provider);
-                let signed_in = identity
-                    .as_ref()
-                    .and_then(|identity| identity.email)
-                    .map_or_else(|| pt.signed_in.to_owned(), pt.signed_in_as);
-                let identity_line = |text: String| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text)
-                };
-                v_flex()
-                    .gap_0p5()
-                    .child(identity_line(signed_in))
-                    .children(
-                        identity
-                            .and_then(|identity| identity.plan)
-                            .map(|plan| identity_line(plan.to_owned())),
-                    )
-                    .into_any_element()
-            }
-            AccountLine::SignedIn(email) => {
-                let active =
-                    registrations.and_then(|(_, _, accounts)| accounts.iter().find(|a| a.active));
-                match active.map(|a| a.display_name.as_str()).or(email.as_deref()) {
-                    Some(name) if registrations.is_some() => div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(crate::email::text_with(
-                            &(pt.signed_in_as)(name),
-                            registrations::email(name),
-                        ))
-                        .into_any_element(),
-                    Some(name) => help_text(&(pt.signed_in_as)(name), cx),
-                    None => help_text(pt.signed_in, cx),
-                }
-            }
+            AccountLine::SignedIn(_) if identity_in_list => help_text(pt.signed_in, cx),
+            AccountLine::SignedIn(Some(name)) if service == Service::Codex => div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .overflow_hidden()
+                .child(crate::email::text_with(
+                    &(pt.signed_in_as)(name),
+                    registrations::email(name),
+                ))
+                .into_any_element(),
+            AccountLine::SignedIn(Some(name)) => help_text(&(pt.signed_in_as)(name), cx),
+            AccountLine::SignedIn(None) => help_text(pt.signed_in, cx),
             AccountLine::Starting => help_text(pt.starting, cx),
             AccountLine::Verifying => help_text(pt.verifying, cx),
             AccountLine::FinishInBrowser => help_text(pt.finish_in_browser, cx),
@@ -1689,16 +1724,6 @@ impl ProvidersView {
                     .into_any_element()
             }));
         let mut extra: Vec<AnyElement> = Vec::new();
-        if let Some((state, auth, accounts)) = registrations {
-            let server = AccountServer::new(state, Some(instance));
-            extra.push(self.registrations(
-                server,
-                instance,
-                accounts,
-                busy || !enabled || auth.phase.is_active(),
-                cx,
-            ));
-        }
         if let Some(AuthInteraction::Credentials { id, fields }) = &account.step {
             extra.push(self.credentials_form(service, instance, id, fields, busy, window, cx));
         }
@@ -2312,6 +2337,16 @@ fn row(
     under: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
+    settings_row(label, Some(help), Some(controls), under, cx)
+}
+
+fn settings_row(
+    label: &'static str,
+    help: Option<AnyElement>,
+    controls: Option<AnyElement>,
+    under: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     v_flex()
         .w_full()
@@ -2330,12 +2365,33 @@ fn row(
                         .min_w_0()
                         .gap_0p5()
                         .child(div().text_sm().font_medium().child(label))
-                        .child(help),
+                        .children(help),
                 )
-                .child(div().flex_none().child(controls)),
+                .children(controls.map(|controls| div().flex_none().child(controls))),
         )
         .children(under)
         .into_any_element()
+}
+
+fn saved_account_list(cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .rounded(px(look::RADIUS_XL))
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+fn saved_account_row(index: usize, grip: Option<Stateful<Div>>, content: Div, cx: &App) -> Div {
+    let content = content.when(grip.is_none(), |content| content.pl_4());
+    h_flex()
+        .w_full()
+        .flex_none()
+        .items_stretch()
+        .when(index > 0, |row| {
+            row.border_t_1().border_color(cx.theme().border)
+        })
+        .children(grip)
+        .child(content)
 }
 
 #[cfg(test)]

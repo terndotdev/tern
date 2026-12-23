@@ -46,6 +46,49 @@ impl DisplayOrders {
         cards
     }
 
+    /// Saved ordering for a local presentation list. Unknown new IDs stay in server order.
+    pub fn sorted(&self, server: &str, list: &str, mut ids: Vec<String>) -> Vec<String> {
+        if let Some(order) = self.0.get(server).and_then(|lists| lists.get(list)) {
+            ids.sort_by_key(|id| {
+                order
+                    .iter()
+                    .position(|saved| saved == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        ids
+    }
+
+    /// Insert an item next to another live item. The keys of nested lists include their instance.
+    pub fn place(
+        &mut self,
+        server: &str,
+        list: &str,
+        ids: Vec<String>,
+        source: &str,
+        target: &str,
+        after: bool,
+    ) -> bool {
+        if server.is_empty() || source == target {
+            return false;
+        }
+        let mut ids = self.sorted(server, list, ids);
+        let Some(from) = ids.iter().position(|id| id == source) else {
+            return false;
+        };
+        let moving = ids.remove(from);
+        let Some(near) = ids.iter().position(|id| id == target) else {
+            return false;
+        };
+        let to = near + usize::from(after);
+        if from == to {
+            return false;
+        }
+        ids.insert(to, moving);
+        self.save_list(server, list, ids);
+        true
+    }
+
     pub fn move_by(
         &mut self,
         server: &str,
@@ -74,10 +117,14 @@ impl DisplayOrders {
     }
 
     fn set(&mut self, server: &str, service: Service, ids: Vec<String>) {
+        self.save_list(server, service.driver(), ids);
+    }
+
+    fn save_list(&mut self, server: &str, list: &str, ids: Vec<String>) {
         self.0
             .entry(server.to_owned())
             .or_default()
-            .insert(service.driver().to_owned(), ids);
+            .insert(list.to_owned(), ids);
     }
 }
 
@@ -126,6 +173,29 @@ mod tests {
             );
             assert_eq!(instances(service, &[], &saved)[0].id, primary);
         }
+    }
+
+    #[test]
+    fn placing_a_registration_persists_in_only_its_instance_and_server() {
+        let mut orders = DisplayOrders::default();
+        let list = "codex/registrations/primary";
+        let ids = || vec!["a".into(), "b".into(), "c".into()];
+        assert!(orders.place("one", list, ids(), "c", "a", false));
+        assert!(!orders.place("one", list, ids(), "missing", "a", true));
+        assert!(orders.place("one", list, ids(), "c", "b", true));
+        assert!(orders.place("one", list, ids(), "b", "a", false));
+        let saved = serde_json::to_value(&orders).unwrap();
+        let restored: DisplayOrders = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.sorted("one", list, ids()), ["b", "a", "c"]);
+        assert_eq!(restored.sorted("two", list, ids()), ids());
+        assert_eq!(
+            restored.sorted("one", "codex/registrations/other", ids()),
+            ids()
+        );
+        assert_eq!(
+            restored.sorted("one", list, vec!["c".into(), "new".into(), "b".into()]),
+            ["b", "c", "new"]
+        );
     }
 
     #[test]
