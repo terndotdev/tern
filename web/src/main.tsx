@@ -7,7 +7,10 @@ import type { shell$ThreadShell } from "./protocol/generated";
 import { useSession } from "./session";
 import { activity, isUnread, type ShellRows } from "./shell";
 import { locale, messages } from "./status";
+import { threadText } from "./thread-text";
+import { ThreadView } from "./thread-view";
 import "./style.css";
+import "./thread.css";
 
 const linkCode = takePairingCode(new URL(window.location.href), window.history);
 const language = locale(navigator.language);
@@ -23,19 +26,31 @@ function Mark({ size }: { size: number }) {
 	);
 }
 
-function ThreadList({ threads }: { threads: shell$ThreadShell[] }) {
+function ThreadList({
+	threads,
+	open,
+}: {
+	threads: shell$ThreadShell[];
+	open: (thread: shell$ThreadShell) => void;
+}) {
 	if (!threads.length) return <p className="empty-threads">{text.noThreads}</p>;
 	return (
 		<ul>
 			{threads.map((thread) => {
 				const state = activity(thread);
 				return (
-					<li className="thread" key={thread.id}>
-						<span className="thread-title">{thread.title}</span>
-						{isUnread(thread) && (
-							<span className="unread" role="img" aria-label={text.unread} />
-						)}
-						<span className={`thread-state ${state}`}>{text[state]}</span>
+					<li key={thread.id}>
+						<button
+							className="thread thread-link"
+							type="button"
+							onClick={() => open(thread)}
+						>
+							<span className="thread-title">{thread.title}</span>
+							{isUnread(thread) && (
+								<span className="unread" role="img" aria-label={text.unread} />
+							)}
+							<span className={`thread-state ${state}`}>{text[state]}</span>
+						</button>
 					</li>
 				);
 			})}
@@ -43,19 +58,25 @@ function ThreadList({ threads }: { threads: shell$ThreadShell[] }) {
 	);
 }
 
-function Lists({ rows }: { rows: ShellRows }) {
+function Lists({
+	rows,
+	open,
+}: {
+	rows: ShellRows;
+	open: (thread: shell$ThreadShell) => void;
+}) {
 	return (
 		<div className="lists">
 			{rows.working.length > 0 && (
 				<section className="shelf">
 					<h2>{text.running}</h2>
-					<ThreadList threads={rows.working} />
+					<ThreadList open={open} threads={rows.working} />
 				</section>
 			)}
 			{rows.pinned.length > 0 && (
 				<section className="shelf">
 					<h2>{text.pinned}</h2>
-					<ThreadList threads={rows.pinned} />
+					<ThreadList open={open} threads={rows.pinned} />
 				</section>
 			)}
 			{rows.projects.length === 0 && (
@@ -64,7 +85,7 @@ function Lists({ rows }: { rows: ShellRows }) {
 			{rows.projects.map(({ key, project, threads }) => (
 				<section className="project" key={key}>
 					<h2>{project.title}</h2>
-					<ThreadList threads={threads} />
+					<ThreadList open={open} threads={threads} />
 				</section>
 			))}
 			{(["snoozed", "settled"] as const).map(
@@ -72,7 +93,7 @@ function Lists({ rows }: { rows: ShellRows }) {
 					rows[section].length > 0 && (
 						<section className="shelf" key={section}>
 							<h2>{text[section]}</h2>
-							<ThreadList threads={rows[section]} />
+							<ThreadList open={open} threads={rows[section]} />
 						</section>
 					),
 			)}
@@ -83,6 +104,17 @@ function Lists({ rows }: { rows: ShellRows }) {
 function App() {
 	const session = useSession(linkCode);
 	const [code, setCode] = useState("");
+	const [selected, select] = useState<string>();
+	const rows = session.rows;
+	const thread =
+		selected &&
+		rows &&
+		([...rows.working, ...rows.pinned, ...rows.snoozed, ...rows.settled].find(
+			(row) => row.id === selected,
+		) ??
+			rows.projects
+				.flatMap((group) => group.threads)
+				.find((row) => row.id === selected));
 
 	function submit(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -129,17 +161,25 @@ function App() {
 	}
 
 	return (
-		<main className="workspace">
+		<main className={thread ? "workspace thread-workspace" : "workspace"}>
 			<header>
 				<Mark size={30} />
 				<span className="wordmark">tern</span>
-				<button type="button" onClick={session.signOut}>
+				<button
+					type="button"
+					onClick={() => {
+						select(undefined);
+						session.signOut();
+					}}
+				>
 					{text.signOut}
 				</button>
 			</header>
-			<div className="workspace-title">
-				<h1>{text.threads}</h1>
-			</div>
+			{!thread && (
+				<div className="workspace-title">
+					<h1>{text.threads}</h1>
+				</div>
+			)}
 			{session.status !== "live" && (
 				<div className="connection">
 					<p role="status">
@@ -152,7 +192,20 @@ function App() {
 					)}
 				</div>
 			)}
-			{session.rows && <Lists rows={session.rows} />}
+			{thread && session.token ? (
+				<ThreadView
+					key={thread.id}
+					thread={thread}
+					token={session.token}
+					rpc={session.rpc}
+					operate={session.canOperate}
+					back={() => select(undefined)}
+					text={threadText[language]}
+					labels={text}
+				/>
+			) : (
+				rows && <Lists rows={rows} open={(thread) => select(thread.id)} />
+			)}
 		</main>
 	);
 }

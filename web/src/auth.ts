@@ -37,7 +37,7 @@ export function takePairingCode(
 	return code || "";
 }
 
-async function browserFetch(
+export async function browserFetch(
 	path: string,
 	signal: AbortSignal,
 	init?: RequestInit,
@@ -79,7 +79,7 @@ export async function pair(code: string, signal: AbortSignal) {
 			subject_token_type:
 				"urn:tern:params:oauth:token-type:environment-bootstrap",
 			requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-			scope: "orchestration:read",
+			scope: "orchestration:read orchestration:operate",
 			client_label: "tern Web",
 		}),
 	});
@@ -93,7 +93,12 @@ export async function pair(code: string, signal: AbortSignal) {
 	) {
 		throw new ConnectionError("refused");
 	}
-	return data.access_token as string;
+	return {
+		token: data.access_token as string,
+		canOperate:
+			typeof data.scope === "string" &&
+			data.scope.split(" ").includes("orchestration:operate"),
+	};
 }
 
 export async function socketUrl(token: string, signal: AbortSignal) {

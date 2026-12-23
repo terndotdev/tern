@@ -7,18 +7,36 @@ import {
 	socketUrl,
 	takePairingCode,
 } from "./auth";
-import { ReconnectingRpc } from "./rpc";
+import { ReconnectingRpc, type RpcConnection } from "./rpc";
 import { fullShell, Shell, type ShellRows, shellMethod } from "./shell";
 
 type Status = "connecting" | "offline" | "live" | ConnectionIssue;
 
 function readSession() {
 	try {
-		return { token: localStorage.getItem(sessionKey), error: null };
+		const stored = localStorage.getItem(sessionKey);
+		if (stored?.startsWith("{")) {
+			const saved = JSON.parse(stored);
+			return {
+				stored,
+				token: typeof saved?.token === "string" ? saved.token : null,
+				canOperate: saved?.canOperate === true,
+				error: null,
+			};
+		}
+		// Older builds stored only a token and requested read access.
+		return { stored, token: stored, canOperate: false, error: null };
 	} catch {
-		return { token: null, error: "storageUnavailable" as const };
+		return {
+			stored: null,
+			token: null,
+			canOperate: false,
+			error: "storageUnavailable" as const,
+		};
 	}
 }
+
+const signedOut = { stored: null, token: null, canOperate: false, error: null };
 
 export function useSession(linkCode: string | null) {
 	const [session, setSession] = useState(() => {
@@ -27,6 +45,7 @@ export function useSession(linkCode: string | null) {
 	});
 	const [pairing, setPairing] = useState(false);
 	const [status, setStatus] = useState<Status>("connecting");
+	const [rpc, setRpc] = useState<RpcConnection>();
 	const [rows, setRows] = useState<ShellRows>();
 	const exchange = useRef<AbortController>(null);
 	const transport = useRef<ReconnectingRpc>(null);
@@ -39,15 +58,16 @@ export function useSession(linkCode: string | null) {
 			(signal) => socketUrl(token, signal),
 			(state) => {
 				if (!active) return;
+				setRpc(undefined);
 				if (state === "expiredSession") {
 					setRows(undefined);
 					try {
-						if (localStorage.getItem(sessionKey) === token)
+						if (localStorage.getItem(sessionKey) === session.stored)
 							localStorage.removeItem(sessionKey);
-						setSession({ token: null, error: null });
+						setSession(signedOut);
 						setStatus("expiredSession");
 					} catch {
-						setSession({ token: null, error: "storageUnavailable" });
+						setSession({ ...signedOut, error: "storageUnavailable" });
 					}
 				} else {
 					if (state === "versionMismatch") setRows(undefined);
@@ -68,6 +88,7 @@ export function useSession(linkCode: string | null) {
 							synchronized = true;
 							ready();
 							setRows(shell.groups());
+							setRpc(rpc);
 							setStatus("live");
 						} else if (shell.apply(item) && synchronized) {
 							setRows(shell.groups());
@@ -76,6 +97,7 @@ export function useSession(linkCode: string | null) {
 					(error) => {
 						if (!active || error?.kind === "closed") return;
 						client.stop();
+						setRpc(undefined);
 						setStatus("shellUnavailable");
 					},
 				);
@@ -115,18 +137,18 @@ export function useSession(linkCode: string | null) {
 		try {
 			const previous = readSession();
 			if (previous.error) throw new ConnectionError(previous.error);
-			const token = await pair(code, request.signal);
+			const grant = await pair(code, request.signal);
 			if (request.signal.aborted) return;
 			try {
 				// Another tab may have signed out before its storage event reaches us.
-				if (localStorage.getItem(sessionKey) !== previous.token) return;
-				localStorage.setItem(sessionKey, token);
+				if (localStorage.getItem(sessionKey) !== previous.stored) return;
+				localStorage.setItem(sessionKey, JSON.stringify(grant));
 			} catch {
 				throw new ConnectionError("storageUnavailable");
 			}
 			transport.current?.stop();
 			setRows(undefined);
-			setSession({ token, error: null });
+			setSession({ ...grant, stored: JSON.stringify(grant), error: null });
 		} catch (error) {
 			if (request.signal.aborted) return;
 			setStatus(error instanceof ConnectionError ? error.issue : "refused");
@@ -158,9 +180,9 @@ export function useSession(linkCode: string | null) {
 		setStatus("connecting");
 		try {
 			localStorage.removeItem(sessionKey);
-			setSession({ token: null, error: null });
+			setSession(signedOut);
 		} catch {
-			setSession({ token: null, error: "storageUnavailable" });
+			setSession({ ...signedOut, error: "storageUnavailable" });
 		}
 	}
 
@@ -171,6 +193,9 @@ export function useSession(linkCode: string | null) {
 
 	return {
 		signedIn: Boolean(session.token),
+		token: session.token,
+		canOperate: session.canOperate,
+		rpc: status === "live" ? rpc : undefined,
 		pairing,
 		status: session.error ?? status,
 		rows,

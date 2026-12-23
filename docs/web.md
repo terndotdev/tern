@@ -5,15 +5,24 @@ address of a server that ships the built client. Generate a one-time code with
 `tern-server auth pairing create --base-dir <server base folder>`. Enter that
 code in the browser, or add `--base-url <server HTTP address>` to generate a
 link that pairs on opening. The client clears the pairing code from the URL
-and saves a read-scoped session for that browser origin. Sign out to clear
-the saved session and stop the connection. An expired or revoked session
-requires a fresh pairing code.
+and saves a session for that browser origin. It requests
+`orchestration:read` and `orchestration:operate`. A read-only session still
+opens threads. To reply or respond to approvals, sign out and pair again with
+a code that grants both scopes. An expired or revoked session also needs a
+fresh pairing code.
 
 The client checks the server's protocol version and fetches a fresh RPC
 ticket each time it opens a WebSocket. It subscribes to the server's shell for
 a snapshot and live changes. After a disconnect it retries with backoff and
 loads a fresh snapshot. Vite proxies the descriptor, pairing, RPC ticket and
-WebSocket routes to the local development server.
+WebSocket routes to the local development server, along with history and assets.
+
+A thread opens with a recent snapshot and follows live updates. **Load earlier
+messages** fetches a page while keeping the current reading position. Expand a
+tool row to see its output. The reply composer queues follow-ups during a run.
+Pending approvals show the request and its available decisions. The browser
+renders Markdown without embedded HTML and only loads images from the
+server’s asset route.
 
 The shell uses the browser's language and color scheme. Its icons come from
 `assets/icons/` and its colors follow the desktop palettes in
