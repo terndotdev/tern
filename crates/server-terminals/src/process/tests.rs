@@ -178,7 +178,7 @@ fn a_terminal_gets_a_utf8_locale_only_when_its_environment_names_none() {
 #[test]
 fn resolves_shell_candidates_with_override_and_deduplication() {
     let base = BTreeMap::from([("SHELL".to_owned(), "/bin/zsh".to_owned())]);
-    let candidates = resolve_shell_candidates(Some("/bin/bash"), &base);
+    let candidates = resolve_shell_candidates(Some("/bin/bash"), &base, false);
     assert_eq!(candidates[0].shell, "/bin/bash");
     assert_eq!(candidates[1].shell, "/bin/zsh");
     let zsh_args: &[&str] = if cfg!(target_os = "macos") {

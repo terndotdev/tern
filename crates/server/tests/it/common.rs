@@ -277,8 +277,12 @@ pub async fn start_own(base_dir: &Path) -> TestResult<(Arc<Own>, String)> {
 /// developer's own config, shell startup files or shell history.
 pub fn scratch_tools(home: &Path) -> Tools {
     let mut tools = Tools::system();
+    let app_data = home.join("AppData");
     tools.env = vec![
         ("HOME".into(), Some(home.into())),
+        ("USERPROFILE".into(), Some(home.into())),
+        ("APPDATA".into(), Some(app_data.join("Roaming").into())),
+        ("LOCALAPPDATA".into(), Some(app_data.join("Local").into())),
         ("XDG_CONFIG_HOME".into(), None),
         ("ZDOTDIR".into(), None),
     ];

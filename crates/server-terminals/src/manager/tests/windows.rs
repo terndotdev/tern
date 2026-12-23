@@ -76,6 +76,8 @@ async fn powershell_starts_by_itself_and_its_commands_end_with_the_terminal() {
         running.child_command.map(|name| name.to_ascii_lowercase()),
         Some("ping".to_owned())
     );
+    let history = std::fs::read_to_string(dir.path().join("home/.powershell_history")).unwrap();
+    assert!(history.contains("6 * 7"), "{history:?}");
 
     manager
         .close(CloseInput {

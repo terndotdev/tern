@@ -98,16 +98,19 @@ pub(super) fn shell_args(name: &str, macos: bool) -> Vec<String> {
     }
 }
 
+/// The shells to try in turn for a terminal in `base_env`, `terminal_shell` first. With
+/// `moved_home`, that names another home than the account's.
 pub fn resolve_shell_candidates(
     terminal_shell: Option<&str>,
     base_env: &BTreeMap<String, String>,
+    moved_home: bool,
 ) -> Vec<ShellCandidate> {
     let configured = terminal_shell
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let mut candidates = if cfg!(windows) {
-        windows::candidates(configured, base_env)
+        windows::candidates(configured, base_env, moved_home)
     } else {
         posix_candidates(configured, base_env)
     };

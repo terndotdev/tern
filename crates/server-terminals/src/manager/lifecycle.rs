@@ -64,7 +64,7 @@ impl TerminalManager {
             .and_then(|e| e.get("TERN_TERMINAL_SHELL"))
             .map(String::as_str)
             .or_else(|| self.base_env.get("TERN_TERMINAL_SHELL").map(String::as_str));
-        let candidates = resolve_shell_candidates(shell_override, &self.base_env);
+        let candidates = resolve_shell_candidates(shell_override, &self.base_env, self.moved_home);
         let home = home_directory(&self.base_env);
         let spawn_env = create_spawn_env(
             &with_installed_programs(&self.base_env),

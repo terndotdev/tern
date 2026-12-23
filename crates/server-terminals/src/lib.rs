@@ -10,5 +10,7 @@ pub mod pty;
 pub mod sanitize;
 pub mod scripts;
 pub mod store;
+#[cfg(test)]
+mod testing;
 mod util;
 pub mod viewers;

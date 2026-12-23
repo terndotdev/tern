@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use tokio::sync::oneshot;
 
+use crate::testing::scratch_home;
 use crate::viewers::Grid;
 
 use super::attach::{AttachGuard, apply_attach_snapshot_retention};
@@ -29,19 +30,10 @@ fn manager_in(dir: &Path) -> Arc<TerminalManager> {
 
 /// [`manager_in`], with `shell` set as the user's.
 fn manager_with_shell(dir: &Path, shell: Option<String>) -> Arc<TerminalManager> {
-    let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    TerminalManager::with_environment(
-        dir.join("logs"),
-        None,
-        PortDiscovery::new(),
-        [
-            ("HOME".to_owned(), Some(home.to_string_lossy().into_owned())),
-            ("XDG_CONFIG_HOME".to_owned(), None),
-            ("TERN_TERMINAL_SHELL".to_owned(), shell),
-        ],
-    )
-    .unwrap()
+    let mut environment = scratch_home(&dir.join("home"));
+    environment.push(("TERN_TERMINAL_SHELL".to_owned(), shell));
+    TerminalManager::with_environment(dir.join("logs"), None, PortDiscovery::new(), environment)
+        .unwrap()
 }
 
 /// The Bash that comes with Git for Windows, which is in a folder of its own.

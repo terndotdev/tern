@@ -59,17 +59,11 @@ async fn runs_sync_setup_script_and_observes_exit_code() {
     std::fs::create_dir_all(&worktree).unwrap();
     let ports = PortDiscovery::new();
     // The script's shell starts in a scratch home, away from the developer's startup files.
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
     let terminals = TerminalManager::with_environment(
         dir.path().join("logs"),
         None,
         ports,
-        [
-            ("HOME".to_owned(), Some(home.to_string_lossy().into_owned())),
-            ("XDG_CONFIG_HOME".to_owned(), None),
-            ("ZDOTDIR".to_owned(), None),
-        ],
+        crate::testing::scratch_home(&dir.path().join("home")),
     )
     .unwrap();
 
