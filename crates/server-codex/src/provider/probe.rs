@@ -4,8 +4,8 @@
 //!
 //! The answer comes back at once, and the process stops later: Codex runs `git` (and `ssh`) for
 //! plugin marketplaces at launch and does not wait for them, so killing it mid-fetch strands
-//! `ssh` in an agent request. It runs in a process group of its own, and is stopped once nothing
-//! else runs in that group, or after a minute.
+//! `ssh` in an agent request. It runs in a process group of its own (on Windows in a job), and is
+//! stopped once nothing else runs in there, or after a minute.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -137,16 +137,15 @@ impl Drop for Opened {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        let pid = client.pid();
-        match (pid, tokio::runtime::Handle::try_current()) {
-            (Some(pid), Ok(runtime)) => {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
                 runtime.spawn(async move {
-                    let _ = tokio::time::timeout(STARTUP_WORK_GRACE, idle(pid)).await;
+                    let _ = tokio::time::timeout(STARTUP_WORK_GRACE, idle(&client)).await;
                     drop(client);
                     drop(guard);
                 });
             }
-            _ => {
+            Err(_) => {
                 drop(client);
                 drop(guard);
             }
@@ -154,17 +153,22 @@ impl Drop for Opened {
     }
 }
 
-/// Waits until nothing but the app-server itself runs in its process group.
-async fn idle(pid: u32) {
-    while platform::group_is_busy(pid).await {
+/// Waits until nothing but the app-server itself runs of what it started.
+async fn idle(client: &Client) {
+    while platform::is_busy(client).await {
         tokio::time::sleep(STARTUP_WORK_POLL).await;
     }
 }
 
 #[cfg(unix)]
 mod platform {
+    use crate::Client;
+
     /// `codexProcessGroupIsBusy`: a failed `pgrep` counts as idle.
-    pub(super) async fn group_is_busy(pid: u32) -> bool {
+    pub(super) async fn is_busy(client: &Client) -> bool {
+        let Some(pid) = client.pid() else {
+            return false;
+        };
         let Ok(output) = tokio::process::Command::new("pgrep")
             .args(["-g", &pid.to_string()])
             .kill_on_drop(true)
@@ -184,13 +188,16 @@ mod platform {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod platform {
-    /// Windows has no process groups to wait on; the process stops at once.
-    pub(super) async fn group_is_busy(_pid: u32) -> bool {
-        false
+    use crate::Client;
+
+    /// A job that cannot be read counts as idle.
+    pub(super) async fn is_busy(client: &Client) -> bool {
+        client.tree().running().is_ok_and(|programs| programs > 1)
     }
 
+    /// [`Client::spawn`] already runs it in a job of its own.
     pub(super) fn own_group(_command: &mut tokio::process::Command) {}
 }
 

@@ -6,6 +6,7 @@ use ring::digest::{Context, SHA256};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use tern_server_store::file_lock::FileLock;
 
 const FILES: [&str; 3] = ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"];
 type Manifest = [(u64, &'static str); 3];
@@ -78,10 +79,9 @@ fn pinned(release: &Release) -> Result<Manifest, Error> {
     })
 }
 
-pub(super) fn maintenance(directory: &Path) -> Result<File, Error> {
-    let lock = File::open(directory.parent().ok_or(Error::Record)?)?;
-    lock.try_lock().map_err(|_| Error::InUse)?;
-    Ok(lock)
+pub(super) fn maintenance(directory: &Path) -> Result<FileLock, Error> {
+    let tools = File::open(directory.parent().ok_or(Error::Record)?)?;
+    FileLock::exclusive(tools).map_err(|_| Error::InUse)
 }
 
 #[derive(PartialEq)]
@@ -111,7 +111,7 @@ fn stamp(m: &fs::Metadata) -> Stamp {
 /// A verified installation held against activation and removal until the
 /// shadow child exits. Never resolve the executable through PATH.
 pub struct ShadowRuntime {
-    lock: File,
+    lock: FileLock,
     directory: PathBuf,
     stamps: Vec<Stamp>,
 }
@@ -138,8 +138,7 @@ impl ShadowRuntime {
         for path in [tools, root] {
             trusted(path, true)?;
         }
-        let lock = File::open(tools)?;
-        lock.try_lock_shared().map_err(|_| Error::InUse)?;
+        let lock = FileLock::shared(File::open(tools)?).map_err(|_| Error::InUse)?;
         let active: Active = read_record(&root.join("active.json"))?;
         if active.version != release.version() {
             return Err(Error::Integrity);

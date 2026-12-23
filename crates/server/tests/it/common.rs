@@ -4,6 +4,7 @@
 //! (`fake_provider`).
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock};
@@ -582,6 +583,35 @@ pub fn source_bridge(node: &Path) -> TestResult<tern_server::bridge::Command> {
     Ok(own::source_bridge(node))
 }
 
+/// [`source_bridge`] in an environment of its own: `home` for its home folder, `scratch` for what it
+/// writes, and only Node and the system's programs on `PATH`.
+pub fn clean_bridge(
+    node: &Path,
+    home: &Path,
+    scratch: &Path,
+) -> TestResult<tern_server::bridge::Command> {
+    let mut path = vec![node.parent().ok_or("missing Node directory")?.to_owned()];
+    match system_root() {
+        Some((_, root)) => path.push(Path::new(&root).join("System32")),
+        None => path.extend(["/usr/bin".into(), "/bin".into()]),
+    }
+    let mut command = source_bridge(node)?
+        .env("HOME", home)
+        .env("PATH", std::env::join_paths(path)?)
+        .env("TMPDIR", scratch)
+        .env("npm_config_offline", "true");
+    command.env.extend(system_root());
+    command.clear_env = true;
+    Ok(command)
+}
+
+/// The variable Windows' programs, Node among them, do not start without, for an otherwise empty
+/// environment. There is none elsewhere.
+pub fn system_root() -> Option<(OsString, OsString)> {
+    let name = "SystemRoot";
+    std::env::var_os(name).map(|root| (name.into(), root))
+}
+
 /// An empty scratch folder for one test, removed when the guard drops, and its canonical path.
 pub fn scratch() -> std::io::Result<(tempfile::TempDir, PathBuf)> {
     let dir = tempfile::tempdir()?;
@@ -597,7 +627,7 @@ pub fn node() -> TestResult<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join("node"))
+        .map(|dir| dir.join(if cfg!(windows) { "node.exe" } else { "node" }))
         .find(|node| node.is_file())
         .ok_or_else(|| "install Node on PATH or set TERN_NODE".into())
 }

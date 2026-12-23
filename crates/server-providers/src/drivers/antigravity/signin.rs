@@ -525,7 +525,8 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<Option<Account>,
     let mut env = prepared.env.clone();
     env.remove("DISPLAY");
     env.remove("WAYLAND_DISPLAY");
-    let mut child = tokio::process::Command::new(&prepared.command)
+    let mut command = tokio::process::Command::new(&prepared.command);
+    command
         .args(&prepared.args)
         .arg("--login")
         .current_dir(cwd.path())
@@ -533,9 +534,8 @@ async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<Option<Account>,
         .envs(&env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = tern_server_process::spawn(&mut command)
         .map_err(|_| failed("Could not start Antigravity sign-in."))?;
     let (submit, answer) = oneshot::channel::<String>();
     lock(&run.state).submit = Some(submit);

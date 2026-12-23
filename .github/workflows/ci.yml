@@ -288,7 +288,7 @@ jobs:
   # The tests that need Node run here too, but not while the list of tests
   # Windows leaves out holds all of them: `windows-node` is then false, so
   # neither Node nor the adapter's packages are installed, and a change to
-  # the adapter alone skips the job (#1219).
+  # the adapter alone skips the job.
   windows-server-test:
     needs: changes
     if: needs.changes.outputs.windows-server != '' || needs.changes.outputs.windows-node == 'true'

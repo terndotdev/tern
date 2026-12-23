@@ -263,14 +263,13 @@ pub fn custom_endpoint(base_url: Option<&str>) -> Option<String> {
 }
 
 /// What a signed-out instance tells the user to do: `claude auth login`, on the instance's Claude
-/// home when it has its own (`claudeSignedOutMessage`).
+/// home when it has its own (`claudeSignedOutMessage`). Upstream writes the folders as JSON, which
+/// doubles the backslashes of a Windows path.
 pub fn signed_out_message(config_dir: Option<&str>, cwd: &str) -> String {
     let Some(config_dir) = config_dir else {
         return "Claude Code is not authenticated. Run `claude auth login` and try again.".into();
     };
     format!(
-        "Claude could not authenticate. For subscription login, run `claude auth login` on this environment's machine from {}, with CLAUDE_CONFIG_DIR set to {}, then start a new thread. For API-key authentication, check this instance's configured credentials.",
-        json!(cwd),
-        json!(config_dir)
+        "Claude could not authenticate. For subscription login, run `claude auth login` on this environment's machine from \"{cwd}\", with CLAUDE_CONFIG_DIR set to \"{config_dir}\", then start a new thread. For API-key authentication, check this instance's configured credentials."
     )
 }

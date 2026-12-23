@@ -8838,6 +8838,7 @@ dependencies = [
  "tern-server-files",
  "tern-server-mcp",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-projection",
  "tern-server-projects",
  "tern-server-provider",
@@ -8901,6 +8902,7 @@ dependencies = [
  "tempfile",
  "tern-server-acp-core",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
@@ -8922,6 +8924,7 @@ dependencies = [
  "tempfile",
  "tern-server-bridge",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
@@ -9011,6 +9014,7 @@ dependencies = [
  "futures-util",
  "serde",
  "serde_json",
+ "tern-server-process",
  "tokio",
  "tracing",
 ]
@@ -9030,6 +9034,7 @@ dependencies = [
  "tern-server-bridge",
  "tern-server-files",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-wire",
  "tokio",
@@ -9056,6 +9061,7 @@ dependencies = [
  "tempfile",
  "tern-server-bridge",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-store",
  "tern-server-wire",
@@ -9099,6 +9105,7 @@ dependencies = [
  "tempfile",
  "tern-protocol",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-store",
  "tern-server-wire",
  "tokio",
@@ -9163,6 +9170,15 @@ dependencies = [
  "same-file",
  "tempfile",
  "windows-registry 0.6.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tern-server-process"
+version = "1.20261219.1"
+dependencies = [
+ "tempfile",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 
@@ -9268,6 +9284,7 @@ dependencies = [
  "tern-server-claude",
  "tern-server-codex",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-provider",
  "tern-server-store",
  "tern-server-text-generation",
@@ -9378,6 +9395,7 @@ dependencies = [
  "tempfile",
  "tern-server-assets",
  "tern-server-paths",
+ "tern-server-process",
  "tern-server-store",
  "tern-server-wire",
  "tokio",

@@ -74,7 +74,7 @@ impl State {
     pub(super) fn registration(&self) -> io::Result<Option<String>> {
         let binding = self.binding()?;
         let file = File::from(openat(
-            &self.ledger,
+            &*self.ledger,
             name(binding),
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
@@ -97,8 +97,8 @@ impl State {
     fn register(&self, binding: &Binding, digest: &str) -> io::Result<()> {
         let temp = format!(".register-{}", Uuid::new_v4());
         create(&self.ledger, &temp, &record(binding, digest))?;
-        if let Err(error) = renameat(&self.ledger, &temp, &self.ledger, name(binding)) {
-            let _ = unlinkat(&self.ledger, &temp, AtFlags::empty());
+        if let Err(error) = renameat(&*self.ledger, &temp, &*self.ledger, name(binding)) {
+            let _ = unlinkat(&*self.ledger, &temp, AtFlags::empty());
             return Err(error.into());
         }
         self.ledger.sync_all()

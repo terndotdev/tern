@@ -318,17 +318,16 @@ fn ca_bundle(base: &HashMap<String, String>) -> Option<PathBuf> {
 async fn preflight(helper: &BrowserHelper, env: HashMap<String, String>) -> Result<(), AcpError> {
     let failed = || AcpError::transport("Antigravity browser suppression could not be verified.");
     let run = async {
-        let mut child = tokio::process::Command::new(&helper.program)
+        let mut command = tokio::process::Command::new(&helper.program);
+        command
             .args(&helper.args)
             .arg(BROWSER_PREFLIGHT_URL)
             .env_clear()
             .envs(env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|_| failed())?;
+            .stderr(Stdio::piped());
+        let mut child = tern_server_process::spawn(&mut command).map_err(|_| failed())?;
         let limit = PREFLIGHT_OUTPUT_LIMIT as u64 + 1;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let out = child.stdout.take().map(|pipe| pipe.take(limit));

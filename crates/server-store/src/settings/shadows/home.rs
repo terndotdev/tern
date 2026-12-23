@@ -8,6 +8,7 @@
 //! a missing bound directory at the same path, even when it looks empty.
 
 use super::{Row, Settings, conflict, ledger, reserved, sha256_hex};
+use crate::file_lock::FileLock;
 use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,7 +40,7 @@ pub struct CodexShadowHome {
     id: String,
     path: PathBuf,
     directory: File,
-    marker: File,
+    marker: FileLock,
     login_base: Option<File>,
 }
 
@@ -125,11 +126,11 @@ fn acquire(settings: &Path, id: &str, prepare: bool) -> io::Result<CodexShadowHo
     require(binding.ready)?;
     let (directory, marker) = state.verify(binding, &binding.generation.to_string())?;
     // Never wait for a running helper or a turn while holding the ledger.
-    if prepare {
-        marker.try_lock()?;
+    let marker = if prepare {
+        FileLock::exclusive(marker)?
     } else {
-        marker.try_lock_shared()?;
-    }
+        FileLock::shared(marker)?
+    };
     let handle = CodexShadowHome {
         settings: settings.to_owned(),
         id: id.to_owned(),
@@ -211,7 +212,7 @@ fn marker(dir: &File) -> io::Result<File> {
 struct State {
     settings: PathBuf,
     root: File,
-    ledger: File,
+    ledger: FileLock,
     rows: Vec<Row>,
     index: usize,
 }

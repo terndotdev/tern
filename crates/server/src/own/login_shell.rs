@@ -475,31 +475,8 @@ mod platform {
         command.creation_flags(0x0000_0200);
     }
 
-    /// How long `taskkill` may take before tern stops waiting for it.
-    const TASKKILL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-    /// Ends the process `group` names and what it started, waiting for
-    /// `taskkill` at most `TASKKILL_WAIT` and ending one that stalls.
-    pub(super) fn kill_group(group: u32) {
-        let Ok(mut taskkill) = Command::new("taskkill")
-            .args(["/PID", &group.to_string(), "/T", "/F"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let deadline = std::time::Instant::now() + TASKKILL_WAIT;
-        while matches!(taskkill.try_wait(), Ok(None)) {
-            if std::time::Instant::now() >= deadline {
-                let _ = taskkill.kill();
-                let _ = taskkill.wait();
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
+    /// Leaves it to the caller, which ends the program itself.
+    pub(super) fn kill_group(_group: u32) {}
 }
 
 #[cfg(test)]

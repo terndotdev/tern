@@ -3,10 +3,12 @@
 //! hold (`baseline`); its maintenance in the background
 //! (`maintenance`, with the purge of swept and deleted threads, `purge`); and the files beside
 //! it: the secret store (`secrets`) and the settings file (`settings`, `settings_secrets`), with
-//! the secret references its credentials can name (`secret_reference`).
+//! the secret references its credentials can name (`secret_reference`), and the locks several
+//! processes take on them (`file_lock`).
 
 pub mod baseline;
 pub mod db;
+pub mod file_lock;
 pub mod maintenance;
 pub mod purge;
 pub mod secret_reference;

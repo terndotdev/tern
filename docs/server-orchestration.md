@@ -1153,7 +1153,7 @@ The methods are in [where the Node adapter's protocol ends](bridge-to-rust.md#wh
 
 - Rust starts the adapter when the registry first checks Claude or a session first needs it, and checks the protocol version in `initialize`, which also names the SDK's version and where it found it (`sdkSource`: `installed` or `local`). An adapter that answers with another version, or not within a minute, is stopped and the call fails.
 - When the adapter exits, Rust ends the queries it ran: the turn under way on each fails, and the next turn opens a new query that resumes the stored Claude session ([Recovery in own mode](#recovery-in-own-mode)). The next ask starts a new adapter, at most once a second.
-- On shutdown, Rust sends `shutdown`, closes stdin, and kills the adapter if it has not exited within five seconds. Each Claude CLI runs in a process group of its own, so ending the adapter stops its MCP servers and jobs too.
+- On shutdown, Rust sends `shutdown`, closes stdin, and kills the adapter if it has not exited within five seconds. Each Claude CLI runs in a process group of its own, on Windows in a Job Object, so ending the adapter stops its MCP servers and jobs too.
 
 What needs no SDK runs in Rust: `claude --version`, the transcript usage reader, Claude home detection, the usage limit mapping and Claude's text generation (`claude -p`).
 

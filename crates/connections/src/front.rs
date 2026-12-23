@@ -402,8 +402,8 @@ mod platform {
         command.creation_flags(0x0000_0200);
     }
 
-    /// Ends the server at once, as `kill -KILL` does: its own processes are
-    /// left to it, as on Unix.
+    /// Ends the server at once, as `kill -KILL` does. The agents and commands
+    /// it runs end with it (`tern-server-process`).
     pub(super) fn kill(pid: u32) -> Command {
         let mut kill = Command::new("taskkill");
         kill.args(["/PID", &pid.to_string(), "/F"]);

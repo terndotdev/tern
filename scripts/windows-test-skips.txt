@@ -6,21 +6,9 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# The tests run stand-in programs as POSIX scripts or /bin/sleep and stop them
-# with signals, which Windows cannot run, and managed Codex, which tern
-# installs itself, is not offered there yet. (#1219)
-binary_id(tern-server-acp-core) & test(=runtime::tests::the_registry_stopping_the_process_it_lent_ends_the_agent)
-binary_id(tern-server::it) & test(=own_access::own_mode_keeps_a_runtime_file_while_it_listens)
-binary_id(tern-server-vcs) & test(=git_actions::tests::generation_failure_preserves_the_index)
-binary_id(tern-server-vcs) & test(=git_actions::tests::poisoned_action_table_preserves_the_index)
-binary_id(tern-server-vcs) & test(=git_actions::tests::pushing_publishes_a_branch_and_keeps_tracking_on_a_separate_push_remote)
-binary_id(tern-server-vcs) & test(=git_actions::tests::unresolved_merge_markers_are_never_staged)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::a_check_says_why_the_cli_does_not_run)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::a_ready_check_gates_models_by_version_and_reads_the_limits)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::a_signed_out_or_failed_probe_says_what_to_do)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::limits_read_for_the_account_before_a_sign_in_change_are_never_shown)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::the_adapter_reads_the_scoped_catalog_and_the_bucket_names_a_check_recorded)
-binary_id(tern-server-providers) & test(=drivers::claude::tests::without_the_sdk_a_check_says_to_install_it_and_nothing_stands_in)
+# The tests run a stand-in Codex as a POSIX script, which Windows cannot run,
+# and managed Codex and Antigravity, which tern installs itself, are not
+# offered there yet. (#1219)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_login_outside_tern_and_a_redeemed_reset_show_on_the_row)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_lists_the_accounts_chatgpt_catalog)
 binary_id(tern-server-providers) & test(=drivers::codex::tests::a_managed_check_says_what_is_missing_before_it_probes)
@@ -44,6 +32,7 @@ binary_id(tern-server::it) & test(/^codex_shadow_switch::/)
 # Terminals refuse to start on Windows, with an error that says so, a
 # worktree's setup script and the settlement of busy threads run in them, and
 # the IPv6 localhost probe does not reach a listener there. (#1219)
+binary_id(tern-server::it) & test(=terminals::terminals)
 binary_id(tern-server::it) & test(=workspace::automatic_settlement)
 binary_id(tern-server::it) & test(=workspace::terminals)
 binary_id(tern-server::it) & test(=workspace::tracked_folder_launch_and_settlement)
@@ -70,12 +59,3 @@ binary_id(tern-server::it) & test(=own_agent_tools::preview::an_agent_drives_the
 binary_id(tern-preview) & test(=address::tests::files_open_only_on_this_mac)
 binary_id(tern-preview) & test(=navigation::tests::a_page_never_reaches_a_file_outside_its_folder)
 binary_id(tern-preview) & test(=session::tests::the_tab_is_named_by_title_then_host_then_file)
-
-# tern-server's tests that need Node look for `node` on PATH without its
-# `.exe`, and they run the Claude adapter's pipe and a terminal, which
-# Windows does not run yet. (#1219) While all of them are here, the Windows
-# jobs do not install Node (scripts/ci-changes.py, WINDOWS_NODE_TESTS); once
-# one leaves, they do again by themselves.
-binary_id(tern-server::it) & test(=claude_pipe::node_pipe)
-binary_id(tern-server::it) & test(=claude_pipe::the_adapter_runs_the_sdk_the_server_installed)
-binary_id(tern-server::it) & test(=terminals::terminals)

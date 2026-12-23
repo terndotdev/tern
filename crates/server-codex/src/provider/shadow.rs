@@ -271,13 +271,9 @@ pub async fn login(base: &Path, id: &str) -> Result<(), &'static str> {
 }
 
 async fn run_login(lease: Arc<Lease>) -> Result<(), &'static str> {
-    let mut child = lease
-        .command()
-        .map_err(|_| FAILED)?
-        .args(["login", "--device-auth"])
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| FAILED)?;
+    let mut command = lease.command().map_err(|_| FAILED)?;
+    let mut child =
+        tern_server_process::spawn(command.args(["login", "--device-auth"])).map_err(|_| FAILED)?;
     match timeout(Duration::from_secs(900), child.wait()).await {
         Ok(Ok(status)) if status.success() => (),
         _ => {

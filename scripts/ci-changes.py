@@ -90,6 +90,14 @@ SERVER = "tern-server"
 WINDOWS_NODE_TESTS = (
     "claude_pipe::node_pipe",
     "claude_pipe::the_adapter_runs_the_sdk_the_server_installed",
+    "codex_app_server::client",
+    "codex_app_server::controls",
+    "codex_app_server::approvals",
+    "codex_app_server::limited_turns",
+    "codex_app_server::questions::answer_after_the_codex_turn_completes",
+    "codex_app_server::questions::answer_while_the_codex_turn_is_running",
+    "codex_app_server::sessions",
+    "codex_app_server::tool_turn",
     "terminals::terminals",
 )
 WINDOWS_SKIPS = os.path.join(ROOT, "scripts", "windows-test-skips.txt")

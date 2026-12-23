@@ -128,7 +128,7 @@ impl Processes {
         }
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = tern_server_process::spawn(&mut command)?;
         #[cfg(unix)]
         let mut group = ProcessGroup(child.id());
         let stdout = child
@@ -162,10 +162,12 @@ impl Processes {
         })
         .await
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        // What it left running, such as `adb`'s server, serves the next command.
         #[cfg(unix)]
         {
             group.0 = None;
         }
+        child.tree().release()?;
         Ok(ProcessOutput {
             stdout,
             stderr,

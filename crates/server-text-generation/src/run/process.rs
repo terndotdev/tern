@@ -61,9 +61,8 @@ pub(crate) async fn run(spec: Spec<'_>, timeout: Duration) -> Result<Finished, F
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = command.spawn().map_err(Failure::Spawn)?;
+        .stderr(Stdio::piped());
+    let mut child = tern_server_process::spawn(&mut command).map_err(Failure::Spawn)?;
     let input = child.stdin.take();
     let write = async {
         if let (Some(mut pipe), Some(bytes)) = (input, spec.stdin) {

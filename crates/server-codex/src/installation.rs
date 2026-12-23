@@ -371,9 +371,8 @@ async fn probe_output(
         .env("CODEX_HOME", home)
         .env("USERPROFILE", home)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = process.spawn()?;
+        .stderr(Stdio::null());
+    let mut child = tern_server_process::spawn(process)?;
     let stdout = child.stdout.take();
     let mut output = Vec::new();
     let status = tokio::time::timeout(timeout, async {

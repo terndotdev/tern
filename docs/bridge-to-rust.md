@@ -85,7 +85,7 @@ Existing crates take the rest:
 - **Node to Rust notifications:** `query.message {queryId, message}` (an `SDKMessage` as the SDK gives it), `query.ended {queryId, error?, stderr?}` (the error's message, `errorClass` and `telemetryMessage`, and the end of the CLI's stderr when it ended before its first message)
 - **Node to Rust requests:** `query.spawned {queryId, pid}`, which the CLI waits on before it runs (upstream's launch gate, so the process is recorded first); `query.canUseTool {queryId, toolName, input, options}`, `query.elicitation {queryId, request, requestId}`, `query.userDialog {queryId, request, requestId}`, `query.hook {queryId, event, matcher, input, toolUseId}`, each answered with what the SDK callback returns
 
-The CLI runs in a process group of its own behind upstream's watch script, so closing the query or the Node program ending stops its MCP servers and jobs too.
+The CLI runs in a process group of its own behind upstream's watch script, so closing the query or the Node program ending stops its MCP servers and jobs too. Windows has no process groups: there tern-server puts the process `query.spawned` names in a Job Object, which ends what the CLI leaves running once it exits, and all of it when the server ends (`tern-server-process`). The Node program gives its CLIs five seconds to exit before it does, as the watch script gives a group.
 
 Nothing else stays in Node. No settings feed, secrets, registry, or upstream code.
 
