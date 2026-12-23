@@ -6,12 +6,14 @@
 //!   ([`state::Workflows::status`]), what the server can do
 //!   ([`state::Workflows::config`]) and what it sent
 //!   ([`state::Workflows::receive`]).
+//! - [`launch`] is what a user fills in to start a run, and the plan of one
+//!   before it starts. [`names`] has the words for tern's own workflows.
 //! - [`older`] holds the runs that ended before those the server sends by
 //!   itself.
 //! - [`steps`] says how far the steps of the open run are, and [`layout`]
 //!   where each sits when they are drawn as a flow.
 //! - [`server`] asks the server: for the run that is open, for the runs again
-//!   or for older ones, and to carry out a [`Command`].
+//!   or for older ones, for a plan, and to carry out a [`Command`].
 
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
@@ -21,7 +23,9 @@ use tern_protocol::workflow::{
     WorkflowStartInput, WorkflowStartResult, WorkflowWait, WorkflowWithdrawInput,
 };
 
+pub mod launch;
 pub mod layout;
+pub mod names;
 pub mod older;
 pub mod server;
 pub mod state;

@@ -32,6 +32,7 @@ use tern_providers_interface::modes;
 use tern_scheduled::schedule::{self as schedules, Draft, Kind, Preset, Unit};
 
 use crate::host::{self, ScheduledState, ScheduledTasksShown, TaskChoices};
+use crate::pickers;
 use crate::text::t;
 use tern_scheduled::server::ScheduledTaskCall;
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
@@ -754,101 +755,47 @@ impl TaskForm {
     }
 
     fn render_project(&self, choices: &TaskChoices, cx: &mut Context<Self>) -> AnyElement {
-        let st = t(cx);
-        let label = self
-            .project
-            .as_ref()
-            .and_then(|id| choices.projects.iter().find(|project| &project.id == id))
-            .map_or_else(
-                || st.choose_project.to_owned(),
-                |project| project.title.clone(),
-            );
-        let projects = choices.projects.clone();
-        let current = self.project.clone();
         let form = cx.weak_entity();
-        Button::new("task-project")
-            .outline()
-            .small()
-            .label(label)
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                projects.iter().fold(menu, |menu, project| {
-                    let (form, id) = (form.clone(), project.id.clone());
-                    menu.item(
-                        PopupMenuItem::new(project.title.clone())
-                            .checked(current.as_ref() == Some(&project.id))
-                            .on_click(move |_, _, cx| {
-                                let id = id.clone();
-                                // The dialog outlives its menus.
-                                let _ = form.update(cx, |form, cx| form.set_project(Some(id), cx));
-                            }),
-                    )
-                })
-            })
-            .into_any_element()
+        pickers::project(
+            "task-project",
+            &choices.projects,
+            self.project.as_ref(),
+            t(cx).choose_project,
+            move |id, cx| {
+                // The dialog outlives its menus.
+                let _ = form.update(cx, |form, cx| form.set_project(Some(id), cx));
+            },
+        )
     }
 
     fn render_model(&self, choices: &TaskChoices, cx: &mut Context<Self>) -> AnyElement {
         let st = t(cx);
         let locale = text::locale(cx);
         let chosen = self.model_choice(choices, cx).cloned();
-        let label = match (&chosen, self.model(cx)) {
-            (Some(choice), _) => choice.name.clone(),
-            // A saved model whose provider cannot run now still names it.
-            (None, Some(model)) => model
-                .0
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            (None, None) => st.no_model.to_owned(),
-        };
-        let models = choices.models.clone();
-        let current = self.model(cx);
         let form = cx.weak_entity();
-        let model = Button::new("task-model")
-            .outline()
-            .small()
-            .label(label)
-            .dropdown_caret(true)
-            .disabled(models.is_empty())
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                let mut provider = None;
-                models.iter().fold(menu, |menu, choice| {
-                    let menu = if provider.as_ref() != Some(&choice.provider) {
-                        provider = Some(choice.provider.clone());
-                        menu.label(choice.provider.clone())
-                    } else {
-                        menu
-                    };
-                    let (form, picked) = (form.clone(), choice.clone());
-                    menu.item(
-                        PopupMenuItem::new(choice.name.clone())
-                            .checked(current.as_ref().is_some_and(|model| choice.is(model)))
-                            .on_click(move |_, _, cx| {
-                                let picked = picked.clone();
-                                let _ = form.update(cx, |form, cx| {
-                                    let current = form.model(cx);
-                                    form.model =
-                                        Some(host::task_model(&picked, current.as_ref(), cx));
-                                    // A mode its provider lacks would fail each run.
-                                    let supported =
-                                        modes::runtime_modes(picked.runtime_modes.as_deref());
-                                    if !supported.iter().any(|mode| mode.id == form.runtime_mode)
-                                        && let Some(mode) = supported.last()
-                                    {
-                                        form.runtime_mode = mode.id.to_owned();
-                                    }
-                                    if !picked.plan_mode {
-                                        form.interaction_mode =
-                                            modes::DEFAULT_INTERACTION_MODE.to_owned();
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-            });
+        let model = pickers::model(
+            "task-model",
+            &choices.models,
+            self.model(cx).as_ref(),
+            st.no_model,
+            move |picked, cx| {
+                let _ = form.update(cx, |form, cx| {
+                    let current = form.model(cx);
+                    form.model = Some(host::task_model(picked, current.as_ref(), cx));
+                    // A mode its provider lacks would fail each run.
+                    let supported = modes::runtime_modes(picked.runtime_modes.as_deref());
+                    if !supported.iter().any(|mode| mode.id == form.runtime_mode)
+                        && let Some(mode) = supported.last()
+                    {
+                        form.runtime_mode = mode.id.to_owned();
+                    }
+                    if !picked.plan_mode {
+                        form.interaction_mode = modes::DEFAULT_INTERACTION_MODE.to_owned();
+                    }
+                    cx.notify();
+                });
+            },
+        );
         let supported = modes::runtime_modes(
             chosen
                 .as_ref()

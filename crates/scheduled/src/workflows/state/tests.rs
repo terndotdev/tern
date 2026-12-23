@@ -5,8 +5,8 @@ use tern_protocol::ids::ProjectId;
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowDecisionOutcome,
     WorkflowErrorReason, WorkflowQuestionRef, WorkflowRequestError, WorkflowRunRef,
-    WorkflowRunStatus, WorkflowStartInput, WorkflowWithdrawInput, WorkflowWorktree,
-    WorkflowWorktreeState,
+    WorkflowRunStatus, WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput,
+    WorkflowWorktree, WorkflowWorktreeState,
 };
 
 use super::*;
@@ -539,19 +539,47 @@ fn a_failed_command_stays_until_it_is_sent_again_or_put_away() {
         Some(Done::Resumed(false))
     );
     assert!(workflows.commands().is_empty());
+}
 
-    let start = Command::Start(WorkflowStartInput {
-        workflow: "second-opinion".into(),
-        version: 1,
-        input: serde_json::Map::new(),
-        idempotency_key: "start-1".into(),
-        title: None,
-    });
-    let sent = workflows.begin(start.clone()).unwrap();
-    assert!(workflows.begin(start).is_none());
-    finish(&mut workflows, sent, Err(Failure::Offline));
-    workflows.dismiss(sent);
+#[test]
+fn a_start_answers_the_one_that_asked_and_leaves_nothing_behind() {
+    let start = || {
+        Command::Start(WorkflowStartInput {
+            workflow: "second-opinion".into(),
+            version: 1,
+            input: serde_json::Map::new(),
+            idempotency_key: "start-1".into(),
+            title: None,
+        })
+    };
+    let answered = |workflows: &mut Workflows, result: Result<Done, Failure>| {
+        let command = workflows.begin(start()).unwrap();
+        assert!(workflows.begin(start()).is_none(), "one is on its way");
+        workflows.finish_start(Answer { command, result })
+    };
+    let mut workflows = loaded();
+    assert_eq!(
+        answered(&mut workflows, Err(Failure::Offline)),
+        Err(Failure::Offline)
+    );
     assert!(workflows.commands().is_empty());
+
+    let started = WorkflowStartResult {
+        run_id: id("run-6"),
+        started: true,
+    };
+    let done = Done::Started(started.clone());
+    assert_eq!(answered(&mut workflows, Ok(done.clone())), Ok(started));
+    assert!(workflows.commands().is_empty());
+
+    // The run it made is on a server that is not there any more.
+    let command = workflows.begin(start()).unwrap();
+    connect(&mut workflows, "home-reinstalled");
+    let result = Ok(done);
+    assert_eq!(
+        workflows.finish_start(Answer { command, result }),
+        Err(Failure::Unanswered)
+    );
 }
 
 #[test]

@@ -8753,8 +8753,10 @@ dependencies = [
  "tern-core",
  "tern-l10n",
  "tern-protocol",
+ "tern-providers-interface",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

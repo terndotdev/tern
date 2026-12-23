@@ -5,8 +5,9 @@ use tern_backend::{Backend, Session};
 use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, RESUME_WORKFLOW_RUN, START_WORKFLOW,
-    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowResumeResult,
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, RESUME_WORKFLOW_RUN,
+    START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput,
+    WorkflowPlan, WorkflowPlanInput, WorkflowResumeResult,
 };
 
 use super::older::OlderPage;
@@ -55,6 +56,24 @@ pub fn load_older(
             result: session.call(WORKFLOW_HISTORY, input).await,
         }
     })
+}
+
+/// The plan a run started with `input` would follow, before anything starts.
+/// Asking again does no harm, so an answer that got lost counts as no
+/// connection.
+pub fn plan(
+    backend: &Backend,
+    input: WorkflowPlanInput,
+) -> impl Future<Output = Result<WorkflowPlan, Failure>> + use<> {
+    let session = backend.session();
+    async move {
+        let session = session.ok_or(Failure::Offline)?;
+        let plan = session.call(PLAN_WORKFLOW, input).await;
+        plan.map_err(|error| match error {
+            RpcError::Interrupted | RpcError::Closed(_) => Failure::Offline,
+            error => Failure::said(&error),
+        })
+    }
 }
 
 /// Sends `command` on the connection that is up, once the answer is awaited,

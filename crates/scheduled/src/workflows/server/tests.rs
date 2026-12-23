@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use tern_backend::{Event, Route};
 use tern_core::Endpoint;
 use tern_core::activity::Presence;
-use tern_protocol::ids::WorkflowQuestionId;
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId};
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
+use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS, WorkflowAnswerInput, WorkflowCancelInput,
     WorkflowErrorReason, WorkflowRunRef,
@@ -21,8 +22,9 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::testing::{older_workflow_runs, workflow_run, workflow_runs};
+use crate::testing::{older_workflow_runs, second_opinion_plan, workflow_run, workflow_runs};
 use crate::workflows::Filter;
+use crate::workflows::launch::Setup;
 use crate::workflows::state::Standing;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -327,4 +329,38 @@ async fn older_runs_are_asked_for_behind_the_last_one() {
     client.workflows.take_older(page.await.unwrap());
     assert_eq!(client.workflows.list(Filter::All).len(), 7);
     assert!(!client.workflows.older().has_more());
+}
+
+#[tokio::test]
+async fn a_plan_is_asked_for_only_with_a_connection_that_lasts() {
+    let asked = || {
+        let model = || ModelSelection(json!({"instanceId": "codex", "model": "gpt-5"}));
+        let setup = Setup {
+            project: ProjectId("project-1".into()),
+            first: model(),
+            second: model(),
+            comparison: model(),
+        };
+        setup.plan()
+    };
+    let listener = listen().await;
+    let client = Client::start(&listener);
+    assert_eq!(
+        plan(&client.backend, asked()).await,
+        Err(Failure::Offline),
+        "nothing is up yet"
+    );
+
+    let mut server = Server::accept(&listener, true).await;
+    server.ask(SUBSCRIBE_WORKFLOWS).await;
+    let planned = tokio::spawn(plan(&client.backend, asked()));
+    let id = server.ask(PLAN_WORKFLOW).await;
+    let whole = second_opinion_plan(&asked());
+    server.succeed(&id, json!(whole)).await;
+    assert_eq!(planned.await.unwrap(), Ok(whole));
+
+    let lost = tokio::spawn(plan(&client.backend, asked()));
+    server.ask(PLAN_WORKFLOW).await;
+    drop(server);
+    assert_eq!(lost.await.unwrap(), Err(Failure::Offline));
 }

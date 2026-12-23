@@ -23,6 +23,7 @@ use tern_ui::redraw;
 use rows::{Move, Rows};
 use text::t;
 
+pub mod launcher;
 mod list;
 pub(crate) mod marks;
 mod rows;
