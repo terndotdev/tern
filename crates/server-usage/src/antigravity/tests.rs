@@ -319,7 +319,7 @@ fn reads_allowed_profiles_and_never_an_unread_instances_profile() {
             state_dir: &state,
         },
     );
-    let canonical = |path: PathBuf| std::fs::canonicalize(path).unwrap();
+    let canonical = |path: PathBuf| tern_server_paths::canonicalize(path).unwrap();
     assert_eq!(
         resolved.antigravity,
         [
@@ -381,7 +381,7 @@ async fn sums_as_the_recorded_upstream_answer() {
             .sources
             .iter()
             .map(|source| {
-                let path = &source.fingerprint.resolved_home_path;
+                let path = source.fingerprint.resolved_home_path.replace('\\', "/");
                 path[path.find("/home/").or_else(|| path.find("/base/")).unwrap()..].to_owned()
             })
             .collect()

@@ -1,7 +1,7 @@
 //! Choosing and finding the shell a terminal starts.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -181,29 +181,7 @@ fn resolve_against(cwd: &Path, raw: &str) -> PathBuf {
     if raw.is_empty() {
         return cwd.to_path_buf();
     }
-    let path = Path::new(raw);
-    let joined = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-    normalize_lexical(&joined)
-}
-
-pub(super) fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(Component::RootDir.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    out
+    tern_server_paths::lexical(&cwd.join(raw))
 }
 
 impl ShellCandidate {

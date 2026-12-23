@@ -54,32 +54,20 @@ struct RawTranscript {
     truncated: bool,
 }
 
-/// Node's `fileURLToPath` on POSIX: a `file:` URL without a host, whose path names no encoded
-/// slash and decodes as UTF-8.
+/// Node's `fileURLToPath`: a `file:` URL without a host, whose path names no encoded separator and
+/// decodes as UTF-8.
 fn file_url_to_path(uri: &str) -> Option<PathBuf> {
     let url = Url::parse(uri).ok()?;
     if url.scheme() != "file" || url.host_str().is_some_and(|host| !host.is_empty()) {
         return None;
     }
-    let path = url.path();
-    if path.to_ascii_lowercase().contains("%2f") {
+    let path = url.path().to_ascii_lowercase();
+    if path.contains("%2f") || (cfg!(windows) && path.contains("%5c")) {
         return None;
     }
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' {
-            let hex = bytes.get(index + 1..index + 3)?;
-            let hex = std::str::from_utf8(hex).ok()?;
-            decoded.push(u8::from_str_radix(hex, 16).ok()?);
-            index += 3;
-        } else {
-            decoded.push(bytes[index]);
-            index += 1;
-        }
-    }
-    String::from_utf8(decoded).ok().map(PathBuf::from)
+    url.to_file_path()
+        .ok()
+        .filter(|path| path.to_str().is_some())
 }
 
 /// `readChildTranscriptRaw`: the tail of the transcript at the child's own unlinked profile
@@ -98,7 +86,7 @@ fn read_child_transcript_raw(
     let expected = managed_path(profile_root, &segments, EntryKind::File)?.path;
     if let Some(log_uri) = &child.log_uri {
         let named = file_url_to_path(log_uri)?;
-        if std::fs::canonicalize(named).ok()? != expected {
+        if tern_server_paths::canonicalize(named).ok()? != expected {
             return None;
         }
     }

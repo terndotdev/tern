@@ -45,7 +45,7 @@ pub fn managed_path(
         info = Some(entry);
     }
     let info = info?;
-    (fs::canonicalize(&current).ok()? == current).then_some(ManagedEntry {
+    (tern_server_paths::canonicalize(&current).ok()? == current).then_some(ManagedEntry {
         path: current,
         info,
     })
@@ -53,7 +53,7 @@ pub fn managed_path(
 
 /// `antigravityProfileRoot`: the profile's canonical path.
 pub fn profile_root(profile_directory: &Path) -> Option<PathBuf> {
-    fs::canonicalize(profile_directory).ok()
+    tern_server_paths::canonicalize(profile_directory).ok()
 }
 
 /// A folder's entry names. Node's `readdir` lists them sorted by their bytes (libuv sorts what

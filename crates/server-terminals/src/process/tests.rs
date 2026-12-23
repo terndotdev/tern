@@ -4,6 +4,8 @@ use std::path::Path;
 #[cfg(unix)]
 use nix::sys::signal::Signal;
 
+use tern_server_paths::testing::local;
+
 use super::shell::shell_args;
 use super::*;
 
@@ -55,7 +57,7 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
     let env: BTreeMap<String, String> = create_spawn_env(
         &base,
         Some(&runtime),
-        Path::new("/Users/alice"),
+        Path::new(&local("/Users/alice")),
         "t-1",
         "0.1.0",
         "ko_KR.UTF-8",
@@ -75,10 +77,7 @@ fn builds_spawn_env_stripping_the_servers_own_and_preserving_explicit_colorterm(
     assert_eq!(env.get("TERN_THREAD_ID").map(String::as_str), Some("t-1"));
     assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("tern"));
     assert_eq!(env.get("COLORTERM").map(String::as_str), Some(""));
-    assert_eq!(
-        env.get("CODEX_HOME").map(String::as_str),
-        Some("/Users/alice/my-codex")
-    );
+    assert_eq!(env.get("CODEX_HOME"), Some(&local("/Users/alice/my-codex")));
     assert_eq!(
         env.get("fish_features").map(String::as_str),
         Some("no-query-term")

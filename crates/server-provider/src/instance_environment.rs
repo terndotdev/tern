@@ -38,14 +38,5 @@ pub fn merge_instance_environment(
 
 /// `expandHomePath`.
 pub fn expand_home_path(value: &str, home: &Path) -> String {
-    if value == "~" {
-        return home.display().to_string();
-    }
-    match value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("~\\"))
-    {
-        Some(rest) => home.join(rest).display().to_string(),
-        None => value.to_owned(),
-    }
+    tern_server_paths::expand_home(value, &home.to_string_lossy())
 }

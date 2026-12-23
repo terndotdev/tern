@@ -2,32 +2,18 @@
 //! attachments folder only, ported from upstream's `AntigravityClientFiles.ts`.
 
 use std::io::ErrorKind;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tern_server_acp_core::rpc::AcpError;
+use tern_server_paths::{is_on_unknown_share, resolve_here};
 
 const CLIENT_FILE_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// `path.resolve`: the path made absolute against `base` and the process's folder, its `.` and
 /// `..` parts resolved without reading the disk.
 fn resolve(base: Option<&str>, path: &str) -> PathBuf {
-    let mut joined = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    if let Some(base) = base {
-        joined.push(base);
-    }
-    joined.push(path);
-    let mut resolved = PathBuf::from("/");
-    for component in joined.components() {
-        match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(part) => resolved.push(part),
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
-        }
-    }
-    resolved
+    resolve_here(&[base.unwrap_or_default(), path]).into()
 }
 
 /// Whether something sits at `path`, even a dangling link. An entry that cannot be checked counts
@@ -58,11 +44,14 @@ fn resolve_client_file_path(
     } else {
         return Err(outside());
     };
+    if is_on_unknown_share(&resolved.to_string_lossy(), allowed_roots) {
+        return Err(outside());
+    }
     // Canonicalize the deepest existing ancestor, so a link above missing folders cannot escape.
     let mut candidate = resolved;
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
     let real = loop {
-        if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+        if let Ok(canonical) = tern_server_paths::canonicalize(&candidate) {
             break missing
                 .iter()
                 .rev()
@@ -79,7 +68,7 @@ fn resolve_client_file_path(
         candidate = parent.to_path_buf();
     };
     let inside = allowed_roots.iter().any(|root| {
-        let root = std::fs::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
+        let root = tern_server_paths::canonicalize(root).unwrap_or_else(|_| PathBuf::from(root));
         real.starts_with(root)
     });
     if inside { Ok(real) } else { Err(outside()) }

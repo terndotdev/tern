@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use super::AGENT_THREAD_ENV;
 use super::locale::names_locale;
-use super::shell::normalize_lexical;
 
 /// The default instances of the built-in drivers tern runs (upstream's, without the drivers
 /// tern dropped).
@@ -32,16 +31,7 @@ const TERMINAL_ENV_BLOCKLIST: &[&str] = &[
 ];
 
 pub fn expand_home_path(value: &str, home: &Path) -> String {
-    if value == "~" {
-        return home.to_string_lossy().into_owned();
-    }
-    if let Some(rest) = value
-        .strip_prefix("~/")
-        .or_else(|| value.strip_prefix("~\\"))
-    {
-        return home.join(rest).to_string_lossy().into_owned();
-    }
-    value.to_owned()
+    tern_server_paths::expand_home(value, &home.to_string_lossy())
 }
 
 fn expand_home_variable(name: &str, value: &str, home: &Path) -> String {
@@ -261,14 +251,14 @@ pub fn resolve_provider_instance_env(
         if !shadow.is_empty() {
             resolved.insert(
                 "CODEX_HOME".to_owned(),
-                normalize_lexical(&PathBuf::from(expand_home_path(shadow, home)))
+                tern_server_paths::lexical(&PathBuf::from(expand_home_path(shadow, home)))
                     .to_string_lossy()
                     .into_owned(),
             );
         } else if !home_path.is_empty() {
             resolved.insert(
                 "CODEX_HOME".to_owned(),
-                normalize_lexical(&PathBuf::from(expand_home_path(home_path, home)))
+                tern_server_paths::lexical(&PathBuf::from(expand_home_path(home_path, home)))
                     .to_string_lossy()
                     .into_owned(),
             );
@@ -282,7 +272,7 @@ pub fn resolve_provider_instance_env(
     {
         resolved.insert(
             "CLAUDE_CONFIG_DIR".to_owned(),
-            normalize_lexical(&PathBuf::from(expand_home_path(home_path, home)))
+            tern_server_paths::lexical(&PathBuf::from(expand_home_path(home_path, home)))
                 .to_string_lossy()
                 .into_owned(),
         );
