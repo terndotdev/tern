@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
+use tern_server_files::git::{CONFIG_RETRIES, CONFIG_RETRY_GAP, is_config_being_replaced};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
@@ -216,7 +217,7 @@ impl std::fmt::Display for VcsError {
 
 impl std::error::Error for VcsError {}
 
-type StdoutChunkHandler<'a> = Box<dyn FnMut(&[u8]) + Send + 'a>;
+type StdoutChunk<'a> = dyn FnMut(&[u8]) + Send + 'a;
 
 /// One Git command invocation.
 pub struct GitInput<'a> {
@@ -231,7 +232,7 @@ pub struct GitInput<'a> {
     pub max_output_bytes: usize,
     pub output_mode: OutputMode,
     /// Called on each stdout chunk before truncation; used by streaming `ls-files -v -z`.
-    pub on_stdout_chunk: Option<StdoutChunkHandler<'a>>,
+    pub on_stdout_chunk: Option<Box<StdoutChunk<'a>>>,
     /// Called once the child process has spawned.
     pub on_spawn: Option<Box<dyn FnOnce() + Send + 'a>>,
 }
@@ -345,7 +346,14 @@ impl VcsProcess {
     }
 
     async fn run_unbounded(&self, mut input: GitInput<'_>) -> Result<VcsOutput, VcsError> {
-        let result = self.spawn_once(&mut input).await?;
+        let mut result = self.spawn_once(&mut input).await?;
+        for _ in 0..CONFIG_RETRIES {
+            if result.exit_code == 0 || !is_config_being_replaced(&result.stderr) {
+                break;
+            }
+            tokio::time::sleep(CONFIG_RETRY_GAP).await;
+            result = self.spawn_once(&mut input).await?;
+        }
 
         #[cfg(target_os = "macos")]
         let result = if input.operation == CHECKPOINT_CAPTURE_OPERATION
@@ -456,10 +464,9 @@ impl VcsProcess {
         })?;
         let max_bytes = input.max_output_bytes;
         let output_mode = input.output_mode;
-        let on_stdout_chunk = input.on_stdout_chunk.take();
-
         let operation = input.operation;
         let cwd = input.cwd;
+        let on_stdout_chunk = input.on_stdout_chunk.as_deref_mut();
 
         let io_future = async move {
             let write_stdin = async move {
@@ -527,7 +534,7 @@ async fn collect_stream<R: AsyncReadExt + Unpin>(
     stream_name: &'static str,
     operation: &str,
     cwd: &str,
-    mut on_chunk: Option<StdoutChunkHandler<'_>>,
+    mut on_chunk: Option<&mut StdoutChunk<'_>>,
 ) -> Result<(Vec<u8>, bool), VcsError> {
     let mut kept = Vec::new();
     let mut total = 0usize;

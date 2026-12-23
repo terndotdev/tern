@@ -55,9 +55,45 @@ pub struct Output {
     pub stdout_truncated: bool,
 }
 
+/// How often a command is tried again when its config could not be opened, and
+/// how long after.
+pub const CONFIG_RETRIES: usize = 5;
+pub const CONFIG_RETRY_GAP: Duration = Duration::from_millis(20);
+
+/// Whether a command that failed says only that Git could not open its config,
+/// so it did nothing. Windows opens no file for the moment another Git puts a
+/// new one in its place, and the command is worth another try there. Anywhere
+/// else the user may not read the file at all.
+pub fn is_config_being_replaced(stderr: &str) -> bool {
+    cfg!(windows) && says_only_config_was_refused(stderr)
+}
+
+fn says_only_config_was_refused(stderr: &str) -> bool {
+    let is_warning = |line: &str| {
+        line.starts_with("warning: unable to access '") && line.ends_with("': Permission denied")
+    };
+    stderr.lines().any(is_warning)
+        && stderr.lines().all(|line| {
+            is_warning(line)
+                || line == "fatal: unknown error occurred while reading the configuration files"
+        })
+}
+
 /// `None` when Git could not run, timed out, was killed, or exited non-zero
 /// without `allow_non_zero_exit`: every case upstream treats as a failure.
 pub fn run(input: Run<'_>) -> Option<Output> {
+    let mut output = run_once(&input)?;
+    for _ in 0..CONFIG_RETRIES {
+        if output.exit_code == 0 || !is_config_being_replaced(&output.stderr) {
+            break;
+        }
+        std::thread::sleep(CONFIG_RETRY_GAP);
+        output = run_once(&input)?;
+    }
+    (output.exit_code == 0 || input.allow_non_zero_exit).then_some(output)
+}
+
+fn run_once(input: &Run<'_>) -> Option<Output> {
     let mut command = Command::new("git");
     command
         .args(input.args)
@@ -85,7 +121,7 @@ pub fn run(input: Run<'_>) -> Option<Output> {
     command.env("GIT_CONFIG_COUNT", count.to_string());
     let mut child = command.spawn().ok()?;
 
-    if let (Some(stdin), Some(mut pipe)) = (input.stdin, child.stdin.take()) {
+    if let (Some(stdin), Some(mut pipe)) = (input.stdin.clone(), child.stdin.take()) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(&stdin);
         });
@@ -120,9 +156,6 @@ pub fn run(input: Run<'_>) -> Option<Output> {
     let remaining = deadline.saturating_duration_since(std::time::Instant::now());
     let status = wait_with_timeout(&mut child, remaining)?;
     let exit_code = status.code()?;
-    if exit_code != 0 && !input.allow_non_zero_exit {
-        return None;
-    }
     let (stdout, stdout_truncated) = out?;
     let (stderr, _) = err?;
     Some(Output {
@@ -217,5 +250,67 @@ mod tests {
         assert_eq!(read(&mut command), b"other\n");
         clear_repository_selectors(&mut command);
         assert_eq!(read(&mut command), b"requested\n");
+    }
+
+    #[test]
+    fn a_config_git_could_not_open_is_told_from_what_failed_later() {
+        const WARNING: &str = "warning: unable to access '.git/config': Permission denied\n";
+        const FATAL: &str = "fatal: unknown error occurred while reading the configuration files\n";
+        // `git config --get` ends with the warning alone.
+        for stderr in [WARNING, &[WARNING, WARNING, FATAL].concat()] {
+            assert!(says_only_config_was_refused(stderr), "{stderr}");
+        }
+        for stderr in [
+            "",
+            FATAL,
+            &["Preparing worktree (new branch 'a')\n", WARNING, FATAL].concat(),
+            &[WARNING, "fatal: not a git repository\n"].concat(),
+        ] {
+            assert!(!says_only_config_was_refused(stderr), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn git_runs_while_another_one_changes_the_config() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cwd = scratch.path().to_str().unwrap();
+        // Away from the config of the developer, who runs this test too.
+        let env = [
+            ("HOME", cwd),
+            ("USERPROFILE", cwd),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ];
+        let git = |args: &[&str]| {
+            run(Run {
+                args,
+                cwd,
+                stdin: None,
+                timeout: Duration::from_secs(30),
+                max_output_bytes: 10_000,
+                allow_non_zero_exit: true,
+                env: &env,
+            })
+            .unwrap()
+        };
+        assert_eq!(git(&["init", "-q"]).exit_code, 0);
+        std::thread::scope(|scope| {
+            let changes = scope.spawn(|| {
+                for count in 0..40 {
+                    let changed = git(&["config", "tern.count", &count.to_string()]);
+                    assert_eq!(changed.exit_code, 0, "{}", changed.stderr);
+                }
+            });
+            while !changes.is_finished() {
+                let read = git(&["config", "--get", "core.bare"]);
+                assert_eq!(
+                    (read.exit_code, &*read.stdout),
+                    (0, "false\n"),
+                    "{}",
+                    read.stderr
+                );
+            }
+            changes.join().unwrap();
+        });
     }
 }
