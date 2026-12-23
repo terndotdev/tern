@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 pub mod links;
 #[cfg(any(not(windows), test))]
 mod posix;
+pub mod programs;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(any(windows, test))]

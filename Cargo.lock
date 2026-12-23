@@ -9150,8 +9150,10 @@ dependencies = [
 name = "tern-server-paths"
 version = "1.20261219.1"
 dependencies = [
+ "nix 0.32.0",
  "same-file",
  "tempfile",
+ "windows-registry 0.6.1",
  "windows-sys 0.61.2",
 ]
 

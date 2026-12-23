@@ -15,9 +15,14 @@ tier = "core"
 # Paths of the OS a test runs on, for the tests of the crates that read them.
 testing = []
 
-# Junctions, and whether two names are one file.
+# Whether this user may run a file.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["fs"] }
+
+# Junctions, whether two names are one file, and the `PATH` installers write.
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
+windows-registry = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
