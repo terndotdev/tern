@@ -247,9 +247,9 @@ pub(crate) fn remove_tree(managed: &Path, directory: &Path) -> std::io::Result<(
 }
 
 /// Writes `contents` to a new file at `path` with `mode`.
-pub(crate) fn write_new(path: &Path, contents: &str, mode: u32) -> std::io::Result<()> {
+pub(crate) fn write_new(path: &Path, contents: &[u8], mode: u32) -> std::io::Result<()> {
     let mut file = new_file(path, mode)?;
-    file.write_all(contents.as_bytes())?;
+    file.write_all(contents)?;
     file.sync_all()
 }
 

@@ -1,7 +1,5 @@
 use std::io::{BufRead, BufReader, Write as _};
 use std::net::TcpListener;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 
 use sha2::{Digest, Sha512};
 
@@ -140,10 +138,27 @@ async fn finished(installer: &ManagedInstaller) -> Value {
     .expect("the install ends")
 }
 
-// File modes are Unix's; the installer on Windows comes with #1219.
+/// A download that holds `contents` as the executable: Google packs it, except for Windows.
+fn download(contents: &[u8]) -> Vec<u8> {
+    if cfg!(windows) {
+        contents.to_vec()
+    } else {
+        archive(&[("antigravity", contents)])
+    }
+}
+
+/// Whether only the user may read or run a release's file, and no one change it, which is how
+/// Unix keeps agy's updater from replacing it.
 #[cfg(unix)]
-fn mode(path: &Path) -> u32 {
-    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+fn is_locked(path: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777 == mode
+}
+
+/// Windows has no modes.
+#[cfg(windows)]
+fn is_locked(path: &Path, _mode: u32) -> bool {
+    path.exists()
 }
 
 #[test]
@@ -190,20 +205,13 @@ fn a_release_must_come_from_googles_layout_for_this_platform() {
     assert!(parse_release(&manifest("1.5.12", &url), freebsd, &base).is_none());
 }
 
-// File modes are Unix's; the installer on Windows comes with #1219.
-#[cfg(unix)]
 #[tokio::test]
 async fn an_install_checks_the_download_publishes_it_read_only_and_drops_the_old_release() {
     let host = ReleaseHost::start();
     let dir = tempfile::tempdir().unwrap();
     let (installer, checked) = installer(dir.path(), host.releases());
     let platform = installer.platform;
-    host.offer(
-        platform,
-        "1.5.12",
-        archive(&[("antigravity", b"#!/bin/sh\n# 1.5.12\n")]),
-        None,
-    );
+    host.offer(platform, "1.5.12", download(b"#!/bin/sh\n# 1.5.12\n"), None);
     let started = installer.start_install().await.unwrap();
     assert_eq!(started["phase"], "downloading");
     assert_eq!(started["version"], "1.5.12");
@@ -216,16 +224,11 @@ async fn an_install_checks_the_download_publishes_it_read_only_and_drops_the_old
     let first = installation.resolve_unlocked("", &HashMap::new()).unwrap();
     assert_eq!(first.version.as_deref(), Some("1.5.12"));
     let directory = first.release_directory.clone().unwrap();
-    assert_eq!(mode(&first.path), 0o555);
-    assert_eq!(mode(&directory.join(RELEASE_RECORD)), 0o400);
-    assert_eq!(mode(&directory), 0o500);
+    assert!(is_locked(&first.path, 0o555));
+    assert!(is_locked(&directory.join(RELEASE_RECORD), 0o400));
+    assert!(is_locked(&directory, 0o500));
     // A newer release replaces it, and the old one goes once nothing holds it.
-    host.offer(
-        platform,
-        "1.5.13",
-        archive(&[("antigravity", b"#!/bin/sh\n# 1.5.13\n")]),
-        None,
-    );
+    host.offer(platform, "1.5.13", download(b"#!/bin/sh\n# 1.5.13\n"), None);
     installer.start_install().await.unwrap();
     assert_eq!(finished(&installer).await["installedVersion"], "1.5.13");
     let second = installation.resolve_unlocked("", &HashMap::new()).unwrap();
@@ -245,7 +248,7 @@ async fn a_download_that_fails_its_checks_installs_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (installer, _) = installer(dir.path(), host.releases());
     let platform = installer.platform;
-    let payload = archive(&[("antigravity", b"#!/bin/sh\n")]);
+    let payload = download(b"#!/bin/sh\n");
     host.offer(platform, "1.5.12", payload, Some("0".repeat(128)));
     installer.start_install().await.unwrap();
     let failed = finished(&installer).await;
@@ -254,21 +257,7 @@ async fn a_download_that_fails_its_checks_installs_nothing() {
         failed["message"],
         "The Antigravity download failed its size or checksum check. Nothing was installed."
     );
-    let two = archive(&[("antigravity", b"#!/bin/sh\n"), ("extra", b"x")]);
-    host.offer(platform, "1.5.12", two, None);
-    installer.start_install().await.unwrap();
-    assert_eq!(
-        finished(&installer).await["message"],
-        "The Antigravity archive must contain one regular executable."
-    );
-    let renamed = archive(&[("agy", b"#!/bin/sh\n")]);
-    host.offer(platform, "1.5.12", renamed, None);
-    installer.start_install().await.unwrap();
-    assert_eq!(
-        finished(&installer).await["message"],
-        "The Antigravity archive must contain one regular executable."
-    );
-    host.offer(platform, "1.5.12", archive(&[("antigravity", b"MZ")]), None);
+    host.offer(platform, "1.5.12", download(b"MZ"), None);
     installer.start_install().await.unwrap();
     assert_eq!(
         finished(&installer).await["message"],
@@ -282,18 +271,46 @@ async fn a_download_that_fails_its_checks_installs_nothing() {
     assert!(staging.is_empty());
 }
 
+#[test]
+fn an_archive_holds_one_regular_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let asset = release::Asset {
+        version: "1.5.12".into(),
+        url: String::new(),
+        sha512: String::new(),
+        executable_name: "antigravity",
+        format: release::Format::TarGz,
+    };
+    let extracted = |entries: &[(&str, &[u8])]| {
+        let (packed, folder) = (dir.path().join("download"), dir.path().join("runtime"));
+        std::fs::write(&packed, archive(entries)).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let extracted = files::extract(&asset, &packed, &folder)
+            .map(|executable| std::fs::read(executable).unwrap())
+            .map_err(|error| error.detail);
+        std::fs::remove_dir_all(folder).unwrap();
+        extracted
+    };
+    let executable = ("antigravity", b"#!/bin/sh\n".as_slice());
+    assert_eq!(extracted(&[executable]).as_deref(), Ok(executable.1));
+    for entries in [
+        [executable, ("extra", b"x")].as_slice(),
+        &[("agy", executable.1)],
+    ] {
+        assert_eq!(
+            extracted(entries).unwrap_err(),
+            "The Antigravity archive must contain one regular executable."
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_removal_waits_for_sessions_and_keeps_a_path_an_instance_names() {
     let host = ReleaseHost::start();
     let dir = tempfile::tempdir().unwrap();
     let (installer, _) = installer(dir.path(), host.releases());
     let platform = installer.platform;
-    host.offer(
-        platform,
-        "1.5.12",
-        archive(&[("antigravity", b"#!/bin/sh\n")]),
-        None,
-    );
+    host.offer(platform, "1.5.12", download(b"#!/bin/sh\n"), None);
     installer.start_install().await.unwrap();
     finished(&installer).await;
     let installation = installer.installation.clone();

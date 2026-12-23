@@ -72,8 +72,7 @@ pub(crate) async fn lock(managed: &Path, operation: &str) -> Result<ManagedLock,
     let touch = tokio::spawn(async move {
         loop {
             tokio::time::sleep(UPDATE).await;
-            let now = std::fs::FileTimes::new().set_modified(SystemTime::now());
-            let _ = std::fs::File::open(&touched).and_then(|dir| dir.set_times(now));
+            let _ = tern_server_paths::access::touch(&touched);
         }
     });
     Ok(ManagedLock {

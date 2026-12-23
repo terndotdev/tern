@@ -6,11 +6,6 @@
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
 
-# Antigravity, which tern installs itself, is not offered on Windows yet.
-# (#1219)
-binary_id(tern-server-providers) & test(=drivers::antigravity::installer::tests::a_download_that_fails_its_checks_installs_nothing)
-binary_id(tern-server-providers) & test(=drivers::antigravity::installer::tests::a_removal_waits_for_sessions_and_keeps_a_path_an_instance_names)
-
 # Files from this computer are not shown in a thread on Windows, with an error
 # that says so, and an agent's page reads its images only from POSIX paths.
 # (#1219)

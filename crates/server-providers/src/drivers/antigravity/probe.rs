@@ -14,6 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tern_server_acp_antigravity::antigravity_serves_tern;
 use tern_server_acp_antigravity::support::OPEN_MODEL_ACCESS_RELEASE;
+use tern_server_paths::access::{Identity, identity_at};
 use tokio::io::AsyncReadExt;
 
 use super::installation::Installation;
@@ -233,8 +234,7 @@ pub(super) fn google_incompatibility(
 pub(crate) struct FileIdentity {
     path: PathBuf,
     target: PathBuf,
-    device: u64,
-    inode: u64,
+    identity: Option<Identity>,
     size: u64,
     modified: Option<std::time::SystemTime>,
 }
@@ -243,18 +243,10 @@ pub(crate) struct FileIdentity {
 pub(crate) fn file_identity(path: &Path) -> Option<FileIdentity> {
     let target = tern_server_paths::canonicalize(path).ok()?;
     let info = std::fs::metadata(&target).ok()?;
-    #[cfg(unix)]
-    let (device, inode) = {
-        use std::os::unix::fs::MetadataExt;
-        (info.dev(), info.ino())
-    };
-    #[cfg(not(unix))]
-    let (device, inode) = (0, 0);
     Some(FileIdentity {
         path: path.to_path_buf(),
+        identity: identity_at(&target).ok(),
         target,
-        device,
-        inode,
         size: info.len(),
         modified: info.modified().ok(),
     })

@@ -2,7 +2,6 @@
 //! requests from JSON files beside it) and a fake ChatGPT catalog on 127.0.0.1. Nothing here
 //! reads the real `~/.codex`, runs a real Codex or reaches OpenAI.
 
-use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,16 +64,7 @@ impl Fixture {
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let base = crate::testing::host(&root.join("base"), settings).unwrap();
-        let path = [bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()];
-        let path = std::env::join_paths(path).unwrap().into_string().unwrap();
-        let mut environment = HashMap::from([("PATH".to_owned(), path)]);
-        for name in ["HOME", "USERPROFILE"] {
-            environment.insert(name.to_owned(), home.display().to_string());
-        }
-        // Windows' programs do not start without it. There is none elsewhere.
-        if let Ok(windows) = std::env::var("SystemRoot") {
-            environment.insert("SystemRoot".to_owned(), windows);
-        }
+        let environment = crate::testing::environment(&bin, &home).unwrap();
         let host = Arc::new(Host {
             base_dir: base.base_dir.clone(),
             state_dir: base.state_dir.clone(),

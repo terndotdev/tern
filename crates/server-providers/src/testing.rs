@@ -229,6 +229,23 @@ impl Driver for FakeDriver {
     }
 }
 
+/// The environment of a user whose home is `home` and who runs the programs in `bin`.
+pub fn environment(bin: &Path, home: &Path) -> io::Result<HashMap<String, String>> {
+    let path = std::env::join_paths([bin, "/usr/bin".as_ref(), "/bin".as_ref()])
+        .map_err(io::Error::other)?;
+    let home = home.display().to_string();
+    let mut environment = HashMap::from([
+        ("PATH".to_owned(), path.to_string_lossy().into_owned()),
+        ("HOME".to_owned(), home.clone()),
+        ("USERPROFILE".to_owned(), home),
+    ]);
+    // Windows' programs do not start without it. There is none elsewhere.
+    if let Ok(windows) = std::env::var("SystemRoot") {
+        environment.insert("SystemRoot".to_owned(), windows);
+    }
+    Ok(environment)
+}
+
 /// A host on `dir`, with `settings` written as the settings file.
 pub fn host(dir: &Path, settings: &Value) -> io::Result<Arc<Host>> {
     let state = dir.join("userdata");

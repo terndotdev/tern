@@ -829,8 +829,5 @@ impl Instance for AntigravityInstance {
     }
 }
 
-// A fake `agy` shell script stands in for Antigravity, which Windows runs
-// with #1219.
 #[cfg(test)]
-#[cfg(unix)]
 mod tests;

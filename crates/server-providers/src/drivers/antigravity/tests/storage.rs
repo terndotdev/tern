@@ -64,9 +64,10 @@ fn existing_and_other_methods_keep_their_storage_choice() {
     }
 }
 
+const STORAGE: &str = include_str!("storage.py");
+
 fn fixture() -> Fixture {
-    let fixture = Fixture::new();
-    write_executable(&fixture.agy(), include_str!("storage.py"));
+    let fixture = Fixture::running(STORAGE, &json!({}));
     std::fs::write(fixture.dir.path().join("bin/system"), SYSTEM).unwrap();
     fixture
 }
@@ -82,10 +83,7 @@ fn system_untouched(fixture: &Fixture) {
 
 async fn open(fixture: &Fixture, id: &str) -> Arc<dyn Instance> {
     fixture
-        .named_instance(
-            id,
-            json!({"setupMode":"managed","binaryPath":fixture.agy()}),
-        )
+        .named_instance(id, json!({"setupMode":"managed","binaryPath":fixture.agy}))
         .await
 }
 
@@ -244,14 +242,12 @@ async fn losing_storage_support_must_not_log_out_the_system_account() {
     system_untouched(&fixture);
     // Replace the executable after sign-in. The old CLI would use the
     // system account even though both profile files still exist.
-    let old = include_str!("storage.py").replace("1.5.30", "1.5.29");
-    write_executable(&bin.join("old"), &old);
-    std::fs::rename(bin.join("old"), fixture.agy()).unwrap();
+    let old = STORAGE.replace("1.5.30", "1.5.29");
+    fixture.replace_agy(&old).await;
     std::fs::write(bin.join("unsupported"), "").unwrap();
     let result = a.auth().unwrap().logout(no_sessions()).await;
     std::fs::remove_file(bin.join("unsupported")).unwrap();
-    write_executable(&bin.join("new"), include_str!("storage.py"));
-    std::fs::rename(bin.join("new"), fixture.agy()).unwrap();
+    fixture.replace_agy(STORAGE).await;
     assert_eq!(first_request(&fixture, "A").await, "A");
     assert_eq!(first_request(&fixture, "B").await, "B");
     b.close();

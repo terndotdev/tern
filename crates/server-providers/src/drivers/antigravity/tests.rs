@@ -1,6 +1,6 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
+use futures_util::FutureExt as _;
 use serde_json::json;
 use tern_server_acp_antigravity::profile::BrowserHelper;
 
@@ -117,15 +117,10 @@ for line in sys.stdin:
 /// What tern-server's browser helper prints, which the profile's preflight checks.
 const FAKE_HELPER: &str = "#!/bin/sh\nprintf '__TERN_ANTIGRAVITY_AUTH_URL__\"%s\"\\n' \"$1\" >&2\n";
 
-fn write_executable(path: &Path, text: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// A scratch folder with a fake `agy` and browser helper, and a host on it.
 struct Fixture {
     dir: tempfile::TempDir,
+    agy: PathBuf,
     host: Arc<Host>,
     driver: Arc<AntigravityDriver>,
 }
@@ -136,11 +131,19 @@ impl Fixture {
     }
 
     fn with_settings(settings: &Value) -> Self {
+        Self::running(FAKE_AGY, settings)
+    }
+
+    /// One whose `agy` runs `script`.
+    fn running(script: &str, settings: &Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let host = crate::testing::host(dir.path(), settings).unwrap();
-        write_executable(&dir.path().join("bin/agy"), FAKE_AGY);
-        let helper = dir.path().join("helper/browser");
-        write_executable(&helper, FAKE_HELPER);
+        let [bin, helper] = ["bin", "helper"].map(|name| dir.path().join(name));
+        for folder in [&bin, &helper] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let agy = tern_server_stand_ins::write(&bin, "agy", script).unwrap();
+        let helper = tern_server_stand_ins::write(&helper, "browser", FAKE_HELPER).unwrap();
         let driver = AntigravityDriver::new(
             &host,
             Options {
@@ -152,15 +155,29 @@ impl Fixture {
                 client_version: "0.1.13".into(),
             },
         );
-        Self { dir, host, driver }
+        Self {
+            dir,
+            agy,
+            host,
+            driver,
+        }
     }
 
     fn home(&self) -> PathBuf {
         self.dir.path().join("home")
     }
 
-    fn agy(&self) -> PathBuf {
-        self.dir.path().join("bin/agy")
+    /// Puts an `agy` that runs `script` in place of the one there, as its updater does. Windows
+    /// lets go of a program only once it has ended.
+    async fn replace_agy(&self, script: &str) {
+        let next = tern_server_stand_ins::write(self.dir.path(), "next", script).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while std::fs::rename(&next, &self.agy).is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("agy is replaced once it has ended");
     }
 
     /// The user's own stored sign-in, as `agy acp --login` writes it.
@@ -192,18 +209,19 @@ impl Fixture {
     }
 
     async fn named_instance(&self, id: &str, config: Value) -> Arc<dyn Instance> {
-        let path = format!("{}:/usr/bin:/bin", self.dir.path().join("bin").display());
-        let variable = |name: &str, value: &str| json!({ "name": name, "value": value });
+        let bin = self.dir.path().join("bin");
+        let mut environment = crate::testing::environment(&bin, &self.home()).unwrap();
+        environment.insert("TERN_KEYCHAIN".to_owned(), "off".to_owned());
+        let environment: Vec<Value> = environment
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect();
         self.driver
             .create(CreateInput {
                 instance_id: id.into(),
                 display_name: None,
                 accent_color: None,
-                environment: json!([
-                    variable("PATH", &path),
-                    variable("HOME", &self.home().display().to_string()),
-                    variable("TERN_KEYCHAIN", "off"),
-                ]),
+                environment: json!(environment),
                 enabled: true,
                 usage_access: UsageAccess::new(true),
                 config,
@@ -263,9 +281,8 @@ async fn existing_mode_distinguishes_old_unknown_and_absent_version_reports() {
         ),
         ("", None),
     ] {
-        let fixture = Fixture::new();
         let script = FAKE_AGY.replace("\"1.5.30 (fake)\"", &json!(output).to_string());
-        write_executable(&fixture.agy(), &script);
+        let fixture = Fixture::running(&script, &json!({}));
         let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
         let snapshot = instance.snapshot().clone();
         let checked = snapshot.refresh().await;
@@ -349,66 +366,48 @@ async fn periodic_status_checks_keep_the_signed_in_accounts_limits() {
     })
     .await;
 
-    let replacement = fixture.agy().with_extension("next");
-    write_executable(&replacement, &FAKE_AGY.replace("1.5.30", "1.5.31"));
-    std::fs::rename(&replacement, fixture.agy()).unwrap();
+    let script = FAKE_AGY.replace("1.5.30", "1.5.31");
+    fixture.replace_agy(&script).await;
     let checked = until(snapshot, |current| current["version"] == "1.5.31").await;
     assert_eq!(checked["usageLimits"], loaded["usageLimits"]);
     instance.close();
     snapshot.close();
 }
 
-/// Whether process `pid` still runs.
-fn running(pid: &str) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
 #[tokio::test]
 async fn a_throwaway_agent_whose_work_is_dropped_is_still_stopped() {
-    let fixture = Fixture::new();
-    let bin = fixture.agy().parent().unwrap().to_owned();
-    write_executable(&bin.join("agy-acp"), FAKE_AGY);
-    // The agent writes its process id, then becomes the fake agy.
-    write_executable(
-        &fixture.agy(),
-        "#!/bin/sh\necho $$ > \"$HOME/agy.pid\"\nexec \"$(dirname \"$0\")/agy-acp\" \"$@\"\n",
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // The agent stays connected for as long as it runs.
+    let connect = format!(
+        "args = sys.argv[1:]\nif args[:1] == ['acp']:\n    import socket\n    \
+         held = socket.create_connection(('127.0.0.1', {}))\n",
+        listener.local_addr().unwrap().port()
     );
-    let token = fixture
-        .home()
-        .join(".gemini/antigravity-cli/antigravity-oauth-token");
-    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
-    std::fs::write(
-        &token,
-        r#"{"token":{"refresh_token":"r"},"id_token_email":"me@example.com"}"#,
-    )
-    .unwrap();
+    let script = FAKE_AGY.replace("args = sys.argv[1:]\n", &connect);
+    let fixture = Fixture::running(&script, &json!({}));
+    fixture.sign_in("r");
     let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
     let core = fixture.driver.shared.core("antigravity").unwrap();
     let mut disposable = catalog::disposable(&core, None).await.unwrap();
     disposable.start().await.unwrap();
-    let pid = std::fs::read_to_string(fixture.home().join("agy.pid")).unwrap();
-    let pid = pid.trim();
-    assert!(running(pid));
+    let (mut agent, _) = listener.accept().await.unwrap();
+    let mut sink = tokio::io::sink();
+    let ended = tokio::io::copy(&mut agent, &mut sink);
+    tokio::pin!(ended);
+    assert!((&mut ended).now_or_never().is_none());
     // Work that timed out or was stopped drops its runtime without closing it.
     drop(disposable);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while running(pid) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the dropped agent kept running");
+    // Windows says so of a connection whose program was stopped as an error.
+    let _ = tokio::time::timeout(Duration::from_secs(10), ended)
+        .await
+        .expect("the dropped agent kept running");
     instance.close();
 }
 
 #[tokio::test]
 async fn a_managed_google_sign_in_takes_the_pasted_code_and_a_sign_out_forgets_it() {
     let fixture = Fixture::new();
-    let agy = fixture.agy().display().to_string();
+    let agy = fixture.agy.display().to_string();
     let instance = fixture.instance(json!({ "binaryPath": agy })).await;
     let snapshot = instance.snapshot().clone();
     let flow = instance.auth().expect("a managed profile signs in here");
@@ -519,7 +518,7 @@ async fn a_token_file_read_while_agy_rewrites_it_keeps_the_sign_in_and_its_limit
 #[tokio::test]
 async fn a_publish_while_the_managed_token_file_is_rewritten_keeps_the_limits() {
     let fixture = Fixture::new();
-    let agy = fixture.agy().display().to_string();
+    let agy = fixture.agy.display().to_string();
     let instance = fixture.instance(json!({ "binaryPath": agy })).await;
     let snapshot = instance.snapshot().clone();
     let flow = instance.auth().expect("a managed profile signs in here");
