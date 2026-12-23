@@ -1,0 +1,102 @@
+//! How a run's or a step's state looks: an icon and the color of its word.
+//! The word always stands beside them, so a state reads without its color.
+
+use gpui_kit::component::*;
+use gpui_kit::*;
+use tern_scheduled::workflows::State;
+use tern_scheduled::workflows::steps::StepState;
+use tern_ui::look::{Lucide, Spinner};
+
+enum Mark {
+    Working,
+    Icon(Lucide),
+}
+
+/// What a state means for the user.
+#[derive(Debug, Clone, Copy)]
+enum Tone {
+    /// It asks for them.
+    Attention,
+    Good,
+    Bad,
+    Plain,
+    Quiet,
+}
+
+impl Tone {
+    fn color(self, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            Self::Attention => theme.warning,
+            Self::Good => theme.success,
+            Self::Bad => theme.danger,
+            Self::Plain => theme.foreground,
+            Self::Quiet => theme.muted_foreground,
+        }
+    }
+}
+
+fn run(state: State) -> (Mark, Tone) {
+    match state {
+        State::NeedsYou => (
+            Mark::Icon(Lucide::MessageCircleQuestionMark),
+            Tone::Attention,
+        ),
+        State::Working => (Mark::Working, Tone::Plain),
+        State::Queued | State::Waiting => (Mark::Icon(Lucide::Clock3), Tone::Quiet),
+        // A step that failed paused it.
+        State::Paused => (Mark::Icon(Lucide::CircleAlert), Tone::Attention),
+        State::Completed => (Mark::Icon(Lucide::CircleCheck), Tone::Good),
+        State::Stopped => (Mark::Icon(Lucide::CircleStop), Tone::Quiet),
+        State::Skipped => (Mark::Icon(Lucide::CircleSlash), Tone::Quiet),
+        State::Cancelled => (Mark::Icon(Lucide::CircleX), Tone::Quiet),
+        State::Unknown => (Mark::Icon(Lucide::CircleDot), Tone::Quiet),
+    }
+}
+
+fn step(state: StepState) -> (Mark, Tone) {
+    match state {
+        StepState::Pending => (Mark::Icon(Lucide::CircleDashed), Tone::Quiet),
+        StepState::Queued => (Mark::Icon(Lucide::Clock3), Tone::Quiet),
+        StepState::Working => (Mark::Working, Tone::Plain),
+        StepState::NeedsYou => (
+            Mark::Icon(Lucide::MessageCircleQuestionMark),
+            Tone::Attention,
+        ),
+        StepState::Completed => (Mark::Icon(Lucide::CircleCheck), Tone::Good),
+        StepState::Failed => (Mark::Icon(Lucide::CircleX), Tone::Bad),
+        StepState::Interrupted => (Mark::Icon(Lucide::TriangleAlert), Tone::Attention),
+        StepState::Ended => (Mark::Icon(Lucide::CircleStop), Tone::Quiet),
+        StepState::NeverRan => (Mark::Icon(Lucide::CircleSlash), Tone::Quiet),
+        StepState::Unknown => (Mark::Icon(Lucide::CircleDot), Tone::Quiet),
+    }
+}
+
+pub(crate) fn run_color(state: State, cx: &App) -> Hsla {
+    run(state).1.color(cx)
+}
+
+pub(super) fn step_color(state: StepState, cx: &App) -> Hsla {
+    step(state).1.color(cx)
+}
+
+pub(super) fn run_icon(state: State, cx: &App) -> AnyElement {
+    icon(run(state), cx)
+}
+
+pub(super) fn step_icon(state: StepState, cx: &App) -> AnyElement {
+    icon(step(state), cx)
+}
+
+/// 14px, beside a line of `text_sm`.
+fn icon((mark, tone): (Mark, Tone), cx: &App) -> AnyElement {
+    let color = tone.color(cx);
+    match mark {
+        Mark::Working => Spinner::new().small().color(color).into_any_element(),
+        Mark::Icon(icon) => Icon::new(icon)
+            .size_3p5()
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+    }
+}
