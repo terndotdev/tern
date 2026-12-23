@@ -8844,6 +8844,7 @@ dependencies = [
  "tern-server-provider",
  "tern-server-providers",
  "tern-server-scheduled",
+ "tern-server-stand-ins",
  "tern-server-store",
  "tern-server-terminals",
  "tern-server-text-generation",
