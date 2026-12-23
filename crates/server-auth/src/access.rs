@@ -539,6 +539,41 @@ impl Access {
         })
     }
 
+    /// `clientSessionLabel`: what others read a client session is called: its label, or its browser
+    /// and system. A session that cannot be read has no better name than what it is.
+    pub fn client_name(&self, session_id: &str) -> String {
+        let named = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        };
+        let client = self.db.snapshot(|transaction| {
+            transaction
+                .query_row(
+                    "SELECT client_label, client_browser, client_os FROM auth_sessions \
+                     WHERE session_id = ?1",
+                    [session_id],
+                    named,
+                )
+                .optional()
+        });
+        let (label, browser, os) = client
+            .inspect_err(|error| tracing::warn!(%error, "could not read a client's name"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        label.unwrap_or_else(|| {
+            let parts: Vec<String> = [browser, os].into_iter().flatten().collect();
+            if parts.is_empty() {
+                "tern client".to_owned()
+            } else {
+                parts.join(" on ")
+            }
+        })
+    }
+
     /// `SessionStore.revoke`: marks the session revoked and closes its sockets. False when it
     /// was revoked already or is unknown.
     pub fn revoke(&self, session_id: &str, now_ms: i64) -> Result<bool, Error> {
@@ -693,6 +728,39 @@ mod tests {
         assert!(revoked(&first.session_id));
         assert!(!revoked(&second.session_id));
         assert!(!revoked(&cli.session_id), "other sessions stay");
+    }
+
+    #[test]
+    fn a_client_is_called_by_its_label_or_its_browser_and_system() {
+        let state = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::open(state.path()).unwrap());
+        let access = Access::new(db, state.path());
+        let name = |label: Option<&str>, browser: Option<&str>, os: Option<&str>| {
+            let client = Client {
+                label: label.map(str::to_owned),
+                browser: browser.map(str::to_owned),
+                os: os.map(str::to_owned),
+                ..Client::default()
+            };
+            let issued = access.issue(
+                &Issue {
+                    subject: "client",
+                    scopes: &[],
+                    method: "bearer-access-token",
+                    ttl_ms: 1_000,
+                    renewal_window_ms: None,
+                    proof_key: None,
+                    client: &client,
+                },
+                1,
+            );
+            access.client_name(&issued.unwrap().session_id)
+        };
+        assert_eq!(name(Some("Desk"), Some("Safari"), Some("macOS")), "Desk");
+        assert_eq!(name(None, Some("Safari"), Some("macOS")), "Safari on macOS");
+        assert_eq!(name(None, None, Some("macOS")), "macOS");
+        assert_eq!(name(None, None, None), "tern client");
+        assert_eq!(access.client_name("gone"), "tern client");
     }
 
     #[test]
