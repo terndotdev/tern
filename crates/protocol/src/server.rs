@@ -182,6 +182,10 @@ pub struct ServerSettings {
     /// tab mirrors (`crate::mac_app::SETTING`, tern's own).
     #[serde(default)]
     pub enable_agent_mac_app_access: bool,
+    /// Whether the server starts and goes on with workflow runs. While it is
+    /// off they stay as they are.
+    #[serde(default)]
+    pub workflows_enabled: bool,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -352,6 +356,8 @@ pub struct SettingsPatch {
     pub snooze_limited_threads: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_agent_mac_app_access: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflows_enabled: Option<bool>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]

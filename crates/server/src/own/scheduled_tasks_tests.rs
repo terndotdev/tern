@@ -375,13 +375,17 @@ async fn the_workflow_runner_starts_beside_the_tasks_and_follows_its_setting() {
     let fixture = fixture().await;
     let own = &fixture.own;
     own.run_scheduled_tasks();
-    // Off until the settings turn it on, as upstream's `workflowsEnabled` is. Until a page turns
-    // it on (#1185), the settings file does.
+    // Off until a client turns it on, as upstream's `workflowsEnabled` is.
     assert!(!own.workflows.enabled());
     for on in [true, false] {
-        set_workflows(own, on);
+        let patch = json!({ "patch": { "workflowsEnabled": on } });
+        let settings = own.settings.update(&patch).await.unwrap();
+        assert_eq!(settings["workflowsEnabled"], on);
         workflows_turn(own, on).await;
     }
+    // An edit of the settings file counts too, as on a machine without the app.
+    set_workflows(own, true);
+    workflows_turn(own, true).await;
 }
 
 /// Only a question, so a run waits for a person as soon as it starts.

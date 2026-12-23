@@ -2379,6 +2379,7 @@ type server::ServerSettings (read) = {
   autoResumeLimitedThreads?: bool
   snoozeLimitedThreads?: bool
   enableAgentMacAppAccess?: bool
+  workflowsEnabled?: bool
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2398,6 +2399,7 @@ type server::SettingsPatch (written) = {
   autoResumeLimitedThreads?: bool
   snoozeLimitedThreads?: bool
   enableAgentMacAppAccess?: bool
+  workflowsEnabled?: bool
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>
