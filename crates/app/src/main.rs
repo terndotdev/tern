@@ -1,7 +1,5 @@
 mod app_nap;
 mod claude_accounts;
-mod claude_profiles;
-mod claude_switch_log;
 mod crash_reports;
 mod keymap;
 mod l10n;

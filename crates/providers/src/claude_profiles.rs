@@ -2,7 +2,7 @@
 //! than the default one, in `claude-profiles` in tern's folder: making one,
 //! linking what it shares, reading which account it is signed in to, and
 //! signing it out. What a folder shares is decided in
-//! `tern_providers::claude_folders`; the design is in `docs/accounts.md`.
+//! [`crate::claude_folders`]; the design is in `docs/accounts.md`.
 //!
 //! tern never reads or writes a Claude credential: each folder is signed in
 //! and out with Claude Code's own `claude auth login` and `claude auth
@@ -18,11 +18,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use tern_providers::claude_accounts::{self as logic, AccountError, Identity};
-use tern_providers::claude_folders::{self as folders, Share};
-
 use tern_core::dirs;
 
+use crate::claude_accounts::{self as logic, AccountError, Identity};
+use crate::claude_folders::{self as folders, Share};
 use links::{Links, private_dir};
 
 /// The folder that holds the accounts' folders.

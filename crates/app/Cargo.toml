@@ -88,25 +88,12 @@ embed-resource = "3"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-same-file = "1"
 tern-backend = { workspace = true, features = ["testing"] }
 tern-terminal = { workspace = true, features = ["testing"] }
 tern-themes-view = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
-
-# A Claude account's folder shares the default one's content through
-# junctions and hard links (`claude_profiles/links`).
-[target.'cfg(windows)'.dependencies]
-same-file = "1"
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Ioctl",
-    "Win32_System_SystemServices",
-] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

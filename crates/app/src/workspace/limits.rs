@@ -421,7 +421,8 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
                     // A file being written may not read whole; the account
                     // stays as last read and is read again next time.
                     if (at != default.0 || default.1.is_none())
-                        && let Ok(identity) = crate::claude_profiles::identity_read(&now.default)
+                        && let Ok(identity) =
+                            tern_providers::claude_profiles::identity_read(&now.default)
                     {
                         default = (at, Some(identity));
                     }

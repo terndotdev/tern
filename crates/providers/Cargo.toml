@@ -30,7 +30,21 @@ unicode-properties.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+same-file = "1"
+tempfile = "3"
 tokio.workspace = true
 
 [lints]
 workspace = true
+
+# A Claude account's folder shares the default one's content through
+# junctions and hard links (`claude_profiles/links`).
+[target.'cfg(windows)'.dependencies]
+same-file = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemServices",
+] }
