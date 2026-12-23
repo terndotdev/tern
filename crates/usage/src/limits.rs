@@ -165,7 +165,7 @@ pub fn links(accounts: &[Account]) -> Vec<Link> {
 }
 
 /// ChatGPT's usage page, which the page names with ChatGPT's own words.
-pub const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/#settings/Usage";
+pub use tern_protocol::usage_limits::CHATGPT_USAGE_URL;
 
 /// A reset credit being redeemed from the page, or what redeeming it did.
 #[derive(Debug, Clone, PartialEq, Eq)]

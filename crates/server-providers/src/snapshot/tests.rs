@@ -83,6 +83,32 @@ fn a_check_without_limits_keeps_the_ones_a_session_pushed_while_it_ran() {
 }
 
 #[test]
+fn a_check_cannot_carry_verified_usage_through_an_unidentified_login() {
+    let mut current = ready("codex", "codex", "t0");
+    current["auth"]["email"] = json!("previous@example.invalid");
+    current["usageLimits"] = json!({
+        "checkedAt":"2026-12-10T00:00:00Z","accountVerified":true,"windows":[{"id":"session"}]
+    });
+    let state = State {
+        snapshot: current,
+        usage_label: None,
+        checked: true,
+        last_usage_report: None,
+    };
+    let mut next = ready("codex", "codex", "t1");
+    let (unverified, _) = after_check(&state, next.clone(), None, true);
+    assert!(unverified["usageLimits"].get("accountVerified").is_none());
+    assert_eq!(
+        unverified["usageLimits"]["windows"],
+        state.snapshot["usageLimits"]["windows"]
+    );
+
+    next["auth"]["email"] = json!("previous@example.invalid");
+    let (verified, _) = after_check(&state, next, None, true);
+    assert_eq!(verified["usageLimits"]["accountVerified"], true);
+}
+
+#[test]
 fn a_session_report_merges_and_names_the_plan() {
     let dir = tempfile::tempdir().unwrap();
     let check = Arc::new(Plain);

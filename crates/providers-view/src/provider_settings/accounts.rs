@@ -148,7 +148,7 @@ impl Render for DraggedRow {
 }
 
 /// The handle an account is dragged by: three lines, down the row's left.
-fn grip(color: Hsla) -> Div {
+pub(super) fn grip(color: Hsla) -> Div {
     h_flex()
         .flex_none()
         .w(px(GRIP_WIDTH))
@@ -156,8 +156,54 @@ fn grip(color: Hsla) -> Div {
         .child(Icon::new(Lucide::Menu).size_4().text_color(color))
 }
 
+pub(super) fn drop_line(top: bool, cx: &App) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .h(px(2.))
+        .when(top, |this| this.top(px(-1.)))
+        .when(!top, |this| this.bottom(px(-1.)))
+        .bg(cx.theme().primary)
+}
+
+pub(super) fn account_row_content() -> Div {
+    h_flex().flex_1().min_w_0().gap_4().py_3().pr_4()
+}
+
 /// The width of the handle, which the row's left padding gives way to.
 const GRIP_WIDTH: f32 = 36.;
+
+pub(super) fn account_heading(name: AnyElement) -> Div {
+    h_flex().gap_2().min_w_0().flex_wrap().child(
+        div()
+            .min_w_0()
+            .max_w_full()
+            .overflow_hidden()
+            .text_sm()
+            .font_medium()
+            .child(name),
+    )
+}
+
+pub(super) fn account_secondary(cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+}
+
+pub(super) fn account_badge(color: Hsla, text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(4.))
+        .bg(color.opacity(0.12))
+        .text_color(color)
+        .text_size(px(11.))
+        .font_medium()
+        .child(text)
+}
 
 /// An account's name, whether it is in use, who it is and its limits, with
 /// what the refresh says about them. `name` takes the name's place, as the
@@ -182,21 +228,10 @@ fn summary(
             .child(email::name(account.name(), account.email_name().is_some()))
             .into_any_element()
     });
-    let pill = |color: Hsla, text: &'static str| {
-        div()
-            .flex_none()
-            .px_1p5()
-            .rounded(px(4.))
-            .bg(color.opacity(0.12))
-            .text_color(color)
-            .text_size(px(11.))
-            .font_medium()
-            .child(text)
-    };
     let badge = if active {
-        Some(pill(theme.success, at.in_use))
+        Some(account_badge(theme.success, at.in_use))
     } else if !account.signed_in() {
-        Some(pill(theme.warning, at.needs_sign_in))
+        Some(account_badge(theme.warning, at.needs_sign_in))
     } else {
         None
     };
@@ -205,7 +240,7 @@ fn summary(
     let default = (account.home == Home::Default).then(|| {
         div()
             .id(SharedString::from(format!("default-{}", account.id)))
-            .child(pill(muted, at.default_badge))
+            .child(account_badge(muted, at.default_badge))
             .tooltip(|window, cx| Tooltip::new(self::at(cx).default_help).build(window, cx))
     });
     // Who it is, when the name does not already say.
@@ -318,7 +353,7 @@ fn summary(
                     .child(email::text_with(&who.join(", "), email)),
             )
         })
-        .child(div().text_xs().text_color(muted).child(limits))
+        .child(account_secondary(cx).child(limits))
         .children(failed)
 }
 
@@ -463,11 +498,8 @@ impl ClaudeAccountsView {
                 .into_any_element()
         } else {
             let width = self.list_width.clone();
-            v_flex()
+            super::saved_account_list(cx)
                 .relative()
-                .rounded(px(look::RADIUS_XL))
-                .border_1()
-                .border_color(theme.border)
                 .children(accounts)
                 .child(
                     canvas(
@@ -631,16 +663,6 @@ impl ClaudeAccountsView {
         });
 
         let dropping = self.drop_at;
-        let line = |top: bool| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .h(px(2.))
-                .when(top, |this| this.top(px(-1.)))
-                .when(!top, |this| this.bottom(px(-1.)))
-                .bg(theme.primary)
-        };
         h_flex()
             .id(("account-row", index))
             .relative()
@@ -651,12 +673,7 @@ impl ClaudeAccountsView {
             })
             .child(handle)
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_4()
-                    .py_3()
-                    .pr_4()
+                account_row_content()
                     .child(summary)
                     .child(h_flex().flex_none().gap_1().children(switch).child(menu)),
             )
@@ -685,9 +702,11 @@ impl ClaudeAccountsView {
                 }
                 cx.notify();
             }))
-            .when(dropping == Some(index), |this| this.child(line(true)))
+            .when(dropping == Some(index), |this| {
+                this.child(drop_line(true, cx))
+            })
             .when(dropping == Some(count) && index + 1 == count, |this| {
-                this.child(line(false))
+                this.child(drop_line(false, cx))
             })
             .into_any_element()
     }

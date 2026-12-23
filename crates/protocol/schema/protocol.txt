@@ -121,6 +121,7 @@ text "failed"
 text "file-manager"
 text "fresh"
 text "history"
+text "https://chatgpt.com/#settings/Usage"
 text "invalidWindow"
 text "local"
 text "missing"
@@ -3491,6 +3492,7 @@ type usage_limits::UnavailableReason (read) = one of {
 }
 type usage_limits::UsageLimits (read) = {
   checkedAt: string
+  accountVerified?: bool
   windows?: array<usage_limits::UsageWindow>
   resetCredits?: usage_limits::ResetCredits | null
   externalUsage?: usage_limits::ExternalUsage | null

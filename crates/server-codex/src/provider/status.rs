@@ -292,7 +292,13 @@ pub fn check(input: &CheckInput, outcome: Outcome) -> Value {
         _ if !snapshot.native_usage && message.is_none() => {
             Some(usage::unavailable(input.checked_at, "unsupported", None))
         }
-        Some(RateLimits::Read(response)) => Some(usage::limits(response, input.checked_at)),
+        Some(RateLimits::Read(response)) => {
+            let mut limits = usage::limits(response, input.checked_at);
+            if auth["status"] == "authenticated" && auth["email"].is_string() {
+                limits["accountVerified"] = json!(true);
+            }
+            Some(limits)
+        }
         other => {
             let failure = match other {
                 Some(RateLimits::Failed(failure)) => Some(failure.as_str()),

@@ -71,9 +71,10 @@ fn a_failed_probe_keeps_the_good_reading_and_a_newer_push_keeps_its_windows() {
         Some(published.clone())
     );
     let older = json!({ "checkedAt": "2026-12-10T01:00:00.000Z", "windows": [window("a", 1.0)],
-        "resetCredits": { "availableCount": 2 } });
+        "resetCredits": { "availableCount": 2 }, "accountVerified": true });
     let kept = resolve_after_probe(Some(&published), Some(&older)).unwrap();
     assert_eq!(kept["windows"], published["windows"]);
+    assert!(kept.get("accountVerified").is_none());
     assert_eq!(kept["checkedAt"], published["checkedAt"]);
     assert_eq!(kept["resetCredits"], json!({ "availableCount": 2 }));
     assert_eq!(resolve_after_probe(Some(&published), None), None);

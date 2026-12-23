@@ -61,6 +61,37 @@ fn awaiting_providers(state: Option<&ProvidersState>) -> bool {
     state.is_some_and(|state| state.connected && state.providers.is_none())
 }
 
+fn account_counts(
+    service: Service,
+    state: Option<&ProvidersState>,
+    instances: &[settings::Instance],
+    claude_count: usize,
+    pt: &ProviderStrings,
+) -> impl Iterator<Item = String> {
+    let saved = match service {
+        Service::Claude => claude_count,
+        Service::Codex => state
+            .filter(|state| state.connected && state.providers.is_some())
+            .into_iter()
+            .flat_map(|state| {
+                instances
+                    .iter()
+                    .filter_map(|instance| registrations::saved(state, &instance.id))
+            })
+            .map(|(_, accounts)| accounts.len())
+            .sum(),
+        Service::Google => 0,
+    };
+    let additional = instances.len().saturating_sub(1);
+    [
+        (saved > 0).then(|| (pt.saved_accounts_count)(saved)),
+        (service != Service::Claude && additional > 0)
+            .then(|| (pt.other_accounts_count)(additional)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 fn disconnected(cx: &App) -> Div {
     v_flex().py_6().child(look::empty_state(
         Lucide::Bot,
@@ -214,22 +245,17 @@ impl ProvidersView {
             (Some(state), None, _) if state.connected => (pt.status_checking, Tone::Neutral),
             _ => (pt.status_disconnected, Tone::Neutral),
         };
-        let count = if service == Service::Claude {
+        let claude_count = if service == Service::Claude {
             host::accounts_shown(cx).accounts.len()
         } else {
-            instances.len().saturating_sub(1)
+            0
         };
-        let count_label = (count > 0).then(|| {
-            if service == Service::Claude {
-                (pt.saved_accounts_count)(count)
-            } else {
-                (pt.other_accounts_count)(count)
-            }
-        });
-        let details = count_label
-            .as_ref()
-            .map_or_else(|| status.to_owned(), |count| format!("{status}. {count}"));
-        let label = format!("{}. {details}", (pt.account_page_title)(name(service)));
+        let counts: Vec<_> = account_counts(service, state, &instances, claude_count, pt).collect();
+        let mut label = format!("{}. {status}", (pt.account_page_title)(name(service)));
+        for count in &counts {
+            label.push_str(". ");
+            label.push_str(count);
+        }
         Button::new(SharedString::from(format!("accounts-{}", service.driver())))
             .ghost()
             .with_size(px(64.))
@@ -259,12 +285,17 @@ impl ProvidersView {
                             .child(
                                 h_flex()
                                     .min_w_0()
-                                    .gap_1p5()
+                                    .flex_wrap()
+                                    .gap_x_3()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(status_dot(tone, cx))
-                                    .child(div().min_w_0().truncate().child(status))
-                                    .children(count_label.map(|label| div().ml_1p5().child(label))),
+                                    .child(
+                                        h_flex()
+                                            .gap_1p5()
+                                            .child(status_dot(tone, cx))
+                                            .child(status),
+                                    )
+                                    .children(counts),
                             ),
                     )
                     .child(
@@ -315,11 +346,19 @@ impl ProvidersView {
                     let count = cards.len();
                     cards
                         .into_iter()
-                        .enumerate()
-                        .map(|(index, card)| {
-                            let moves =
-                                order::buttons(state, service, &card.instance.id, index, count, cx);
-                            self.card(service, card, moves, state, window, cx)
+                        .map(|card| {
+                            let reorder = provider_accounts::adds_instances(service)
+                                .then(|| {
+                                    order::Row::new(
+                                        state,
+                                        order::List::Instances(service),
+                                        &card.instance.id,
+                                        count,
+                                        cx,
+                                    )
+                                })
+                                .flatten();
+                            self.card(service, card, reorder, state, window, cx)
                         })
                         .collect()
                 }
