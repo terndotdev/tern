@@ -44,7 +44,7 @@ use crate::{RUN_OUTCOME_WAIT, failure_message, outcome};
 pub const OPERATION: &str = "agent";
 
 const PROJECT: &str = "projectId";
-const MODEL_SELECTION: &str = "modelSelection";
+pub(super) const MODEL_SELECTION: &str = "modelSelection";
 const RUNTIME_MODE: &str = "runtimeMode";
 const INTERACTION_MODE: &str = "interactionMode";
 const PROMPT: &str = "prompt";

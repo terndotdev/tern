@@ -99,7 +99,8 @@ fn ask(
             .prepare_cached(
                 "INSERT INTO workflow_pool_places (pool, size, run_id, name, state) \
                  VALUES (?1, ?2, ?3, ?4, 'queued') \
-                 ON CONFLICT (run_id, name) DO UPDATE SET size = excluded.size",
+                 ON CONFLICT (run_id, name) DO UPDATE SET size = excluded.size \
+                 WHERE size != excluded.size",
             )?
             .execute(params![
                 pool.name,
@@ -252,7 +253,7 @@ impl WorkflowStore {
         lost: bool,
     ) -> Result<(Begun, Vec<Given>), StoreError> {
         let at = self.stamp();
-        self.db().write(|transaction| {
+        self.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
                 return Ok((Begun::Paused, Vec::new()));
             }
@@ -279,7 +280,7 @@ impl WorkflowStore {
     /// on. Nothing of the `idle` runs is under way, so what they still hold while paused was left
     /// by a server that stopped, and is given out too.
     pub fn places_given(&self, idle: &[String]) -> Result<Vec<Given>, StoreError> {
-        self.db().write(|transaction| {
+        self.write(|transaction| {
             for run_id in idle {
                 transaction
                     .prepare_cached(

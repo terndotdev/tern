@@ -15,6 +15,9 @@
 //! - An agent step works in a regular thread of its own, which it links to ([`agent`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
+//! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
+//!   they ask, and the engine reads the records as they see them ([`engine::Engine::overview`],
+//!   [`detail`](engine::Engine::detail) and [`history`](engine::Engine::history)).
 //!
 //! Which record owns what, and how a run's records change over its life, follow upstream's
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
@@ -24,7 +27,9 @@ pub mod engine;
 pub mod plan;
 pub mod pools;
 pub mod questions;
+pub mod requests;
 pub mod store;
+mod views;
 
 use jiff::Timestamp;
 use serde_json::Value;

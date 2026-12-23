@@ -54,16 +54,23 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// older app's work board asked for read as a pull request reference does, and the Mac app tab's window is
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
-/// pages needs what upstream asks of one that operates a preview.
+/// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
+/// be reads as upstream's runs do, and starting one is acting on it.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues"
         | "macApp.status"
         | "tern.threadResources.subscribe"
-        | "tern.performance.subscribe" => Some(ORCHESTRATION_READ),
-        "macApp.subscribeAgentRequests" | "macApp.share" | "macApp.respond" | "macApp.control" => {
-            Some(ORCHESTRATION_OPERATE)
-        }
+        | "tern.performance.subscribe"
+        | "workflows.subscribeRun"
+        | "workflows.history"
+        | "workflows.plan" => Some(ORCHESTRATION_READ),
+        "macApp.subscribeAgentRequests"
+        | "macApp.share"
+        | "macApp.respond"
+        | "macApp.control"
+        | "workflows.start"
+        | "workflows.withdraw" => Some(ORCHESTRATION_OPERATE),
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
         | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
@@ -361,6 +368,21 @@ mod tests {
             missing("server.updateSettings", Some(&patch), &settings),
             Some(ACCESS_WRITE.into())
         );
+    }
+
+    #[test]
+    fn workflows_are_read_and_acted_on_with_orchestration_scopes() {
+        let read = held(&[ORCHESTRATION_READ]);
+        for tag in ["subscribe", "subscribeRun", "history", "plan"] {
+            let tag = format!("workflows.{tag}");
+            assert_eq!(missing(&tag, None, &[]), Some(ORCHESTRATION_READ.into()));
+            assert_eq!(missing(&tag, None, &read), None);
+        }
+        for tag in ["start", "resume", "cancel", "answer", "withdraw"] {
+            let tag = format!("workflows.{tag}");
+            let refused = Some(ORCHESTRATION_OPERATE.into());
+            assert_eq!(missing(&tag, None, &read), refused, "{tag}");
+        }
     }
 
     #[test]

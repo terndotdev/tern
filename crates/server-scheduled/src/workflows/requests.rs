@@ -1,0 +1,471 @@
+//! What clients ask of workflows over their connection (`tern_protocol::workflow`), which has
+//! checked that their session may ask it.
+//!
+//! - A client names a template and its inputs, and each input is checked here as the template
+//!   declares it ([`Parameter`]): a project and a provider instance this server has, and words of a
+//!   length it takes. An input the template does not declare is refused, so nothing that looks like
+//!   a plan, a path or a command gets any further.
+//! - What a request changes is carried through on a task of its own, so a client that goes away
+//!   right after asking leaves nothing half done, such as a cancelled run whose agents work on.
+//! - A refusal says what went wrong and what to do next ([`WorkflowRequestError`]). What failed
+//!   inside the server goes to its log, not to the client.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::Arc;
+
+use rusqlite::{OptionalExtension, Transaction};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value, json};
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::{
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, RESUME_WORKFLOW_RUN,
+    START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowAnswerInput,
+    WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason, WorkflowHistoryInput, WorkflowPlan,
+    WorkflowPlanInput, WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef,
+    WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput,
+};
+use tern_server_threads::threads::{Answer, Threads};
+use tern_server_threads::turns::intake::model_selection;
+use tern_server_wire::schema::js_trim;
+
+use super::engine::{Engine, EngineError, Parameter, ParameterKind, Template};
+use super::questions::{self, Person, QuestionError, Respondent};
+use super::store::{StoreError, cut};
+use super::views::{decision, view_plan};
+use super::{NewRun, Subject};
+
+/// How long the key a start is named by, and an id an input names, may be, in UTF-16 units.
+const KEY_LIMIT: usize = 200;
+/// How long a model selection may be, as JSON in UTF-16 units.
+const MODEL_LIMIT: usize = 4_000;
+/// How long a refusal may be, in UTF-16 units: it can name what the client sent.
+const REFUSAL_LIMIT: usize = 1_000;
+
+type Asked<T> = Result<T, WorkflowRequestError>;
+
+/// Answers `method`, one of the workflow methods that answer once, with its `payload`. `who` is the
+/// client's session, which decides questions under its own name.
+pub async fn call(
+    engine: &Arc<Engine>,
+    threads: &Arc<Threads>,
+    method: &str,
+    payload: Option<&RawValue>,
+    who: Person,
+) -> Answer {
+    let answer = answered(engine.clone(), threads.clone(), method, payload, who).await;
+    answer.unwrap_or_else(|| Answer::Defect(mismatch(method)))
+}
+
+/// `None` when the payload is not the method's.
+async fn answered(
+    engine: Arc<Engine>,
+    threads: Arc<Threads>,
+    method: &str,
+    payload: Option<&RawValue>,
+    who: Person,
+) -> Option<Answer> {
+    Some(match method {
+        WORKFLOW_HISTORY => {
+            let input: WorkflowHistoryInput = read(payload)?;
+            exit(engine.history(input.before).await.map_err(Into::into))
+        }
+        PLAN_WORKFLOW => {
+            let input = read(payload)?;
+            exit(plan(&engine, &threads, input).await)
+        }
+        START_WORKFLOW => {
+            let input = read(payload)?;
+            exit(carried(async move { start(&engine, &threads, input).await }).await)
+        }
+        RESUME_WORKFLOW_RUN => {
+            let input = read(payload)?;
+            exit(carried(async move { resume(&engine, input).await }).await)
+        }
+        CANCEL_WORKFLOW_RUN => {
+            let input = read(payload)?;
+            exit(carried(async move { cancel(&engine, input, who).await }).await)
+        }
+        ANSWER_WORKFLOW_QUESTION => {
+            let input = read(payload)?;
+            exit(carried(async move { answer(&engine, input, who).await }).await)
+        }
+        WITHDRAW_WORKFLOW_QUESTION => {
+            let input = read(payload)?;
+            exit(carried(async move { withdraw(&engine, input, who).await }).await)
+        }
+        _ => Answer::Defect(format!("Unknown request tag: {method}")),
+    })
+}
+
+/// What a payload that cannot be read ends its call with.
+pub fn mismatch(method: &str) -> String {
+    format!("{method} payload does not match its schema")
+}
+
+/// The payload as `T`; `None` when it is not one.
+pub fn read<T: DeserializeOwned>(payload: Option<&RawValue>) -> Option<T> {
+    serde_json::from_str(payload?.get()).ok()
+}
+
+/// A refusal as its call fails with it.
+pub fn refusal(error: impl Into<WorkflowRequestError>) -> Value {
+    serde_json::to_value(error.into()).unwrap_or_default()
+}
+
+fn exit<T: Serialize>(answer: Asked<T>) -> Answer {
+    match answer.map(serde_json::to_value) {
+        Ok(Ok(answer)) => Answer::Exit(Ok(answer)),
+        Ok(Err(error)) => Answer::Defect(error.to_string()),
+        Err(error) => Answer::Exit(Err(refusal(error))),
+    }
+}
+
+/// Runs `work` to its end, also when whoever waits for it goes away.
+async fn carried<T: Send + 'static>(
+    work: impl Future<Output = Asked<T>> + Send + 'static,
+) -> Asked<T> {
+    tokio::spawn(work).await.unwrap_or_else(|error| {
+        tracing::error!(%error, "a workflow request ended early");
+        Err(failed(
+            "tern had an internal error while it did this. Reload the run to see how it stands.",
+        ))
+    })
+}
+
+async fn plan(
+    engine: &Arc<Engine>,
+    threads: &Arc<Threads>,
+    input: WorkflowPlanInput,
+) -> Asked<WorkflowPlan> {
+    let (inputs, _) = checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    let plan = engine.plan(&input.workflow, input.version, &inputs)?;
+    Ok(view_plan(&plan, &inputs, &HashMap::new()))
+}
+
+async fn start(
+    engine: &Arc<Engine>,
+    threads: &Arc<Threads>,
+    input: WorkflowStartInput,
+) -> Asked<WorkflowStartResult> {
+    let key = js_trim(&input.idempotency_key);
+    if key.is_empty() || longer(key, KEY_LIMIT) {
+        return Err(invalid(format!(
+            "A start needs a key of 1 to {KEY_LIMIT} characters, so that sending it again does \
+             not start a second run."
+        )));
+    }
+    let (inputs, subject) =
+        checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    let title = [
+        input.title.as_deref(),
+        subject.as_ref().map(|subject| subject.title.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(js_trim)
+    .find(|title| !title.is_empty())
+    .unwrap_or(&input.workflow)
+    .to_owned();
+    let (run, started) = engine
+        .start(NewRun {
+            idempotency_key: key.to_owned(),
+            workflow: input.workflow,
+            version: input.version,
+            title,
+            input: inputs,
+            subject,
+        })
+        .await?;
+    Ok(WorkflowStartResult {
+        run_id: WorkflowRunId(run.summary.id),
+        started,
+    })
+}
+
+async fn resume(engine: &Arc<Engine>, input: WorkflowRunRef) -> Asked<WorkflowResumeResult> {
+    let resumed = engine.resume(input.run_id.as_str()).await?;
+    Ok(WorkflowResumeResult { resumed })
+}
+
+async fn cancel(engine: &Arc<Engine>, input: WorkflowCancelInput, who: Person) -> Asked<()> {
+    let run = input.run_id.as_str();
+    match input.question {
+        None => engine.cancel(run).await?,
+        Some(question) => {
+            engine
+                .cancel_asked(
+                    run,
+                    &question.name,
+                    question.question_id.as_str(),
+                    Respondent::Person(who),
+                )
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn answer(
+    engine: &Arc<Engine>,
+    input: WorkflowAnswerInput,
+    who: Person,
+) -> Asked<WorkflowDecision> {
+    let answer = questions::Answer {
+        choice: input.choice,
+        reason: input.reason,
+    };
+    let output = engine
+        .answer(
+            input.run_id.as_str(),
+            &input.name,
+            input.question_id.as_str(),
+            answer,
+            Respondent::Person(who),
+        )
+        .await?;
+    made(&output)
+}
+
+async fn withdraw(
+    engine: &Arc<Engine>,
+    input: WorkflowWithdrawInput,
+    who: Person,
+) -> Asked<WorkflowDecision> {
+    let output = engine
+        .withdraw(
+            input.run_id.as_str(),
+            &input.name,
+            input.question_id.as_str(),
+            input.reason,
+            Respondent::Person(who),
+        )
+        .await?;
+    made(&output)
+}
+
+/// The decision a step's `output` records.
+fn made(output: &Value) -> Asked<WorkflowDecision> {
+    decision(output).ok_or_else(|| {
+        failed("The question was decided, but tern cannot read how. Reload the run to see it.")
+    })
+}
+
+/// The inputs a run starts with, each as its template declares it and as the server reads it, and
+/// what the run is about: the project it works in.
+async fn checked(
+    engine: &Arc<Engine>,
+    threads: &Arc<Threads>,
+    workflow: &str,
+    version: u32,
+    mut given: Map<String, Value>,
+) -> Asked<(Value, Option<Subject>)> {
+    let template = engine.template(workflow, version)?;
+    if let Some(unknown) = given
+        .keys()
+        .find(|name| !template.parameters.iter().any(|known| known.name == **name))
+    {
+        return Err(invalid(format!(
+            "The {workflow} workflow takes no input named {:?}. It takes {}.",
+            cut(unknown, KEY_LIMIT),
+            takes(template),
+        )));
+    }
+    let mut inputs = Map::new();
+    let mut subject = None;
+    for parameter in template.parameters {
+        let value = given
+            .shift_remove(parameter.name)
+            .filter(|value| !value.is_null());
+        let Some(value) = value else {
+            if parameter.required {
+                return Err(invalid(format!(
+                    "The {workflow} workflow needs its input {}.",
+                    parameter.name
+                )));
+            }
+            continue;
+        };
+        let value = match parameter.kind {
+            ParameterKind::Text { limit } => Value::String(words(parameter, value, limit)?),
+            ParameterKind::Model => model(threads, parameter, &value)?,
+            ParameterKind::Project => {
+                let about = project(engine, words(parameter, value, KEY_LIMIT)?).await?;
+                let id = Value::String(about.key.clone());
+                subject.get_or_insert(about);
+                id
+            }
+        };
+        inputs.insert(parameter.name.to_owned(), value);
+    }
+    Ok((Value::Object(inputs), subject))
+}
+
+fn takes(template: &Template) -> String {
+    match template.parameters {
+        [] => "none".to_owned(),
+        parameters => parameters
+            .iter()
+            .map(|parameter| parameter.name)
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// Text that says something, of at most `limit` UTF-16 units.
+fn words(parameter: &Parameter, value: Value, limit: usize) -> Asked<String> {
+    let name = parameter.name;
+    match value {
+        Value::String(text) if js_trim(&text).is_empty() => {
+            Err(invalid(format!("The input {name} is empty.")))
+        }
+        Value::String(text) if longer(&text, limit) => Err(invalid(format!(
+            "The input {name} is too long: it can have at most {limit} characters."
+        ))),
+        Value::String(text) => Ok(text),
+        _ => Err(invalid(format!("The input {name} is not text."))),
+    }
+}
+
+/// A provider instance this server can run, with its model.
+fn model(threads: &Threads, parameter: &Parameter, value: &Value) -> Asked<Value> {
+    let name = parameter.name;
+    let selection = model_selection(Some(value))
+        .ok()
+        .filter(|selection| !longer(&selection.to_string(), MODEL_LIMIT))
+        .ok_or_else(|| {
+            invalid(format!(
+                "The input {name} names no provider and model that tern can read. Pick a model \
+                 again."
+            ))
+        })?;
+    let instance = selection["instanceId"].as_str().unwrap_or_default();
+    match threads.unavailable(instance) {
+        None => Ok(selection),
+        Some(what) => Err(refused(
+            WorkflowErrorReason::NotFound,
+            format!(
+                "tern cannot run {what}, which the input {name} names. Check the provider in \
+                 tern's settings, or pick another model."
+            ),
+        )),
+    }
+}
+
+/// The project, when this server has it and it was not deleted.
+async fn project(engine: &Arc<Engine>, id: String) -> Asked<Subject> {
+    let key = id.clone();
+    let title = engine
+        .store()
+        .blocking(move |store| store.snapshot(|transaction| project_title(transaction, &key)))
+        .await?;
+    let Some(title) = title else {
+        return Err(refused(
+            WorkflowErrorReason::NotFound,
+            format!("This server has no project {id}. Pick another project."),
+        ));
+    };
+    Ok(Subject {
+        kind: "project".to_owned(),
+        address: json!({ "projectId": id }),
+        key: id,
+        title,
+        url: None,
+    })
+}
+
+fn project_title(
+    transaction: &Transaction<'_>,
+    project_id: &str,
+) -> Result<Option<String>, StoreError> {
+    Ok(transaction
+        .prepare_cached(
+            "SELECT title FROM projection_projects WHERE project_id = ?1 AND deleted_at IS NULL",
+        )?
+        .query_row([project_id], |row| row.get(0))
+        .optional()?)
+}
+
+fn longer(text: &str, limit: usize) -> bool {
+    cut(text, limit).len() < text.len()
+}
+
+fn refused(reason: WorkflowErrorReason, message: impl AsRef<str>) -> WorkflowRequestError {
+    WorkflowRequestError {
+        message: cut(message.as_ref(), REFUSAL_LIMIT).to_owned(),
+        reason,
+        decision: None,
+    }
+}
+
+fn invalid(message: impl AsRef<str>) -> WorkflowRequestError {
+    refused(WorkflowErrorReason::Invalid, message)
+}
+
+fn failed(message: impl AsRef<str>) -> WorkflowRequestError {
+    refused(WorkflowErrorReason::Failed, message)
+}
+
+impl From<StoreError> for WorkflowRequestError {
+    fn from(error: StoreError) -> Self {
+        let reason = match &error {
+            StoreError::NoRun(_) | StoreError::NoStep { .. } => WorkflowErrorReason::NotFound,
+            StoreError::Ended { .. } => WorkflowErrorReason::Ended,
+            StoreError::Unfinished(_)
+            | StoreError::StepCompleted { .. }
+            | StoreError::StaleAttempt { .. } => WorkflowErrorReason::Invalid,
+            // What the database said, and what a record holds, is for the server's log.
+            StoreError::Sqlite(_) | StoreError::Interrupted(_) => {
+                tracing::warn!(%error, "a workflow request failed");
+                return failed(
+                    "tern could not read or save its workflow records. Try again, and restart \
+                     tern if it keeps happening.",
+                );
+            }
+            StoreError::Unreadable(_) => {
+                tracing::warn!(%error, "a workflow request failed");
+                return failed(
+                    "tern cannot read one of its workflow records. A newer version of tern may \
+                     have written it; update tern to read it.",
+                );
+            }
+        };
+        refused(reason, error.to_string())
+    }
+}
+
+impl From<EngineError> for WorkflowRequestError {
+    fn from(error: EngineError) -> Self {
+        let message = error.to_string();
+        let reason = match error {
+            EngineError::Off => WorkflowErrorReason::Off,
+            EngineError::NotRegistered { .. } => WorkflowErrorReason::NotFound,
+            EngineError::Input { .. } => WorkflowErrorReason::Invalid,
+            EngineError::Plan { .. } => WorkflowErrorReason::Failed,
+            EngineError::Store(error) => return error.into(),
+        };
+        refused(reason, message)
+    }
+}
+
+impl From<QuestionError> for WorkflowRequestError {
+    fn from(error: QuestionError) -> Self {
+        let message = error.to_string();
+        let (reason, decided) = match error {
+            QuestionError::Store(error) => return error.into(),
+            QuestionError::NotAsked { .. } => (WorkflowErrorReason::NotFound, None),
+            QuestionError::Decided { decided, .. } => (WorkflowErrorReason::Decided, decided),
+            QuestionError::Stale { .. } => (WorkflowErrorReason::Stale, None),
+            QuestionError::AgentRefused
+            | QuestionError::NotPermitted
+            | QuestionError::InvalidChoice { .. }
+            | QuestionError::ReasonRequired { .. } => (WorkflowErrorReason::Invalid, None),
+        };
+        WorkflowRequestError {
+            decision: decided.as_ref().and_then(decision).map(Box::new),
+            ..refused(reason, message)
+        }
+    }
+}

@@ -17,6 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use tern_protocol::workflow;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio::task::AbortHandle;
@@ -36,6 +37,7 @@ mod device;
 mod mac_app;
 mod preview;
 mod terminal;
+mod workflows;
 
 const QUEUE: usize = 64;
 
@@ -895,6 +897,31 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         "scheduledTasks.subscribe" => {
             start_stream(socket, id, |socket, id, acks| async move {
                 stream_scheduled_tasks(&socket, &id, acks).await;
+            })
+            .await;
+        }
+        workflow::WORKFLOW_HISTORY
+        | workflow::PLAN_WORKFLOW
+        | workflow::START_WORKFLOW
+        | workflow::RESUME_WORKFLOW_RUN
+        | workflow::CANCEL_WORKFLOW_RUN
+        | workflow::ANSWER_WORKFLOW_QUESTION
+        | workflow::WITHDRAW_WORKFLOW_QUESTION => {
+            let method = tag.to_owned();
+            start_unary(socket, id, |socket, id| async move {
+                workflows::call(&socket, &id, &method, payload.as_deref()).await;
+            })
+            .await;
+        }
+        workflow::SUBSCRIBE_WORKFLOWS => {
+            start_stream(socket, id, |socket, id, acks| async move {
+                workflows::runs(&socket, &id, acks).await;
+            })
+            .await;
+        }
+        workflow::SUBSCRIBE_WORKFLOW_RUN => {
+            start_stream(socket, id, |socket, id, acks| async move {
+                workflows::run(&socket, &id, payload.as_deref(), acks).await;
             })
             .await;
         }

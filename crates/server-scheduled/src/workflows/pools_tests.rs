@@ -63,6 +63,7 @@ pub(super) fn templates() -> Vec<Template> {
     let template = |workflow, plan| Template {
         workflow,
         version: 1,
+        parameters: &[],
         plan,
     };
     vec![
@@ -158,7 +159,6 @@ fn the_smallest_limit_inside_applies_and_the_first_in_line_holds_back_the_rest()
     let queue = store.steps(&runs[2]).unwrap().remove(0).queue;
     assert_eq!(queue.map(|queue| queue.pool), Some("builds".to_owned()));
     let order: Vec<(String, String)> = store
-        .db()
         .snapshot(|tx| {
             tx.prepare(
                 "SELECT pool, state FROM workflow_pool_places WHERE run_id = ?1 ORDER BY seq",
@@ -287,7 +287,6 @@ fn a_restart_keeps_the_line_and_the_places_of_steps_that_go_on() {
         // What a run that is gone left taken does not keep the others waiting for good.
         engine
             .store
-            .db()
             .write(|tx| {
                 tx.execute(
                     "INSERT INTO workflow_pool_places (pool, size, run_id, name, state) \
@@ -308,7 +307,6 @@ fn a_restart_keeps_the_line_and_the_places_of_steps_that_go_on() {
         assert_eq!(fake.most_agents(), 1);
         let left: i64 = engine
             .store
-            .db()
             .snapshot(|tx| {
                 tx.query_row("SELECT COUNT(*) FROM workflow_pool_places", [], |row| {
                     row.get(0)

@@ -9280,8 +9280,10 @@ version = "1.20261219.1"
 dependencies = [
  "jiff",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
+ "tern-protocol",
  "tern-server-mcp",
  "tern-server-projection",
  "tern-server-projects",

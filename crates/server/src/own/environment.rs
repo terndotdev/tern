@@ -177,6 +177,7 @@ impl Environment {
                 "usageModelAliases": true,
                 "customSkills": true,
                 "customHooks": true,
+                "workflows": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,

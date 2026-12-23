@@ -26,13 +26,13 @@ When a PR moves a method, it changes the row's class to Rust. When tern starts c
 
 | Class | Methods | tern calls |
 | :-- | --: | --: |
-| Rust | 24 | 14 |
+| Rust | 28 | 14 |
 | Cutover | 53 | 52 |
 | Stateless | 0 | 0 |
-| Not ported | 185 | 0 |
+| Not ported | 181 | 0 |
 | **Total** | **262** | **66** |
 
-- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them, and `server.getUsageSummary` is answered for the Usage page (#674), whose cost metric (#718) sums the costs, cache savings and unpriced records the server fills in each bucket; the page prices nothing itself.
+- tern calls 66 methods. Fourteen are in Rust already; four other Rust methods (`server.probe`, `server.getHostResources`, `filesystem.getMetadata`, `projects.listIgnoredFiles`) serve upstream's web client, which the done checklist in `docs/server.md` uses, five (`pullRequests.list`, `pullRequests.listStats`, `pullRequests.detail`, `issues.list`, `issues.detail`) are answered for the workspace's Pull Requests and Issues pages (#636) before tern calls them, four (`workflows.subscribe`, `workflows.answer`, `workflows.resume`, `workflows.cancel`) are answered for the workflow pages (#1180) before tern calls them, and `server.getUsageSummary` is answered for the Usage page (#674), whose cost metric (#718) sums the costs, cache savings and unpriced records the server fills in each bucket; the page prices nothing itself.
 - Every method tern calls that is not in Rust touches state the upstream server owns. None is stateless, so **the cutover needs no throwaway upstream.** The stateless examples the plan named (speech, HTML rendering) are methods and routes tern does not call.
 - The 52 cutover methods spread over the PRs the tables name. Seven HTTP routes and the `t3` CLI are in [their own table](#http-routes-and-the-cli).
 
@@ -324,15 +324,17 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `scheduledTasks.rotateWebhookToken` | unary | `orchestration:operate` | web | Writes a webhook token | Not ported | — |
 | `secrets.answerRequest` | unary | `orchestration:operate` † | web, MCP: orchestrator (`request_secret`) | Answers an agent's secret request; may read a secret | Not ported | — |
 | `workflows.about` | unary | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
-| `workflows.answer` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
-| `workflows.cancel` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
+| `workflows.answer` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Rust | #1180 |
+| `workflows.cancel` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Rust | #1180 |
 | `workflows.counts` | stream | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
 | `workflows.deleteDefinition` | unary | `terminal:operate` | web | Workflow definition files | Not ported | — |
 | `workflows.get` | unary | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
 | `workflows.getDefinition` | unary | `filesystem:read` | web | Workflow definition files | Not ported | — |
-| `workflows.resume` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
+| `workflows.resume` | unary | `orchestration:operate` | web, MCP: workflow | Workflow run rows and the workflow engine | Rust | #1180 |
 | `workflows.saveDefinition` | unary | `terminal:operate` | web | Workflow definition files | Not ported | — |
-| `workflows.subscribe` | stream | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Not ported | — |
+| `workflows.subscribe` | stream | `orchestration:read` | web, MCP: workflow | Workflow run rows and the workflow engine | Rust | #1180 |
+
+tern's server answers five workflow methods upstream has not, so they are not counted above: `workflows.start`, `workflows.plan`, `workflows.history`, `workflows.withdraw` and `workflows.subscribeRun`. The last takes the place of `workflows.get`, and the snapshots of `workflows.subscribe` hold what `workflows.counts` streams. See [Workflows on the connection](server-orchestration.md#workflows-on-the-connection).
 
 ### Pull requests, issues and source control
 

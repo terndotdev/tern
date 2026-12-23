@@ -615,6 +615,27 @@ An agent step of a workflow run is one turn in a regular thread of its own (`cra
 - **Retry.** Resuming a failed step sends its prompt again in the same thread, behind whatever runs there, or in a new thread when that one was deleted or archived. A thread whose model or modes a person changed is not used until they are changed back.
 - **Cancel.** Cancelling a run interrupts the step's own turn, or takes its prompt out of the queue, and nothing else in the thread. A cancel a restart cut short is finished when the server starts.
 
+### Workflows on the connection
+
+Clients start, follow and decide workflow runs over `/ws` (#1180). The types are in `crates/protocol/src/workflow.rs`, the requests in `crates/server-scheduled/src/workflows/requests.rs`, what clients read in `views.rs` beside it, and the streams in `crates/server/src/own/socket/workflows.rs`.
+
+| Method | Kind | Scope | What it does |
+| :-- | :-- | :-- | :-- |
+| `workflows.subscribe` | stream | `orchestration:read` | The templates, every unfinished run, the last 50 that ended and the open questions |
+| `workflows.subscribeRun` | stream | `orchestration:read` | One run with its plan and steps, until it has ended |
+| `workflows.history` | unary | `orchestration:read` | The runs that ended before the ones a client has, 50 a page |
+| `workflows.plan` | unary | `orchestration:read` | The plan a start would follow |
+| `workflows.start` | unary | `orchestration:operate` | Starts a run, or returns the one its key started before |
+| `workflows.resume`, `workflows.cancel` | unary | `orchestration:operate` | Goes on with a paused run, or ends one |
+| `workflows.answer`, `workflows.withdraw` | unary | `orchestration:operate` | Decides an open question |
+
+- **What a client may send.** A template's name and version, and the inputs that template declares (`Template::parameters`): a project, a model, or words up to a limit. The server refuses every other input by name, so a plan, a path or a command never reaches the engine. A project must exist, a model must be on a provider instance the server can run, and a refusal says what to change.
+- **What a client never gets.** A run's inputs and start key, its checkpoints, the turns of its agent steps, the names of its pools, and the session that decided a question. A decision names the client instead, by its label or its browser and system. What failed inside the server goes to its log.
+- **Revisions.** Every view says at which revision of the records it was read, in the same transaction. A write that changes a record raises the revision in its own transaction (`WorkflowStore::write`), and it is kept in the database, so it never goes back when the server restarts. A stream sends the whole view again when its content changed, so a client keeps whichever view has the higher revision and needs nothing it missed while it was away.
+- **Decisions.** An answer names the asking it read. When another client was first, the refusal carries the recorded decision (`decided`); when the question was asked again since, it is `stale`. Cancelling from a question checks the asking and ends the run in one transaction.
+- **Carried through.** A request that changes something runs on a task of its own, so a client that disconnects right after it leaves no cancelled run whose agents still work.
+- **Support.** A server that answers these methods says so with the `workflows` capability in its environment. With workflows turned off it still lists its runs, and a start or a resume is refused with `off`.
+
 ### Providers in own mode
 
 15a moved the provider statuses, `server.refreshProviders`, `server.reportClientActivity`, provider setup and MCP server sign-in to own mode (`crates/server/src/own/providers.rs`), first on upstream's services in the bridge. Since 18o (bridge protocol 28) they run in Rust, in `tern-server-providers` ([The bridge in tern's code](bridge-to-rust.md), step 18o):

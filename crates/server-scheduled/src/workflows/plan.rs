@@ -32,7 +32,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use super::{Outcome, StepKind};
+use super::{Outcome, RunStatus, StepKind};
 
 /// The plan format this version of tern carries out.
 pub const PLAN_FORMAT: u32 = 1;
@@ -387,7 +387,7 @@ impl Target {
     }
 
     /// The steps it leads to at once.
-    fn steps(&self) -> &[String] {
+    pub fn steps(&self) -> &[String] {
         match self {
             Self::Step(step) => std::slice::from_ref(step),
             Self::Fork(fork) => &fork.branches,
@@ -467,6 +467,15 @@ impl Ending {
             Self::Completed => Outcome::Completed,
             Self::Stopped => Outcome::Stopped,
             Self::Skipped => Outcome::Skipped,
+        }
+    }
+
+    /// The status of a run that ended so.
+    pub fn status(self) -> RunStatus {
+        match self {
+            Self::Completed => RunStatus::Completed,
+            Self::Stopped => RunStatus::Stopped,
+            Self::Skipped => RunStatus::Skipped,
         }
     }
 }

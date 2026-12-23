@@ -55,7 +55,7 @@ fn approval_run(key: &str) -> NewRun {
 }
 
 /// A run of the approval workflow, waiting at its question once the engine is idle.
-async fn asking(engine: &Arc<Engine>, fake: &Fake, key: &str) -> (String, String) {
+pub(super) async fn asking(engine: &Arc<Engine>, fake: &Fake, key: &str) -> (String, String) {
     fake.script(
         "draft",
         Script::Done(json!({ "text": "Version 2 of the notes." })),
@@ -72,7 +72,7 @@ async fn asking(engine: &Arc<Engine>, fake: &Fake, key: &str) -> (String, String
     (run, question.id)
 }
 
-fn person(may_start: bool) -> Respondent {
+pub(super) fn person(may_start: bool) -> Respondent {
     Respondent::Person(Person {
         session_id: "session-1".to_owned(),
         label: "Desktop".to_owned(),
@@ -80,7 +80,7 @@ fn person(may_start: bool) -> Respondent {
     })
 }
 
-fn pick(choice: &str, reason: Option<&str>) -> Answer {
+pub(super) fn pick(choice: &str, reason: Option<&str>) -> Answer {
     Answer {
         choice: choice.to_owned(),
         reason: reason.map(str::to_owned),
@@ -179,7 +179,7 @@ fn a_question_waits_for_a_person_whose_answer_decides_the_next_step() {
         assert_eq!(fake.called("publish"), 1);
         assert!(engine.questions().await.unwrap().is_empty());
 
-        // An answer once the run has ended changes nothing.
+        // An answer once the run has ended changes nothing, and is told what was decided.
         let late = engine
             .answer(
                 &run,
@@ -191,7 +191,7 @@ fn a_question_waits_for_a_person_whose_answer_decides_the_next_step() {
             .await;
         assert!(matches!(
             late,
-            Err(QuestionError::Store(StoreError::Ended { .. }))
+            Err(QuestionError::Decided { decided: Some(decided), .. }) if decided["choice"] == "ship"
         ));
 
         // A required reason, once given, is kept with the answer; the run goes the choice's way.
@@ -321,17 +321,19 @@ fn a_cancelled_run_cannot_go_on_and_an_unanswered_question_takes_its_own_path() 
             thread_id: "thread-1".to_owned(),
         };
         assert!(matches!(
-            engine.cancel_asked(&run, "decide", &id, &agent).await,
+            engine
+                .cancel_asked(&run, "decide", &id, agent.clone())
+                .await,
             Err(QuestionError::AgentRefused)
         ));
         assert!(matches!(
             engine
-                .cancel_asked(&run, "decide", "an earlier asking", &person(true))
+                .cancel_asked(&run, "decide", "an earlier asking", person(true))
                 .await,
             Err(QuestionError::Stale { .. })
         ));
         engine
-            .cancel_asked(&run, "decide", &id, &person(true))
+            .cancel_asked(&run, "decide", &id, person(true))
             .await
             .unwrap();
         let late = engine
@@ -381,7 +383,6 @@ fn a_cancelled_run_cannot_go_on_and_an_unanswered_question_takes_its_own_path() 
         let (run, _) = asking(&engine, &fake, "expired").await;
         engine
             .store
-            .db()
             .write(|tx| {
                 tx.execute(
                     "UPDATE workflow_waits SET deadline = '2026-12-20T10:00:00Z' \

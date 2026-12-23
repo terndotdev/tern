@@ -219,11 +219,13 @@ fn templates(versions: &[u32]) -> Templates {
         Template {
             workflow: "review",
             version: 1,
+            parameters: &[],
             plan: review,
         },
         Template {
             workflow: "review",
             version: 2,
+            parameters: &[],
             plan: review_v2,
         },
     ];
@@ -231,16 +233,19 @@ fn templates(versions: &[u32]) -> Templates {
     all.push(Template {
         workflow: "broken",
         version: 1,
+        parameters: &[],
         plan: broken,
     });
     all.push(Template {
         workflow: "approval",
         version: 1,
+        parameters: &[],
         plan: question_tests::approval,
     });
     all.push(Template {
         workflow: "opinions",
         version: 1,
+        parameters: &[],
         plan: parallel_tests::opinions,
     });
     all.extend(pools_tests::templates());
@@ -860,3 +865,5 @@ mod parallel_tests;
 mod pools_tests;
 #[path = "questions_tests.rs"]
 mod question_tests;
+#[path = "views_tests.rs"]
+mod views_tests;

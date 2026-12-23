@@ -1,0 +1,465 @@
+//! The workflow records as clients read them (`tern_protocol::workflow`).
+//!
+//! - Each view is read in one transaction together with the records' revision, so its parts agree
+//!   and a client can tell an older view from a newer one.
+//! - A view holds what a person needs to follow a run. What only the server uses stays out: a
+//!   run's inputs and the key it was started under, the turns of its agent steps, its checkpoints,
+//!   the names of its pools, and the session that decided a question, whose client a view names
+//!   instead.
+
+use std::collections::HashMap;
+
+use rusqlite::{Transaction, params};
+use serde_json::Value;
+use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::shell::ModelSelection;
+use tern_protocol::workflow::{
+    WORKFLOW_HISTORY_PAGE, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
+    WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
+    WorkflowPlanStep, WorkflowQuestion, WorkflowReference, WorkflowRun, WorkflowRunDetail,
+    WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind,
+    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowWait,
+};
+use tern_server_threads::turns::intake::model_selection;
+
+use super::engine::{Engine, Templates};
+use super::plan::{Ask, Choice, Plan, PlanStep, Target, Transition};
+use super::questions::{self, Question};
+use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
+use super::{RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, agent};
+
+impl Engine {
+    /// Every run that has not ended, the first page of those that have, and the open questions.
+    pub async fn overview(&self) -> Result<WorkflowRunsSnapshot, StoreError> {
+        let read = self
+            .store()
+            .blocking(|store| {
+                store.snapshot(|transaction| {
+                    Ok::<_, StoreError>((
+                        revision(transaction)?,
+                        unfinished(transaction)?,
+                        ended(transaction, None)?,
+                        questions::open_questions(transaction)?,
+                    ))
+                })
+            })
+            .await?;
+        let (revision, unfinished, (ended, history), questions) = read;
+        let templates = self.templates();
+        Ok(WorkflowRunsSnapshot {
+            revision,
+            workflows: templates
+                .iter()
+                .map(|template| WorkflowTemplate {
+                    name: template.workflow.to_owned(),
+                    version: template.version,
+                })
+                .collect(),
+            runs: unfinished
+                .into_iter()
+                .chain(ended.into_iter().map(|summary| (summary, Vec::new())))
+                .map(|(summary, steps)| run(summary, steps, templates))
+                .collect(),
+            history,
+            questions: questions.into_iter().map(question).collect(),
+        })
+    }
+
+    /// A page of the runs that have ended, from behind `before` on.
+    pub async fn history(
+        &self,
+        before: Option<WorkflowHistoryCursor>,
+    ) -> Result<WorkflowHistoryPage, StoreError> {
+        let (revision, (runs, next)) = self
+            .store()
+            .blocking(move |store| {
+                store.snapshot(|transaction| {
+                    Ok::<_, StoreError>((
+                        revision(transaction)?,
+                        ended(transaction, before.as_ref())?,
+                    ))
+                })
+            })
+            .await?;
+        Ok(WorkflowHistoryPage {
+            revision,
+            runs: runs
+                .into_iter()
+                .map(|summary| run(summary, Vec::new(), self.templates()))
+                .collect(),
+            next,
+        })
+    }
+
+    /// The run with its plan and the steps it has come to.
+    pub async fn detail(&self, run_id: &str) -> Result<WorkflowRunDetail, StoreError> {
+        let id = run_id.to_owned();
+        let (revision, found, steps, checkpoints) = self
+            .store()
+            .blocking(move |store| {
+                store.snapshot(|transaction| {
+                    let found = store::run(transaction, &id)?
+                        .ok_or_else(|| StoreError::NoRun(id.clone()))?;
+                    Ok::<_, StoreError>((
+                        revision(transaction)?,
+                        found,
+                        store::steps(transaction, &id)?,
+                        store::checkpoints(transaction, &id)?,
+                    ))
+                })
+            })
+            .await?;
+        let outputs: HashMap<String, Value> = checkpoints
+            .into_iter()
+            .map(|(step, checkpoint)| (step, checkpoint.output))
+            .collect();
+        let (mut summary, input) = (found.summary, found.input);
+        let plan = self.plan(&summary.workflow, summary.version, &input).ok();
+        let current = if summary.status.has_ended() {
+            Vec::new()
+        } else {
+            steps
+                .iter()
+                .filter(|step| step.status != StepStatus::Completed)
+                .map(|step| step.name.clone())
+                .collect()
+        };
+        let result = summary.result.take().filter(|result| !result.is_null());
+        Ok(WorkflowRunDetail {
+            revision,
+            run: run(summary, current, self.templates()),
+            plan: plan.map(|plan| view_plan(&plan, &input, &outputs)),
+            steps: steps
+                .into_iter()
+                .map(|record| step(record, &outputs))
+                .collect(),
+            result: result.map(shown),
+        })
+    }
+}
+
+/// The runs that have not ended, newest first, each with the steps it is at.
+fn unfinished(transaction: &Transaction<'_>) -> Result<Vec<(RunSummary, Vec<String>)>, StoreError> {
+    let mut steps: HashMap<String, Vec<String>> = HashMap::new();
+    let at: Vec<(String, String)> = transaction
+        .prepare_cached(
+            "SELECT s.run_id, s.name FROM workflow_runs r \
+             JOIN workflow_steps s ON s.run_id = r.run_id \
+             WHERE r.ended_at IS NULL AND s.status != 'completed' \
+             ORDER BY s.started_at, s.rowid",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (run_id, step) in at {
+        steps.entry(run_id).or_default().push(step);
+    }
+    let runs: Vec<RunSummary> = transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs WHERE ended_at IS NULL \
+             ORDER BY started_at DESC, rowid DESC"
+        ))?
+        .query_map([], read_summary)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(runs
+        .into_iter()
+        .map(|run| {
+            let steps = steps.remove(&run.id).unwrap_or_default();
+            (run, steps)
+        })
+        .collect())
+}
+
+/// The page of runs that have ended behind `before`, the last to end first, and where the next
+/// page goes on. Runs that end meanwhile are ahead of it, so the pages neither skip nor repeat one.
+fn ended(
+    transaction: &Transaction<'_>,
+    before: Option<&WorkflowHistoryCursor>,
+) -> Result<(Vec<RunSummary>, Option<WorkflowHistoryCursor>), StoreError> {
+    let mut runs: Vec<RunSummary> = transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs WHERE ended_at IS NOT NULL \
+               AND (?1 IS NULL OR (ended_at, run_id) < (?1, ?2)) \
+             ORDER BY ended_at DESC, run_id DESC LIMIT {}",
+            // One more than the page, to know whether another follows it.
+            WORKFLOW_HISTORY_PAGE + 1
+        ))?
+        .query_map(
+            params![
+                before.map(|before| &before.ended_at),
+                before.map(|before| before.run_id.as_str()),
+            ],
+            read_summary,
+        )?
+        .collect::<rusqlite::Result<_>>()?;
+    let more = runs.len() > WORKFLOW_HISTORY_PAGE;
+    runs.truncate(WORKFLOW_HISTORY_PAGE);
+    let next = runs.last().filter(|_| more).and_then(|last| {
+        Some(WorkflowHistoryCursor {
+            ended_at: last.ended_at.clone()?,
+            run_id: WorkflowRunId(last.id.clone()),
+        })
+    });
+    Ok((runs, next))
+}
+
+fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -> WorkflowRun {
+    // A waiting run's detail is a code for what it waits on, then the step or the pool.
+    let waiting = summary.status == RunStatus::Waiting;
+    let (detail, waits_on) = if waiting {
+        let on = summary.detail.as_deref().unwrap_or_default();
+        let on = match on.split(' ').next() {
+            Some("question") => WorkflowWait::Question,
+            Some("agent") => WorkflowWait::Agent,
+            Some("queue") => WorkflowWait::Queue,
+            _ => WorkflowWait::Unknown,
+        };
+        (None, Some(on))
+    } else {
+        (summary.detail.clone(), None)
+    };
+    WorkflowRun {
+        resumes_at: Engine::resumes_at(&summary).map(crate::schedule::iso),
+        retired: !templates.iter().any(|template| {
+            template.workflow == summary.workflow && template.version == summary.version
+        }),
+        run_id: WorkflowRunId(summary.id),
+        workflow: summary.workflow,
+        version: summary.version,
+        title: summary.title,
+        subject: summary.subject.map(|subject| WorkflowRunSubject {
+            kind: subject.kind,
+            key: subject.key,
+            title: subject.title,
+            url: subject.url,
+        }),
+        status: status(summary.status),
+        detail,
+        waits_on,
+        current_steps,
+        pauses: summary.pauses,
+        started_at: summary.started_at,
+        updated_at: summary.updated_at,
+        ended_at: summary.ended_at,
+    }
+}
+
+fn status(status: RunStatus) -> WorkflowRunStatus {
+    match status {
+        RunStatus::Running => WorkflowRunStatus::Running,
+        RunStatus::Waiting => WorkflowRunStatus::Waiting,
+        RunStatus::Paused => WorkflowRunStatus::Paused,
+        RunStatus::Completed => WorkflowRunStatus::Completed,
+        RunStatus::Stopped => WorkflowRunStatus::Stopped,
+        RunStatus::Skipped => WorkflowRunStatus::Skipped,
+        RunStatus::Cancelled => WorkflowRunStatus::Cancelled,
+    }
+}
+
+fn kind(kind: StepKind) -> WorkflowStepKind {
+    match kind {
+        StepKind::Step => WorkflowStepKind::Step,
+        StepKind::Wait => WorkflowStepKind::Wait,
+        StepKind::Agent => WorkflowStepKind::Agent,
+        StepKind::Ask => WorkflowStepKind::Ask,
+        StepKind::Sleep => WorkflowStepKind::Sleep,
+        StepKind::Queue => WorkflowStepKind::Queue,
+    }
+}
+
+fn thread(thread: StepThread) -> WorkflowThread {
+    WorkflowThread {
+        thread_id: ThreadId(thread.thread_id),
+        environment_id: thread.environment_id,
+    }
+}
+
+/// The step as recorded, with what it produced from its whole output in `outputs`.
+fn step(record: Step, outputs: &HashMap<String, Value>) -> WorkflowStep {
+    let output = outputs.get(&record.name);
+    let (result, decided) = match record.kind {
+        StepKind::Ask => (None, output.and_then(decision)),
+        // The rest of an agent's output says where its answer came from.
+        StepKind::Agent => (output.and_then(|output| output.get("answer")), None),
+        _ => (output, None),
+    };
+    let result = result.cloned().map(shown);
+    let notice = output.filter(|_| record.kind == StepKind::Agent);
+    let notice = notice.and_then(|output| output["notice"].as_str());
+    WorkflowStep {
+        kind: kind(record.kind),
+        status: match record.status {
+            StepStatus::Queued => WorkflowStepStatus::Queued,
+            StepStatus::Running => WorkflowStepStatus::Running,
+            StepStatus::Completed => WorkflowStepStatus::Completed,
+            StepStatus::Failed => WorkflowStepStatus::Failed,
+            StepStatus::Interrupted => WorkflowStepStatus::Interrupted,
+        },
+        name: record.name,
+        attempts: record.attempts,
+        detail: record.detail.or_else(|| notice.map(str::to_owned)),
+        ahead: record.queue.map(|queue| queue.ahead),
+        thread: record.thread.map(thread),
+        said: record
+            .said
+            .filter(|said| result.as_ref().and_then(Value::as_str) != Some(said)),
+        result,
+        decision: decided,
+        started_at: record.started_at,
+        ended_at: record.ended_at,
+    }
+}
+
+/// How a question ended, from its step's output.
+pub(super) fn decision(output: &Value) -> Option<WorkflowDecision> {
+    let text = |value: &Value| value.as_str().map(str::to_owned);
+    Some(WorkflowDecision {
+        outcome: match output["outcome"].as_str()? {
+            "answered" => WorkflowDecisionOutcome::Answered,
+            "withdrawn" => WorkflowDecisionOutcome::Withdrawn,
+            "expired" => WorkflowDecisionOutcome::Expired,
+            _ => WorkflowDecisionOutcome::Unknown,
+        },
+        choice: text(&output["choice"]),
+        reason: text(&output["reason"]),
+        by: text(&output["by"]["label"]),
+        at: text(&output["at"])?,
+    })
+}
+
+/// A value as clients read it: without the sessions in it, and when it is too long to show, the
+/// start of its text.
+fn shown(mut value: Value) -> Value {
+    without_sessions(&mut value);
+    if let Value::String(text) = &value {
+        return Value::String(kept(text));
+    }
+    let whole = value.to_string();
+    let start = kept(&whole);
+    if start.len() == whole.len() {
+        value
+    } else {
+        Value::String(start)
+    }
+}
+
+/// Takes the session out of every decision in `value`, which a step or a run can pass on as what
+/// it produced.
+fn without_sessions(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if let Some(Value::Object(by)) = fields.get_mut("by") {
+                by.shift_remove("sessionId");
+            }
+            fields.values_mut().for_each(without_sessions);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_sessions),
+        _ => {}
+    }
+}
+
+fn choice(choice: &Choice) -> WorkflowChoice {
+    WorkflowChoice {
+        value: choice.value.clone(),
+        description: choice.description.clone(),
+        require_reason: choice.require_reason,
+    }
+}
+
+fn question(question: Question) -> WorkflowQuestion {
+    WorkflowQuestion {
+        run_id: WorkflowRunId(question.run_id),
+        name: question.step,
+        question_id: WorkflowQuestionId(question.id),
+        title: question.title,
+        text: question.text,
+        choices: question.choices.iter().map(choice).collect(),
+        references: question
+            .references
+            .into_iter()
+            .map(|reference| WorkflowReference {
+                step: reference.step,
+                thread: reference.thread.map(thread),
+            })
+            .collect(),
+        asked_at: question.asked_at,
+        deadline: question.deadline,
+    }
+}
+
+/// The plan's graph, with what its steps read filled in as far as the run's `input` and the
+/// `outputs` of its completed steps say.
+pub(super) fn view_plan(
+    plan: &Plan,
+    input: &Value,
+    outputs: &HashMap<String, Value>,
+) -> WorkflowPlan {
+    let step = |step: &PlanStep| WorkflowPlanStep {
+        name: step.id.clone(),
+        kind: kind(step.kind),
+        model_selection: model(step, input, outputs),
+        question: step
+            .ask
+            .as_ref()
+            .map(|ask| plan_question(ask, input, outputs)),
+        next: match &step.next {
+            Transition::To(target) => vec![path(None, target)],
+            Transition::Branch {
+                cases, otherwise, ..
+            } => cases
+                .iter()
+                .map(|(value, target)| {
+                    let value = value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), str::to_owned);
+                    path(Some(value), target)
+                })
+                .chain([path(None, otherwise)])
+                .collect(),
+        },
+    };
+    WorkflowPlan {
+        start: plan.start.steps().to_vec(),
+        steps: plan.steps.iter().map(step).collect(),
+    }
+}
+
+/// What an agent step runs on, once that is known.
+fn model(
+    step: &PlanStep,
+    input: &Value,
+    outputs: &HashMap<String, Value>,
+) -> Option<ModelSelection> {
+    if step.kind != StepKind::Agent {
+        return None;
+    }
+    let from = &step
+        .inputs
+        .iter()
+        .find(|input| input.name == agent::MODEL_SELECTION)?
+        .from;
+    let selection = from.resolve(input, outputs).ok()?;
+    model_selection(Some(&selection)).ok().map(ModelSelection)
+}
+
+fn plan_question(
+    ask: &Ask,
+    input: &Value,
+    outputs: &HashMap<String, Value>,
+) -> WorkflowPlanQuestion {
+    let title = ask.title.resolve(input, outputs).ok();
+    WorkflowPlanQuestion {
+        title: title.and_then(|title| title.as_str().map(str::to_owned)),
+        choices: ask.choices.iter().map(choice).collect(),
+    }
+}
+
+fn path(when: Option<String>, target: &Target) -> WorkflowPath {
+    WorkflowPath {
+        when,
+        steps: target.steps().to_vec(),
+        ends: match target {
+            Target::End(end) => Some(status(end.ending.status())),
+            Target::Step(_) | Target::Fork(_) => None,
+        },
+    }
+}

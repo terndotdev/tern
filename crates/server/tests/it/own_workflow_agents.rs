@@ -86,6 +86,7 @@ impl Server {
         let templates = Templates::new(vec![Template {
             workflow: WORKFLOW,
             version: 1,
+            parameters: &[],
             plan,
         }]);
         Self {
