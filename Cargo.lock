@@ -8766,6 +8766,7 @@ dependencies = [
  "serde_json",
  "tern-backend",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "tern-providers-interface",
  "tern-scheduled",

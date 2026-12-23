@@ -1,0 +1,356 @@
+//! The page under the pointer and the keyboard, on fake runs.
+
+use std::rc::Rc;
+
+// Named, not globbed: a glob brings in the kit's `test` macro in place of the
+// built-in one its expansion uses.
+use gpui_kit::{
+    App, AppContext as _, Entity, KeyBinding, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
+    VisualTestContext, Window, px, size,
+};
+use jiff::Timestamp;
+use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
+use tern_scheduled::testing;
+use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::state::Workflows;
+
+use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
+
+/// The app's side of the page.
+struct Fake {
+    workflows: Option<Workflows>,
+    /// What the page asked of the app beside its runs.
+    asked: Vec<String>,
+}
+
+struct FakeHost(Entity<Fake>);
+
+impl FakeHost {
+    fn update(&self, cx: &mut App, change: impl FnOnce(&mut Fake)) {
+        self.0.update(cx, |fake, cx| {
+            change(fake);
+            cx.notify();
+        });
+    }
+
+    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Workflows)) {
+        self.update(cx, |fake| change(fake.workflows.as_mut().unwrap()));
+    }
+}
+
+impl Host for FakeHost {
+    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
+        self.0.read(cx).workflows.as_ref()
+    }
+
+    fn servers(&self, _: &App) -> Vec<ServerChoice> {
+        Vec::new()
+    }
+
+    fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
+
+    fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
+        self.change(cx, |workflows| {
+            testing::open_workflow_run(workflows, run, Timestamp::now())
+        });
+    }
+
+    fn pick_step(&self, step: Option<String>, cx: &mut App) {
+        self.change(cx, |workflows| workflows.pick_step(step));
+    }
+
+    fn reload(&self, _: &mut App) {}
+
+    fn load_older(&self, cx: &mut App) {
+        self.change(cx, |workflows| {
+            testing::load_older_workflow_runs(workflows, Timestamp::now())
+        });
+    }
+
+    fn open_thread(&self, thread: WorkflowThread, _: &mut Window, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push(thread.thread_id.to_string()));
+    }
+
+    fn close(&self, _: &mut Window, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push("close".into()));
+    }
+}
+
+/// The page in a window `width` wide, focused as the app opens it.
+struct Shown<'a> {
+    fake: Entity<Fake>,
+    page: Entity<WorkflowsPage>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Shown<'a> {
+    fn new(width: f32, workflows: Option<Workflows>, cx: &'a mut TestAppContext) -> Self {
+        let fake = cx.update(|cx| {
+            gpui_kit::init(cx);
+            // The app's own shortcut (`workflows.close`).
+            cx.bind_keys([KeyBinding::new("escape", CloseWorkflows, Some(CONTEXT))]);
+            cx.new(|_| Fake {
+                workflows,
+                asked: Vec::new(),
+            })
+        });
+        let host = Rc::new(FakeHost(fake.clone()));
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let page = WorkflowsPage::new(host, window, cx);
+            page.focus.focus(window, cx);
+            page
+        });
+        page.update(cx, |_, cx| {
+            cx.observe(&fake, |_, _, cx| cx.notify()).detach();
+        });
+        cx.simulate_resize(size(px(width), px(500.)));
+        let mut shown = Self { fake, page, cx };
+        shown.draw();
+        shown
+    }
+
+    /// Draws until what the page measured and put off is taken in.
+    fn draw(&mut self) {
+        for _ in 0..3 {
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.cx.run_until_parked();
+        }
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Workflows)) {
+        self.fake.update(self.cx, |fake, cx| {
+            change(fake.workflows.as_mut().unwrap());
+            cx.notify();
+        });
+        self.draw();
+    }
+
+    fn press(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            self.cx.simulate_keystrokes(key);
+            // A focused row is pressed once the key is let go.
+            self.cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+            });
+            self.draw();
+        }
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let bounds = self.cx.debug_bounds(selector);
+        let center = bounds.unwrap_or_else(|| panic!("no {selector}")).center();
+        self.cx.simulate_click(center, Modifiers::default());
+        self.draw();
+    }
+
+    fn shows(&mut self, selector: &'static str) -> bool {
+        self.cx.debug_bounds(selector).is_some()
+    }
+
+    /// The numbers of the runs the list shows.
+    fn listed(&mut self) -> Vec<usize> {
+        const ROWS: [&str; 7] = [
+            "workflow-run-run-1",
+            "workflow-run-run-2",
+            "workflow-run-run-3",
+            "workflow-run-run-4",
+            "workflow-run-run-5",
+            "workflow-run-run-6",
+            "workflow-run-run-7",
+        ];
+        (1..=7).filter(|run| self.shows(ROWS[run - 1])).collect()
+    }
+
+    fn open_run(&mut self) -> Option<String> {
+        self.fake.read_with(self.cx, |fake, _| {
+            let open = fake.workflows.as_ref()?.open_run()?;
+            Some(open.id().to_string())
+        })
+    }
+
+    fn asked(&mut self) -> Vec<String> {
+        self.fake
+            .update(self.cx, |fake, _| std::mem::take(&mut fake.asked))
+    }
+}
+
+fn loaded() -> Option<Workflows> {
+    Some(testing::workflows(Timestamp::now()))
+}
+
+#[gpui_kit::test]
+fn the_filters_show_what_needs_the_user_then_the_rest(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    assert_eq!(shown.listed(), [1, 3]);
+    shown.press("right");
+    assert_eq!(shown.listed(), [2]);
+    shown.press("right right");
+    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
+    shown.click("workflow-filter-NeedsYou");
+    assert_eq!(shown.listed(), [1, 3]);
+
+    // The list stays on its filter once nothing there needs the user.
+    let mut runs = testing::workflow_runs(Timestamp::now());
+    runs.revision += 1;
+    runs.questions.clear();
+    runs.runs.retain(|run| run.run_id.as_str() != "run-3");
+    shown.change(|workflows| workflows.receive(WorkflowEvent::Runs(Box::new(runs))));
+    assert!(shown.listed().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_arrows_move_through_the_runs_and_enter_opens_one(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    shown.press("down down");
+    assert_eq!(shown.open_run(), None);
+    shown.press("enter");
+    assert_eq!(shown.open_run().as_deref(), Some("run-3"));
+    assert!(shown.shows("workflow-step-second-answer"));
+    // The list is still there, and the row still has the keys.
+    shown.press("up enter");
+    assert_eq!(shown.open_run().as_deref(), Some("run-1"));
+    shown.press("escape");
+    assert_eq!(shown.asked(), ["close"]);
+}
+
+#[gpui_kit::test]
+fn a_focused_row_that_goes_leaves_the_keys_on_the_page(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    shown.press("down");
+    let mut runs = testing::workflow_runs(Timestamp::now());
+    runs.revision += 1;
+    runs.runs.retain(|run| run.run_id.as_str() != "run-1");
+    shown.change(|workflows| workflows.receive(WorkflowEvent::Runs(Box::new(runs))));
+    assert_eq!(shown.listed(), [3]);
+    shown.press("down enter");
+    assert_eq!(shown.open_run().as_deref(), Some("run-3"));
+}
+
+#[gpui_kit::test]
+fn a_narrow_page_shows_the_list_or_the_run(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(500., loaded(), cx);
+    shown.click("workflow-run-run-1");
+    assert!(shown.listed().is_empty());
+    assert!(shown.shows("workflow-run-title"));
+    // The arrows are on the steps now.
+    shown.press("down enter");
+    let picked = shown.fake.read_with(shown.cx, |fake, _| {
+        let open = fake.workflows.as_ref()?.open_run()?;
+        open.step().map(str::to_owned)
+    });
+    assert_eq!(picked.as_deref(), Some("first-answer"));
+
+    shown.press("escape");
+    assert_eq!(shown.listed(), [1, 3]);
+    assert!(shown.asked().is_empty());
+    shown.press("escape");
+    assert_eq!(shown.asked(), ["close"]);
+
+    // With room for both again, the run stands beside the list.
+    shown.click("workflow-run-run-1");
+    shown.cx.simulate_resize(size(px(1000.), px(500.)));
+    shown.draw();
+    assert_eq!(shown.listed(), [1, 3]);
+    assert!(shown.shows("workflow-run-title"));
+}
+
+#[gpui_kit::test]
+fn a_run_opened_at_a_step_shows_that_step(cx: &mut TestAppContext) {
+    // The run shows before the server sent it, as when its step's thread is
+    // the first thing the user opens.
+    let mut shown = Shown::new(1000., Some(Workflows::default()), cx);
+    shown.change(|workflows| {
+        let run = Some(WorkflowRunId("run-1".into()));
+        testing::open_workflow_run(workflows, run, Timestamp::now());
+        workflows.pick_step(Some("decision".into()));
+    });
+    // Its row is focused, so the next arrow goes on from it.
+    shown.press("up enter");
+    let step = |shown: &mut Shown| {
+        shown.fake.read_with(shown.cx, |fake, _| {
+            let open = fake.workflows.as_ref()?.open_run()?;
+            open.step().map(str::to_owned)
+        })
+    };
+    assert_eq!(step(&mut shown).as_deref(), Some("comparison"));
+    // A picked step is let go of the way it was picked.
+    shown.press("enter");
+    assert_eq!(step(&mut shown), None);
+
+    // Opened from elsewhere, a run that ended is in the list too.
+    shown.change(|workflows| {
+        *workflows = testing::workflows(Timestamp::now());
+        let run = Some(WorkflowRunId("run-4".into()));
+        testing::open_workflow_run(workflows, run, Timestamp::now());
+    });
+    shown.page.update(shown.cx, WorkflowsPage::arrive);
+    shown.draw();
+    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
+}
+
+#[gpui_kit::test]
+fn another_server_opens_with_what_matters_most_on_it(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    shown.press("right right");
+    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
+    let mut runs = testing::workflow_runs(Timestamp::now());
+    runs.questions.clear();
+    runs.runs.retain(|run| run.run_id.as_str() == "run-2");
+    shown.change(|workflows| *workflows = Workflows::default());
+    shown.page.update(shown.cx, WorkflowsPage::arrive);
+    shown.change(|workflows| {
+        workflows.status(&ConnectionStatus::Connected);
+        workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    });
+    let filter = shown.page.read_with(shown.cx, |page, _| page.filter);
+    assert_eq!(filter, Some(Filter::Running));
+    assert_eq!(shown.listed(), [2]);
+}
+
+#[gpui_kit::test]
+fn older_runs_come_at_the_end_of_the_whole_list(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    assert!(!shown.shows("workflows-older"));
+    shown.press("right right");
+    // Tall enough for the end of the list.
+    shown.cx.simulate_resize(size(px(1000.), px(900.)));
+    shown.draw();
+    shown.click("workflows-older");
+    assert_eq!(shown.listed(), [1, 2, 3, 4, 5, 6, 7]);
+    assert!(!shown.shows("workflows-older"));
+}
+
+#[gpui_kit::test]
+fn the_page_says_why_there_are_no_runs_or_why_they_may_be_old(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., Some(Workflows::default()), cx);
+    let said = |shown: &mut Shown| {
+        (
+            shown.shows("workflows-state"),
+            shown.shows("workflows-notice"),
+            !shown.listed().is_empty(),
+        )
+    };
+    assert_eq!(said(&mut shown), (false, false, false), "loading");
+    let gone = ConnectionStatus::Disconnected("The network went.".into());
+    shown.change(|workflows| workflows.status(&gone));
+    assert_eq!(said(&mut shown), (true, false, false));
+    shown.change(|workflows| {
+        workflows.status(&ConnectionStatus::Connected);
+        workflows.receive(WorkflowEvent::Runs(Box::new(WorkflowRunsSnapshot {
+            revision: 1,
+            workflows: Vec::new(),
+            runs: Vec::new(),
+            history: None,
+            questions: Vec::new(),
+        })));
+    });
+    assert_eq!(said(&mut shown), (true, false, false));
+    shown.change(|workflows| *workflows = testing::workflows(Timestamp::now()));
+    shown.page.update(shown.cx, WorkflowsPage::arrive);
+    shown.draw();
+    assert_eq!(said(&mut shown), (false, false, true));
+    shown.change(|workflows| workflows.status(&gone));
+    assert_eq!(said(&mut shown), (false, true, true));
+}

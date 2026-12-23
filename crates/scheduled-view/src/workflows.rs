@@ -1,0 +1,337 @@
+//! The Workflows page, in place of the conversation: a server's workflow
+//! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
+//! open. The workspace shows it and puts its functions in a [`Host`].
+//!
+//! The list and the open run stand side by side. Where there is no room for
+//! both, the open run takes the list's place until the user goes back.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::state::{Standing, Workflows};
+use tern_ui::look::{self, Lucide};
+use tern_ui::redraw;
+
+use rows::{Move, Rows};
+use text::t;
+
+mod list;
+pub(crate) mod marks;
+mod rows;
+mod run;
+#[cfg(test)]
+mod tests;
+pub mod text;
+
+/// The page's key context, where Esc goes back.
+pub const CONTEXT: &str = "WorkflowsPage";
+
+/// The page's widest without room for the list beside the open run.
+const NARROW: f32 = 720.;
+const LIST_WIDTH: f32 = 320.;
+
+gpui_kit::actions!(
+    tern,
+    [
+        /// Leaves the workflows for the view they replaced.
+        CloseWorkflows
+    ]
+);
+
+/// A server tern follows, as the page's menu names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerChoice {
+    /// Names it to [`Host::show_server`].
+    pub key: String,
+    pub name: SharedString,
+    /// Whether the page shows its workflows.
+    pub active: bool,
+}
+
+/// What the page reads from the app and asks of it. The app draws the page
+/// again after each change. None of it runs while the page updates, so the
+/// app may reach the page.
+pub trait Host {
+    /// The active server's workflows. `None` without a server.
+    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
+    /// The servers tern follows, in their order.
+    fn servers(&self, cx: &App) -> Vec<ServerChoice>;
+    /// Makes a server the active one.
+    fn show_server(&self, key: &str, window: &mut Window, cx: &mut App);
+    /// Opens a run and follows its steps, or leaves the one that is open. The
+    /// open one is asked for again.
+    fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App);
+    /// Picks a step of the open run, or none.
+    fn pick_step(&self, step: Option<String>, cx: &mut App);
+    /// Asks for the runs again after they failed to come.
+    fn reload(&self, cx: &mut App);
+    /// Asks for the next page of older runs.
+    fn load_older(&self, cx: &mut App);
+    /// Leaves the page for the thread a step works in.
+    fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App);
+    /// Goes back to the view the page replaced.
+    fn close(&self, window: &mut Window, cx: &mut App);
+}
+
+/// The workflows page, which shows in place of the conversation.
+pub struct WorkflowsPage {
+    app: Rc<dyn Host>,
+    /// Holds focus on the page, so Esc and the arrows reach it.
+    focus: FocusHandle,
+    /// Which runs the list shows. `None` until the runs came, when the list
+    /// opens with what matters most.
+    filter: Option<Filter>,
+    /// Whether the step that is picked is yet to be scrolled to, once the
+    /// server sent the open run.
+    reveal: bool,
+    runs: Rows<WorkflowRunId>,
+    steps: Rows<String>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    _focus_lost: Subscription,
+}
+
+impl WorkflowsPage {
+    pub fn new(app: Rc<dyn Host>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // A row or a button that goes while it has focus would leave the
+        // keys nowhere to go.
+        let focus_lost = cx.on_focus_lost(window, |page, window, cx| {
+            if window.focus_lost_restore_target(cx).as_ref() == Some(&page.focus) {
+                page.focus.focus(window, cx);
+            }
+        });
+        Self {
+            app,
+            focus: cx.focus_handle(),
+            filter: None,
+            reveal: true,
+            runs: Rows::default(),
+            steps: Rows::default(),
+            bounds: Rc::default(),
+            _focus_lost: focus_lost,
+        }
+    }
+
+    /// Shows what the app opened anew: another server's runs, or a run from
+    /// elsewhere. The list then holds that run, and its picked step scrolls
+    /// into view.
+    pub fn arrive(&mut self, cx: &mut Context<Self>) {
+        self.filter = None;
+        self.reveal = true;
+        cx.notify();
+    }
+
+    fn is_narrow(&self) -> bool {
+        let width = self.bounds.get().size.width;
+        width > px(0.) && width < px(NARROW)
+    }
+
+    fn show(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = Some(filter);
+        self.runs.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    /// Up, down, Home and End move among the rows that have focus, those of
+    /// the list otherwise. Left and right go through the list's filters.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.modifiers.modified() {
+            return;
+        }
+        let app = self.app.clone();
+        let Some(workflows) = app.workflows(cx) else {
+            return;
+        };
+        let open = workflows
+            .open_run()
+            .map(|open| (open.id().clone(), open.step().map(str::to_owned)));
+        let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
+        let (run, step) = open.unzip();
+        if let Some(to) = Move::of(&keystroke.key) {
+            if on_list {
+                self.runs.go(to, run.as_ref(), window, cx);
+            } else {
+                self.steps.go(to, step.flatten().as_ref(), window, cx);
+            }
+        } else if let Some(filter) = self
+            .filter
+            .filter(|_| on_list)
+            .and_then(|filter| list::beside(filter, &keystroke.key))
+        {
+            self.show(filter, cx);
+            self.focus.focus(window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Goes from the open run back to the list where only one of them shows,
+    /// else leaves the page.
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let open = app
+            .workflows(cx)
+            .and_then(Workflows::open_run)
+            .map(|open| open.id().clone());
+        let focus = self.focus.clone();
+        let narrow = self.is_narrow();
+        // The app reaches the page, which is busy with the key.
+        window.defer(cx, move |window, cx| match open {
+            Some(_) if narrow => {
+                focus.focus(window, cx);
+                app.open_run(None, cx);
+            }
+            _ => app.close(window, cx),
+        });
+    }
+
+    fn render_header(&self, cx: &App) -> Div {
+        let theme = cx.theme();
+        let servers = self.app.servers(cx);
+        let active = servers.iter().find(|server| server.active);
+        let menu = active.filter(|_| servers.len() > 1).map(|active| {
+            let (servers, app) = (servers.clone(), self.app.clone());
+            Button::new("workflows-server")
+                .outline()
+                .small()
+                .icon(Icon::new(Lucide::Server))
+                .label(active.name.clone())
+                .dropdown_caret(true)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    servers.iter().fold(menu, |menu, server| {
+                        let (key, app) = (server.key.clone(), app.clone());
+                        menu.item(
+                            PopupMenuItem::new(server.name.clone())
+                                .checked(server.active)
+                                .on_click(move |_, window, cx| app.show_server(&key, window, cx)),
+                        )
+                    })
+                })
+        });
+        h_flex()
+            .flex_none()
+            .h(px(48.))
+            .px_3()
+            .gap_3()
+            .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_medium().child(t(cx).title))
+            .children(menu)
+    }
+
+    /// What the page shows of `workflows` under its header.
+    fn render_workflows(
+        &mut self,
+        workflows: &Workflows,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let state = list::state(workflows, &self.app, cx);
+        let open = workflows.open_run();
+        // The run says nothing the list does not when neither can come.
+        let nothing_to_come = matches!(
+            workflows.standing(),
+            Standing::Unsupported | Standing::Disconnected
+        );
+        let run_shows = open.is_some_and(|open| open.detail().is_some() || !nothing_to_come);
+        let state = match state {
+            Some(state) if !run_shows => return state,
+            state => state,
+        };
+        let narrow = self.is_narrow();
+        let panes = h_flex().flex_1().min_h_0().w_full().items_stretch();
+        let panes = if narrow && let Some(open) = open {
+            panes.child(self.render_run(workflows, open, true, window, cx))
+        } else {
+            let list = match state {
+                Some(state) => state,
+                None => self.render_list(workflows, narrow, window, cx),
+            };
+            let border = cx.theme().border;
+            panes
+                .child(
+                    v_flex()
+                        .h_full()
+                        .min_w_0()
+                        .map(|pane| match narrow {
+                            true => pane.flex_1(),
+                            false => pane
+                                .flex_none()
+                                .w(px(LIST_WIDTH))
+                                .border_r_1()
+                                .border_color(border),
+                        })
+                        .child(list),
+                )
+                .children((!narrow).then(|| {
+                    match open {
+                        Some(open) => self.render_run(workflows, open, false, window, cx),
+                        None => look::empty_state(Lucide::Workflow, t(cx).pick_run, None, cx)
+                            .flex_1()
+                            .into_any_element(),
+                    }
+                }))
+        };
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .children(list::notice(workflows, &self.app, cx))
+            .child(panes)
+            .into_any_element()
+    }
+}
+
+impl Focusable for WorkflowsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for WorkflowsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = self.app.clone();
+        let mut revealed = None;
+        let content = match app.workflows(cx) {
+            Some(workflows) => {
+                if self.filter.is_none() && workflows.has_runs() {
+                    self.filter = Some(workflows.opening_filter());
+                }
+                revealed = self.take_revealed(workflows);
+                self.render_workflows(workflows, window, cx)
+            }
+            None => {
+                look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
+            }
+        };
+        if let Some(step) = revealed {
+            // Its row is there once this is drawn.
+            cx.defer_in(window, move |page, window, cx| {
+                page.reveal(&step, window, cx)
+            });
+        }
+        v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|page, _: &CloseWorkflows, window, cx| page.go_back(window, cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .relative()
+            .size_full()
+            .min_w_0()
+            .bg(cx.theme().background)
+            .child(redraw::measure(self.bounds.clone(), cx.entity_id()))
+            .child(self.render_header(cx))
+            .child(content)
+    }
+}

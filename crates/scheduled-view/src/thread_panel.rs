@@ -1,20 +1,35 @@
-//! The thread panel's automations section, as upstream's
-//! `ThreadDetailsPanel` shows it: the scheduled tasks whose runs go to the
-//! thread, each saying where it stands.
+//! The thread panel's sections for what runs in the thread by itself. The
+//! automations section, as upstream's `ThreadDetailsPanel` shows it, lists the
+//! scheduled tasks whose runs go to the thread, each saying where it stands.
+//! The workflows section names the workflow run the thread is a step of.
 
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::scheduled_task::ScheduledTaskList;
-use tern_protocol::shell::ThreadShell;
-use tern_ui::look;
+use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
+use tern_scheduled::workflows::state::Workflows;
+use tern_ui::look::{self, Lucide};
 
 use crate::scheduled_tasks::task_state;
+use crate::workflows::marks;
+use crate::workflows::text::t;
 
 /// What the automations section asks of the app.
 pub trait Host: Sized + 'static {
     /// Shows the scheduled tasks in the settings.
     fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// What the workflows section asks of the app.
+pub trait WorkflowsHost: Sized + 'static {
+    /// Opens the workflow run `step` is of, with that step picked.
+    fn show_workflow_step(
+        &mut self,
+        step: WorkflowOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
 }
 
 /// The tasks of `list` whose latest run went to `thread`, among `threads`,
@@ -53,4 +68,48 @@ pub fn automations_section<H: Host>(
         .children(rows.collect::<Vec<_>>())
         .into_any_element();
     Some((body, tasks.len().to_string()))
+}
+
+/// The workflow run the thread is the step `step` of, among `workflows` of
+/// the run's server, and the summary the section's heading carries: how the
+/// run stands. A click opens the run at that step.
+pub fn workflows_section<H: WorkflowsHost>(
+    workflows: &Workflows,
+    step: WorkflowOrigin,
+    cx: &mut Context<H>,
+) -> (AnyElement, String) {
+    let text = t(cx);
+    let (muted, hover) = (cx.theme().muted_foreground, cx.theme().accent);
+    let run = workflows.listed(&step.run_id);
+    // A run that ended long ago is not among those the server sends by
+    // itself, so only its workflow's name is known.
+    let title = run
+        .as_ref()
+        .map_or(&step.workflow, |listed| &listed.run.title);
+    let label = v_flex()
+        .py_1()
+        .child(div().truncate().child(title.clone()))
+        .child(
+            div()
+                .truncate()
+                .text_xs()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(muted)
+                .child((text.step_here)(&step.step)),
+        );
+    let state = run.map(|listed| listed.state());
+    let word = state.map_or("", text.state);
+    let row = look::thread_panel_icon_row(Icon::new(Lucide::Workflow), label, cx)
+        .id("thread-panel-workflow")
+        .debug_selector(|| "thread-panel-workflow".into())
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .children(
+            state
+                .map(|state| look::thread_panel_end_text(word.into(), marks::run_color(state, cx))),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.show_workflow_step(step.clone(), window, cx)
+        }));
+    (row.into_any_element(), word.to_owned())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "tern-scheduled-view"
-description = "Scheduled tasks views: the settings section, the form that creates and edits a task, and the thread panel's automations section"
+description = "Scheduled tasks and workflows views: the settings section, the form that creates and edits a task, the page of workflow runs, and the thread panel's sections for both"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -18,13 +18,15 @@ jiff.workspace = true
 serde_json.workspace = true
 tern-backend.workspace = true
 tern-core.workspace = true
+tern-l10n.workspace = true
 tern-protocol.workspace = true
 tern-providers-interface.workspace = true
 tern-scheduled.workspace = true
 tern-ui.workspace = true
 
 [dev-dependencies]
-# The example shows the section on a fake server's tasks.
+gpui-kit = { workspace = true, features = ["test-support"] }
+# The examples and the page's tests run on a fake server's tasks and runs.
 tern-scheduled = { workspace = true, features = ["testing"] }
 
 [lints]

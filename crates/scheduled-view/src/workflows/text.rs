@@ -1,0 +1,316 @@
+//! The workflows' text, in English and Korean: the Workflows page and the
+//! thread panel's section. `docs/l10n.md` governs how it reads.
+
+use gpui_kit::App;
+use jiff::Timestamp;
+use tern_core::timestamps::Ago;
+use tern_l10n::Locale;
+use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
+use tern_scheduled::workflows::steps::StepState;
+use tern_scheduled::workflows::{Failure, Filter, State};
+
+/// The workflows' text in the language the window shows.
+pub fn t(cx: &App) -> &'static Text {
+    text(tern_ui::text::locale(cx))
+}
+
+/// The workflows' text in `locale`.
+pub fn text(locale: Locale) -> &'static Text {
+    match locale {
+        Locale::English => &EN,
+        Locale::Korean => &KO,
+    }
+}
+
+pub struct Text {
+    pub title: &'static str,
+    /// The command that opens the page, and the one that goes back.
+    pub palette_open: &'static str,
+    pub close: &'static str,
+    pub palette_keywords: &'static str,
+    pub(super) filters: &'static str,
+    pub(super) filter: fn(Filter) -> &'static str,
+    pub(super) nothing: fn(Filter) -> &'static str,
+    pub(crate) state: fn(State) -> &'static str,
+    pub(super) step_state: fn(StepState) -> &'static str,
+    pub(super) step_kind: fn(WorkflowStepKind) -> &'static str,
+    pub(super) loading: &'static str,
+    pub(super) no_server: &'static str,
+    pub(super) unsupported: &'static str,
+    pub(super) unsupported_hint: &'static str,
+    pub(super) offline: &'static str,
+    pub(super) offline_hint: &'static str,
+    pub(super) unread: &'static str,
+    pub(super) try_again: &'static str,
+    pub(super) no_runs: &'static str,
+    pub(super) no_runs_hint: &'static str,
+    pub(super) no_templates: &'static str,
+    pub(super) stale: &'static str,
+    pub(super) updating: &'static str,
+    pub(super) stale_unread: fn(&str) -> String,
+    pub(super) load_more: &'static str,
+    pub(super) loading_more: &'static str,
+    pub(super) more_unread: fn(&str) -> String,
+    pub(super) questions_waiting: fn(usize) -> String,
+    pub(super) pick_run: &'static str,
+    pub(super) back: &'static str,
+    pub(super) loading_run: &'static str,
+    pub(super) run_unread: fn(&str) -> String,
+    pub(super) workflow: &'static str,
+    pub(super) subject: &'static str,
+    pub(super) current_step: &'static str,
+    pub(super) started: &'static str,
+    pub(super) updated: &'static str,
+    pub(super) ended: &'static str,
+    pub(super) resumes: fn(&str) -> String,
+    pub(super) retired: &'static str,
+    pub(super) questions: &'static str,
+    pub(super) steps: &'static str,
+    pub(super) no_plan: &'static str,
+    pub(super) kind: &'static str,
+    pub(super) attempts: &'static str,
+    pub(super) ahead: &'static str,
+    pub(super) decision: &'static str,
+    pub(super) withdrawn: &'static str,
+    pub(super) expired: &'static str,
+    pub(super) decided: &'static str,
+    pub(super) open_thread: &'static str,
+    pub(crate) step_here: fn(&str) -> String,
+    just_now: &'static str,
+    minutes_ago: fn(i64) -> String,
+    hours_ago: fn(i64) -> String,
+    days_ago: fn(i64) -> String,
+}
+
+impl Text {
+    /// How long ago `at` was. `None` when it is no time tern can read.
+    pub(super) fn ago(&self, at: &str) -> Option<String> {
+        let at = at.parse::<Timestamp>().ok()?;
+        Some(match Ago::between(at, Timestamp::now()) {
+            Ago::Now => self.just_now.to_owned(),
+            Ago::Minutes(count) => (self.minutes_ago)(count),
+            Ago::Hours(count) => (self.hours_ago)(count),
+            Ago::Days(count) => (self.days_ago)(count),
+        })
+    }
+
+    /// What went wrong, in the server's own words where it has some.
+    pub(super) fn failure(&self, failure: &Failure) -> String {
+        match failure {
+            Failure::Offline | Failure::Unanswered => self.offline.to_owned(),
+            Failure::Refused(refusal) => refusal.message.clone(),
+            Failure::Failed(reason) => reason.clone(),
+        }
+    }
+
+    /// How a question ended: the choice, which the template names, or that
+    /// there was none.
+    pub(super) fn decision_line(&self, decision: &WorkflowDecision) -> String {
+        match decision.outcome {
+            WorkflowDecisionOutcome::Answered => decision
+                .choice
+                .clone()
+                .unwrap_or_else(|| self.decided.to_owned()),
+            WorkflowDecisionOutcome::Withdrawn => self.withdrawn.to_owned(),
+            WorkflowDecisionOutcome::Expired => self.expired.to_owned(),
+            WorkflowDecisionOutcome::Unknown => self.decided.to_owned(),
+        }
+    }
+}
+
+static EN: Text = Text {
+    title: "Workflows",
+    palette_open: "Open Workflows",
+    close: "Close Workflows",
+    palette_keywords: "workflow workflows run runs step steps agents automation needs you",
+    filters: "Which runs",
+    filter: |filter| match filter {
+        Filter::NeedsYou => "Needs you",
+        Filter::Running => "Running",
+        Filter::All => "All",
+    },
+    nothing: |filter| match filter {
+        Filter::NeedsYou => "Nothing needs you.",
+        Filter::Running => "Nothing is running.",
+        Filter::All => "No runs yet.",
+    },
+    state: |state| match state {
+        State::NeedsYou => "Needs you",
+        State::Working => "Working",
+        State::Queued => "Queued",
+        State::Waiting => "Waiting",
+        State::Paused => "Paused",
+        State::Completed => "Done",
+        State::Stopped => "Stopped",
+        State::Skipped => "Skipped",
+        State::Cancelled => "Cancelled",
+        State::Unknown => "Unknown",
+    },
+    step_state: |state| match state {
+        StepState::Pending => "Not started",
+        StepState::Queued => "Queued",
+        StepState::Working => "Working",
+        StepState::NeedsYou => "Needs you",
+        StepState::Completed => "Done",
+        StepState::Failed => "Failed",
+        StepState::Interrupted => "Interrupted",
+        StepState::Ended => "Stopped",
+        StepState::NeverRan => "Didn't run",
+        StepState::Unknown => "Unknown",
+    },
+    step_kind: |kind| match kind {
+        WorkflowStepKind::Step => "Server task",
+        WorkflowStepKind::Wait => "Signal",
+        WorkflowStepKind::Agent => "Agent",
+        WorkflowStepKind::Ask => "Question",
+        WorkflowStepKind::Sleep => "Timer",
+        WorkflowStepKind::Queue => "Queue",
+        WorkflowStepKind::Unknown => "Unknown",
+    },
+    loading: "Loading workflow runs",
+    no_server: "Connect to a server to see its workflows.",
+    unsupported: "This server can't run workflows",
+    unsupported_hint: "Update the server or connect to another one.",
+    offline: "Not connected to the server",
+    offline_hint: "tern keeps trying. The runs show once the server is back.",
+    unread: "Couldn't load the workflow runs",
+    try_again: "Try again",
+    no_runs: "No workflow runs yet",
+    no_runs_hint: "A workflow runs agents step by step and asks you when it needs a decision. Its runs show here.",
+    no_templates: "This server has no workflows yet",
+    stale: "Not connected to the server. These are the runs as they were last.",
+    updating: "Updating the runs…",
+    stale_unread: |reason| format!("Couldn't update the runs. {reason}"),
+    load_more: "Load more",
+    loading_more: "Loading more",
+    more_unread: |reason| format!("Couldn't load more. {reason}"),
+    questions_waiting: |count| match count {
+        1 => "1 question waiting".into(),
+        count => format!("{count} questions waiting"),
+    },
+    pick_run: "Pick a run to see its steps",
+    back: "All runs",
+    loading_run: "Loading the run",
+    run_unread: |reason| format!("Couldn't load the run. {reason}"),
+    workflow: "Workflow",
+    subject: "About",
+    current_step: "Current step",
+    started: "Started",
+    updated: "Last update",
+    ended: "Ended",
+    resumes: |when| format!("It goes on by itself {when}."),
+    retired: "This server no longer has this version of the workflow, so the run can't go on. It can once the server runs a tern that has it.",
+    questions: "Waiting for an answer",
+    steps: "Steps",
+    no_plan: "The server no longer has this run's plan, so steps that haven't started don't show.",
+    kind: "Type",
+    attempts: "Attempts",
+    ahead: "Ahead in the queue",
+    decision: "Decision",
+    withdrawn: "Closed without an answer",
+    expired: "Ran out of time",
+    decided: "Decided",
+    open_thread: "Open thread",
+    step_here: |step| format!("Step {step}"),
+    just_now: "just now",
+    minutes_ago: |count| format!("{count}m ago"),
+    hours_ago: |count| format!("{count}h ago"),
+    days_ago: |count| format!("{count}d ago"),
+};
+
+static KO: Text = Text {
+    title: "워크플로우",
+    palette_open: "워크플로우 열기",
+    close: "워크플로우 닫기",
+    palette_keywords: "워크플로우 실행 단계 에이전트 확인 필요 workflow workflows runs",
+    filters: "보여 줄 실행",
+    filter: |filter| match filter {
+        Filter::NeedsYou => "확인 필요",
+        Filter::Running => "진행 중",
+        Filter::All => "전체",
+    },
+    nothing: |filter| match filter {
+        Filter::NeedsYou => "확인할 실행이 없어요.",
+        Filter::Running => "진행 중인 실행이 없어요.",
+        Filter::All => "아직 실행이 없어요.",
+    },
+    state: |state| match state {
+        State::NeedsYou => "확인 필요",
+        State::Working => "작업 중",
+        State::Queued => "순서 대기 중",
+        State::Waiting => "대기 중",
+        State::Paused => "일시 중지",
+        State::Completed => "완료",
+        State::Stopped => "중지됨",
+        State::Skipped => "건너뜀",
+        State::Cancelled => "취소됨",
+        State::Unknown => "상태 모름",
+    },
+    step_state: |state| match state {
+        StepState::Pending => "시작 전",
+        StepState::Queued => "순서 대기 중",
+        StepState::Working => "작업 중",
+        StepState::NeedsYou => "확인 필요",
+        StepState::Completed => "완료",
+        StepState::Failed => "실패",
+        StepState::Interrupted => "중단됨",
+        StepState::Ended => "중지됨",
+        StepState::NeverRan => "실행 안 함",
+        StepState::Unknown => "상태 모름",
+    },
+    step_kind: |kind| match kind {
+        WorkflowStepKind::Step => "서버 작업",
+        WorkflowStepKind::Wait => "신호 대기",
+        WorkflowStepKind::Agent => "에이전트",
+        WorkflowStepKind::Ask => "질문",
+        WorkflowStepKind::Sleep => "시간 대기",
+        WorkflowStepKind::Queue => "순서 대기",
+        WorkflowStepKind::Unknown => "알 수 없음",
+    },
+    loading: "워크플로우 실행을 불러오는 중",
+    no_server: "서버에 연결하면 워크플로우가 보여요.",
+    unsupported: "이 서버는 워크플로우를 지원하지 않아요",
+    unsupported_hint: "서버를 업데이트하거나 다른 서버에 연결해 주세요.",
+    offline: "서버와 연결이 끊겼어요",
+    offline_hint: "다시 연결하고 있어요. 연결되면 실행이 보여요.",
+    unread: "워크플로우 실행을 불러오지 못했어요",
+    try_again: "다시 시도",
+    no_runs: "아직 실행한 워크플로우가 없어요",
+    no_runs_hint: "일을 단계별로 맡기면 결정이 필요할 때 물어봐요.\n실행하면 여기에 보여요.",
+    no_templates: "이 서버에는 아직 워크플로우가 없어요",
+    stale: "서버와 연결이 끊겼어요. 마지막으로 받은 상태예요.",
+    updating: "새로 불러오는 중…",
+    stale_unread: |reason| format!("새로 불러오지 못했어요. {reason}"),
+    load_more: "더 불러오기",
+    loading_more: "더 불러오는 중",
+    more_unread: |reason| format!("더 불러오지 못했어요. {reason}"),
+    questions_waiting: |count| format!("질문 {count}개 대기 중"),
+    pick_run: "실행을 고르면 단계가 보여요",
+    back: "실행 목록",
+    loading_run: "실행을 불러오는 중",
+    run_unread: |reason| format!("실행을 불러오지 못했어요. {reason}"),
+    workflow: "워크플로우",
+    subject: "대상",
+    current_step: "현재 단계",
+    started: "시작",
+    updated: "마지막 업데이트",
+    ended: "종료",
+    resumes: |when| format!("{when}에 자동으로 다시 진행해요."),
+    retired: "이 서버에 이 버전의 워크플로우가 없어서 더 진행할 수 없어요. 이 버전이 있는 tern으로 서버를 실행하면 이어서 진행해요.",
+    questions: "답을 기다리는 질문",
+    steps: "단계",
+    no_plan: "서버에 이 실행의 계획이 없어서 시작하지 않은 단계는 보이지 않아요.",
+    kind: "종류",
+    attempts: "시도 횟수",
+    ahead: "앞선 작업",
+    decision: "결정",
+    withdrawn: "답 없이 닫음",
+    expired: "기한이 지남",
+    decided: "결정됨",
+    open_thread: "스레드 열기",
+    step_here: |step| format!("{step} 단계"),
+    just_now: "방금",
+    minutes_ago: |count| format!("{count}분 전"),
+    hours_ago: |count| format!("{count}시간 전"),
+    days_ago: |count| format!("{count}일 전"),
+};
