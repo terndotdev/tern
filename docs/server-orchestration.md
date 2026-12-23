@@ -650,6 +650,23 @@ tern's own templates are in `crates/server-scheduled/src/workflows/templates.rs`
 - **An approval** holds for the commit and the files that were reviewed. `accept` is refused while they differ, or while an agent is at work in the worktree, and the question stays open. The decision says what it approved (`approves`), so whatever acts on it later can tell whether the worktree still has that.
 - **Ending.** Accepting completes the run. `stop`, or a question withdrawn, stops it. The work stays in its worktree either way. Nothing is pushed, opened or merged.
 
+### The Compare implementations workflow
+
+`compare-implementations` (#1188, `templates/compare_implementations.rs`) has two models carry out one brief, each on its own, and lets a person decide which to go on with:
+
+1. `implement-a` and `implement-b` start side by side, each in a thread and a [worktree](#workflow-worktrees-in-own-mode) of its own (`compare-a`, `compare-b`), from the same commit. Neither prompt mentions the other implementation, or what only the other is asked. They count toward the limit of agents that work at once, so with one place left the second waits for it, and still starts from the commit the first did.
+2. `results` waits for both, and reads what each worktree changed since that commit, committed or not, once no agent is at work there. It keeps that apart from what the agent reported.
+3. `compare` gets the brief, the criteria and both results, without the models that made them. It covers each approach, how A and B stand on every criterion, risks, what is not verified and a recommendation. It only reads, in the project's own folder.
+4. `decide` asks the person to pick `keep-a`, `keep-b` or `keep-both`, with what each changed, how its checks went and links to the three threads. The decision is the run's result.
+
+- **Inputs.** `project`, `brief` (up to 20,000 UTF-16 units), `modelA`, `modelB`, `verification` (what both have to meet and how to check it, up to 4,000), and `instructionsA` and `instructionsB` (up to 4,000 each), which a start can leave out. A start that leaves `comparisonModel` out gets the project's model, as in Second opinion. The base is what the project has checked out.
+- **Changes and claims.** The comparison reads each patch as tern took it from the files, up to 26,000 UTF-16 units of it, with the `git diff` that shows the rest, and then the agent's report, up to 14,000, marked as words tern did not check.
+- **Verification.** tern runs no checks itself. An implementation ends its report with `Verification: passed`, `failed` or `not run`. A report that ends otherwise, or that its provider cut short, is `not reported`. The last two are missing verification: the comparison and the person are told that the implementation is not verified, never that it passed.
+- **Access.** The implementations run in `auto-accept-edits` mode, so they edit files without asking, and what else they run is up to the provider's approvals.
+- **Failures.** An implementation that fails pauses the run. The other one finishes and is kept, and resuming the run asks only the failed one again, in its own thread and worktree. One that changed nothing does not fail the run: the comparison and the person are told that nothing changed.
+- **Ending.** Every choice completes the run, and a question withdrawn without an answer stops it. Whatever the person picks, tern merges nothing between the two, commits nothing, leaves the user's checkout alone and removes neither. Both stay in their worktrees until a person removes one ([Afterwards](#workflow-worktrees-in-own-mode)).
+- **Going on.** A run a restart finds at the comparison goes on with it. Neither implementation is asked or read again.
+
 ### Workflow worktrees in own mode
 
 An agent step works in the project's own folder, or in a worktree its run owns (`crates/server-scheduled/src/workflows/workspace.rs`, on the Git in `crates/server-vcs/src/worktrees/owned.rs`), so what it changes stays apart from the user's checkout.
