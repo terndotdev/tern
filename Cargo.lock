@@ -8250,7 +8250,6 @@ dependencies = [
  "tern-thread-panel",
  "tern-thread-panel-view",
  "tern-ui",
- "tern-updater",
  "tern-updater-view",
  "tern-usage",
  "tern-usage-view",

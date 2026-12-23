@@ -59,7 +59,6 @@ tern-protocol.workspace = true
 tern-providers.workspace = true
 tern-providers-interface.workspace = true
 tern-providers-view.workspace = true
-tern-updater.workspace = true
 tern-updater-view.workspace = true
 tern-usage.workspace = true
 tern-usage-view.workspace = true

@@ -11,7 +11,6 @@ mod prefs;
 mod settings_page;
 mod thread_view;
 mod tooltips;
-mod updater;
 mod window_state;
 mod workspace;
 
@@ -565,7 +564,7 @@ fn main() -> std::process::ExitCode {
                 .detach();
             }
             set_menus(cx);
-            updater::init(cx);
+            tern_updater_view::updater::init(workspace::quit_when_saved, cx);
             crash_reports::install(run, cx);
             // tern's server stops with it, after the last file edits.
             cx.on_app_quit(|cx| {
