@@ -393,13 +393,15 @@ mod platform {
 mod platform {
     use std::os::windows::process::CommandExt as _;
     use std::process::Command;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
     /// `ERROR_SHARING_VIOLATION`: the executable is open for writing.
     pub(super) const FILE_BUSY: i32 = 32;
 
-    /// `CREATE_NEW_PROCESS_GROUP`, which keeps the console's Ctrl-C from it.
+    /// Keeps the server in its own process group. The server uses pipes
+    /// and the desktop app can start it without a console.
     pub(super) fn own_group(command: &mut Command) {
-        command.creation_flags(0x0000_0200);
+        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
 
     /// Ends the server at once, as `kill -KILL` does. The agents and commands
