@@ -1,10 +1,7 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
 //! card and its features' crates draw its sections; the workspace keeps
-//! whether it is open, closes the popover as the pointer leaves it, and reads
-//! what each section shows.
-
-use std::time::Duration;
+//! whether it is open and reads what each section shows.
 
 use tern_git::git_actions::Reason;
 use tern_git_view::thread_panel as git_panel;
@@ -13,58 +10,13 @@ use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
 use tern_thread_panel_view::card;
+use tern_thread_panel_view::hover::Hover;
 
 use super::*;
 
 mod agents;
 mod resources;
 pub(super) use resources::Resources;
-#[cfg(test)]
-mod tests;
-
-/// Time to move between the title bar button and its card.
-const CLOSE_GRACE: Duration = Duration::from_millis(100);
-
-pub(super) struct PanelHover {
-    focus: FocusHandle,
-    timer: Option<Task<()>>,
-    guard_blur: Option<Subscription>,
-}
-
-impl PanelHover {
-    pub(super) fn new(cx: &mut App) -> Self {
-        Self {
-            focus: cx.focus_handle(),
-            timer: None,
-            guard_blur: None,
-        }
-    }
-
-    fn cancel(&mut self) {
-        self.timer = None;
-        self.guard_blur = None;
-    }
-
-    fn focused_guard(
-        panel: &FocusHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<FocusHandle> {
-        let focused = window.focused(cx)?;
-        if !panel.contains(&focused, window) {
-            return None;
-        }
-        // The panel's dropdowns and context menus use GPUI Kit's PopupMenu.
-        // Ordinary buttons can take focus too, so only menus and text inputs
-        // inside this card protect it from automatic dismissal.
-        (window
-            .context_stack()
-            .iter()
-            .any(|context| context.contains("PopupMenu"))
-            || window.focused_input(cx).is_some())
-        .then_some(focused)
-    }
-}
 
 impl Workspace {
     /// Whether the screen shows a thread, or a new one, that the panel can
@@ -132,45 +84,6 @@ impl Workspace {
         self.thread_panel_open = self.thread_panel_flags(cx).pin(pinned).open;
         prefs::set_thread_panel_pinned(pinned, cx);
         cx.notify();
-    }
-
-    fn thread_popover_is_transient(&self, cx: &App) -> bool {
-        self.thread_panel_flags(cx).transient()
-    }
-
-    pub(super) fn schedule_thread_popover_dismissal(
-        &mut self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let hover = &self.thread_panel_hover;
-        if hover.timer.is_some()
-            || hover.guard_blur.is_some()
-            || !self.thread_popover_is_transient(cx)
-        {
-            return;
-        }
-
-        self.thread_panel_hover.timer = Some(cx.spawn_in(window, async |workspace, cx| {
-            cx.background_executor().timer(CLOSE_GRACE).await;
-            let _ = workspace.update_in(cx, |this, window, cx| {
-                this.thread_panel_hover.timer = None;
-                if !this.thread_popover_is_transient(cx) {
-                    return;
-                }
-                if let Some(guard) =
-                    PanelHover::focused_guard(&this.thread_panel_hover.focus, window, cx)
-                {
-                    this.thread_panel_hover.guard_blur =
-                        Some(cx.on_focus_out(&guard, window, |this, _, window, cx| {
-                            this.thread_panel_hover.guard_blur = None;
-                            this.schedule_thread_popover_dismissal(window, cx);
-                        }));
-                } else {
-                    this.set_thread_panel_open(false, cx);
-                }
-            });
-        }));
     }
 
     /// The top bar's button, upstream's `PanelLayoutControls` toggle.
@@ -318,8 +231,12 @@ impl card::Host for Workspace {
         self.thread_panel_area.get()
     }
 
-    fn panel_focus(&self) -> &FocusHandle {
-        &self.thread_panel_hover.focus
+    fn panel_hover(&self) -> &Hover {
+        &self.thread_panel_hover
+    }
+
+    fn panel_hover_mut(&mut self) -> &mut Hover {
+        &mut self.thread_panel_hover
     }
 
     fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)> {
@@ -346,14 +263,6 @@ impl card::Host for Workspace {
 
     fn set_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.set_thread_panel_pinned(pinned, cx);
-    }
-
-    fn panel_pointer_moved(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if inside {
-            self.thread_panel_hover.cancel();
-        } else {
-            self.schedule_thread_popover_dismissal(window, cx);
-        }
     }
 
     fn section_choices(cx: &App) -> SectionChoices {

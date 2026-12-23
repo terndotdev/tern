@@ -6,8 +6,8 @@
 //!
 //! The view that holds the card, the workspace, reaches it through
 //! [`Host`]: where the card shows, the sections' rows, and what the
-//! controls ask of it. Whether the panel is open, and closing the popover as
-//! the pointer leaves it, stay with the host.
+//! controls ask of it. Whether the panel is open stays with the host, and
+//! [`crate::hover`] closes the popover as the pointer leaves it.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,6 +23,7 @@ use tern_thread_panel::sections::{Section, SectionChoices};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
+use crate::hover::{self, Hover};
 use crate::text::t;
 
 /// What the workspace gives the card and what the card asks of it.
@@ -36,8 +37,9 @@ pub trait Host: Sized + 'static {
     fn panel_flags(&self, cx: &App) -> PanelFlags;
     /// The conversation's bounds, where the pinned card sits.
     fn panel_area(&self) -> Bounds<Pixels>;
-    /// The card's focus, which the popover tracks.
-    fn panel_focus(&self) -> &FocusHandle;
+    /// The card's focus and what the popover waits for before it closes.
+    fn panel_hover(&self) -> &Hover;
+    fn panel_hover_mut(&mut self) -> &mut Hover;
     /// The sections that show and have something to show, in order, each
     /// with its rows and the summary its heading carries when it has one.
     fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)>;
@@ -51,9 +53,6 @@ pub trait Host: Sized + 'static {
     fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>);
     /// Turns the pin on or off.
     fn set_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>);
-    /// The pointer moved over the window, `inside` the popover or its
-    /// button or not.
-    fn panel_pointer_moved(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>);
     /// Which sections the user showed, hid and folded.
     fn section_choices(cx: &App) -> SectionChoices;
     /// Changes which sections the user showed, hid and folded.
@@ -91,7 +90,7 @@ pub fn button<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
             let _ = changed.update(cx, |this, cx| this.set_panel_open(*open, cx));
         })
         .trigger(button)
-        .track_focus(host.panel_focus())
+        .track_focus(&host.panel_hover().focus)
         .p_0()
         .rounded(px(look::RADIUS_XL))
         .content(move |_, window, cx| {
@@ -99,7 +98,7 @@ pub fn button<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
                 .update(cx, |this, cx| {
                     div()
                         .relative()
-                        .track_focus(this.panel_focus())
+                        .track_focus(&this.panel_hover().focus)
                         .child(card(this, true, window, cx))
                         .when(transient, |card| {
                             card.child(pointer_listener(trigger_bounds.clone(), cx))
@@ -131,7 +130,11 @@ fn pointer_listener<H: Host>(
     // Use actual pointer events. A redraw after window exit can still see
     // the last pointer coordinates on the card.
     let on_move = cx.listener(move |this, inside: &bool, window, cx| {
-        this.panel_pointer_moved(*inside, window, cx)
+        if *inside {
+            this.panel_hover_mut().cancel();
+        } else {
+            hover::schedule_dismissal(this, window, cx);
+        }
     });
     canvas(
         |_, _, _| {},

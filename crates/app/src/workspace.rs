@@ -82,6 +82,7 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
+use tern_thread_panel_view::hover::{self, Hover};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
@@ -319,7 +320,7 @@ pub struct Workspace {
     /// Whether the thread panel is open, pinned beside the conversation or
     /// as a popover under the top bar's button.
     thread_panel_open: bool,
-    thread_panel_hover: thread_panel::PanelHover,
+    thread_panel_hover: Hover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
     subagents_fold: tern_thread_panel::agents::SubagentsFold,
@@ -568,7 +569,7 @@ impl Workspace {
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
-                this.schedule_thread_popover_dismissal(window, cx);
+                hover::schedule_dismissal(this, window, cx);
             }
             if this.window_active {
                 // Back in tern, the user sees for themselves, and may have
@@ -647,7 +648,7 @@ impl Workspace {
             sidebar_hidden: false,
             providers_refreshing: false,
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
-            thread_panel_hover: thread_panel::PanelHover::new(cx),
+            thread_panel_hover: Hover::new(cx),
             thread_resources: Default::default(),
             host_pressure: Default::default(),
             subagents_fold: Default::default(),
@@ -1755,7 +1756,7 @@ impl Render for Workspace {
                 },
             ))
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
-                |this, _, window, cx| this.schedule_thread_popover_dismissal(window, cx),
+                |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
             .child(self.presence.pointer_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
