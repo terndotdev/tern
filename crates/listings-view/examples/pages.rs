@@ -1,13 +1,15 @@
 //! The Pull Requests page on fake pull requests, without a server:
 //! `cargo run -p tern-listings-view --example pages`, or the Issues page
 //! with `-- issues`. A click on a row opens its detail, and the menus and
-//! the search narrow the list as they do in the app. Leaving the page,
-//! opening a thread and starting one print what they would do.
+//! the search narrow the list as they do in the app. A right click on a link
+//! shows its menu. Leaving the page, opening a thread or a link and starting
+//! a thread print what they would do.
 
 use gpui_kit::component::Theme;
 use gpui_kit::*;
-use tern_listings_view::host::{Host, ListProject};
+use tern_listings_view::host::{Host, LinkClick, ListProject};
 use tern_listings_view::issues_page::IssuesPage;
+use tern_listings_view::link_menu::{self, LinkMenu, OpenIn};
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_protocol::ids::ProjectId;
 use tern_ui::text;
@@ -41,7 +43,16 @@ fn main() {
                 },
                 back: |_, _| println!("back to the threads"),
                 // The made-up bodies show no images, and the example reads none.
-                open_link: tern_listings_view::host::open_link_in_system,
+                open_link: |href, click, window, cx| {
+                    let page = cx.global::<Shown>().0.clone();
+                    // The page lives as long as the example's window.
+                    let _ = page.update(cx, |page, cx| match click {
+                        LinkClick::Open { .. } => println!("open {href}"),
+                        LinkClick::Menu(position) => {
+                            link_menu::show(page, href.to_owned(), true, position, window, cx)
+                        }
+                    });
+                },
                 image: |src| ImageSource::from(src.to_owned()),
                 // The pages read made-up rows in place of a server's.
                 fake: true,
@@ -62,7 +73,9 @@ fn main() {
                 } else {
                     cx.new(|cx| PullRequestsPage::new(None, window, cx)).into()
                 };
-                cx.new(|_| Page(page))
+                let page = cx.new(|_| Page { page, menu: None });
+                cx.set_global(Shown(page.downgrade()));
+                page
             })
             .unwrap_or_else(|error| {
                 eprintln!(
@@ -74,11 +87,32 @@ fn main() {
         });
 }
 
-/// The page the example shows, either one.
-struct Page(AnyView);
+/// The page the example shows, either one, with the menu of a link in it.
+struct Page {
+    page: AnyView,
+    menu: Option<LinkMenu>,
+}
+
+/// The page the links reach.
+struct Shown(WeakEntity<Page>);
+
+impl Global for Shown {}
+
+impl link_menu::Host for Page {
+    fn link_menu(&mut self) -> &mut Option<LinkMenu> {
+        &mut self.menu
+    }
+
+    fn open_link_in(&mut self, href: &str, place: OpenIn, _: &mut Window, _: &mut Context<Self>) {
+        println!("open {href} in {place:?}");
+    }
+}
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.0.clone())
+        div()
+            .size_full()
+            .child(self.page.clone())
+            .children(self.menu.as_ref().map(LinkMenu::render))
     }
 }
