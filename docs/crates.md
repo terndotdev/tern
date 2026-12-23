@@ -155,7 +155,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | Layer | Crate | Other workspace crates it uses |
 | --- | --- | --- |
 | App | `tern` | every crate below but `tern-server` |
-| Feature | `tern-scheduled` | `tern-backend` |
+| Feature | `tern-scheduled` | `tern-providers-interface`, `tern-backend` |
 | | `tern-scheduled-view` | `tern-scheduled`, `tern-providers-interface`, `tern-backend` |
 | | `tern-providers` | `tern-providers-interface` |
 | | `tern-providers-view` | `tern-providers`, `tern-providers-interface`, `tern-backend` |

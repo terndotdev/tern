@@ -16,7 +16,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
     WorkflowHistoryCursor, WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot,
-    WorkflowStepStatus, WorkflowTemplate, supersedes,
+    WorkflowStartResult, WorkflowStepStatus, WorkflowTemplate, supersedes,
 };
 
 use super::older::{Older, OlderPage, PageId};
@@ -418,6 +418,21 @@ impl Workflows {
                 }
                 self.commands[index].failure = Some(failure);
                 None
+            }
+        }
+    }
+
+    /// Takes in how the server answered a start, for the one that asked and
+    /// shows what came of it. So one that failed is not kept.
+    pub fn finish_start(&mut self, answer: Answer) -> Result<WorkflowStartResult, Failure> {
+        let command = answer.command;
+        let failure = answer.result.as_ref().err().cloned();
+        match self.finish(answer) {
+            Some(Done::Started(started)) => Ok(started),
+            _ => {
+                self.dismiss(command);
+                // Without one it started on a server that is another one now.
+                Err(failure.unwrap_or(Failure::Unanswered))
             }
         }
     }

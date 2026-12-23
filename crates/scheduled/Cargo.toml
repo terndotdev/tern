@@ -24,7 +24,9 @@ tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 tern-l10n.workspace = true
+tern-providers-interface.workspace = true
 tokio.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 # The workflow calls' tests play a server on a real socket.

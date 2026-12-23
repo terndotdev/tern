@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 
-use tern_protocol::workflow::{WorkflowPlan, WorkflowRunDetail};
+use tern_protocol::workflow::{WorkflowPlan, WorkflowPlanStep, WorkflowRunDetail};
 
 use super::steps::{Step, steps};
 
@@ -144,6 +144,23 @@ impl<'a> Flow<'a> {
         }
         self.height = bottom - top;
     }
+}
+
+/// The steps of `plan` column by column, as a [`Flow`] places them, for a view
+/// that shows a plan before it runs. Those in one column may run at the same
+/// time. A step no path leads to is left out.
+pub fn stages(plan: &WorkflowPlan) -> Vec<Vec<&WorkflowPlanStep>> {
+    let graph = Graph::new(Some(plan));
+    let columns = graph.columns();
+    let last = columns.iter().copied().max().unwrap_or(0);
+    let mut stages = vec![Vec::new(); last];
+    for (step, column) in graph.steps.iter().zip(columns) {
+        // The start alone is no step, and in the column before the first.
+        if let Some(step) = *step {
+            stages[column - 1].push(&plan.steps[step]);
+        }
+    }
+    stages
 }
 
 /// The steps that paths lead to from the run's start, which is 0. Every step
