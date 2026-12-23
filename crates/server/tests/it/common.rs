@@ -810,6 +810,16 @@ const PROFILES: &[&str] = &[
     ".bashrc",
 ];
 
+/// A project script that writes `text` to `file` in its folder, in the shell a script runs in:
+/// PowerShell on Windows.
+pub fn writes(text: &str, file: &str) -> String {
+    if cfg!(windows) {
+        format!("Set-Content -Path {file} -Value {text} -NoNewline")
+    } else {
+        format!("printf {text} > {file}")
+    }
+}
+
 /// A scratch home whose shell profiles pin `PATH`, so a server that reads its login shell's
 /// `PATH` gets `path`, not the developer's.
 pub fn pinned_home(home: &Path, path: &str) -> std::io::Result<()> {
