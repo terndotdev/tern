@@ -2,9 +2,6 @@
 //! whose words differ: what each agent is told, what waits for what, and what a failure, a restart
 //! and each way to decide leave behind.
 
-use serde_json::value::to_raw_value;
-use tern_server_scheduled::workflows::questions::{Person, Question};
-use tern_server_scheduled::workflows::requests;
 use tern_server_scheduled::workflows::templates::second_opinion::{
     COMPARE, DECIDE, FIRST, FIRST_ANSWER, NONE, SECOND, SECOND_ANSWER, SYNTHESIS, WORKFLOW,
 };
@@ -44,23 +41,6 @@ fn given() -> Value {
 }
 
 impl Server {
-    /// What the server answers a client that calls the workflow `method`.
-    async fn asked(&self, method: &str, payload: Value) -> TestResult<Result<Value, Value>> {
-        let payload = to_raw_value(&payload)?;
-        let who = Person {
-            session_id: "session".to_owned(),
-            label: "Desk".to_owned(),
-            may_start: true,
-        };
-        let method = format!("workflows.{method}");
-        let (engine, threads) = (&self.engine, &self.own.threads);
-        let worktrees = &self.worktrees;
-        match requests::call(engine, threads, worktrees, &method, Some(&payload), who).await {
-            Answer::Exit(answer) => Ok(answer),
-            Answer::Defect(defect) => Err(defect.into()),
-        }
-    }
-
     /// Has the project compare on [`project_model`], and starts a run that names no model for it.
     async fn second_opinion(&self) -> TestResult<String> {
         let defaults = json!({
@@ -93,29 +73,6 @@ impl Server {
         })
         .await
     }
-
-    /// The run's question, once it waits on that.
-    async fn question(&self, run: &str) -> TestResult<Question> {
-        self.until("the question being asked", |server| {
-            Ok(server.engine.store().question(run, DECIDE)?)
-        })
-        .await
-    }
-
-    async fn decided(&self, question: &Question, choice: &str, reason: &str) -> TestResult {
-        let answer = json!({
-            "runId": question.run_id, "name": question.step, "questionId": question.id,
-            "choice": choice, "reason": reason,
-        });
-        let decided = self.asked("answer", answer).await?;
-        decided.map_err(|refusal| refusal.to_string())?;
-        Ok(())
-    }
-}
-
-fn prompt(turn: &Turn) -> TestResult<String> {
-    let text = turn.input["message"]["text"].as_str();
-    Ok(text.ok_or("the turn has no prompt")?.to_owned())
 }
 
 /// Each agent is held to reading, in the project's own folder.
@@ -176,7 +133,7 @@ async fn two_models_answer_apart_and_a_third_compares_what_both_said() -> TestRe
     assert!(!told.contains("gpt-5.4"), "{told}");
     compare.answer(COMPARED).await?;
 
-    let question = server.question(&run).await?;
+    let question = server.question(&run, DECIDE).await?;
     let choices: Vec<_> = question
         .choices
         .iter()
@@ -258,13 +215,13 @@ async fn a_restart_keeps_the_decision_open_and_none_changes_nothing_else() -> Te
     first.answer(FIRST_WORDS).await?;
     second.answer(SECOND_WORDS).await?;
     server.turn().await?.answer(COMPARED).await?;
-    let open = server.question(&run).await?;
+    let open = server.question(&run, DECIDE).await?;
     let base = server.killed(dir.path())?;
 
     let mut server = Server::restarted(dir.path(), &base).await?;
     server.engine.sweep().await?;
     // The same asking waits, and nothing that was done is done again.
-    assert_eq!(server.question(&run).await?, open);
+    assert_eq!(server.question(&run, DECIDE).await?, open);
     server.decided(&open, NONE, "Neither fits.").await?;
     let ended = server.run_is(&run, RunStatus::Completed).await?;
     let result = ended.summary.result.ok_or("the run produced nothing")?;
@@ -294,7 +251,7 @@ async fn a_question_withdrawn_unanswered_stops_the_run() -> TestResult {
     first.answer(FIRST_WORDS).await?;
     second.answer(SECOND_WORDS).await?;
     server.turn().await?.answer(COMPARED).await?;
-    let open = server.question(&run).await?;
+    let open = server.question(&run, DECIDE).await?;
     let withdraw = json!({ "runId": run, "name": DECIDE, "questionId": open.id });
     let withdrawn = server.asked("withdraw", withdraw).await?;
     assert!(withdrawn.is_ok(), "{withdrawn:?}");

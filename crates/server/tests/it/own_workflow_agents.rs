@@ -1,8 +1,9 @@
 //! A workflow's agent steps in threads of their own, on an in-process provider: the threads they
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
-//! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion` tern's
-//! template of that name.
+//! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion` and
+//! `implement_review` tern's templates of those names.
 
+mod implement_review;
 mod second_opinion;
 mod worktrees;
 
@@ -11,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::value::to_raw_value;
 use serde_json::{Value, json};
 use tern_server::own::Own;
 use tern_server::own::environment::environment_id;
@@ -19,6 +21,8 @@ use tern_server_scheduled::workflows::agent::{AgentStep, AgentSteps, Environment
 use tern_server_scheduled::workflows::builtin::BuiltinSteps;
 use tern_server_scheduled::workflows::engine::{Engine, Template, Templates};
 use tern_server_scheduled::workflows::plan::{Plan, Source, Target, Transition};
+use tern_server_scheduled::workflows::questions::{Person, Question};
+use tern_server_scheduled::workflows::requests;
 use tern_server_scheduled::workflows::store::WorkflowStore;
 use tern_server_scheduled::workflows::templates;
 use tern_server_scheduled::workflows::workspace::Workspaces;
@@ -291,6 +295,51 @@ impl Server {
         )?)
     }
 
+    /// What the server answers a client that calls the workflow `method`.
+    async fn asked(&self, method: &str, payload: Value) -> TestResult<Result<Value, Value>> {
+        let payload = to_raw_value(&payload)?;
+        let who = Person {
+            session_id: "session".to_owned(),
+            label: "Desk".to_owned(),
+            may_start: true,
+        };
+        let method = format!("workflows.{method}");
+        let (engine, threads) = (&self.engine, &self.own.threads);
+        let worktrees = &self.worktrees;
+        match requests::call(engine, threads, worktrees, &method, Some(&payload), who).await {
+            Answer::Exit(answer) => Ok(answer),
+            Answer::Defect(defect) => Err(defect.into()),
+        }
+    }
+
+    /// The run's question `step`, once it waits on that.
+    async fn question(&self, run: &str, step: &str) -> TestResult<Question> {
+        self.until(&format!("the question {step} being asked"), |server| {
+            Ok(server.engine.store().question(run, step)?)
+        })
+        .await
+    }
+
+    /// What the server answers a person who picks `choice`.
+    async fn picked(
+        &self,
+        question: &Question,
+        choice: &str,
+        reason: &str,
+    ) -> TestResult<Result<Value, Value>> {
+        let answer = json!({
+            "runId": question.run_id, "name": question.step, "questionId": question.id,
+            "choice": choice, "reason": reason,
+        });
+        self.asked("answer", answer).await
+    }
+
+    async fn decided(&self, question: &Question, choice: &str, reason: &str) -> TestResult {
+        let decided = self.picked(question, choice, reason).await?;
+        decided.map_err(|refusal| refusal.to_string())?;
+        Ok(())
+    }
+
     /// A command a person sends from a client.
     async fn client(&self, command: Value) -> Answer {
         self.own.threads.dispatch_from_client(&command).await
@@ -308,6 +357,11 @@ impl Server {
                 .await,
         );
     }
+}
+
+fn prompt(turn: &Turn) -> TestResult<String> {
+    let text = turn.input["message"]["text"].as_str();
+    Ok(text.ok_or("the turn has no prompt")?.to_owned())
 }
 
 fn read_only(path: &Path) -> rusqlite::Result<Connection> {
