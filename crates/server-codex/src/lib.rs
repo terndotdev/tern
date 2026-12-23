@@ -10,7 +10,6 @@ pub use adapter::{
 mod client;
 mod failure;
 pub mod installation;
-#[cfg(unix)]
 pub mod managed_home;
 pub mod managed_token;
 pub mod methods;
