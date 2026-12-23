@@ -5,7 +5,7 @@ use gpui_kit::{
     AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, div, px,
 };
-use tern_crash_reports::{Report, testing, unread};
+use tern_crash_reports::{Redactor, Report, SystemReports, testing, unread};
 
 /// The window's content, with the notice where the sidebar has it.
 struct Sidebar;
@@ -28,7 +28,8 @@ fn launch<'a>(
     }
     cx.update(|cx| {
         gpui_kit::init(cx);
-        super::install(folder.to_owned(), cx);
+        let system = SystemReports::in_folders(Vec::new(), Redactor::default());
+        super::install(folder.to_owned(), system, cx);
     });
     let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Sidebar), window, cx));
     cx.run_until_parked();

@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::report::Report;
+use crate::system_reports::SystemReports;
 
 /// How many reports are kept, the latest ones, read or not.
 const KEPT: usize = 20;
@@ -68,6 +69,25 @@ pub fn mark_read(folder: &Path, ids: &[String]) -> io::Result<()> {
         write_whole(&path(folder, id), &serde_json::to_vec_pretty(&report)?)
     };
     ids.iter().map(mark).fold(Ok(()), io::Result::and)
+}
+
+/// Adds what the system wrote about each of `reports`, as the user opens them,
+/// and remembers that they saw them. It is looked for this late because the
+/// system may still be writing when tern starts again. One that fails does not
+/// keep the others back.
+pub fn complete(folder: &Path, system: &SystemReports, reports: &mut [Report]) -> io::Result<()> {
+    let complete = |report: &mut Report| {
+        report.complete(system);
+        report.read = true;
+        write_whole(
+            &path(folder, &report.id),
+            &serde_json::to_vec_pretty(report)?,
+        )
+    };
+    reports
+        .iter_mut()
+        .map(complete)
+        .fold(Ok(()), io::Result::and)
 }
 
 /// Writes `path` beside itself, then renames it over, so a run that ends in

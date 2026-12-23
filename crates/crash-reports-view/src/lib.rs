@@ -13,51 +13,95 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::{dirs, timestamps};
-use tern_crash_reports::{Cause, Report, mark_read, unread};
+use tern_crash_reports::{Cause, Report, SystemReports, complete, mark_read, unread};
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::{Text, t};
 
-/// The reports nobody read yet, the latest first, and the folder they are in.
+/// The reports nobody read yet, the latest first, the folder they are in and
+/// where the system keeps its own.
 struct Unread {
     folder: PathBuf,
+    system: SystemReports,
     reports: Vec<Report>,
 }
 
 impl Global for Unread {}
 
 /// Reads the reports kept in `folder`. Call it at launch, before the window
-/// opens.
-pub fn install(folder: PathBuf, cx: &mut App) {
+/// opens. `system` tells more of the ones the user opens.
+pub fn install(folder: PathBuf, system: SystemReports, cx: &mut App) {
     cx.set_global(Unread {
         reports: unread(&folder),
         folder,
+        system,
     });
 }
 
-/// Takes the reports to show or put away. Neither the notice nor the next
-/// launch brings them up again.
-fn take(cx: &mut App) -> Option<(PathBuf, Vec<Report>)> {
+/// Takes the reports to show or put away. The notice goes with them.
+fn take(cx: &mut App) -> Option<Unread> {
     if !cx.has_global::<Unread>() {
         return None;
     }
     let unread = cx.global_mut::<Unread>();
-    let (folder, reports) = (unread.folder.clone(), std::mem::take(&mut unread.reports));
-    if reports.is_empty() {
+    let taken = Unread {
+        folder: unread.folder.clone(),
+        system: unread.system.clone(),
+        reports: std::mem::take(&mut unread.reports),
+    };
+    if taken.reports.is_empty() {
         return None;
     }
-    let ids: Vec<_> = reports.iter().map(|report| report.id.clone()).collect();
-    let marking = folder.clone();
+    cx.refresh_windows();
+    Some(taken)
+}
+
+/// Puts the reports away, so the next launch does not bring them up again.
+fn dismiss(cx: &mut App) {
+    let Some(Unread {
+        folder, reports, ..
+    }) = take(cx)
+    else {
+        return;
+    };
+    let ids: Vec<_> = reports.into_iter().map(|report| report.id).collect();
     cx.background_executor()
-        .spawn(async move {
-            if let Err(error) = mark_read(&marking, &ids) {
-                eprintln!("tern could not mark a crash report as read: {error}");
-            }
+        .spawn(async move { say_unmarked(mark_read(&folder, &ids)) })
+        .detach();
+}
+
+/// Opens the reports, once what the system wrote about them is read. The next
+/// launch does not bring them up again.
+fn view(window: &mut Window, cx: &mut App) {
+    let Some(Unread {
+        folder,
+        system,
+        mut reports,
+    }) = take(cx)
+    else {
+        return;
+    };
+    let reading = cx.background_executor().spawn({
+        let folder = folder.clone();
+        async move {
+            say_unmarked(complete(&folder, &system, &mut reports));
+            reports
+        }
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let reports = reading.await;
+            // It fails when the window closed meanwhile.
+            let _ = cx.update(|window, cx| open(folder, reports, window, cx));
         })
         .detach();
-    cx.refresh_windows();
-    Some((folder, reports))
+}
+
+fn say_unmarked(marked: std::io::Result<()>) {
+    if let Err(error) = marked {
+        eprintln!("tern could not mark a crash report as read: {error}");
+    }
 }
 
 /// The card above the sidebar's footer while there is a report nobody read. A
@@ -99,14 +143,10 @@ pub fn notice(cx: &App) -> Option<AnyElement> {
                 .debug_selector(|| "crash-report-dismiss".into())
                 .on_click(|_, _, cx| {
                     cx.stop_propagation();
-                    take(cx);
+                    dismiss(cx);
                 }),
         )
-        .on_click(|_, window, cx| {
-            if let Some((folder, reports)) = take(cx) {
-                open(folder, reports, window, cx);
-            }
-        });
+        .on_click(|_, window, cx| view(window, cx));
     Some(card.into_any_element())
 }
 
@@ -181,7 +221,7 @@ fn open(folder: PathBuf, reports: Vec<Report>, window: &mut Window, cx: &mut App
 fn reason(report: &Report, t: &Text) -> &'static str {
     match report.cause {
         Cause::Panic { .. } | Cause::Crash { .. } => t.failed,
-        Cause::Abnormal | Cause::Restart if report.run.low_memory => t.low_memory,
+        Cause::Abnormal | Cause::Restart if report.short_of_memory() => t.low_memory,
         Cause::Abnormal => t.stopped,
         Cause::Restart => t.restarted,
     }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, Entity, Global};
 use tern_core::dirs;
-use tern_crash_reports::{Build, Redactor, Session};
+use tern_crash_reports::{Build, Redactor, Session, SystemReports};
 
 use crate::workspace::Workspace;
 
@@ -20,6 +20,10 @@ fn folder() -> Option<PathBuf> {
     Some(dirs::data()?.join("crashes"))
 }
 
+fn redactor() -> Redactor {
+    Redactor::new(dirs::home().as_deref())
+}
+
 /// Starts following this run. Call it before anything that can fail. Without
 /// it tern works the same, and only leaves no report if it crashes.
 pub fn begin() -> Option<Session> {
@@ -28,8 +32,7 @@ pub fn begin() -> Option<Session> {
         // The bundle scripts name it.
         commit: option_env!("TERN_COMMIT").filter(|commit| !commit.is_empty()),
     };
-    let redactor = Redactor::new(dirs::home().as_deref());
-    match Session::begin(&folder()?, build, &redactor) {
+    match Session::begin(&folder()?, build, &redactor()) {
         Ok(session) => {
             session.watch();
             Some(session)
@@ -44,7 +47,8 @@ pub fn begin() -> Option<Session> {
 /// Has the window bring up the reports nobody read yet.
 pub fn install(session: Option<Session>, cx: &mut App) {
     if let Some(folder) = folder() {
-        tern_crash_reports_view::install(folder, cx);
+        let system = SystemReports::new(dirs::home().as_deref(), redactor());
+        tern_crash_reports_view::install(folder, system, cx);
     }
     if let Some(session) = session {
         cx.set_global(Followed(session));

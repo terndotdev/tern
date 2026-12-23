@@ -10,6 +10,7 @@ use crate::memory::{Reading, Sample, written};
 use crate::native::Crash;
 use crate::panics::Panic;
 use crate::screen::{Action, Page};
+use crate::system_reports::{SystemReport, SystemReports};
 
 /// How many readings of the memory a run keeps, the latest ones.
 const SAMPLES: usize = 30;
@@ -96,6 +97,9 @@ pub struct Report {
     pub id: String,
     pub cause: Cause,
     pub run: Run,
+    /// What the system wrote about it, looked for when the user opens it.
+    #[serde(default)]
+    pub system: Option<SystemReport>,
     /// Whether the user saw it or put it away.
     pub read: bool,
 }
@@ -125,6 +129,22 @@ impl Report {
             read: cause == Cause::Restart && !run.low_memory,
             cause,
             run,
+            system: None,
+        }
+    }
+
+    /// Adds what the system wrote about the run. A panic tells it all itself.
+    pub(crate) fn complete(&mut self, system: &SystemReports) {
+        if self.system.is_none() && !matches!(self.cause, Cause::Panic { .. }) {
+            self.system = system.find(self);
+        }
+    }
+
+    /// Whether the system may have ended tern because memory ran out.
+    pub fn short_of_memory(&self) -> bool {
+        match &self.system {
+            Some(system) => system.for_memory,
+            None => self.run.low_memory,
         }
     }
 
@@ -189,6 +209,12 @@ impl Report {
         let mut backtrace = |heading: &str, frames: &str| {
             let _ = write!(text, "\n{heading}\n\n```\n{frames}\n```\n");
         };
+        // It has the names of the functions, which tern's own does not.
+        let system = self.system.as_ref();
+        if let Some(frames) = system.and_then(|system| system.backtrace.as_ref()) {
+            backtrace("Backtrace, from the system's own report:", frames);
+            return text;
+        }
         match &self.cause {
             Cause::Panic { panics } => {
                 for (index, panic) in panics.iter().enumerate() {
@@ -218,6 +244,7 @@ impl Report {
         let ended = match &self.cause {
             Cause::Panic { panics } => panics.first().map_or("a panic".into(), said),
             Cause::Crash { crash } => crashed(crash),
+            Cause::Abnormal if self.system.is_some() => "the system".into(),
             Cause::Abnormal if run.low_memory => "unknown. Memory was running low, so the system \
                                                   may have ended tern"
                 .into(),
@@ -226,8 +253,12 @@ impl Report {
                 .into(),
             Cause::Restart => "the computer restarted or lost power while tern was open".into(),
         };
+        let system = match &self.system {
+            Some(system) => format!("- The system says: {}\n", system.reason),
+            None => String::new(),
+        };
         format!(
-            "- tern: {}{commit}\n- System: {}, {}\n- Ended at: {}\n- Ended by: {ended}\n",
+            "- tern: {}{commit}\n- System: {}, {}\n- Ended at: {}\n- Ended by: {ended}\n{system}",
             run.version,
             run.os,
             run.arch,
@@ -380,8 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn the_details_tell_the_crash() {
-        let report = testing::crashed();
+    fn the_details_tell_the_crash_in_the_systems_words_when_it_has_some() {
+        let mut report = testing::crashed();
         let details = report.details();
         for line in [
             "- Ended by: a crash in native code on the main thread: SIGSEGV at address 0x10\n",
@@ -389,6 +420,15 @@ mod tests {
         ] {
             assert!(details.contains(line), "{line}\n{details}");
         }
+        report.system = Some(SystemReport {
+            reason: "EXC_BAD_ACCESS (SIGSEGV)".into(),
+            for_memory: false,
+            backtrace: Some("   0: AGXMetalG16G draw + 88".into()),
+        });
+        let details = report.details();
+        assert!(details.contains("- The system says: EXC_BAD_ACCESS (SIGSEGV)\n"));
+        assert!(details.contains("report:\n\n```\n   0: AGXMetalG16G draw + 88\n"));
+        assert!(!details.contains("0x1400"));
         assert!(report.issue_url().contains("crashed+with+SIGSEGV"));
     }
 
