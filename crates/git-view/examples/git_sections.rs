@@ -1,6 +1,6 @@
-//! The thread panel's work space and Git sections on a fake folder, without
-//! a server or a repository: `cargo run -p tern-git-view --example
-//! git_sections`.
+//! The thread panel's work space and Git sections on a fake folder, under the
+//! mark of its pull request as the top bar shows it, without a server or a
+//! repository: `cargo run -p tern-git-view --example git_sections`.
 //!
 //! The Git section shows the branch, its pull request, the changes and the
 //! action its status suggests. A click on the action runs it in memory: the
@@ -11,9 +11,10 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_git::git_actions::{Progress, Reason, Summary};
+use tern_git_view::pull_request_mark;
 use tern_git_view::thread_panel::{self, ActionRow, GitSection, Host};
 use tern_protocol::git::{ActionPhase, StackedAction};
 use tern_protocol::vcs::VcsStatus;
@@ -130,6 +131,8 @@ impl Render for Example {
                 cx,
             ),
         };
+        let mark = tern_git::testing::pull_request()
+            .map(|link| pull_request_mark::mark(&link, Self::show_pull_request, cx));
         let status = self.status.clone();
         let (git, standing) = thread_panel::git_section(
             GitSection {
@@ -157,6 +160,14 @@ impl Render for Example {
             .p_6()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(
+                h_flex()
+                    .pb_3()
+                    .gap_2()
+                    .text_sm()
+                    .child("Greet the user by name")
+                    .children(mark),
+            )
             .child(
                 v_flex()
                     .w(px(300.))

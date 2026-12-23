@@ -4,8 +4,9 @@
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::branches::{Choice, Workspace as Place};
-use tern_git::pull_request::{self, DisplayState};
+use tern_git::pull_request;
 use tern_git_view::checkout;
+use tern_git_view::pull_request_mark;
 use tern_git_view::pull_request_panel::{self, PullRequestEvent, PullRequestPanel};
 use tern_protocol::pull_request::{PreparePullRequestThreadResult, ThreadPullRequestLink};
 use tern_protocol::shell::ProjectShell;
@@ -95,41 +96,11 @@ impl Workspace {
         }
     }
 
-    /// The mark of the thread's pull request beside its title: its state's
-    /// icon and its number, which open its tab.
+    /// The mark of the thread's pull request beside its title, which opens
+    /// its tab.
     pub(super) fn render_pull_request_mark(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (_, link) = self.thread_pull_request()?;
-        let state = link
-            .snapshot
-            .as_ref()
-            .map_or(DisplayState::Open, |snapshot| {
-                DisplayState::of(snapshot.state, snapshot.is_draft)
-            });
-        let color = pull_request_panel::tone_color(state.tone(), cx);
-        let hover = cx.theme().accent;
-        let tooltip = SharedString::from((t(cx).show_pull_request_tooltip)(link.number));
-        Some(
-            h_flex()
-                .id("pull-request-mark")
-                .flex_none()
-                .gap_1()
-                .px_1p5()
-                .py_0p5()
-                .rounded_md()
-                .text_xs()
-                .text_color(color)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .child(
-                    Icon::empty()
-                        .path(pull_request_panel::state_icon(state))
-                        .size_3(),
-                )
-                .child(format!("#{}", link.number))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open_pull_request(window, cx)))
-                .into_any_element(),
-        )
+        Some(pull_request_mark::mark(&link, Self::open_pull_request, cx))
     }
 
     /// The project on screen: the new thread's, the selected thread's, or
