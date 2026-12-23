@@ -38,4 +38,6 @@ string_id!(
     ProviderSessionId,
     ProviderThreadId,
     ScheduledTaskId,
+    WorkflowRunId,
+    WorkflowQuestionId,
 );

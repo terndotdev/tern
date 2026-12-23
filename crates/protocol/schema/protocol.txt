@@ -99,6 +99,15 @@ method vcs.listRefs takes vcs::ListRefsInput gives vcs::ListRefsResult
 method vcs.refreshStatus takes vcs::StatusInput gives vcs::VcsStatus
 method vcs.switchRef takes vcs::SwitchRefInput gives vcs::SwitchRefResult
 method workBoard.issues takes work_board::WorkBoardIssuesInput gives work_board::WorkBoardIssues, work_board::WorkBoardIssuesFailure
+method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::WorkflowDecision
+method workflows.cancel takes workflow::WorkflowCancelInput
+method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
+method workflows.plan takes workflow::WorkflowPlanInput gives workflow::WorkflowPlan
+method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
+method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
+method workflows.subscribe gives workflow::WorkflowRunsSnapshot
+method workflows.subscribeRun takes workflow::WorkflowRunRef gives workflow::WorkflowRunDetail
+method workflows.withdraw takes workflow::WorkflowWithdrawInput gives workflow::WorkflowDecision
 
 # Other texts both sides know
 text "\n\n[truncated]"
@@ -943,6 +952,8 @@ type ids::RuntimeRequestId (read and written) = string
 type ids::ScheduledTaskId (read and written) = string
 type ids::ThreadId (read and written) = string
 type ids::TurnItemId (read and written) = string
+type ids::WorkflowQuestionId (read and written) = string
+type ids::WorkflowRunId (read and written) = string
 type issue_list::IssueComment (read) = {
   id: string
   author?: pull_request_list::PullRequestActor | null
@@ -2206,6 +2217,7 @@ type server::EnvironmentCapabilities (read) = {
   usageModelAliases?: bool
   customSkills?: bool
   customHooks?: bool
+  workflows?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
@@ -3613,4 +3625,262 @@ type work_board::WorkBoardIssuesFailure (read) = {
 }
 type work_board::WorkBoardIssuesInput (written) = {
   projectId: ids::ProjectId
+}
+type workflow::WorkflowAnswerInput (read and written) = {
+  runId: ids::WorkflowRunId
+  name: string
+  questionId: ids::WorkflowQuestionId
+  choice: string
+  reason?: string | null (as read)
+  reason?: string (as written)
+}
+type workflow::WorkflowCancelInput (read and written) = {
+  runId: ids::WorkflowRunId
+  question?: workflow::WorkflowQuestionRef | null (as read)
+  question?: workflow::WorkflowQuestionRef (as written)
+}
+type workflow::WorkflowChoice (read and written) = {
+  value: string
+  description?: string | null (as read)
+  description: string | null (as written)
+  requireReason?: bool (as read)
+  requireReason: bool (as written)
+}
+type workflow::WorkflowDecision (read and written) = {
+  outcome: workflow::WorkflowDecisionOutcome
+  choice?: string | null (as read)
+  choice: string | null (as written)
+  reason?: string | null (as read)
+  reason: string | null (as written)
+  by?: string | null (as read)
+  by: string | null (as written)
+  at: string
+}
+type workflow::WorkflowDecisionOutcome (read and written) = one of {
+  "answered"
+  "withdrawn"
+  "expired"
+  "unknown" and any other
+}
+type workflow::WorkflowErrorReason (read and written) = one of {
+  "off"
+  "invalid"
+  "not_found"
+  "ended"
+  "stale"
+  "decided"
+  "failed"
+  "unknown" and any other
+}
+type workflow::WorkflowHistoryCursor (read and written) = {
+  endedAt: string
+  runId: ids::WorkflowRunId
+}
+type workflow::WorkflowHistoryInput (read and written) = {
+  before?: workflow::WorkflowHistoryCursor | null (as read)
+  before?: workflow::WorkflowHistoryCursor (as written)
+}
+type workflow::WorkflowHistoryPage (read and written) = {
+  revision: u64
+  runs: array<workflow::WorkflowRun>
+  next?: workflow::WorkflowHistoryCursor | null (as read)
+  next: workflow::WorkflowHistoryCursor | null (as written)
+}
+type workflow::WorkflowPath (read and written) = {
+  when?: string | null (as read)
+  when: string | null (as written)
+  steps: array<string>
+  ends?: workflow::WorkflowRunStatus | null (as read)
+  ends: workflow::WorkflowRunStatus | null (as written)
+}
+type workflow::WorkflowPlan (read and written) = {
+  start: array<string>
+  steps: array<workflow::WorkflowPlanStep>
+}
+type workflow::WorkflowPlanInput (read and written) = {
+  workflow: string
+  version: u32
+  input: map<string, json>
+}
+type workflow::WorkflowPlanQuestion (read and written) = {
+  title?: string | null (as read)
+  title: string | null (as written)
+  choices: array<workflow::WorkflowChoice>
+}
+type workflow::WorkflowPlanStep (read and written) = {
+  name: string
+  kind: workflow::WorkflowStepKind
+  modelSelection?: shell::ModelSelection | null (as read)
+  modelSelection: shell::ModelSelection | null (as written)
+  question?: workflow::WorkflowPlanQuestion | null (as read)
+  question: workflow::WorkflowPlanQuestion | null (as written)
+  next: array<workflow::WorkflowPath>
+}
+type workflow::WorkflowQuestion (read and written) = {
+  runId: ids::WorkflowRunId
+  name: string
+  questionId: ids::WorkflowQuestionId
+  title: string
+  text?: string | null (as read)
+  text: string | null (as written)
+  choices: array<workflow::WorkflowChoice>
+  references: array<workflow::WorkflowReference>
+  askedAt: string
+  deadline?: string | null (as read)
+  deadline: string | null (as written)
+}
+type workflow::WorkflowQuestionRef (read and written) = {
+  name: string
+  questionId: ids::WorkflowQuestionId
+}
+type workflow::WorkflowReference (read and written) = {
+  step: string
+  thread?: workflow::WorkflowThread | null (as read)
+  thread: workflow::WorkflowThread | null (as written)
+}
+type workflow::WorkflowRequestError (read and written) = {
+  _tag?: one of {
+    "WorkflowRequestError"
+  } (as read)
+  _tag: one of {
+    "WorkflowRequestError"
+  } (as written)
+  message: string
+  reason: workflow::WorkflowErrorReason
+  decision?: workflow::WorkflowDecision | null (as read)
+  decision?: workflow::WorkflowDecision (as written)
+}
+type workflow::WorkflowResumeResult (read and written) = {
+  resumed: bool
+}
+type workflow::WorkflowRun (read and written) = {
+  runId: ids::WorkflowRunId
+  workflow: string
+  version: u32
+  title: string
+  subject?: workflow::WorkflowRunSubject | null (as read)
+  subject: workflow::WorkflowRunSubject | null (as written)
+  status: workflow::WorkflowRunStatus
+  detail?: string | null (as read)
+  detail: string | null (as written)
+  waitsOn?: workflow::WorkflowWait | null (as read)
+  waitsOn: workflow::WorkflowWait | null (as written)
+  currentSteps: array<string>
+  pauses: u32
+  retired: bool
+  resumesAt?: string | null (as read)
+  resumesAt: string | null (as written)
+  startedAt: string
+  updatedAt: string
+  endedAt?: string | null (as read)
+  endedAt: string | null (as written)
+}
+type workflow::WorkflowRunDetail (read and written) = {
+  revision: u64
+  run: workflow::WorkflowRun
+  plan?: workflow::WorkflowPlan | null (as read)
+  plan: workflow::WorkflowPlan | null (as written)
+  steps: array<workflow::WorkflowStep>
+  result?: json | null (as read)
+  result: json | null (as written)
+}
+type workflow::WorkflowRunRef (read and written) = {
+  runId: ids::WorkflowRunId
+}
+type workflow::WorkflowRunStatus (read and written) = one of {
+  "running"
+  "waiting"
+  "paused"
+  "completed"
+  "stopped"
+  "skipped"
+  "cancelled"
+  "unknown" and any other
+}
+type workflow::WorkflowRunSubject (read and written) = {
+  kind: string
+  key: string
+  title: string
+  url?: string | null (as read)
+  url: string | null (as written)
+}
+type workflow::WorkflowRunsSnapshot (read and written) = {
+  revision: u64
+  workflows: array<workflow::WorkflowTemplate>
+  runs: array<workflow::WorkflowRun>
+  history?: workflow::WorkflowHistoryCursor | null (as read)
+  history: workflow::WorkflowHistoryCursor | null (as written)
+  questions: array<workflow::WorkflowQuestion>
+}
+type workflow::WorkflowStartInput (read and written) = {
+  workflow: string
+  version: u32
+  input: map<string, json>
+  idempotencyKey: string
+  title?: string | null (as read)
+  title?: string (as written)
+}
+type workflow::WorkflowStartResult (read and written) = {
+  runId: ids::WorkflowRunId
+  started: bool
+}
+type workflow::WorkflowStep (read and written) = {
+  name: string
+  kind: workflow::WorkflowStepKind
+  status: workflow::WorkflowStepStatus
+  attempts: u32
+  detail?: string | null (as read)
+  detail: string | null (as written)
+  ahead?: u32 | null (as read)
+  ahead: u32 | null (as written)
+  thread?: workflow::WorkflowThread | null (as read)
+  thread: workflow::WorkflowThread | null (as written)
+  result?: json | null (as read)
+  result: json | null (as written)
+  said?: string | null (as read)
+  said: string | null (as written)
+  decision?: workflow::WorkflowDecision | null (as read)
+  decision: workflow::WorkflowDecision | null (as written)
+  startedAt: string
+  endedAt?: string | null (as read)
+  endedAt: string | null (as written)
+}
+type workflow::WorkflowStepKind (read and written) = one of {
+  "step"
+  "wait"
+  "agent"
+  "ask"
+  "sleep"
+  "queue"
+  "unknown" and any other
+}
+type workflow::WorkflowStepStatus (read and written) = one of {
+  "queued"
+  "running"
+  "completed"
+  "failed"
+  "interrupted"
+  "unknown" and any other
+}
+type workflow::WorkflowTemplate (read and written) = {
+  name: string
+  version: u32
+}
+type workflow::WorkflowThread (read and written) = {
+  threadId: ids::ThreadId
+  environmentId?: string | null (as read)
+  environmentId: string | null (as written)
+}
+type workflow::WorkflowWait (read and written) = one of {
+  "question"
+  "agent"
+  "queue"
+  "unknown" and any other
+}
+type workflow::WorkflowWithdrawInput (read and written) = {
+  runId: ids::WorkflowRunId
+  name: string
+  questionId: ids::WorkflowQuestionId
+  reason?: string | null (as read)
+  reason?: string (as written)
 }
