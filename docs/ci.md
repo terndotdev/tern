@@ -221,7 +221,7 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 
 A pull request's CI is the wall clock from its push to `check` passing. Jobs that do not depend on each other run on their own runners, so a change waits for its slowest job, not for the sum: **macos** when it runs, usually a Windows job otherwise. That is why pull requests that touch no macOS-only code—and merge queue entries—skip **macos** and leave full macOS verification to pushes to `main` ([macOS on a pull request](#macos-on-a-pull-request)). It finished last in 63 of the 66 pull request runs of the day before that rule (#1321), which took 15.4 minutes at the median and 21.1 at the 90th percentile. Without it they would have taken 6.5 and 8.9.
 
-- Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. Pushes to `main` run **macos** and save its cache, and `macos.yml` also runs daily on `main` (and by hand via **Run workflow**).
+- Rust jobs restore a cache only `main` saves (`Swatinem/rust-cache`): each is hundreds of megabytes and the repository keeps 10 GB, so caches pull requests saved would push `main`'s out. One set of them, a cache for each job, took 7.1 GB on 2026-12-23. A push that changes `Cargo.lock` or a crate's `Cargo.toml` saves a new set, and GitHub then drops the caches used least recently, so a job added here has to be worth its cache. Pushes to `main` run **macos** and save its cache, and `macos.yml` also runs daily on `main` (and by hand via **Run workflow**).
 - Jobs build only the crates a change affects ([When jobs run](#when-jobs-run)). The caches hold dependencies only, so compiling and linking tern's own crates is most of what a job spends, and a change to one view builds that view and `tern` instead of the whole workspace.
 - Tests run with `cargo nextest`, which runs test binaries side by side.
 - Clippy and the tests of the client run as separate jobs on Linux and Windows, and the server's on Windows, so neither waits for the other's build. The server's stay in one job on Linux, which is not what a pull request waits for: another job would only take cache space.
@@ -244,6 +244,23 @@ Job times before and after #1245, with the caches `main` saved. Before is `main`
 The first every-crate macOS run spent 2m14s of its 17m32s building `tern-server` again for the tests that need Node; that step now builds with the crates the job already built. windows-test took between 7m52s and 11m36s on `main`'s runs that week.
 - The toolchain installs with the minimal profile (`rust-toolchain.toml`).
 - Debug info is set in `Cargo.toml`, not by CI: `[profile.dev]` keeps line tables for tern's own crates, so a panic still names the file and line of tern's frames, and `[profile.dev.package."*"]` drops debug info for dependencies. Full debug info was most of what test binaries took to link and what the cache took to restore. CI and local builds use the same profile, so do not set `CARGO_PROFILE_DEV_DEBUG` or other profile variables in a workflow or by hand: a different profile rebuilds the whole graph.
+- `windows-client-test` and `windows-server-test` alone build otherwise (#1335), since a change waits for them: they link with the toolchain's own `rust-lld` instead of MSVC's `link.exe`, and `CARGO_PROFILE_TEST_DEBUG=0` leaves the line tables out of tern's crates too. A failed test still names the file and line of its panic; only a backtrace loses them. Dependencies have no debug info either way, so that setting rebuilds none of them. The linker does rebuild them, once, for the cache these jobs keep under a key of their own. The [Windows zip](windows.md) links with `link.exe`, as what people install does.
+
+Building the tests of every crate on Windows with the dependencies built, in seconds, each the mean of two builds on one runner ([run](https://github.com/terndotdev/tern/actions/runs/51201632128)):
+
+| Tests of | `link.exe`, line tables | `link.exe`, no debug info | `rust-lld`, line tables | `rust-lld`, no debug info |
+| --- | --- | --- | --- | --- |
+| the client | 216 | 195 | 158 | 146 |
+| the server | 165 | 142 | 161 | 136 |
+
+`CARGO_PROFILE_TEST_STRIP=debuginfo` on top changed nothing, and the packed dependencies came to the same size with each linker.
+
+Job times for every crate before and after #1335, with the dependencies cached and without the time a push to `main` takes to save the cache. Before is the median and the range of the last 20 pushes to `main` up to 2026-12-22, since the runners differ. After is one pull request run each ([client](https://github.com/terndotdev/tern/actions/runs/51213662026), [server](https://github.com/terndotdev/tern/actions/runs/51212218195)).
+
+| Job | Before | After |
+| --- | --- | --- |
+| windows-client-test | 7m07s (5m07s to 7m58s) | 4m31s |
+| windows-server, now windows-server-clippy and windows-server-test | 7m31s (5m32s to 9m16s) | 2m17s and 6m11s |
 
 ## macOS runner shortages
 

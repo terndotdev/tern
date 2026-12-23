@@ -27,7 +27,9 @@ permissions:
 
 # Debug info comes from `[profile.dev]` in Cargo.toml, as in local builds:
 # line tables for tern's crates and none for dependencies. Do not override it
-# here, or CI's builds stop matching the ones developers make.
+# here, or CI's builds stop matching the ones developers make. Only Windows'
+# test jobs do, where it saves a sixth to a third of the build (docs/ci.md,
+# "Speed").
 
 # A job's name starts with the platform it checks, `linux-`, `macos` or
 # `windows-`, or with `common-` when no platform makes a difference. Each job
@@ -247,6 +249,10 @@ jobs:
       CRATES: ${{ needs.changes.outputs.windows-client }}
       DOC_CRATES: ${{ needs.changes.outputs.windows-client-doc }}
       TERN_KEYCHAIN: "off"
+      # The toolchain's own linker and no debug info, which take less time than
+      # link.exe and line tables (docs/ci.md, "Speed").
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
@@ -294,6 +300,10 @@ jobs:
       CRATES: ${{ needs.changes.outputs.windows-server }}
       DOC_CRATES: ${{ needs.changes.outputs.windows-server-doc }}
       TERN_KEYCHAIN: "off"
+      # The toolchain's own linker and no debug info, which take less time than
+      # link.exe and line tables (docs/ci.md, "Speed").
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
