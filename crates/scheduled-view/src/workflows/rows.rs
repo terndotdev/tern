@@ -9,9 +9,17 @@ use gpui_kit::*;
 /// A list's rows in the order they were last drawn, and where it is scrolled.
 pub(super) struct Rows<K> {
     rows: Vec<(K, FocusHandle)>,
-    /// How many children of the scrolled element come before the rows.
-    before: usize,
+    place: Place,
     pub(super) scroll: ScrollHandle,
+}
+
+/// Which child of the scrolled element a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// One of its own, after this many others.
+    After(usize),
+    /// All of the rows are in this one, which shows as a whole.
+    In(usize),
 }
 
 /// Where a key moves to.
@@ -53,26 +61,26 @@ impl<K> Default for Rows<K> {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            before: 0,
+            place: Place::After(0),
             scroll: ScrollHandle::new(),
         }
     }
 }
 
 impl<K: Clone + Eq + Hash> Rows<K> {
-    /// The focus of a row for each of `keys`, which are drawn after `before`
-    /// other children. A row that stays keeps its focus. Tab comes to the
-    /// focused row, else to `current`'s, else to the first.
+    /// The focus of a row for each of `keys`, which are drawn in `place`. A row
+    /// that stays keeps its focus. Tab comes to the focused row, else to
+    /// `current`'s, else to the first.
     pub(super) fn draw(
         &mut self,
         keys: Vec<K>,
-        before: usize,
+        place: Place,
         current: Option<&K>,
         window: &Window,
         cx: &App,
     ) -> Vec<FocusHandle> {
         let mut held: HashMap<K, FocusHandle> = self.rows.drain(..).collect();
-        self.before = before;
+        self.place = place;
         self.rows = keys
             .into_iter()
             .map(|key| {
@@ -106,6 +114,12 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.focused(window).is_some()
     }
 
+    /// The row that has focus.
+    pub(super) fn focused_key(&self, window: &Window) -> Option<&K> {
+        let (key, _) = &self.rows[self.focused(window)?];
+        Some(key)
+    }
+
     /// Focuses the row `to` leads to and scrolls to it. With no row focused,
     /// up and down start from `current`'s.
     pub(super) fn go(&self, to: Move, current: Option<&K>, window: &mut Window, cx: &mut App) {
@@ -124,13 +138,20 @@ impl<K: Clone + Eq + Hash> Rows<K> {
 
     pub(super) fn scroll_to(&self, key: &K) {
         if let Some(index) = self.position(key) {
-            self.scroll.scroll_to_item(self.before + index);
+            self.scroll_to_index(index);
         }
     }
 
     fn focus_at(&self, index: usize, window: &mut Window, cx: &mut App) {
         self.rows[index].1.focus(window, cx);
-        self.scroll.scroll_to_item(self.before + index);
+        self.scroll_to_index(index);
+    }
+
+    fn scroll_to_index(&self, index: usize) {
+        self.scroll.scroll_to_item(match self.place {
+            Place::After(before) => before + index,
+            Place::In(child) => child,
+        });
     }
 }
 

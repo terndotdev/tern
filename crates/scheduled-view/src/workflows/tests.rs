@@ -18,6 +18,8 @@ use tern_scheduled::workflows::state::Workflows;
 
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
+mod flow;
+
 /// The app's side of the page.
 struct Fake {
     workflows: Option<Workflows>,
@@ -170,6 +172,14 @@ impl<'a> Shown<'a> {
         })
     }
 
+    /// The step picked in the open run.
+    fn picked(&mut self) -> Option<String> {
+        self.fake.read_with(self.cx, |fake, _| {
+            let open = fake.workflows.as_ref()?.open_run()?;
+            open.step().map(str::to_owned)
+        })
+    }
+
     fn asked(&mut self) -> Vec<String> {
         self.fake
             .update(self.cx, |fake, _| std::mem::take(&mut fake.asked))
@@ -236,11 +246,7 @@ fn a_narrow_page_shows_the_list_or_the_run(cx: &mut TestAppContext) {
     assert!(shown.shows("workflow-run-title"));
     // The arrows are on the steps now.
     shown.press("down enter");
-    let picked = shown.fake.read_with(shown.cx, |fake, _| {
-        let open = fake.workflows.as_ref()?.open_run()?;
-        open.step().map(str::to_owned)
-    });
-    assert_eq!(picked.as_deref(), Some("first-answer"));
+    assert_eq!(shown.picked().as_deref(), Some("first-answer"));
 
     shown.press("escape");
     assert_eq!(shown.listed(), [1, 3]);
@@ -268,16 +274,10 @@ fn a_run_opened_at_a_step_shows_that_step(cx: &mut TestAppContext) {
     });
     // Its row is focused, so the next arrow goes on from it.
     shown.press("up enter");
-    let step = |shown: &mut Shown| {
-        shown.fake.read_with(shown.cx, |fake, _| {
-            let open = fake.workflows.as_ref()?.open_run()?;
-            open.step().map(str::to_owned)
-        })
-    };
-    assert_eq!(step(&mut shown).as_deref(), Some("comparison"));
+    assert_eq!(shown.picked().as_deref(), Some("comparison"));
     // A picked step is let go of the way it was picked.
     shown.press("enter");
-    assert_eq!(step(&mut shown), None);
+    assert_eq!(shown.picked(), None);
 
     // Opened from elsewhere, a run that ended is in the list too.
     shown.change(|workflows| {

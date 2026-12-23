@@ -12,6 +12,7 @@ use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Filter, Listed};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
+use super::rows::Place;
 use super::text::t;
 use super::{Host, LIST_WIDTH, WorkflowsPage, marks};
 
@@ -162,7 +163,7 @@ impl WorkflowsPage {
             .iter()
             .map(|listed| listed.run.run_id.clone())
             .collect();
-        let focuses = self.runs.draw(keys, 0, open, window, cx);
+        let focuses = self.runs.draw(keys, Place::After(0), open, window, cx);
         let rows: Vec<AnyElement> = runs
             .iter()
             .zip(focuses)

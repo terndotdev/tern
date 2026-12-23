@@ -2,9 +2,11 @@
 
 use std::collections::HashSet;
 
+use jiff::Timestamp;
+use serde_json::Value;
 use tern_protocol::workflow::{
-    WorkflowPath, WorkflowPlanStep, WorkflowRunDetail, WorkflowRunStatus, WorkflowStep,
-    WorkflowStepKind, WorkflowStepStatus,
+    WorkflowPath, WorkflowPlanStep, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus,
+    WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
 };
 
 use super::has_ended;
@@ -14,8 +16,14 @@ use super::has_ended;
 pub enum StepState {
     /// The run has not come to it yet.
     Pending,
+    /// It waits for a place among the steps the server lets work at once.
     Queued,
+    /// It was in line when the run was paused, and gets no place until the run
+    /// is resumed.
+    Paused,
     Working,
+    /// On a signal, a time or a place, with no one at work.
+    Waiting,
     /// It asks a person.
     NeedsYou,
     Completed,
@@ -40,6 +48,57 @@ pub struct Step<'a> {
     pub planned: Option<&'a WorkflowPlanStep>,
     /// What came of it. `None` when the run has not come to it.
     pub taken: Option<&'a WorkflowStep>,
+}
+
+impl Step<'_> {
+    /// Whether it has started and is yet to end.
+    pub fn is_under_way(&self) -> bool {
+        matches!(
+            self.state,
+            StepState::Queued
+                | StepState::Paused
+                | StepState::Working
+                | StepState::Waiting
+                | StepState::NeedsYou
+        )
+    }
+
+    /// From when to when its latest attempt went on, which is `now` while it
+    /// is under way. `None` when it has not started, and when the server did
+    /// not say when it ended.
+    pub fn span(&self, run: &WorkflowRun, now: Timestamp) -> Option<(Timestamp, Timestamp)> {
+        let taken = self.taken?;
+        // The last step of a run that just ended can still be under way in it.
+        let ended = taken.ended_at.as_deref().or(run.ended_at.as_deref());
+        let until = match ended {
+            Some(at) => at.parse().ok()?,
+            None if self.is_under_way() => now,
+            None => return None,
+        };
+        Some((taken.started_at.parse().ok()?, until))
+    }
+
+    /// What it produced, for a person to read: an agent's words, a value, or
+    /// each field of one on a line. What came of a question is its
+    /// [`WorkflowStep::decision`].
+    pub fn result(&self) -> Option<String> {
+        let taken = self.taken.filter(|taken| taken.decision.is_none())?;
+        let text = |value: &Value| match value {
+            Value::String(text) => text.clone(),
+            value => value.to_string(),
+        };
+        let result = match (&taken.said, &taken.result) {
+            (Some(said), _) => said.clone(),
+            (None, None | Some(Value::Null)) => return None,
+            (None, Some(Value::Object(fields))) => {
+                let lines = fields.iter();
+                let lines = lines.map(|(name, value)| format!("{name}: {}", text(value)));
+                lines.collect::<Vec<_>>().join("\n")
+            }
+            (None, Some(value)) => text(value),
+        };
+        Some(result.trim().to_owned()).filter(|result| !result.is_empty())
+    }
 }
 
 /// The steps of `detail` in the order of its plan. Those the plan lacks, as
@@ -73,6 +132,26 @@ pub fn steps(detail: &WorkflowRunDetail) -> Vec<Step<'_>> {
         .collect();
     steps.extend(unplanned);
     steps
+}
+
+/// The steps the run went on to from `step`, by the path it took. Of the paths
+/// with a step it came to, that is the one it came to first: the others lead to
+/// steps that it reached by way of that one.
+pub(super) fn went_on_to<'a>(detail: &'a WorkflowRunDetail, step: &Step<'a>) -> &'a [String] {
+    let came = |path: &WorkflowPath| {
+        let steps = detail.steps.iter();
+        let steps = steps.filter(|step| path.steps.contains(&step.name));
+        steps
+            .filter_map(|step| step.started_at.parse::<Timestamp>().ok())
+            .min()
+    };
+    let planned = step.planned.filter(|_| step.taken.is_some());
+    planned
+        .into_iter()
+        .flat_map(|planned| &planned.next)
+        .filter_map(|path| Some((came(path)?, path)))
+        .min_by_key(|(at, _)| *at)
+        .map_or(&[], |(_, path)| &path.steps)
 }
 
 /// The steps the run has come to and those it still may, by its plan.
@@ -126,9 +205,19 @@ fn state(detail: &WorkflowRunDetail, step: Option<&WorkflowStep>, reached: bool)
         }
         WorkflowStepStatus::Failed => StepState::Failed,
         WorkflowStepStatus::Interrupted => StepState::Interrupted,
+        WorkflowStepStatus::Queued if detail.run.status == WorkflowRunStatus::Paused => {
+            StepState::Paused
+        }
         WorkflowStepStatus::Queued => StepState::Queued,
-        WorkflowStepStatus::Running if step.kind == WorkflowStepKind::Ask => StepState::NeedsYou,
-        WorkflowStepStatus::Running => StepState::Working,
+        WorkflowStepStatus::Running => match step.kind {
+            WorkflowStepKind::Ask => StepState::NeedsYou,
+            WorkflowStepKind::Wait | WorkflowStepKind::Sleep | WorkflowStepKind::Queue => {
+                StepState::Waiting
+            }
+            WorkflowStepKind::Step | WorkflowStepKind::Agent | WorkflowStepKind::Unknown => {
+                StepState::Working
+            }
+        },
         WorkflowStepStatus::Unknown => StepState::Unknown,
     }
 }

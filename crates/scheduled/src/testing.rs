@@ -24,6 +24,11 @@ mod shapes;
 
 pub use shapes::{branching_run, joined_run, sequential_run};
 
+/// A run of each shape.
+fn shapes(now: Timestamp) -> [WorkflowRunDetail; 3] {
+    [joined_run, branching_run, sequential_run].map(|shape| shape(now))
+}
+
 /// The project the fake tasks and workflow runs are in.
 pub const PROJECT: &str = "project-1";
 
@@ -237,8 +242,31 @@ pub fn workflows(now: Timestamp) -> Workflows {
     workflows
 }
 
+/// [`workflows`] on a server that has a run of each shape too: one step after
+/// another, branches, and branches that are joined. The one that branches waits
+/// for a person to approve it.
+pub fn shaped_workflows(now: Timestamp) -> Workflows {
+    let mut workflows = workflows(now);
+    let mut runs = workflow_runs(now);
+    let branching = branching_run(now).run;
+    runs.questions.push(WorkflowQuestion {
+        run_id: branching.run_id,
+        name: "approval".into(),
+        question_id: WorkflowQuestionId("question-2".into()),
+        title: "Merge it?".into(),
+        text: Some("The review found nothing to change.".into()),
+        choices: Vec::new(),
+        references: Vec::new(),
+        asked_at: branching.updated_at,
+        deadline: None,
+    });
+    runs.runs.splice(0..0, shapes(now).map(|shape| shape.run));
+    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    workflows
+}
+
 /// Opens `run` in `workflows`, or none, and answers as the server of
-/// [`workflows`] would.
+/// [`shaped_workflows`] would.
 pub fn open_workflow_run(workflows: &mut Workflows, run: Option<WorkflowRunId>, now: Timestamp) {
     workflows.open(run.clone());
     let Some(run) = run else { return };
@@ -265,12 +293,15 @@ pub fn load_older_workflow_runs(workflows: &mut Workflows, now: Timestamp) {
     }
 }
 
-/// One of [`workflow_runs`] with its plan and steps. `None` for a run that is
-/// not among them.
+/// One of [`workflow_runs`] with its plan and steps, or a run of each shape.
+/// `None` for one that is neither.
 pub fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
     let runs = workflow_runs(now);
-    let run = runs.runs.into_iter().find(|run| run.run_id == *id)?;
+    let Some(run) = runs.runs.into_iter().find(|run| run.run_id == *id) else {
+        let mut shapes = shapes(now).into_iter();
+        return shapes.find(|shape| shape.run.run_id == *id);
+    };
     let agent = |name: &str, status, from: i64, to: Option<i64>| WorkflowStep {
         status,
         thread: Some(thread(name)),

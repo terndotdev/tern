@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use tern_protocol::workflow::{WorkflowPlan, WorkflowPlanStep, WorkflowRunDetail};
 
-use super::steps::{Step, steps};
+use super::steps::{Step, steps, went_on_to};
 
 /// How far an edge keeps from a step it passes, and from another edge that
 /// passes the same column.
@@ -61,6 +61,8 @@ pub struct Edge<'a> {
     /// The outcomes that take it, each as
     /// [`WorkflowPath::when`](tern_protocol::workflow::WorkflowPath::when).
     pub when: Vec<Option<&'a str>>,
+    /// Whether the run went this way.
+    pub taken: bool,
     /// From the middle of a step's right side to the middle of the next one's
     /// left, straight across, up or down between any two.
     pub points: Vec<Point>,
@@ -110,9 +112,18 @@ impl<'a> Flow<'a> {
             })
             .collect();
 
+        let mut edges = graph.edges(&columns, &middles, metrics);
+        for edge in &mut edges {
+            let next = nodes[edge.to].step;
+            edge.taken = next.taken.is_some()
+                && went_on_to(detail, &nodes[edge.from].step)
+                    .iter()
+                    .any(|step| step == next.name);
+        }
+
         let mut flow = Self {
             nodes,
-            edges: graph.edges(&columns, &middles, metrics),
+            edges,
             width: (last as f32 * pitch - metrics.column_gap).max(0.),
             height: 0.,
         };
@@ -124,6 +135,39 @@ impl<'a> Flow<'a> {
     /// flow is opened from that step's thread.
     pub fn node(&self, name: &str) -> Option<&Node<'a>> {
         self.nodes.iter().find(|node| node.step.name == name)
+    }
+
+    /// The step an arrow to the right leads to from the one at `at` in
+    /// [`Self::nodes`]: the nearest it leads to, else the nearest right of it.
+    pub fn right_of(&self, at: usize) -> Option<usize> {
+        let x = self.nodes.get(at)?.x;
+        let led_to = self.edges.iter().filter(|edge| edge.from == at);
+        let right = (0..self.nodes.len()).filter(|&other| self.nodes[other].x > x);
+        self.nearest(at, led_to.map(|edge| edge.to))
+            .or_else(|| self.nearest(at, right))
+    }
+
+    /// The step an arrow to the left leads to, as [`Self::right_of`]: the
+    /// nearest that leads to it, else the nearest left of it.
+    pub fn left_of(&self, at: usize) -> Option<usize> {
+        let x = self.nodes.get(at)?.x;
+        let from = self.edges.iter().filter(|edge| edge.to == at);
+        let left = (0..self.nodes.len()).filter(|&other| self.nodes[other].x < x);
+        self.nearest(at, from.map(|edge| edge.from))
+            .or_else(|| self.nearest(at, left))
+    }
+
+    /// The step of `others` in the column nearest to that of the one at `at`,
+    /// and nearest to it in height there.
+    fn nearest(&self, at: usize, others: impl Iterator<Item = usize>) -> Option<usize> {
+        let away = |other: usize| {
+            let (from, to) = (&self.nodes[at], &self.nodes[other]);
+            ((to.x - from.x).abs(), (to.y - from.y).abs())
+        };
+        others.min_by(|&one, &other| {
+            let (one, other) = (away(one), away(other));
+            one.0.total_cmp(&other.0).then(one.1.total_cmp(&other.1))
+        })
     }
 
     /// Moves everything down until its topmost is at 0, and takes the height.
@@ -352,6 +396,7 @@ impl<'a> Graph<'a> {
                     from: step,
                     to: next,
                     when,
+                    taken: false,
                     points: line([
                         (right, start),
                         (right + half, start),

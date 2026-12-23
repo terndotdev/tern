@@ -23,11 +23,14 @@ use tern_ui::redraw;
 use rows::{Move, Rows};
 use text::t;
 
+mod activity;
+mod flow;
 pub mod launcher;
 mod list;
 pub(crate) mod marks;
 mod rows;
 mod run;
+mod steps;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -93,9 +96,15 @@ pub struct WorkflowsPage {
     /// Whether the step that is picked is yet to be scrolled to, once the
     /// server sent the open run.
     reveal: bool,
+    /// The run that was last drawn.
+    shown: Option<WorkflowRunId>,
     runs: Rows<WorkflowRunId>,
     steps: Rows<String>,
+    /// Draws the page again when a time on it changes.
+    clock: Option<Task<()>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the open run is drawn, below the way back to the list.
+    view: Rc<Cell<Bounds<Pixels>>>,
     _focus_lost: Subscription,
 }
 
@@ -113,9 +122,12 @@ impl WorkflowsPage {
             focus: cx.focus_handle(),
             filter: None,
             reveal: true,
+            shown: None,
             runs: Rows::default(),
             steps: Rows::default(),
+            clock: None,
             bounds: Rc::default(),
+            view: Rc::default(),
             _focus_lost: focus_lost,
         }
     }
@@ -141,7 +153,8 @@ impl WorkflowsPage {
     }
 
     /// Up, down, Home and End move among the rows that have focus, those of
-    /// the list otherwise. Left and right go through the list's filters.
+    /// the list otherwise. Left and right go through the list's filters, or
+    /// along the lines of the flow.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.modified() {
@@ -151,26 +164,33 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
-        let open = workflows
-            .open_run()
-            .map(|open| (open.id().clone(), open.step().map(str::to_owned)));
+        let open = workflows.open_run();
         let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
-        let (run, step) = open.unzip();
+        let run = open.map(|open| open.id().clone());
+        let step = open.and_then(|open| open.step().map(str::to_owned));
         if let Some(to) = Move::of(&keystroke.key) {
             if on_list {
                 self.runs.go(to, run.as_ref(), window, cx);
             } else {
-                self.steps.go(to, step.flatten().as_ref(), window, cx);
+                self.steps.go(to, step.as_ref(), window, cx);
             }
-        } else if let Some(filter) = self
-            .filter
-            .filter(|_| on_list)
-            .and_then(|filter| list::beside(filter, &keystroke.key))
-        {
+        } else if on_list {
+            let Some(filter) = self
+                .filter
+                .and_then(|filter| list::beside(filter, &keystroke.key))
+            else {
+                return;
+            };
             self.show(filter, cx);
             self.focus.focus(window, cx);
         } else {
-            return;
+            let from = self.steps.focused_key(window).or(step.as_ref());
+            let Some(step) =
+                open.and_then(|open| flow::beside(open.detail()?, from?, &keystroke.key))
+            else {
+                return;
+            };
+            self.steps.focus(&step, window, cx);
         }
         cx.stop_propagation();
         cx.notify();
@@ -309,7 +329,10 @@ impl Render for WorkflowsPage {
                 if self.filter.is_none() && workflows.has_runs() {
                     self.filter = Some(workflows.opening_filter());
                 }
-                revealed = self.take_revealed(workflows);
+                let open = workflows.open_run();
+                self.turn_to(open);
+                self.keep_time(open, cx);
+                revealed = self.take_revealed(open);
                 self.render_workflows(workflows, window, cx)
             }
             None => {
@@ -317,7 +340,7 @@ impl Render for WorkflowsPage {
             }
         };
         if let Some(step) = revealed {
-            // Its row is there once this is drawn.
+            // It has its place once this is drawn.
             cx.defer_in(window, move |page, window, cx| {
                 page.reveal(&step, window, cx)
             });

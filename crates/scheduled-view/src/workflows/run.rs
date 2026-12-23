@@ -1,24 +1,40 @@
-//! The open run: where it stands, what it asks and its steps.
+//! The open run: where it stands, what it asks, its steps and what happened in
+//! it.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_core::timestamps;
-use tern_protocol::workflow::{
-    WorkflowDecision, WorkflowQuestion, WorkflowRunDetail, WorkflowRunStatus,
-};
+use jiff::Timestamp;
+use tern_core::timestamps::{self, Elapsed};
+use tern_protocol::workflow::{WorkflowQuestion, WorkflowRunDetail, WorkflowRunStatus};
 use tern_scheduled::workflows::Listed;
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
-use tern_scheduled::workflows::steps::{Step, StepState, steps};
-use tern_ui::look::{self, Lucide, SkeletonShape::*};
+use tern_scheduled::workflows::steps::{self, Step};
+use tern_ui::look::{self, SkeletonShape::*};
+use tern_ui::redraw;
 
 use super::list::try_again;
+use super::rows::Place;
+use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, marks};
+use super::{WorkflowsPage, activity, marks};
+use crate::host;
 
-/// The widest the run's lines go.
-const WIDTH: f32 = 720.;
+/// The widest the run's lines go. A flow can be wider.
+pub(super) const WIDTH: f32 = 720.;
+
+/// Around the run's parts from side to side, and from top to bottom, in rems.
+pub(super) const VIEW_PADDING: [f32; 2] = [3., 2.5];
+
+/// `child` as wide as the run's lines go.
+fn column(child: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .max_w(px(WIDTH))
+        .mx_auto()
+        .child(child)
+        .into_any_element()
+}
 
 impl WorkflowsPage {
     /// `open`, with the way back to the list when it takes the list's place.
@@ -30,11 +46,13 @@ impl WorkflowsPage {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let mut blocks: Vec<AnyElement> = Vec::new();
+        // Each part is a child of the scrolled element, so the flow can be
+        // scrolled to.
+        let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(listed) = workflows.listed(open.id()) {
-            blocks.push(render_heading(&listed, cx));
-            blocks.extend(render_notes(&listed, cx));
-            blocks.extend(render_questions(&listed.questions, cx));
+            parts.push(column(render_heading(&listed, cx)));
+            parts.extend(render_notes(&listed, cx).into_iter().map(column));
+            parts.extend(render_questions(&listed.questions, cx).map(column));
         }
         if let Some(failure) = open.failure() {
             let (text, theme) = (t(cx), cx.theme());
@@ -48,15 +66,15 @@ impl WorkflowsPage {
             let failure = note(theme.danger, (text.run_unread)(&text.failure(failure)))
                 .debug_selector(|| "workflow-run-failure".into())
                 .child(again);
-            blocks.push(failure.into_any_element());
+            parts.push(column(failure));
         }
         match open.detail() {
             Some(detail) => {
-                let steps = self.render_steps(detail, open.step(), blocks.len() + 1, window, cx);
-                blocks.extend(steps);
+                self.render_steps(detail, open, &mut parts, window, cx);
+                parts.push(column(activity::render(detail, cx)));
             }
             None if open.failure().is_none() && *workflows.standing() != Standing::Disconnected => {
-                blocks.push(skeleton(t(cx).loading_run, cx).into_any_element());
+                parts.push(column(skeleton(t(cx).loading_run, cx)));
             }
             None => {}
         }
@@ -86,152 +104,114 @@ impl WorkflowsPage {
                     )
             }))
             .child(
-                // Each part is a child of its own, so a step can be scrolled to.
                 div()
-                    .id("workflow-run")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.steps.scroll)
-                    .px_6()
-                    .pt_4()
-                    .pb_6()
-                    .children(
-                        blocks
-                            .into_iter()
-                            .map(|block| div().w_full().max_w(px(WIDTH)).mx_auto().child(block)),
+                    .child(redraw::measure(self.view.clone(), cx.entity_id()))
+                    .child(
+                        div()
+                            .id("workflow-run")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.steps.scroll)
+                            // As `VIEW_PADDING` says.
+                            .px_6()
+                            .pt_4()
+                            .pb_6()
+                            .children(parts),
                     ),
             )
             .into_any_element()
     }
 
-    /// The heading of the steps, then a row for each, drawn after `before`
-    /// parts of the run. The heading is one of those.
+    /// Adds the steps to the `parts` of the run: their heading, then their flow
+    /// and what there is to say of the picked one.
     fn render_steps(
         &mut self,
         detail: &WorkflowRunDetail,
-        picked: Option<&str>,
-        before: usize,
+        open: &OpenRun,
+        parts: &mut Vec<AnyElement>,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let steps = steps(detail);
-        let names = steps.iter().map(|step| step.name.to_owned()).collect();
-        let picked = picked.map(str::to_owned);
-        let focuses = self.steps.draw(names, before, picked.as_ref(), window, cx);
+    ) {
+        let steps = steps::steps(detail);
+        let shown = Shown {
+            run: &detail.run,
+            picked: open.step(),
+            stale: open.is_stale(),
+            now: Timestamp::now(),
+            models: host::task_choices(cx).models,
+        };
         let text = t(cx);
-        let theme = cx.theme();
         let heading = section(text.steps, cx).children(detail.plan.is_none().then(|| {
             div()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(cx.theme().muted_foreground)
                 .child(text.no_plan)
         }));
-        std::iter::once(heading.pb_1().into_any_element())
-            .chain(steps.iter().zip(focuses).map(|(step, focus)| {
-                let picked = picked.as_deref() == Some(step.name);
-                self.render_step(step, picked, focus, cx)
-            }))
-            .collect()
+        parts.push(column(heading.pb(px(6.))));
+        if steps.is_empty() {
+            // None of another run's are left for the keys to go to.
+            self.steps
+                .draw(Vec::new(), Place::After(parts.len()), None, window, cx);
+            return;
+        }
+        parts.push(self.render_flow(detail, &shown, parts.len(), window, cx));
+        let picked = steps.iter().find(|step| Some(step.name) == shown.picked);
+        parts.extend(picked.map(|step| {
+            let picked = self.render_picked(step, &shown, cx);
+            column(div().pt_3().child(picked))
+        }));
     }
 
-    /// A step: how far it is, and the thread it works in. The picked one says
-    /// more.
-    fn render_step(
-        &self,
-        step: &Step,
-        picked: bool,
-        focus: FocusHandle,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let text = t(cx);
-        let theme = cx.theme();
-        let word = (text.step_state)(step.state);
-        // Why the step failed, or what is off about it. One that ended with
-        // the run has none of its own.
-        let detail = step
-            .taken
-            .and_then(|taken| taken.detail.as_deref())
-            .filter(|_| step.state != StepState::Ended);
-        let thread = step.taken.and_then(|taken| taken.thread.clone());
-        let row = v_flex()
-            .id(SharedString::from(format!("workflow-step-{}", step.name)))
-            .debug_selector(|| format!("workflow-step-{}", step.name))
-            .track_focus(&focus)
-            .role(Role::ListItem)
-            .aria_label(format!("{}. {word}", step.name))
-            .aria_selected(picked)
-            .w_full()
-            .px(px(7.))
-            .py(px(5.))
-            .gap_1()
-            .cursor_pointer();
-        let ring = theme.ring;
-        let app = self.app.clone();
-        let pick = (!picked).then(|| step.name.to_owned());
-        look::picked(row, picked, cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(
-                h_flex()
-                    .min_h(px(24.))
-                    .gap_2()
-                    .child(marks::step_icon(step.state, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(step.name.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(marks::step_color(step.state, cx))
-                            .child(word),
-                    )
-                    // Kept free without a thread, so the words line up.
-                    .child(div().flex_none().size_6().children(thread.map(|thread| {
-                        let app = self.app.clone();
-                        look::icon_button(
-                            SharedString::from(format!("workflow-step-thread-{}", step.name)),
-                            Lucide::MessageCircle,
-                            text.open_thread,
-                        )
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            app.open_thread(thread.clone(), window, cx)
-                        })
-                    }))),
-            )
-            .children(detail.map(|detail| {
-                div()
-                    .pl(px(22.))
-                    .pb_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(detail.to_owned())
-            }))
-            .when(picked, |row| {
-                row.child(render_step_facts(step, cx).pl(px(22.)).pb_1())
+    /// Draws the page again as soon as a step of `open` that is under way reads
+    /// as taking longer.
+    pub(super) fn keep_time(&mut self, open: Option<&OpenRun>, cx: &Context<Self>) {
+        let now = Timestamp::now();
+        let detail = open
+            .filter(|open| !open.is_stale())
+            .and_then(OpenRun::detail);
+        let next = detail.and_then(|detail| {
+            let steps = steps::steps(detail).into_iter();
+            steps
+                .filter(Step::is_under_way)
+                .filter_map(|step| step.span(&detail.run, now))
+                .map(|(since, _)| Elapsed::until_next(since, now))
+                .min()
+        });
+        self.clock = next.map(|wait| {
+            cx.spawn(async move |page, cx| {
+                cx.background_executor().timer(wait).await;
+                // The page may be gone by then.
+                let _ = page.update(cx, |_, cx| cx.notify());
             })
-            .on_click(move |_, _, cx| app.pick_step(pick.clone(), cx))
-            .into_any_element()
+        });
     }
 
-    /// The step that was picked before the server sent the run, once it did.
-    pub(super) fn take_revealed(&mut self, workflows: &Workflows) -> Option<String> {
-        let open = workflows
-            .open_run()
-            .filter(|open| open.detail().is_some())?;
+    /// Starts `open` at its top when it is another run than the one before.
+    pub(super) fn turn_to(&mut self, open: Option<&OpenRun>) {
+        let id = open.map(OpenRun::id);
+        if self.shown.as_ref() != id {
+            self.shown = id.cloned();
+            self.steps.scroll.set_offset(Point::default());
+        }
+    }
+
+    /// The step to show, picked before the server sent the run it is in. It
+    /// waits for that, and for the page to know how large the flow can be.
+    pub(super) fn take_revealed(&mut self, open: Option<&OpenRun>) -> Option<String> {
+        let open = open.filter(|open| open.detail().is_some())?;
+        if self.view.get().size.width == px(0.) {
+            return None;
+        }
         std::mem::take(&mut self.reveal)
             .then(|| open.step().map(str::to_owned))
             .flatten()
     }
 
-    /// Scrolls to `step`, and focuses it unless the user went elsewhere in
-    /// the meantime.
+    /// Scrolls to the flow that `step` is in, and focuses the step unless the
+    /// user went elsewhere in the meantime.
     pub(super) fn reveal(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
         let step = step.to_owned();
         if self.focus.contains_focused(window, cx) {
@@ -351,73 +331,26 @@ fn render_questions(questions: &[&WorkflowQuestion], cx: &App) -> Option<AnyElem
     )
 }
 
-fn render_step_facts(step: &Step, cx: &App) -> Div {
-    let text = t(cx);
-    let taken = step.taken;
-    let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
-    let decision = |decision: &WorkflowDecision| {
-        let line = text.decision_line(decision);
-        match &decision.reason {
-            Some(reason) => format!("{line}\n{reason}"),
-            None => line,
-        }
-    };
-    facts(
-        [
-            (text.kind, Some((text.step_kind)(step.kind).to_owned())),
-            (
-                text.started,
-                taken.and_then(|taken| when(&taken.started_at)),
-            ),
-            (
-                text.ended,
-                taken.and_then(|taken| when(taken.ended_at.as_deref()?)),
-            ),
-            (
-                text.attempts,
-                taken
-                    .filter(|taken| taken.attempts > 1)
-                    .map(|taken| taken.attempts.to_string()),
-            ),
-            (
-                text.ahead,
-                taken
-                    .and_then(|taken| taken.ahead)
-                    .filter(|ahead| *ahead > 0)
-                    .map(|ahead| ahead.to_string()),
-            ),
-            (
-                text.decision,
-                taken
-                    .and_then(|taken| taken.decision.as_ref())
-                    .map(decision),
-            ),
-        ],
-        cx,
+/// What is known, each under its name.
+pub(super) fn facts<const N: usize>(facts: [(&'static str, Option<String>); N], cx: &App) -> Div {
+    v_flex().w_full().gap_1().text_xs().children(
+        facts
+            .into_iter()
+            .filter_map(|(name, value)| Some(fact(name, div().child(value?), cx))),
     )
 }
 
-/// What is known, each under its name.
-fn facts<const N: usize>(facts: [(&'static str, Option<String>); N], cx: &App) -> Div {
+/// One more of [`facts`].
+pub(super) fn fact(name: &'static str, value: Div, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
-    let facts = facts.into_iter();
-    v_flex()
-        .w_full()
-        .gap_1()
-        .text_xs()
-        .children(facts.filter_map(|(name, value)| {
-            let value = value?;
-            Some(
-                h_flex()
-                    .items_start()
-                    .gap_3()
-                    .child(div().flex_none().w(px(96.)).text_color(muted).child(name))
-                    .child(div().flex_1().min_w_0().child(value)),
-            )
-        }))
+    h_flex()
+        .items_start()
+        .gap_3()
+        .child(div().flex_none().w(px(96.)).text_color(muted).child(name))
+        .child(value.flex_1().min_w_0())
 }
 
-fn section(title: &'static str, cx: &App) -> Div {
+pub(super) fn section(title: &'static str, cx: &App) -> Div {
     v_flex().w_full().gap_1().child(
         div()
             .text_xs()

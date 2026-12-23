@@ -4,6 +4,8 @@
 //! `upstream/apps/web/src/timestampFormat.ts`, in its en-US form and a
 //! Korean one.
 
+use std::time::Duration;
+
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
@@ -156,6 +158,19 @@ impl Elapsed {
             Self::HoursMinutes(seconds / 3600, seconds % 3600 / 60)
         }
     }
+
+    /// How long after `now` the time from `since` reads differently: at its
+    /// next second within the first minute, and at its next minute after that.
+    pub fn until_next(since: Timestamp, now: Timestamp) -> Duration {
+        let gone = now.duration_since(since);
+        // It reads zero until a second after `since`, which a clock a little
+        // ahead puts in the future.
+        let Ok(gone) = Duration::try_from(gone) else {
+            return gone.unsigned_abs() + Duration::from_secs(1);
+        };
+        let unit = if gone.as_secs() < 60 { 1 } else { 60 };
+        Duration::from_secs(gone.as_secs() / unit * unit + unit) - gone
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +290,19 @@ mod tests {
         assert_eq!(ago(20 * 3600), Ago::Hours(20));
         assert_eq!(ago(24 * 3600), Ago::Days(1));
         assert_eq!(ago(9 * 86_400 + 3600), Ago::Days(9));
+    }
+
+    #[test]
+    fn elapsed_time_reads_differently_at_its_next_unit() {
+        let now: Timestamp = "2026-11-30T03:00:00Z".parse().unwrap();
+        for millis in [-1500, 0, 1, 999, 58_200, 59_999, 60_000, 61_000, 3_725_400] {
+            let since = now - jiff::SignedDuration::from_millis(millis);
+            let shown = Elapsed::between(since, now);
+            let next = now + Elapsed::until_next(since, now);
+            assert_ne!(Elapsed::between(since, next), shown, "{millis}");
+            let before = next - jiff::SignedDuration::from_millis(1);
+            assert_eq!(Elapsed::between(since, before), shown, "{millis}");
+        }
     }
 
     #[test]

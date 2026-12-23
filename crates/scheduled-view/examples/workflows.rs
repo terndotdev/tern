@@ -2,8 +2,9 @@
 //! runs and scheduled tasks, without a server:
 //! `cargo run -p tern-scheduled-view --example workflows`.
 //!
-//! The buttons along the top put the server in each state the page has words
-//! for, and change the theme and the language. The thread panel's section
+//! The server has a run of each shape and in each state. The buttons along the
+//! top put it in each state the page has words for, and change the theme and
+//! the language. The thread panel's section
 //! opens the run at the step its thread works for. What would leave the page,
 //! such as opening a step's thread, says so along the top instead.
 
@@ -20,14 +21,36 @@ use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
+use tern_providers_interface::ModelChoice;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::Workflows;
+use tern_scheduled_view::host::{self, TaskChoices};
 use tern_scheduled_view::thread_panel;
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
 const THREAD: &str = "thread-comparison";
+
+/// The models the fake runs' agents work on.
+fn task_choices(_: &App) -> TaskChoices {
+    let model = |slug: &str, name: &str| ModelChoice {
+        instance_id: "codex".into(),
+        provider: "Codex".into(),
+        driver: Some("codex".into()),
+        slug: slug.into(),
+        name: name.into(),
+        short_name: name.into(),
+        is_legacy: false,
+        runtime_modes: None,
+        plan_mode: true,
+        options: Vec::new(),
+    };
+    TaskChoices {
+        models: vec![model("gpt-5", "GPT-5"), model("gpt-5-mini", "GPT-5 mini")],
+        ..Default::default()
+    }
+}
 
 /// The states the buttons put the server in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +79,7 @@ impl Server {
         let now = Timestamp::now();
         let mut workflows = match self {
             Self::None => return None,
-            Self::Connected | Self::Offline => testing::workflows(now),
+            Self::Connected | Self::Offline => testing::shaped_workflows(now),
             _ => Workflows::default(),
         };
         match self {
@@ -342,10 +365,19 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(ChosenLocale(None));
+            cx.set_global(host::Host {
+                backend: |_| None,
+                task_choices,
+                default_task_model: |_, _| None,
+                task_model: |choice, _, _| choice.selection(),
+                latest_run_thread: |_, _| None,
+                open_thread: |_, _, _| {},
+                default_base: |_| (None, true),
+            });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1200.), px(720.)),
+                    size(px(1280.), px(800.)),
                     cx,
                 ))),
                 ..Default::default()

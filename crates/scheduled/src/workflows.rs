@@ -10,8 +10,9 @@
 //!   before it starts. [`names`] has the words for tern's own workflows.
 //! - [`older`] holds the runs that ended before those the server sends by
 //!   itself.
-//! - [`steps`] says how far the steps of the open run are, and [`layout`]
-//!   where each sits when they are drawn as a flow.
+//! - [`steps`] says how far the steps of the open run are, [`layout`] where
+//!   each sits when they are drawn as a flow, and [`activity`] what has
+//!   happened in the run.
 //! - [`server`] asks the server: for the run that is open, for the runs again
 //!   or for older ones, for a plan, and to carry out a [`Command`].
 
@@ -23,6 +24,7 @@ use tern_protocol::workflow::{
     WorkflowStartInput, WorkflowStartResult, WorkflowWait, WorkflowWithdrawInput,
 };
 
+pub mod activity;
 pub mod launch;
 pub mod layout;
 pub mod names;
