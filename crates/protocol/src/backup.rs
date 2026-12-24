@@ -1,8 +1,9 @@
 //! Moving tern to another computer: a server writes what the user chose to a
-//! backup file (`docs/backup.md`).
+//! backup file, and another computer's server reads one, shows what it would
+//! change and takes it in when it starts again (`docs/backup.md`).
 //!
 //! Only the tern app that runs the server may call these. The file never
-//! holds a credential.
+//! holds a credential, so every account needs signing in again.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,21 @@ pub const SURVEY_BACKUP: &str = "tern.backup.survey";
 
 /// Takes a [`BackupExportInput`] and returns a [`BackupExported`].
 pub const EXPORT_BACKUP: &str = "tern.backup.export";
+
+/// Takes a [`BackupInspectInput`] and returns a [`BackupPreview`]. It checks
+/// the whole file and changes nothing of tern's.
+pub const INSPECT_BACKUP: &str = "tern.backup.inspect";
+
+/// Takes a [`BackupImportInput`] and returns a [`BackupStaged`]: what was
+/// chosen is ready, and the server takes it in when it starts again. It takes
+/// the place of one staged before, also when it fails.
+pub const IMPORT_BACKUP: &str = "tern.backup.import";
+
+/// Takes a [`BackupRef`] and drops that import, a staged one too.
+pub const DISCARD_BACKUP: &str = "tern.backup.discard";
+
+/// Returns a [`BackupLastImport`].
+pub const LAST_BACKUP_IMPORT: &str = "tern.backup.lastImport";
 
 /// The `_tag` of a [`BackupError`].
 pub const BACKUP_ERROR: &str = "BackupError";
@@ -120,6 +136,122 @@ pub enum BackupLeftOutReason {
     Unreadable,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInspectInput {
+    pub path: String,
+    pub folders: BackupFolders,
+}
+
+/// What a backup file holds and what taking it in would change here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupPreview {
+    pub import_id: String,
+    pub created_at: String,
+    pub tern_version: String,
+    /// The home folder of the computer it was made on, and this one's, which
+    /// replaces it in every path.
+    pub home_from: String,
+    pub home_to: String,
+    pub sections: Vec<BackupSectionSize>,
+    pub agents: Vec<BackupAgentPreview>,
+    pub projects: Vec<BackupProject>,
+    /// What the file brings, and what is here and moves to a backup folder.
+    pub incoming: BackupContents,
+    pub here: BackupContents,
+    /// Scheduled tasks and workflows that were on, which arrive turned off.
+    pub turned_off: u32,
+    /// Commands the settings in the file have agents run on this computer.
+    pub commands: Vec<String>,
+    /// What was left out as a credential and has to be entered again.
+    pub credentials: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupAgentPreview {
+    pub agent: BackupAgent,
+    pub size: BackupSize,
+    /// The files on this computer it would replace with different ones.
+    pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupProject {
+    pub title: String,
+    /// Its folder where the file was made.
+    pub from: String,
+    /// The same folder under this computer's home.
+    pub to: String,
+    /// Whether `to` is a folder here.
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupContents {
+    pub projects: u32,
+    pub threads: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportInput {
+    pub import_id: String,
+    pub sections: Vec<BackupSection>,
+    #[serde(default)]
+    pub agents: Vec<BackupAgent>,
+    /// Where the projects that moved are now.
+    #[serde(default)]
+    pub projects: Vec<BackupFolderMove>,
+    /// The files the user agreed to replace: every one the preview named for
+    /// `agents`.
+    #[serde(default)]
+    pub replaces: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupFolderMove {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupStaged {
+    pub import_id: String,
+    /// Where what is here now goes when the server starts again.
+    pub backup: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupRef {
+    pub import_id: String,
+}
+
+/// The import this server took in, or gave up, last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupLastImport {
+    pub outcome: Option<BackupOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupOutcome {
+    pub import_id: String,
+    pub at: String,
+    /// The folder that holds what was here before.
+    pub backup: String,
+    /// Why nothing was taken in and everything is as it was. `None` when it
+    /// worked.
+    pub error: Option<String>,
+}
+
 /// Why a call did not do what it was asked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,10 +276,20 @@ pub enum BackupErrorReason {
     Running,
     /// Nothing was chosen.
     Nothing,
-    /// The database is not whole.
+    /// The file is not one tern wrote.
+    NotABackup,
+    /// Another version of tern made it, so the versions have to match first.
+    OtherVersion,
+    /// The file is cut short or was changed since it was made.
     Damaged,
-    /// The folder is not one the file can go in.
+    /// The file names a place outside of what tern takes in.
+    Unsafe,
+    /// It would replace files the user did not agree to.
+    Replaces,
+    /// Two projects would share a folder, or a folder is not one.
     Folder,
+    /// The import is gone; the file has to be opened again.
+    Expired,
     /// A file could not be read or written, for example on a full disk.
     Disk,
 }

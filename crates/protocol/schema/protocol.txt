@@ -98,7 +98,11 @@ method terminal.clear takes terminal::ClearInput gives terminal::AttachEvent
 method terminal.close takes terminal::CloseInput
 method terminal.resize takes terminal::ResizeInput
 method terminal.write takes terminal::WriteInput
+method tern.backup.discard takes backup::BackupRef
 method tern.backup.export takes backup::BackupExportInput gives backup::BackupExported
+method tern.backup.import takes backup::BackupImportInput gives backup::BackupStaged
+method tern.backup.inspect takes backup::BackupInspectInput gives backup::BackupPreview
+method tern.backup.lastImport gives backup::BackupLastImport
 method tern.backup.survey gives backup::BackupFolders, backup::BackupSurvey
 method tern.performance.subscribe takes performance::Mode gives performance::Pressure, performance::Sample
 method tern.threadResources.subscribe takes thread_resources::SubscribeInput gives thread_resources::Sample
@@ -220,9 +224,18 @@ type backup::BackupAgent (read and written) = one of {
   "codex"
   "gemini"
 }
+type backup::BackupAgentPreview (read and written) = {
+  agent: backup::BackupAgent
+  size: backup::BackupSize
+  replaces: array<string>
+}
 type backup::BackupAgentSize (read and written) = {
   agent: backup::BackupAgent
   size: backup::BackupSize
+}
+type backup::BackupContents (read and written) = {
+  projects: u32
+  threads: u32
 }
 type backup::BackupError (read and written) = {
   _tag: string
@@ -235,8 +248,13 @@ type backup::BackupErrorReason (read and written) = one of {
   "notAllowed"
   "running"
   "nothing"
+  "notABackup"
+  "otherVersion"
   "damaged"
+  "unsafe"
+  "replaces"
   "folder"
+  "expired"
   "disk"
 }
 type backup::BackupExportInput (read and written) = {
@@ -251,9 +269,31 @@ type backup::BackupExported (read and written) = {
   bytes: u64
   leftOut: array<backup::BackupLeftOut>
 }
+type backup::BackupFolderMove (read and written) = {
+  from: string
+  to: string
+}
 type backup::BackupFolders (read and written) = {
   config: string
   data: string
+}
+type backup::BackupImportInput (read and written) = {
+  importId: string
+  sections: array<backup::BackupSection>
+  agents?: array<backup::BackupAgent> (as read)
+  agents: array<backup::BackupAgent> (as written)
+  projects?: array<backup::BackupFolderMove> (as read)
+  projects: array<backup::BackupFolderMove> (as written)
+  replaces?: array<string> (as read)
+  replaces: array<string> (as written)
+}
+type backup::BackupInspectInput (read and written) = {
+  path: string
+  folders: backup::BackupFolders
+}
+type backup::BackupLastImport (read and written) = {
+  outcome?: backup::BackupOutcome | null (as read)
+  outcome: backup::BackupOutcome | null (as written)
 }
 type backup::BackupLeftOut (read and written) = {
   path: string
@@ -264,6 +304,37 @@ type backup::BackupLeftOutReason (read and written) = one of {
   "link"
   "tooLarge"
   "unreadable"
+}
+type backup::BackupOutcome (read and written) = {
+  importId: string
+  at: string
+  backup: string
+  error?: string | null (as read)
+  error: string | null (as written)
+}
+type backup::BackupPreview (read and written) = {
+  importId: string
+  createdAt: string
+  ternVersion: string
+  homeFrom: string
+  homeTo: string
+  sections: array<backup::BackupSectionSize>
+  agents: array<backup::BackupAgentPreview>
+  projects: array<backup::BackupProject>
+  incoming: backup::BackupContents
+  here: backup::BackupContents
+  turnedOff: u32
+  commands: array<string>
+  credentials: array<string>
+}
+type backup::BackupProject (read and written) = {
+  title: string
+  from: string
+  to: string
+  exists: bool
+}
+type backup::BackupRef (read and written) = {
+  importId: string
 }
 type backup::BackupSection (read and written) = one of {
   "app"
@@ -277,6 +348,10 @@ type backup::BackupSectionSize (read and written) = {
 type backup::BackupSize (read and written) = {
   files: u64
   bytes: u64
+}
+type backup::BackupStaged (read and written) = {
+  importId: string
+  backup: string
 }
 type backup::BackupSurvey (read and written) = {
   sections: array<backup::BackupSectionSize>

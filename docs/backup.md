@@ -1,6 +1,6 @@
 # Moving tern to another computer
 
-tern writes what the user chose to one file, `<name>.tern-backup`, to take it to another computer. `tern-server` does it (`tern-server-backup`), for the tern app that runs it, over `tern.backup.*` (`tern_protocol::backup`). Any other client is refused with `notAllowed`, whatever its scopes: the calls read whole folders of the computer.
+tern writes what the user chose to one file, `<name>.tern-backup`, and takes such a file in on another computer. `tern-server` does both (`tern-server-backup`), for the tern app that runs it, over `tern.backup.*` (`tern_protocol::backup`). Any other client is refused with `notAllowed`, whatever its scopes: the calls read and write whole folders of the computer.
 
 **Decided by the user (#1435):** a backup file never holds a credential, so every account needs signing in again. The AI CLIs' own configuration goes along only when the user chooses it.
 
@@ -33,3 +33,26 @@ Usage caches, logs, worktrees and the folders of threads without a project stay 
 A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it, also in a folder others reach. A drive that keeps no owners, such as a USB stick in exFAT, takes it all the same, and there whoever has the drive can read it. It goes nowhere in tern's own folders, also not through a link to one, where it could take the place of the settings or the database.
 
 The database is copied with SQLite's online backup, so the server goes on meanwhile. An export of the chats waits for agents to finish (`running`): a turn cut in the middle could not go on elsewhere.
+
+## Opening a file
+
+`tern.backup.inspect` reads the file into a folder of its own, `imports/<id>` in the server's folder, and changes nothing else. It trusts none of it:
+
+- Each entry must be a plain file, the next one the manifest lists, with a path `places.rs` has, and with its size and hash. A path that leads out, a link, an entry twice or one the manifest does not name is `unsafe`; anything cut short or changed is `damaged`.
+- The database must pass SQLite's check and have the ledger, the tables and the columns of this tern's. One of another version is `otherVersion`, since tern does not migrate databases: both computers need the same version. Its triggers and views are dropped and tern's own put back, so a crafted one runs nothing.
+
+What it returns is the preview: what the file holds and what is here, each project's folder here and whether it exists, the files of the CLIs that would be replaced, the commands its settings have agents run, how many schedules and workflows arrive turned off, and the credentials to enter again.
+
+## Taking it in
+
+`tern.backup.import` makes what the user chose ready and writes a plan, and the server carries the plan out when it starts next, before it opens anything. So nothing changes under a running server, and the app restarts both. The server before it may still be ending, so the start waits up to ten seconds until no one has the database open; if a program still has it then, everything stays as it was.
+
+- **Paths.** The home folder of the other computer becomes this one's wherever text names it, in settings, messages and tool output alike, and so do tern's folders. A project the user pointed elsewhere goes there. A folder counts only as a whole, the longest one wins, and separators follow this OS (`remap.rs`). Approved workflow definitions keep their text, since the approval is for exactly that.
+- **Programs** that are not where the settings say are forgotten, so tern looks for them.
+- **Nothing starts by itself.** Schedules arrive off, workflow runs paused, pull request watches ended, and work that was queued is dropped.
+- **Threads go on in a new session.** The agent's own session is on the other computer, so its thread is marked broken. The next message fails to resume it and hands the conversation over, as after any lost session.
+- **A thread without a project** gets an empty folder in `scratch`, since the one it worked in stayed behind and no agent starts without one. A thread in a worktree keeps its path and goes on once a worktree is there, as after its worktree was removed on the same computer.
+- **This computer's clients stay paired**, and Claude accounts signed in here stay signed in.
+- **Files of a CLI** that would be replaced must each be agreed to (`replaces`). The rest of its folder stays.
+
+What is here moves to `backups/<time>-<id>` in the server's folder first, laid out as in a backup file. When a move fails, the database does not open or tern stops in the middle, everything moves back, and `tern.backup.lastImport` says why. tern never deletes a backup folder; the user may.

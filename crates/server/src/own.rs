@@ -50,7 +50,7 @@ pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
 use tern_server_auth::scopes;
-use tern_server_backup::Backup;
+use tern_server_backup::{Backup, pending};
 pub use tern_server_projection::shell_reads as shell;
 use tern_server_scheduled::workflows::engine::Templates;
 use tern_server_store::secrets;
@@ -133,7 +133,7 @@ pub struct Own {
     pub workflow_worktrees: Arc<scheduled_tasks::workflows::workspace::Workspaces>,
     /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
     pub usage: Arc<tern_server_usage::Usage>,
-    /// Exports to a backup file, for tern's app.
+    /// Exports to a backup file and imports from one, for tern's app.
     pub backup: Arc<Backup>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
@@ -252,7 +252,9 @@ impl Own {
         let home = worktrees_home(&tools);
         let state = state_dir(&base_dir);
         let lock = lock::acquire(&state).map_err(OpenError::Lock)?;
-        let db = Arc::new(db::Database::open(&state).map_err(OpenError::Database)?);
+        // An import the app staged replaces what is here before anything reads it.
+        let db = pending::open(&base_dir, &state);
+        let db = Arc::new(db.map_err(OpenError::Database)?);
         turns::write::forget_prompt_hints(&db);
         let settings = Settings::open_with_local_provider_defaults(
             state.join("settings.json"),

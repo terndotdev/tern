@@ -1,11 +1,13 @@
-//! Exporting on own mode: tern's app asks over its socket while the server runs, once the agents
-//! are done, and no other client may.
+//! Moving a thread to another computer on own mode: tern's app exports over its socket while the
+//! server runs, another home imports the file, and the thread goes on there knowing what was
+//! said, though the agent's own session stayed behind.
 
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_protocol::backup::*;
+use tern_server::own::Own;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::common::fake_provider::Turn;
@@ -47,12 +49,15 @@ fn folders(home: &Path) -> BackupFolders {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_terns_app_exports_and_only_between_turns() -> TestResult {
-    let (_al, al) = scratch()?;
+async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestResult {
+    let ((_al, al), (_bo, bo)) = (scratch()?, scratch()?);
+    let chats = vec![BackupSection::Chats];
     let file = al.join("al.tern-backup").display().to_string();
+    for home in [&al, &bo] {
+        std::fs::create_dir_all(home.join("work"))?;
+        std::fs::create_dir_all(home.join("tern/server"))?;
+    }
     let base = al.join("tern/server");
-    std::fs::create_dir_all(al.join("work"))?;
-    std::fs::create_dir_all(&base)?;
     let (own, address) = start_own_with(&base, scratch_tools(&al)).await?;
     let mut turns = fake_provider::controlled(&own);
     let mut socket = open(&address).await?;
@@ -74,7 +79,7 @@ async fn only_terns_app_exports_and_only_between_turns() -> TestResult {
     let export = json!(BackupExportInput {
         path: file.clone(),
         folders: folders(&al),
-        sections: vec![BackupSection::Chats],
+        sections: chats.clone(),
         agents: Vec::new(),
     });
     let refused = call(&mut socket, 3, EXPORT_BACKUP, &export).await?;
@@ -91,7 +96,56 @@ async fn only_terns_app_exports_and_only_between_turns() -> TestResult {
     let database = base.join("userdata/statev2.sqlite");
     replay::settle(&database, THREAD, 1).await;
     replay::effects_done(&database, THREAD).await;
-    let exported = succeed(&mut app, 2, EXPORT_BACKUP, export).await?;
-    assert_eq!(exported["bytes"], std::fs::metadata(&file)?.len());
+    succeed(&mut app, 2, EXPORT_BACKUP, export).await?;
+
+    let base = bo.join("tern/server");
+    {
+        let own = Own::open_with(&base, &base, scratch_tools(&bo))?;
+        let folders = folders(&bo);
+        let input = BackupInspectInput {
+            path: file,
+            folders,
+        };
+        let preview = own
+            .backup
+            .inspect(&input)
+            .map_err(|failure| failure.message)?;
+        assert_eq!(
+            preview.incoming,
+            BackupContents {
+                projects: 1,
+                threads: 1
+            }
+        );
+        let input = BackupImportInput {
+            import_id: preview.import_id,
+            sections: chats,
+            agents: Vec::new(),
+            projects: Vec::new(),
+            replaces: Vec::new(),
+        };
+        own.backup
+            .import(&input)
+            .map_err(|failure| failure.message)?;
+    }
+    let (own, address) = start_own_with(&base, scratch_tools(&bo)).await?;
+    let outcome = own
+        .backup
+        .last_import()
+        .outcome
+        .ok_or("nothing was imported")?;
+    assert_eq!(outcome.error, None);
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    let turn = say(&mut socket, &mut turns, 2, "And its size?").await?;
+    let told = turn.input["message"].to_string();
+    assert!(told.contains("And its size?"), "{told}");
+    assert!(told.contains("cobalt cache"), "{told}");
+    let moved = format!("{}", json!(bo.join("work/main.rs"))).replace('"', "");
+    assert!(told.contains(&moved), "{told}");
+    let work = bo.join("work").display().to_string();
+    assert_eq!(turn.input["runtimePolicy"]["cwd"], work);
+    turn.answer("64 MB.").await?;
+    replay::settle(&base.join("userdata/statev2.sqlite"), THREAD, 2).await;
     Ok(())
 }

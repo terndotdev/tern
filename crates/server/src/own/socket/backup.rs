@@ -1,10 +1,13 @@
-//! Exports on the socket (`tern_protocol::backup`). They read whole folders of this computer, so
-//! only the tern app that runs this server may ask for one.
+//! Exports and imports on the socket (`tern_protocol::backup`). They read and write whole folders
+//! of this computer, so only the tern app that runs this server may ask for one.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
-use tern_protocol::backup::{BackupErrorReason, EXPORT_BACKUP, SURVEY_BACKUP};
+use serde_json::{Value, json};
+use tern_protocol::backup::{
+    BackupErrorReason, DISCARD_BACKUP, EXPORT_BACKUP, IMPORT_BACKUP, INSPECT_BACKUP,
+    LAST_BACKUP_IMPORT, SURVEY_BACKUP,
+};
 use tern_server_backup::{Backup, Failure};
 
 use super::{RequestKey, Socket};
@@ -16,7 +19,7 @@ pub(super) async fn call(socket: &Socket, id: &RequestKey, method: &str, input: 
     let (access, backup) = (socket.own.access.clone(), socket.own.backup.clone());
     let session = socket.caller.auth_session_id.clone();
     let asked = method.to_owned();
-    // They read many files.
+    // They read and write many files.
     let answer = tokio::task::spawn_blocking(move || {
         if !access.is_app_session(&session) {
             let message = "Only the tern app that runs this server can do this.";
@@ -40,6 +43,10 @@ fn answer(backup: &Backup, method: &str, input: Value) -> Answer {
     match method {
         SURVEY_BACKUP => with(input, |input| backup.survey(&input)),
         EXPORT_BACKUP => with(input, |input| backup.export(&input)),
+        INSPECT_BACKUP => with(input, |input| backup.inspect(&input)),
+        IMPORT_BACKUP => with(input, |input| backup.import(&input)),
+        DISCARD_BACKUP => with(input, |input| backup.discard(&input).map(|()| json!({}))),
+        LAST_BACKUP_IMPORT => Some(told(backup.last_import())),
         _ => None,
     }
 }

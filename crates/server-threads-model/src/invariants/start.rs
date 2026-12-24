@@ -1179,8 +1179,12 @@ fn invariant_a_session_is_told_the_thread_its_modes_and_the_folder_it_works_in()
         );
         assert_eq!(ensured["providerSessionId"], "s1");
         assert_eq!(ensured["existingProviderThread"], json!(provider_thread));
+        let status = *draw.pick(&["idle", "error"]);
+        let provider_thread = map(json!({ "id": "pt1", "status": status }));
         let resumed = resume_input("t1", &provider_thread, &selection, &policy);
         assert_eq!(resumed["providerThread"], json!(provider_thread));
+        // A conversation that broke may be gone, which only the provider can tell.
+        assert_eq!(resumed["importedNativeSession"] == true, status == "error");
         for input in [&ensured, &resumed] {
             assert_eq!(input["threadId"], "t1");
             assert_eq!(input["modelSelection"], selection);

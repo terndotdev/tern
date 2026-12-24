@@ -9784,6 +9784,7 @@ dependencies = [
  "tern-server-store",
  "tern-server-wire",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

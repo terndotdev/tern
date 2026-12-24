@@ -132,19 +132,26 @@ pub fn ensure_input(
     input
 }
 
-/// What the session is sent to load a native conversation again (`resumeThread`).
+/// What the session is sent to load a native conversation again (`resumeThread`). One that broke,
+/// or that a backup file brought from another computer, may be nowhere here. Claude is told to
+/// check, since it would start an empty conversation under the same id instead of failing, and
+/// only a failure hands the thread's own history over.
 pub fn resume_input(
     thread_id: &str,
     provider_thread: &Map<String, Value>,
     model_selection: &Value,
     runtime_policy: &Value,
 ) -> Value {
-    json!({
+    let mut input = json!({
         "providerThread": provider_thread,
         "threadId": thread_id,
         "modelSelection": model_selection,
         "runtimePolicy": runtime_policy,
-    })
+    });
+    if provider_thread.get("status") == Some(&json!("error")) {
+        input["importedNativeSession"] = json!(true);
+    }
+    input
 }
 
 /// The provider thread a native fork made, which must name its native conversation.

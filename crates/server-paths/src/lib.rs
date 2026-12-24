@@ -244,20 +244,40 @@ const MOVE_TIMEOUT: Duration = Duration::from_secs(3);
 /// opens each one for a moment after it was written or run. So there this
 /// tries for a few seconds, on the caller's thread.
 pub fn move_folder(from: &Path, to: &Path) -> io::Result<()> {
-    let give_up = Instant::now() + MOVE_TIMEOUT;
+    let in_use = |error: &io::Error| is_in_use(error) && to.symlink_metadata().is_err();
+    again(MOVE_TIMEOUT, in_use, || std::fs::rename(from, to))
+}
+
+/// Moves, replaces or removes a file or folder with `change`. Windows
+/// refuses that while a program has the file open, or one in the folder, so
+/// there this tries for as long as `wait`, on the caller's thread.
+pub fn when_free<T>(wait: Duration, change: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    again(wait, is_in_use, change)
+}
+
+fn again<T>(
+    wait: Duration,
+    may_end: impl Fn(&io::Error) -> bool,
+    mut change: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let give_up = Instant::now() + wait;
     loop {
-        match std::fs::rename(from, to) {
-            Err(error)
-                if cfg!(windows)
-                    && error.kind() == io::ErrorKind::PermissionDenied
-                    && to.symlink_metadata().is_err()
-                    && Instant::now() < give_up =>
-            {
+        match change() {
+            Err(error) if may_end(&error) && Instant::now() < give_up => {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            moved => return moved,
+            done => return done,
         }
     }
+}
+
+/// Whether Windows refused a change because a program has a file open: the
+/// file itself, or one in the folder.
+fn is_in_use(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && (error.kind() == io::ErrorKind::PermissionDenied
+            || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
 }
 
 #[cfg(test)]
@@ -328,5 +348,32 @@ mod tests {
         assert!(move_folder(&from, &to).is_err());
         assert!(began.elapsed() < MOVE_TIMEOUT);
         assert!(to.join("file").is_file() && from.exists());
+    }
+
+    #[test]
+    fn a_file_moves_and_goes_once_no_program_has_it_open() {
+        let scratch = tempfile::tempdir().unwrap();
+        let [from, to] = ["from", "to"].map(|name| scratch.path().join(name));
+        std::fs::write(&from, "a").unwrap();
+        // As SQLite opens its files, and most programs of Windows.
+        let hold = |path: &Path| {
+            let mut options = std::fs::File::options();
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+            let open = options.read(true).open(path).unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                drop(open);
+            })
+        };
+        let program = hold(&from);
+        when_free(MOVE_TIMEOUT, || std::fs::rename(&from, &to)).unwrap();
+        program.join().unwrap();
+        let program = hold(&to);
+        when_free(MOVE_TIMEOUT, || std::fs::remove_file(&to)).unwrap();
+        program.join().unwrap();
+        assert!(!from.exists() && !to.exists());
+        let gone = when_free(MOVE_TIMEOUT, || std::fs::remove_file(&to));
+        assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 }
