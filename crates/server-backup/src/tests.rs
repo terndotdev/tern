@@ -67,8 +67,10 @@ impl Computer {
         Connection::open(self.base.join("userdata/statev2.sqlite")).unwrap()
     }
 
+    /// What is at `path` in the home folder, as this OS writes it.
     fn path(&self, path: &str) -> String {
-        self.home.join(path).display().to_string()
+        let path = self.home.join(PathBuf::from_iter(path.split('/')));
+        path.display().to_string()
     }
 
     fn export(&self, name: &str) -> Result<BackupExported, Failure> {
@@ -91,8 +93,7 @@ const AGENTS: [BackupAgent; 3] = [BackupAgent::Claude, BackupAgent::Codex, Backu
 /// al's computer: settings, a thread with an attachment, CLIs, and sign-ins that stay.
 fn als() -> Computer {
     let al = computer("al", "Library/tern");
-    let home = al.path("");
-    let home = home.trim_end_matches('/');
+    let home = al.home.display();
     al.data(
         "settings.json",
         json!({ "theme": "dark", "themes": [{ "name": "Mine" }], "nodePath": "/no/such/node" })
@@ -118,12 +119,12 @@ fn als() -> Computer {
     al.data("server/userdata/environment-id", "environment-al");
     let claude = json!({ "driver": "claudeAgent", "config": {
         "homePath": format!("{}/claude-profiles/p", al.folders.data),
-        "binaryPath": format!("{home}/bin/claude"),
+        "binaryPath": al.path("bin/claude"),
     } });
     al.data(
         "server/userdata/settings.json",
         json!({
-            "worktreesDirectory": format!("{home}/trees"),
+            "worktreesDirectory": al.path("trees"),
             "customSkills": { "review": {
                 "description": "Reviews.", "instructions": format!("Look in {home}/work."),
             } },
@@ -171,14 +172,15 @@ fn als() -> Computer {
     al.write(
         ".codex/config.toml",
         format!(
-            "model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.\"{home}/work\"]\n\
-             [mcp_servers.db]\ncommand = \"npx\"\nargs = [\"db\", \"--api-key\", \"{SECRET}\"]\n"
+            "model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.'{}']\n\
+             [mcp_servers.db]\ncommand = \"npx\"\nargs = [\"db\", \"--api-key\", \"{SECRET}\"]\n",
+            al.path("work")
         ),
     );
     al.write(".codex/auth.json", SECRET);
     al.write(".gemini/GEMINI.md", "Be brief.");
     al.write(".gemini/oauth_creds.json", SECRET);
-    fill(&al, "One", &format!("{home}/work"));
+    fill(&al, "One", "work");
     let database = al.database();
     let command = json!({ "command": format!("deploy --token {SECRET}") });
     let scripts = json!([command]).to_string();
@@ -221,16 +223,20 @@ fn als() -> Computer {
     al
 }
 
-/// A project with a thread that ran, and everything around it that does not move along as it is.
+/// A project in `folder` with a thread that ran, and everything around it that does not move along
+/// as it is.
 fn fill(computer: &Computer, title: &str, folder: &str) {
+    let inside = |name: &str| computer.path(&format!("{folder}/{name}"));
+    let folder = &computer.path(folder);
     let now = "2026-12-24T00:00:00.000Z";
     let thread = json!({
-        "id": "t1", "worktreePath": format!("{folder}/tree"),
+        "id": "t1", "worktreePath": inside("tree"),
         "limitRecovery": { "autoResume": true },
         "pullRequests": [{ "url": "https://x/1", "watch": { "state": "on" } }],
     });
     let native = json!({ "id": "pt1", "status": "idle", "nativeThreadRef": { "nativeId": "n1" } });
-    let message = json!({ "id": "m1", "text": format!("Open {folder}/main.rs") });
+    let text = format!("Open {}", inside("main.rs"));
+    let message = json!({ "id": "m1", "text": text });
     let database = computer.database();
     let run = |sql: &str, values: &[&str]| {
         database
@@ -258,7 +264,7 @@ fn fill(computer: &Computer, title: &str, folder: &str) {
         "INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, streaming, \
          created_at, updated_at, payload_json, search_text) VALUES ('m1', 't1', 'user', 0, ?1, ?1, \
          ?2, ?3)",
-        &[now, &message.to_string(), &format!("Open {folder}/main.rs")],
+        &[now, &message.to_string(), &text],
     );
     run(
         "INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id, \

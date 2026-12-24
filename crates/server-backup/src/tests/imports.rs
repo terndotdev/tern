@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use serde_json::Value;
+use tern_server_paths::testing::local;
 
 use super::*;
 use crate::pending;
@@ -50,6 +51,7 @@ impl Computer {
             for entry in fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 let name = path.strip_prefix(&self.home).unwrap().display().to_string();
+                let name = name.replace('\\', "/");
                 if path.is_dir() {
                     if !name.ends_with("/backups") {
                         folders.push(path);
@@ -224,7 +226,8 @@ fn another_computer_takes_everything_in_with_its_own_paths() {
     // The message is found by its new path.
     let search = "SELECT COUNT(*) || '' FROM orchestration_v2_projection_messages \
                   WHERE search_text = json_extract(payload_json, '$.text') AND search_text LIKE";
-    assert_eq!(bo.text(&format!("{search} '%{home}/work/main.rs'")), "1");
+    let moved = bo.path("work/main.rs");
+    assert_eq!(bo.text(&format!("{search} '%{moved}'")), "1");
     // Nothing starts by itself, and the agent's own session is asked for no more.
     for (sql, expected) in [
         (
@@ -255,7 +258,7 @@ fn another_computer_takes_everything_in_with_its_own_paths() {
     );
     assert!(
         bo.read(".codex/config.toml")
-            .contains(&format!("[projects.\"{home}/work\"]"))
+            .contains(&format!("[projects.'{}']", bo.path("work")))
     );
     assert_eq!(bo.read(".gemini/GEMINI.md"), "Be brief.");
 
@@ -296,11 +299,12 @@ fn settings_that_say_little_arrive_as_they_are() {
 #[test]
 fn a_project_goes_where_the_user_says_and_shares_no_folder() {
     let al = als();
+    let two = local("/srv/two");
     al.database()
         .execute(
             "INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, \
-             created_at, updated_at) VALUES ('p2', 'Two', '/srv/two', '[]', 'x', 'x')",
-            [],
+             created_at, updated_at) VALUES ('p2', 'Two', ?1, '[]', 'x', 'x')",
+            [&two],
         )
         .unwrap();
     let exported = al.export("a.tern-backup").unwrap();
@@ -316,7 +320,7 @@ fn a_project_goes_where_the_user_says_and_shares_no_folder() {
     assert_eq!(refused(&chosen), BackupErrorReason::Folder);
     let code = bo.path("code");
     fs::create_dir_all(&code).unwrap();
-    chosen.projects = vec![to(&al.path("work"), &code), to("/srv/two", &code)];
+    chosen.projects = vec![to(&al.path("work"), &code), to(&two, &code)];
     assert_eq!(refused(&chosen), BackupErrorReason::Folder);
     // The same file takes another choice.
     chosen.projects.pop();
@@ -330,7 +334,7 @@ fn a_project_goes_where_the_user_says_and_shares_no_folder() {
     bo.start();
     let folders = "SELECT group_concat(workspace_root) FROM \
                    (SELECT workspace_root FROM projection_projects ORDER BY project_id)";
-    assert_eq!(bo.text(folders), format!("{code},/srv/two"));
+    assert_eq!(bo.text(folders), format!("{code},{two}"));
 }
 
 #[test]
@@ -352,11 +356,37 @@ fn staged() -> (Computer, Vec<(String, Vec<u8>)>) {
     bo.data("server/userdata/settings.json", "{}");
     bo.data("server/userdata/attachments/t9/a.txt", "mine");
     bo.write(".claude/CLAUDE.md", "Mine.");
-    fill(&bo, "Mine", &bo.path("mine"));
+    fill(&bo, "Mine", "mine");
     let before = bo.everything();
     let preview = bo.inspect(&file.path).unwrap();
     bo.backup.import(&everything_of(&preview)).unwrap();
     (bo, before)
+}
+
+#[test]
+fn an_import_waits_until_the_server_before_it_closed_the_database() {
+    let (bo, _) = staged();
+    let ending = bo.database();
+    let (open, is_open) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        ending
+            .pragma_update(None, "journal_mode", "WAL")
+            .and_then(|()| ending.execute("DELETE FROM auth_sessions", []))
+            .unwrap();
+        open.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let last = "INSERT INTO auth_sessions (session_id, subject, scopes, method, issued_at, \
+                    expires_at) VALUES ('last', 'phone', '[]', 'x', 'x', 'x')";
+        ending.execute(last, []).unwrap();
+    });
+    is_open.recv().unwrap();
+    let outcome = bo.start().outcome.unwrap();
+    server.join().unwrap();
+    assert_eq!(outcome.error, None);
+    assert_eq!(bo.text("SELECT session_id FROM auth_sessions"), "last");
+    let kept = Connection::open(Path::new(&outcome.backup).join("chats/statev2.sqlite")).unwrap();
+    let last = kept.query_row("SELECT session_id FROM auth_sessions", [], |row| row.get(0));
+    assert_eq!(last, Ok("last".to_owned()));
 }
 
 fn edit_plan(computer: &Computer, edit: impl FnOnce(&mut Value)) {
