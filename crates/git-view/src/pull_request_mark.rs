@@ -2,6 +2,7 @@
 //! bar: its state's icon and its number.
 
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_git::pull_request::DisplayState;
 use tern_protocol::pull_request::ThreadPullRequestLink;
@@ -27,6 +28,7 @@ pub fn mark<H: 'static>(
     let tooltip = SharedString::from((t(cx).show_pull_request_tooltip)(link.number));
     h_flex()
         .id("pull-request-mark")
+        .when(cfg!(windows), |mark| mark.occlude())
         .flex_none()
         .gap_1()
         .px_1p5()

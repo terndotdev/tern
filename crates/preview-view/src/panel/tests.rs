@@ -58,9 +58,7 @@ fn opening_an_address_and_closing_find_return_focus_to_a_child_view(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn navigation_without_a_load_wait_distinguishes_startup_from_a_missing_engine(
-    cx: &mut TestAppContext,
-) {
+fn open_and_navigation_distinguish_startup_from_a_missing_engine(cx: &mut TestAppContext) {
     init(cx);
     for unavailable in [
         None,
@@ -75,19 +73,19 @@ fn navigation_without_a_load_wait_distinguishes_startup_from_a_missing_engine(
         };
         let (panel, calls, cx) = fixture(cx, unavailable);
         panel.update_in(cx, |panel, window, cx| {
-            let task = panel.agent_navigate(
-                target(),
-                Readiness::None,
-                Instant::now() + Duration::from_secs(1),
-                window,
-                cx,
-            );
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let poll = |task: gpui_kit::Task<Result<(), String>>| {
+                pin!(task).poll(&mut PollContext::from_waker(Waker::noop()))
+            };
+            for _ in 0..2 {
+                let opened = panel.agent_navigate(None, Readiness::Load, deadline, window, cx);
+                assert_eq!(poll(opened), Poll::Ready(expected.clone()));
+                assert!(panel.session.borrow().is_blank());
+            }
+            let task = panel.agent_navigate(Some(target()), Readiness::None, deadline, window, cx);
             let loaded = || calls.borrow().iter().any(|call| call.starts_with("load "));
             let rejected = expected.is_err();
-            assert_eq!(
-                pin!(task).poll(&mut PollContext::from_waker(Waker::noop())),
-                Poll::Ready(expected)
-            );
+            assert_eq!(poll(task), Poll::Ready(expected));
             assert!(!loaded());
             assert_eq!(panel.session.borrow().is_blank(), rejected);
             if !rejected {

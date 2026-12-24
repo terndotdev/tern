@@ -238,15 +238,15 @@ impl Workspace {
                     .transpose()?;
                 let kept = found.filter(|_| reuse);
                 let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
-                let Some(address) = address else {
-                    self.note_agents_tab(thread, Some(tab));
-                    return Ok((Some(tab), done()));
-                };
                 (address, Readiness::Load, tab)
             }
             Operation::Navigate { address, readiness } => {
                 let tab = found.ok_or(NO_TAB)?;
-                (self.reachable(thread, &address, served)?, readiness, tab)
+                (
+                    Some(self.reachable(thread, &address, served)?),
+                    readiness,
+                    tab,
+                )
             }
             Operation::Close => {
                 let tab = found.ok_or(NO_TAB)?;

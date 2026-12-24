@@ -59,11 +59,10 @@ impl PreviewPanel {
         }
     }
 
-    /// Loads `target` and waits as far as `until` says. A page that does
-    /// not load is an error.
+    /// Checks an open tab and, with a target, loads it as far as `until` says.
     pub fn agent_navigate(
         &mut self,
-        target: Target,
+        target: Option<Target>,
         until: Until,
         deadline: Instant,
         window: &mut Window,
@@ -73,6 +72,9 @@ impl PreviewPanel {
         if let Some(why) = unavailable(readiness) {
             return Task::ready(Err(why.to_owned()));
         }
+        let Some(target) = target else {
+            return Task::ready(Ok(()));
+        };
         self.sync_appearance(cx);
         let asked = target.address();
         let within = self.session.borrow().moves_within(&target);
