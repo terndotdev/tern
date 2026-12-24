@@ -400,11 +400,17 @@ fn parse_tag(tag: &str) -> Option<Tag<'_>> {
     })
 }
 
+/// Whether `src` is a `data:` URL, which carries its bytes itself.
+pub fn is_data_url(src: &str) -> bool {
+    src.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
 /// The bytes a `data:` URL carries, base64 or percent-encoded, when it is
 /// one.
 pub fn data_url(src: &str) -> Option<Vec<u8>> {
     let rest = src.trim();
-    if !rest.get(..5)?.eq_ignore_ascii_case("data:") {
+    if !is_data_url(rest) {
         return None;
     }
     let (header, payload) = rest[5..].split_once(',')?;

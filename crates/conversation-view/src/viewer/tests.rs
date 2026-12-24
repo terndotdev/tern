@@ -3,9 +3,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, ImageSource, IntoElement,
-    ParentElement as _, Pixels, Point, Render, RenderImage, Styled as _, Subscription,
-    TestAppContext, VisualTestContext, Window, div, img,
+    AnyElement, App, AppContext as _, Context, Entity, Image, ImageFormat, ImageSource,
+    IntoElement, ParentElement as _, Pixels, Point, Render, RenderImage, Styled as _, Subscription,
+    TestAppContext, VisualTestContext, Window, div,
 };
 use tempfile::TempDir;
 use tern_conversation::image_viewer::Extent;
@@ -126,7 +126,7 @@ fn drawn(view: &Entity<View>, index: usize, cx: &mut VisualTestContext) -> Arc<R
     let pixels = view.read_with(cx, |view, cx| {
         let (viewer, _) = view.viewer.as_ref().unwrap();
         match viewer.read(cx).loads.get(&index) {
-            Some(Load::Ready(loaded)) => loaded.pixels.clone().unwrap(),
+            Some(Load::Ready(loaded)) => loaded.pixels.clone(),
             _ => panic!("the image at {index} is not read"),
         }
     });
@@ -147,14 +147,20 @@ fn assert_freed(image: Arc<RenderImage>, cx: &mut VisualTestContext) {
     assert!(left.upgrade().is_none());
 }
 
-/// What the viewer draws the image on screen from now.
-fn on_screen(view: &Entity<View>, cx: &mut VisualTestContext) -> Arc<RenderImage> {
+/// What the viewer draws the image on screen from now: the conversation's
+/// small one of `item`, or its own.
+fn on_screen(
+    view: &Entity<View>,
+    item: &ViewerItem,
+    cx: &mut VisualTestContext,
+) -> Arc<RenderImage> {
     view.read_with(cx, |view, cx| {
         let viewer = view.viewer.as_ref().unwrap().0.read(cx);
-        let picture = viewer.picture(viewer.gallery.index(), cx);
-        match picture.map(|picture| picture.source) {
-            Some(ImageSource::Render(pixels)) => pixels,
-            _ => panic!("the viewer draws no image"),
+        let picture = viewer.picture(viewer.gallery.index(), cx).unwrap();
+        assert_eq!(picture.natural, Extent::new(WHOLE.0 as f32, WHOLE.1 as f32));
+        match picture.source {
+            ImageSource::Render(pixels) => pixels,
+            _ => images::held_small(item, cx).unwrap(),
         }
     })
 }
@@ -199,14 +205,14 @@ fn an_image_shows_at_once_and_then_with_every_pixel(cx: &mut TestAppContext) {
 
     // The frame it opens on, before anything more is read.
     cx.update(|window, cx| {
-        let items: Items = Rc::from([item]);
+        let items: Items = Rc::from([item.clone()]);
         view.update(cx, |view, cx| view.open_viewer(items, 0, window, cx));
         window.draw(cx).clear(cx);
     });
-    let small = on_screen(&view, cx);
+    let small = on_screen(&view, &item, cx);
     assert_eq!(dimensions(&small), (954, 596));
     cx.run_until_parked();
-    let whole = on_screen(&view, cx);
+    let whole = on_screen(&view, &item, cx);
     assert_eq!(dimensions(&whole), WHOLE);
 
     cx.simulate_keystrokes("escape");
@@ -221,21 +227,26 @@ fn an_image_deleted_since_the_conversation_drew_it_still_shows(cx: &mut TestAppC
     let item = file(&folder, "a.png");
     draw_small(&view, &item, cx);
     std::fs::remove_file(item.local_file().unwrap()).unwrap();
-    open(&view, &[item], cx);
-    assert_eq!(dimensions(&on_screen(&view, cx)), (954, 596));
+    open(&view, std::slice::from_ref(&item), cx);
+    assert_eq!(dimensions(&on_screen(&view, &item, cx)), (954, 596));
 }
 
 #[gpui_kit::test]
-fn an_image_a_markdown_preview_draws_too_outlives_the_viewer(cx: &mut TestAppContext) {
+fn an_attachment_is_freed_with_the_viewer_too(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let (view, cx) = window(cx);
-    let item = file(&folder, "a.png");
-    let path = item.local_file().unwrap().to_string_lossy().into_owned();
-    let preview = move |_: &App| img(images::markdown_image(&path, None, true)).into_any_element();
-    draw(&view, preview, cx);
+    let bytes = std::fs::read(file(&folder, "a.png").local_file().unwrap()).unwrap();
+    let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+    let item = ViewerItem {
+        name: "a.png".into(),
+        source: images::Source::Image(image.clone()),
+        location: None,
+    };
     open(&view, &[item], cx);
-    let shared = drawn(&view, 0, cx);
+    let whole = drawn(&view, 0, cx);
+    assert_eq!(dimensions(&whole), WHOLE);
     cx.simulate_keystrokes("escape");
-    assert!(view.read_with(cx, |view, _| view.viewer.is_none()));
-    assert!(holds(&shared, cx));
+    assert_freed(whole, cx);
+    // Nor is it left in GPUI's own cache, which lets go of nothing.
+    assert!(!cx.update(|_, cx| image.is_asset_cached(cx)));
 }

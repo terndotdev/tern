@@ -25,13 +25,13 @@ use tern_conversation::outbox::Handoff;
 use tern_core::paths;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::pictures::decode::{self, Fit, Head};
+use tern_ui::pictures::{self, unreadable};
 use tern_ui::textures::drop_image;
 
-mod decode;
-mod thumbnails;
+mod known;
 
-use decode::Head;
-use thumbnails::Thumbnail;
+use known::Known;
 
 /// The largest image read from the web or a file, so a huge one cannot
 /// fill memory.
@@ -199,44 +199,18 @@ pub struct SentImageRef {
     pub name: SharedString,
 }
 
-/// An image read whole, with its size.
-#[derive(Clone)]
-pub struct Loaded {
-    pub image: Arc<Image>,
-    pub natural: Extent,
+/// An image the viewer read, with every pixel it has.
+pub(crate) struct Loaded {
+    pub pixels: Arc<RenderImage>,
+    natural: Extent,
     /// Whether it is a vector, which draws sharp at any size.
-    pub vector: bool,
-    /// Its pixels, decoded off the UI thread with its bytes for a file or a
-    /// web image, so it draws on the frame it is ready. GPUI decodes `image`
-    /// itself on the frame that first draws it and asks the view it was
-    /// drawn in for another frame, which an image inside a text view can
-    /// wait on until something else draws the window.
-    pub pixels: Option<Arc<RenderImage>>,
+    vector: bool,
 }
 
 impl Loaded {
-    /// `image` with its size, read from its header, or `None` when it is no
-    /// image GPUI draws.
-    fn measured(image: Arc<Image>) -> Option<Self> {
-        let head = match image.format {
-            ImageFormat::Svg => Head::VECTOR,
-            _ => decode::head(Cursor::new(&image.bytes))?,
-        };
-        Some(Self {
-            image,
-            natural: head.natural,
-            vector: head.vector,
-            pixels: None,
-        })
-    }
-
-    /// What the viewer draws: its pixels once decoded.
     pub(crate) fn picture(&self) -> Picture {
         Picture {
-            source: match &self.pixels {
-                Some(pixels) => ImageSource::Render(pixels.clone()),
-                None => ImageSource::Image(self.image.clone()),
-            },
+            source: ImageSource::Render(self.pixels.clone()),
             natural: self.natural,
             vector: self.vector,
         }
@@ -248,6 +222,14 @@ pub(crate) struct Picture {
     pub source: ImageSource,
     pub natural: Extent,
     pub vector: bool,
+}
+
+/// What `image` is, from its header.
+fn head_of(image: &Image) -> Option<Head> {
+    match image.format {
+        ImageFormat::Svg => Some(Head::VECTOR),
+        _ => decode::head(Cursor::new(&image.bytes)),
+    }
 }
 
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
@@ -273,15 +255,25 @@ fn read(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Ar
             executor.spawn(async move { read_file(&path).and_then(image_of) })
         }
         Source::Web(url) => {
-            let fetched = thumbnails::bytes(item, cx).or_else(|| match cached(item, cx) {
-                Some(MediaState::Ready(loaded)) => Some(loaded.image),
-                _ => None,
-            });
-            if let Some(image) = fetched {
+            if let Some(image) = known::fetched(url, cx) {
                 return Some(Task::ready(Some(image)));
             }
-            let url = url.to_string();
-            executor.spawn(async move { fetch(&url).and_then(image_of) })
+            let url = url.clone();
+            // The bytes a `data:` URL carries are always at hand.
+            if tern_conversation::html_images::is_data_url(&url) {
+                return Some(executor.spawn(async move {
+                    tern_conversation::html_images::data_url(&url).and_then(image_of)
+                }));
+            }
+            let fetching = executor.spawn({
+                let url = url.clone();
+                async move { fetch(&url).and_then(image_of) }
+            });
+            cx.spawn(async move |cx| {
+                let image = fetching.await?;
+                cx.update(|cx| known::keep_fetched(&url, &image, cx));
+                Some(image)
+            })
         }
     })
 }
@@ -291,50 +283,56 @@ fn read(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Ar
 /// which the caller asks again for. The viewer lets go of it with
 /// [`release`].
 pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Loaded>>> {
-    if let Some(MediaState::Ready(loaded)) = cached(item, cx) {
-        return Some(Task::ready(Some(loaded)));
-    }
-    let read = read(item, sent, cx)?;
-    // GPUI decodes those the thread view holds, once for every view.
-    let decodes = matches!(item.source, Source::File(_) | Source::Web(_));
-    let svg = cx.svg_renderer();
+    let (read, svg) = (read(item, sent, cx)?, cx.svg_renderer());
     Some(cx.background_executor().spawn(async move {
-        let mut loaded = Loaded::measured(read.await?)?;
-        if decodes {
-            loaded.pixels = Some(decode::pixels(&loaded.image, None, &svg)?);
-        }
-        Some(loaded)
+        let image = read.await?;
+        let head = head_of(&image)?;
+        Some(Loaded {
+            pixels: decode::pixels(&image, Fit::Whole, &svg)?,
+            natural: Extent::new(head.natural.width, head.natural.height),
+            vector: head.vector,
+        })
     }))
 }
 
-/// What the conversation draws `item` from, for the viewer to show in its
-/// place until it has read all of it, or when it cannot.
-pub(crate) fn stand_in(item: &ViewerItem, cx: &App) -> Option<Picture> {
-    let Some(Thumbnail::Ready(small)) = thumbnails::get(item, cx) else {
-        return None;
+/// What the conversation, the queue or the composer draws `item` from, for
+/// the viewer to show in its place until it has read all of it, or when it
+/// cannot.
+pub(crate) fn stand_in(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Picture> {
+    let cover = |image: &Arc<Image>| {
+        let head = head_of(image)?;
+        let natural = Extent::new(head.natural.width, head.natural.height);
+        Some((pictures::cover_key(image), natural, head.vector))
     };
+    let (key, natural, vector) = match &item.source {
+        Source::Image(image) => cover(image)?,
+        Source::Sent(id) => match sent.borrow().get(id)? {
+            SentImage::Ready(image, _) => cover(image)?,
+            SentImage::Loading | SentImage::Failed => return None,
+        },
+        Source::File(_) | Source::Web(_) => match known::get(item, cx)? {
+            Known::Sized { natural, vector } => (known::small(item, cx)?.0, natural, vector),
+            Known::Measuring | Known::Failed => return None,
+        },
+    };
+    pictures::get(key, cx).pixels?;
     Some(Picture {
-        source: ImageSource::Render(small.pixels?),
-        natural: small.natural,
-        vector: small.vector,
+        source: pictures::drawn_as_held(key),
+        natural,
+        vector,
     })
 }
 
-/// Lets go of `loaded`, which [`load`] read of `item` for a view that is done
-/// with it: its pixels go from the windows' memory too. Those a Markdown
-/// preview draws too stay, and so does an image without pixels of its own,
-/// which GPUI decodes and keeps for every view that draws it.
-pub(crate) fn release(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
-    let Some(pixels) = loaded.pixels else {
-        return;
-    };
-    let kept = match cached(item, cx) {
-        Some(MediaState::Ready(kept)) => kept.pixels,
-        _ => None,
-    };
-    if !kept.is_some_and(|kept| Arc::ptr_eq(&kept, &pixels)) {
-        drop_image(pixels, cx);
-    }
+/// What the conversation draws `item` from now.
+#[cfg(test)]
+pub(crate) fn held_small(item: &ViewerItem, cx: &App) -> Option<Arc<RenderImage>> {
+    known::small(item, cx)?.1.pixels
+}
+
+/// Lets go of `loaded`, which [`load`] read for a view that is done with it:
+/// its pixels go from the windows' memory too.
+pub(crate) fn release(loaded: Loaded, cx: &mut App) {
+    drop_image(loaded.pixels, cx);
 }
 
 /// The bytes of the image file at `path`, at most [`READ_LIMIT`] of them.
@@ -724,7 +722,7 @@ pub fn render_media<V: ImageHost>(
             else {
                 return unavailable(id, &image.alt, muted).into_any_element();
             };
-            if thumbnails::measure(&item, cx).is_none() {
+            if known::measure(&item, cx).is_none() {
                 return unavailable(id, &image.alt, muted).into_any_element();
             }
             match thumbnail(id.clone(), &item, Extent::new(most, most), cx) {
@@ -743,19 +741,19 @@ pub fn render_media<V: ImageHost>(
         .into_any_element()
 }
 
-/// The size `state` shows at, at most `most`: an image in its own shape, a
-/// vector as a square, and the spinner's box while it is read.
-fn shown_size(state: Option<&Thumbnail>, most: Extent) -> Extent {
-    match state {
-        Some(Thumbnail::Ready(small)) if small.vector => {
+/// The size an image shows at by what is `known` of it, at most `most`: one in
+/// its own shape, a vector as a square, and the spinner's box while it is read.
+fn shown_size(known: Option<Known>, most: Extent) -> Extent {
+    match known {
+        Some(Known::Sized { vector: true, .. }) => {
             let side = (most.height / 2.).min(most.width);
             Extent::new(side, side)
         }
-        Some(Thumbnail::Ready(small)) => {
+        Some(Known::Sized { natural, .. }) => {
             let scale = 1_f32
-                .min(most.width / small.natural.width.max(1.))
-                .min(most.height / small.natural.height.max(1.));
-            Extent::new(small.natural.width * scale, small.natural.height * scale)
+                .min(most.width / natural.width.max(1.))
+                .min(most.height / natural.height.max(1.));
+            Extent::new(natural.width * scale, natural.height * scale)
         }
         _ => {
             let width = (most.height / 2.).min(most.width);
@@ -768,7 +766,7 @@ fn shown_size(state: Option<&Thumbnail>, most: Extent) -> Extent {
 /// upstream's frame for media (`rounded-lg border border-border/40`) and a
 /// spinner in it while it is read. `None` once it could not be read. Its
 /// size is what [`preload`] started reading, and its pixels are decoded for
-/// its place once it is laid out ([`thumbnails::pixels`]).
+/// its place once it is laid out ([`known::draw_small`]).
 pub fn thumbnail(
     id: SharedString,
     item: &ViewerItem,
@@ -777,16 +775,16 @@ pub fn thumbnail(
 ) -> Option<Stateful<Div>> {
     let theme = cx.theme();
     let (border, muted, radius) = (theme.border, theme.muted_foreground, px(look::RADIUS_LG));
-    let state = thumbnails::get(item, cx);
-    let size = shown_size(state.as_ref(), most);
-    let (picture, reading) = match state {
-        Some(Thumbnail::Ready(small)) => {
+    let known = known::get(item, cx);
+    let size = shown_size(known, most);
+    let (picture, reading) = match known {
+        Some(Known::Sized { .. }) => {
             // The frame's border takes a point off each side, and all there
             // is of an image a point or two across.
             let place = Extent::new((size.width - 2.).max(1.), (size.height - 2.).max(1.));
-            let item = item.clone();
+            let shown = item.clone();
             let picture = img(ImageSource::Custom(Arc::new(move |window, cx| {
-                thumbnails::pixels(&item, place, window, cx).map(Ok)
+                known::draw_small(&shown, place, window, cx).source()
             })))
             .debug_selector(|| "thumbnail-picture".into())
             .size_full()
@@ -795,9 +793,10 @@ pub fn thumbnail(
             .aspect_ratio(place.width / place.height)
             .rounded(radius)
             .object_fit(ObjectFit::Contain);
-            (Some(picture), small.pixels.is_none())
+            let small = known::small(item, cx).and_then(|(_, small)| small.pixels);
+            (Some(picture), small.is_none())
         }
-        Some(Thumbnail::Failed) => return None,
+        Some(Known::Failed) => return None,
         _ => (None, true),
     };
     let spinner = reading.then(|| {
@@ -937,7 +936,7 @@ fn inline_media<V: ImageHost>(
     let Some(item) = ViewerItem::at(&image.src, &image.alt, context.folder.as_deref()) else {
         return unavailable(id, &image.alt, muted).into_any_element();
     };
-    if thumbnails::measure(&item, cx).is_none() {
+    if known::measure(&item, cx).is_none() {
         return unavailable(id, &image.alt, muted).into_any_element();
     }
     let most = f32::from(rems(30.).to_pixels(rem));
@@ -949,7 +948,7 @@ fn inline_media<V: ImageHost>(
     let room = cx
         .try_global::<InlineRooms>()
         .and_then(|rooms| rooms.0.get(&key).copied());
-    let width = shown_size(thumbnails::get(&item, cx).as_ref(), Extent::new(most, most)).width;
+    let width = shown_size(known::get(&item, cx), Extent::new(most, most)).width;
     let fit = Extent::new(room.map_or(most, |room| room.min(most)), most);
     let Some(cell) = thumbnail(id.clone(), &item, fit, cx) else {
         return unavailable(id, &image.alt, muted).into_any_element();
@@ -1066,38 +1065,6 @@ fn media_gallery<V>(context: &MediaContext<V>, place: Place) -> Option<(Items, u
     Some((items.into(), index?))
 }
 
-/// How far reading an image for a Markdown preview has come.
-#[derive(Clone)]
-enum MediaState {
-    Loading,
-    Ready(Loaded),
-    Failed,
-}
-
-/// The images Markdown previews show, by where each is, read whole and once
-/// for every frame that draws them.
-#[derive(Default)]
-struct MediaCache(HashMap<String, MediaState>);
-
-impl Global for MediaCache {}
-
-fn cache_key(source: &Source) -> Option<String> {
-    match source {
-        Source::File(path) => Some(path.to_string_lossy().into_owned()),
-        Source::Web(url) => Some(url.to_string()),
-        Source::Image(_) | Source::Sent(_) => None,
-    }
-}
-
-/// How far reading `item` for a Markdown preview has come, if it was
-/// started.
-fn cached(item: &ViewerItem, cx: &App) -> Option<MediaState> {
-    cx.try_global::<MediaCache>()?
-        .0
-        .get(&cache_key(&item.source)?)
-        .cloned()
-}
-
 /// What a Markdown preview draws its image `src` from, so its images read
 /// as the conversation's do, where the text view would fetch them over a
 /// network it does not have: a web image fetched by tern, a file read from
@@ -1107,100 +1074,38 @@ fn cached(item: &ViewerItem, cx: &App) -> Option<MediaState> {
 /// again when it is; one that cannot be read draws nothing.
 pub fn markdown_image(src: &str, folder: Option<&str>, local: bool) -> ImageSource {
     let src = src.trim();
-    if src
-        .get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
-    {
-        let key = src.to_owned();
-        return ImageSource::Custom(Arc::new(move |window, cx| {
-            let state = cx
-                .default_global::<MediaCache>()
-                .0
-                .entry(key.clone())
-                .or_insert_with(|| {
-                    tern_conversation::html_images::data_url(&key)
-                        .and_then(image_of)
-                        .and_then(Loaded::measured)
-                        .map_or(MediaState::Failed, MediaState::Ready)
-                })
-                .clone();
-            render_state(state, window, cx)
-        }));
-    }
-    let source = match logic::locate(src, folder) {
-        Some(ImageLocation::Web(url)) => Some(Source::Web(url.into())),
-        Some(ImageLocation::File(path)) if local => Some(Source::File(path.into())),
-        _ => None,
+    let source = if tern_conversation::html_images::is_data_url(src) {
+        Some(Source::Web(src.to_owned().into()))
+    } else {
+        match logic::locate(src, folder) {
+            Some(ImageLocation::Web(url)) => Some(Source::Web(url.into())),
+            Some(ImageLocation::File(path)) if local => Some(Source::File(path.into())),
+            _ => None,
+        }
     };
     let Some(source) = source else {
         return ImageSource::Custom(Arc::new(|_, _| Some(Err(unreadable()))));
     };
     let item = ViewerItem {
-        name: logic::file_name(src, "image").into(),
+        name: "image".into(),
         source,
         location: None,
     };
     ImageSource::Custom(Arc::new(move |window, cx| {
-        let state = media_state(&item, cx)?;
-        render_state(state, window, cx)
+        known::draw_whole(&item, window, cx).source()
     }))
-}
-
-/// An image as GPUI draws it once read: `None` while it is read.
-fn render_state(
-    state: MediaState,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
-    match state {
-        MediaState::Loading => None,
-        MediaState::Ready(loaded) => match loaded.pixels {
-            Some(pixels) => Some(Ok(pixels)),
-            None => loaded.image.use_render_image(window, cx).map(Ok),
-        },
-        MediaState::Failed => Some(Err(unreadable())),
-    }
-}
-
-fn unreadable() -> ImageCacheError {
-    ImageCacheError::Asset("the image could not be read".into())
 }
 
 /// Starts reading how large `item` is for its thumbnail, unless it was. None
 /// of its pixels are decoded before a row that shows it is laid out.
 pub fn preload(item: &ViewerItem, cx: &mut App) {
-    thumbnails::measure(item, cx);
+    known::measure(item, cx);
 }
 
-/// How far reading `item` for a Markdown preview has come, starting it the
-/// first time. The window draws again once it is read.
-fn media_state(item: &ViewerItem, cx: &mut App) -> Option<MediaState> {
-    let key = cache_key(&item.source)?;
-    if let Some(state) = cx.default_global::<MediaCache>().0.get(&key) {
-        return Some(state.clone());
-    }
-    cx.default_global::<MediaCache>()
-        .0
-        .insert(key.clone(), MediaState::Loading);
-    let empty: SentImages = Rc::default();
-    let (read, svg) = (read(item, &empty, cx)?, cx.svg_renderer());
-    let task = cx.background_spawn(async move {
-        let mut loaded = Loaded::measured(read.await?)?;
-        loaded.pixels = Some(decode::whole(&loaded.image, &svg)?);
-        Some(loaded)
-    });
-    cx.spawn(async move |cx| {
-        let state = match task.await {
-            Some(loaded) => MediaState::Ready(loaded),
-            None => MediaState::Failed,
-        };
-        cx.update(|cx| {
-            cx.default_global::<MediaCache>().0.insert(key, state);
-            cx.refresh_windows();
-        });
-    })
-    .detach();
-    Some(MediaState::Loading)
+/// Looks again at the files whose images show, for another image written over
+/// them. Call it when the conversation's rows change.
+pub fn look_again(cx: &App) {
+    known::look_again(cx);
 }
 
 #[cfg(test)]

@@ -195,7 +195,7 @@ impl Render for Example {
                 .border_1()
                 .border_color(border)
                 .child(
-                    img(image.clone())
+                    img(tern_ui::pictures::cover(image, size(px(96.), px(96.))))
                         .size_full()
                         .rounded(radius)
                         .object_fit(ObjectFit::Cover),

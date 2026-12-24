@@ -15,6 +15,7 @@ use tern_conversation::user_message::{self, Attribution};
 use tern_conversation::{QueuedMessage, SentAttachment};
 use tern_protocol::ids::RunId;
 use tern_ui::look::Lucide;
+use tern_ui::pictures::cover;
 
 use crate::images::{self, ImageHost, SentImage, SentImageRef};
 use crate::user_messages;
@@ -338,6 +339,9 @@ pub fn queue<V: Host>(queue: Queue<'_>, view: &Entity<V>, window: &Window, cx: &
         .into_any_element()
 }
 
+/// How large a queued message's images show.
+const QUEUED_IMAGE: Pixels = px(32.);
+
 /// A queued message's images, as upstream's `QueuedRunsControl`: 32px
 /// squares that open in the viewer, among the message's images.
 fn queued_images<V: ImageHost>(
@@ -378,7 +382,7 @@ fn queued_images<V: ImageHost>(
                 let tile = div()
                     .id(SharedString::from(format!("queued-image-{run}-{index}")))
                     .flex_none()
-                    .size_8()
+                    .size(QUEUED_IMAGE)
                     .overflow_hidden()
                     .rounded_md()
                     .border_1()
@@ -392,7 +396,7 @@ fn queued_images<V: ImageHost>(
                     (Some(SentImage::Ready(preview, _)), Some(at)) => {
                         let tile = tile
                             .child(
-                                img(preview.clone())
+                                img(cover(preview, size(QUEUED_IMAGE, QUEUED_IMAGE)))
                                     .size_full()
                                     .object_fit(ObjectFit::Cover),
                             )

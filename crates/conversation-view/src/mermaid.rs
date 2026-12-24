@@ -8,17 +8,16 @@
 //! switches it to its code and back ([`render_in_chat`]).
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 
 use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::*;
 use tern_conversation::mermaid::{self, Palette};
 use tern_ui::look::{self, Lucide};
+use tern_ui::pictures::{Key, Picture};
 
 use crate::code_block::{self, CodeFind, Extras};
-use crate::file_panel::{Drawn, draw};
+use crate::file_panel::drawing;
 use crate::text::t;
 
 /// The name diagrams parse under.
@@ -72,10 +71,9 @@ pub fn render(
         return div().into_any_element();
     };
     let start = node.source_range().map_or(0, |range| range.start);
-    let request = Request::new(&diagram.source, palette(cx));
-    match window.use_asset::<MermaidDiagram>(&request, cx) {
-        Some(Some(drawn)) => drawn_view(drawn, cx),
-        Some(None) => code_block::render_at(
+    let picture = picture(&diagram.source, window, cx);
+    if picture.failed {
+        return code_block::render_at(
             document,
             &diagram.code,
             start,
@@ -84,7 +82,14 @@ pub fn render(
             Extras::default(),
             window,
             cx,
-        ),
+        );
+    }
+    match drawn(&picture) {
+        Some(drawn) => surface(cx)
+            .flex()
+            .justify_center()
+            .child(drawn)
+            .into_any_element(),
         None => surface(cx)
             .id(SharedString::from(format!("{document}-diagram-{start}")))
             .role(Role::ProgressIndicator)
@@ -204,12 +209,20 @@ pub fn render_in_chat(
     if view == View::Code {
         return code(None, window, cx);
     }
-    let request = Request::new(&diagram.source, palette(cx));
-    let body = match window.use_asset::<MermaidDiagram>(&request, cx) {
-        Some(Some(drawn)) => diagram_body(drawn),
-        // It cannot be drawn: its code shows, and the button still goes back
-        // to the code the user chose to see.
-        Some(None) => return code(Some(t(cx).diagram_not_drawn.into()), window, cx),
+    let picture = picture(&diagram.source, window, cx);
+    // It cannot be drawn: its code shows, and the button still goes back to
+    // the code the user chose to see.
+    if picture.failed {
+        return code(Some(t(cx).diagram_not_drawn.into()), window, cx);
+    }
+    let body = match drawn(&picture) {
+        Some(drawn) => div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .p(px(PADDING))
+            .child(drawn)
+            .into_any_element(),
         None => div()
             .id(SharedString::from(format!("{id}-loading")))
             .role(Role::ProgressIndicator)
@@ -236,22 +249,25 @@ pub fn render_in_chat(
         .into_any_element()
 }
 
-/// A diagram under a code block's header: centered at its own size, shrunk
-/// to fit the column and never grown.
-fn diagram_body(drawn: Drawn) -> AnyElement {
-    let (width, _) = drawn.natural;
-    div()
-        .w_full()
-        .flex()
-        .justify_center()
-        .p(px(PADDING))
-        .child(
-            img(ImageSource::Render(drawn.image))
-                .w(px(width))
-                .max_w_full()
-                .object_fit(ObjectFit::Contain),
-        )
-        .into_any_element()
+/// A diagram at its own size, shrunk to fit the column and never grown, for
+/// what holds it to center. One whose pixels went while it was out of sight
+/// keeps its place until they are back. `None` until it was drawn once.
+fn drawn(picture: &Picture) -> Option<AnyElement> {
+    let natural = picture.natural?;
+    Some(match &picture.pixels {
+        Some(pixels) => placed(img(ImageSource::Render(pixels.clone())), natural)
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        None => placed(div(), natural).into_any_element(),
+    })
+}
+
+fn placed<E: Styled>(element: E, natural: Size<f32>) -> E {
+    element
+        .w(px(natural.width))
+        .h(px(natural.height))
+        .max_w_full()
+        .aspect_ratio(natural.width / natural.height)
 }
 
 /// The surface a diagram shows on: a code block's.
@@ -264,22 +280,6 @@ fn surface(cx: &App) -> Div {
         .border_color(look::code_border(cx))
         .bg(look::code_surface(cx))
         .p(px(PADDING))
-}
-
-/// The diagram centered on its surface at its own size, shrunk to fit the
-/// column and never grown.
-fn drawn_view(drawn: Drawn, cx: &App) -> AnyElement {
-    let (width, _) = drawn.natural;
-    surface(cx)
-        .flex()
-        .justify_center()
-        .child(
-            img(ImageSource::Render(drawn.image))
-                .w(px(width))
-                .max_w_full()
-                .object_fit(ObjectFit::Contain),
-        )
-        .into_any_element()
 }
 
 /// The theme's colors, as a diagram is drawn in them: on the code block's
@@ -304,52 +304,15 @@ fn palette(cx: &App) -> Palette {
     }
 }
 
-/// A diagram to draw, known by a hash of its source and colors so GPUI keeps
-/// one drawing of each.
-#[derive(Clone)]
-struct Request {
-    id: u64,
-    source: SharedString,
-    palette: Arc<Palette>,
-}
-
-impl Request {
-    fn new(source: &SharedString, palette: Palette) -> Self {
-        let mut hasher = DefaultHasher::new();
-        source.hash(&mut hasher);
-        palette.hash(&mut hasher);
-        Self {
-            id: hasher.finish(),
-            source: source.clone(),
-            palette: Arc::new(palette),
-        }
-    }
-}
-
-impl Hash for Request {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
-}
-
-/// Lays out and draws a diagram off the UI thread, so a large one never
-/// holds up the window. `None` when it cannot be drawn.
-struct MermaidDiagram;
-
-impl Asset for MermaidDiagram {
-    type Source = Request;
-    type Output = Option<Drawn>;
-
-    fn load(
-        request: Request,
-        cx: &mut App,
-    ) -> impl Future<Output = Option<Drawn>> + Send + 'static {
-        let renderer = cx.svg_renderer();
-        async move {
-            let svg = mermaid::render(&request.source, &request.palette)?;
-            draw(&renderer, svg.as_bytes())
-        }
-    }
+/// The drawing of the diagram `source` in the theme's colors, for the element
+/// being drawn. It is held by a hash of both, so there is one drawing of each.
+fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture {
+    let palette = palette(cx);
+    let key = Key::new("mermaid", (source, &palette));
+    let source = source.clone();
+    drawing(key, window, cx, move || {
+        mermaid::render(&source, &palette).map(String::into_bytes)
+    })
 }
 
 #[cfg(test)]

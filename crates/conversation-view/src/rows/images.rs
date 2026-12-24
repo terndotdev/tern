@@ -38,7 +38,8 @@ pub fn unfetched(rows: &[Row], queued: &[QueuedMessage<'_>], cache: &SentImages)
 
 /// Starts reading how large the images are that the steps of `rows` opened,
 /// for their thumbnails, once each. None is decoded until its row is laid
-/// out. `folder` is the thread's, which relative paths are under.
+/// out. `folder` is the thread's, which relative paths are under. A step may
+/// have written an image that shows again, so those are looked at too.
 pub fn preload_opened(rows: &[Row], folder: Option<&str>, cx: &mut App) {
     for row in rows {
         if let Row::Work(group) = row {
@@ -49,4 +50,5 @@ pub fn preload_opened(rows: &[Row], folder: Option<&str>, cx: &mut App) {
             }
         }
     }
+    images::look_again(cx);
 }
