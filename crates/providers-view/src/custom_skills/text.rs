@@ -1,5 +1,6 @@
 //! The Skills section's text, in English and Korean. `docs/l10n.md` governs
-//! how it reads.
+//! how it reads. What is said of each agent's own global skills is in
+//! `global/text.rs`.
 
 use gpui_kit::App;
 use tern_l10n::Locale;
@@ -53,6 +54,7 @@ pub struct Text {
     pub name_empty: &'static str,
     pub name_invalid: &'static str,
     pub name_taken: &'static str,
+    pub name_in_tern: &'static str,
     pub name_used_by: fn(&str) -> String,
     pub description_empty: &'static str,
     pub description_too_long: &'static str,
@@ -63,10 +65,10 @@ pub struct Text {
 const EN: Text = Text {
     title: "Skills",
     help: "Skills made here go to every agent on this server that reads skills. What each agent found, and whether it receives these, is listed below.",
-    keywords: "skill skills SKILL.md custom instructions prompt agent agents slash command",
+    keywords: "skill skills SKILL.md custom instructions prompt agent agents global slash command",
     connect: "Connect to a server to manage its skills.",
     unsupported: "This server does not keep skills written in tern. Update tern on that computer.",
-    add: "Add skill",
+    add: "Add",
     none: "No skills yet",
     none_hint: "Write instructions once, then run them from the composer with $name.",
     actions: "Actions",
@@ -86,7 +88,7 @@ const EN: Text = Text {
     reaches: "Global",
     does_not_reach: "Non-global",
     turned_off: "Turned off",
-    no_skills: "No skills reported yet",
+    no_skills: "No skills detected",
     per_folder: "Finds skills in each project folder",
     skill_count: |count| match count {
         1 => "1 skill".to_owned(),
@@ -108,6 +110,7 @@ const EN: Text = Text {
     name_empty: "Enter a name.",
     name_invalid: "Use up to 64 lowercase letters, digits and single hyphens, with no hyphen at the start or end.",
     name_taken: "A skill with this name already exists.",
+    name_in_tern: "A skill made in tern already has this name, and this agent receives it.",
     name_used_by: |agent| format!("{agent} already has a skill with this name."),
     description_empty: "Enter a description.",
     description_too_long: "Keep the description to 1,024 characters.",
@@ -118,10 +121,10 @@ const EN: Text = Text {
 const KO: Text = Text {
     title: "스킬",
     help: "여기서 만든 스킬은 이 서버에서 스킬을 읽는 에이전트가 모두 사용해요. 에이전트마다 찾은 스킬과 받는 상태는 아래에 보여요.",
-    keywords: "skill skills SKILL.md 스킬 지침 명령 프롬프트 에이전트 슬래시",
+    keywords: "skill skills SKILL.md 스킬 지침 명령 프롬프트 에이전트 전역 슬래시",
     connect: "서버에 연결하면 스킬을 관리할 수 있어요.",
     unsupported: "이 서버는 tern에서 만든 스킬을 지원하지 않아요. 그 컴퓨터의 tern을 업데이트하세요.",
-    add: "스킬 추가",
+    add: "추가",
     none: "만든 스킬이 없어요",
     none_hint: "지침을 한 번 써 두면 입력창에서 $이름으로 불러 쓸 수 있어요.",
     actions: "작업",
@@ -141,7 +144,7 @@ const KO: Text = Text {
     reaches: "전역 설정 지원",
     does_not_reach: "전역 설정 미지원",
     turned_off: "꺼짐",
-    no_skills: "아직 알려 준 스킬 없음",
+    no_skills: "감지된 스킬 없음",
     per_folder: "프로젝트 폴더마다 스킬을 찾음",
     skill_count: |count| format!("스킬 {count}개"),
     new_title: "스킬 추가",
@@ -160,6 +163,7 @@ const KO: Text = Text {
     name_empty: "이름을 입력하세요.",
     name_invalid: "영문 소문자, 숫자, 하이픈만 64자까지 쓸 수 있어요. 하이픈은 맨 앞과 끝에 올 수 없고 두 개를 잇달아 쓸 수 없어요.",
     name_taken: "같은 이름의 스킬이 이미 있어요.",
+    name_in_tern: "tern에서 만든 스킬 중에 같은 이름이 있고 이 에이전트도 그 스킬을 받아요.",
     name_used_by: |agent| format!("{agent}에 같은 이름의 스킬이 이미 있어요."),
     description_empty: "설명을 입력하세요.",
     description_too_long: "설명은 1,024자까지 쓸 수 있어요.",
