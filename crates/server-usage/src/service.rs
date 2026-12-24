@@ -552,7 +552,7 @@ fn sum_sources(
                 let session_id = (!record.session_id.is_empty()
                     && !sessions.contains(&record.session_id))
                 .then(|| record.session_id.clone());
-                if aggregator.add(record, &source_path) {
+                if aggregator.add(&record, record.dedupe_key.as_deref(), &source_path) {
                     counted = true;
                     if let Some(session_id) = session_id {
                         sessions.insert(session_id);

@@ -12,7 +12,7 @@ use tern_protocol::usage::{
 };
 
 use crate::antigravity;
-use crate::record::{Record, Speed};
+use crate::record::{Billed, Speed};
 
 #[derive(Clone, Copy, PartialEq)]
 struct TokenRates {
@@ -292,12 +292,12 @@ impl RateTable {
         self.0.get(key)
     }
 
-    fn for_record(&self, record: &Record, mapped: bool) -> Option<&ModelRates> {
-        let exact = || self.lookup(&record.model);
-        if record.provider != PROVIDER_ANTIGRAVITY {
+    fn for_model(&self, provider: &str, model: &str, mapped: bool) -> Option<&ModelRates> {
+        let exact = || self.lookup(model);
+        if provider != PROVIDER_ANTIGRAVITY {
             return exact();
         }
-        let provider = || self.lookup(&antigravity::rate_model(&record.model));
+        let provider = || self.lookup(&antigravity::rate_model(model));
         // A mapping deliberately names a different model. Prefer its own catalog entry.
         if mapped {
             exact().or_else(provider)
@@ -327,17 +327,21 @@ impl<'a> Pricing<'a> {
         }
     }
 
-    pub(crate) fn map_model(&self, record: &mut Record) -> bool {
-        let Some(model) = self.aliases.get(&record.model) else {
-            return false;
-        };
-        record.model.clone_from(model);
-        true
+    /// The model the settings count `model` as, when they name one.
+    pub(crate) fn mapped_model(&self, model: &str) -> Option<&'a str> {
+        self.aliases.get(model).map(String::as_str)
     }
 
-    pub(crate) fn price(&self, record: &Record, mapped: bool) -> Priced {
-        let custom = self.overrides.get(record.model.trim());
-        let reported = record
+    /// Prices a request to `provider`'s `model`; `mapped` when the settings chose the model.
+    pub(crate) fn price(
+        &self,
+        provider: &str,
+        model: &str,
+        mapped: bool,
+        billed: &Billed,
+    ) -> Priced {
+        let custom = self.overrides.get(model.trim());
+        let reported = billed
             .reported_cost_usd
             .filter(|cost| custom.is_none() && cost.is_finite());
         let unsplit = Priced {
@@ -345,25 +349,25 @@ impl<'a> Pricing<'a> {
             reported: reported.is_some(),
             ..Priced::default()
         };
-        let rate = custom.or_else(|| self.catalog.for_record(record, mapped));
+        let rate = custom.or_else(|| self.catalog.for_model(provider, model, mapped));
         let Some(rate) = rate else {
             return unsplit;
         };
 
-        let rates = rate.at(record.speed, &record.totals);
-        let mut categories = categories(record, rates);
+        let rates = rate.at(billed.speed, &billed.totals);
+        let mut categories = categories(billed, rates);
         let total = sum(&categories);
         if !total.is_finite() {
             return unsplit;
         }
-        let savings = record.totals.cached_input_tokens as f64 * (rates.input - rates.read);
-        let premium = if record.speed == Speed::Standard {
+        let savings = billed.totals.cached_input_tokens as f64 * (rates.input - rates.read);
+        let premium = if billed.speed == Speed::Standard {
             0.0
         } else {
             total
                 - sum(&self::categories(
-                    record,
-                    rate.at(Speed::Standard, &record.totals),
+                    billed,
+                    rate.at(Speed::Standard, &billed.totals),
                 ))
         };
         let mut priced = Priced {
@@ -404,9 +408,9 @@ pub(crate) struct Priced {
     pub categories: Option<UsageCategoryCost>,
 }
 
-fn categories(record: &Record, rates: TokenRates) -> UsageCategoryCost {
-    let totals = &record.totals;
-    let one_hour = record
+fn categories(billed: &Billed, rates: TokenRates) -> UsageCategoryCost {
+    let totals = &billed.totals;
+    let one_hour = billed
         .cache_creation_1h_tokens
         .min(totals.cache_creation_tokens);
     UsageCategoryCost {
