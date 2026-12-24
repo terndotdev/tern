@@ -5,7 +5,8 @@
 //! Methods and fields named as in `upstream/packages/contracts/src/workflow.ts`
 //! mean the same there. tern adds the methods that start and plan a run,
 //! withdraw a question, page through the runs that have ended, follow one run,
-//! remove a worktree it made, and save what starts runs on a schedule.
+//! pause it, give its steps other agents, remove a worktree it made, and save
+//! what starts runs on a schedule.
 //!
 //! - A client names a template and its inputs, and never sends a plan, a path
 //!   or a command: the server builds every plan from its own templates.
@@ -24,6 +25,10 @@ use serde_json::{Map, Value};
 use crate::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use crate::shell::ModelSelection;
 
+pub use agents::{
+    RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, WorkflowAgentLock, WorkflowStepAgentChange,
+    WorkflowStepAgentsInput,
+};
 pub use triggers::{
     DELETE_WORKFLOW_TRIGGER, MAX_WORKFLOW_INTERVAL_MS, SAVE_WORKFLOW_TRIGGER,
     SET_WORKFLOW_TRIGGER_ENABLED, SUBSCRIBE_WORKFLOW_TRIGGERS, WorkflowSkipReason,
@@ -31,6 +36,7 @@ pub use triggers::{
     WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput, WorkflowTriggersSnapshot,
 };
 
+mod agents;
 mod triggers;
 
 /// Streams [`WorkflowRunsSnapshot`]s, a whole one each time it changes.
@@ -50,6 +56,10 @@ pub const PLAN_WORKFLOW: &str = "workflows.plan";
 
 /// Takes a [`WorkflowStartInput`] and returns a [`WorkflowStartResult`].
 pub const START_WORKFLOW: &str = "workflows.start";
+
+/// Takes a [`WorkflowRunRef`] and returns a [`WorkflowPauseResult`]: the steps
+/// under way finish, and none starts until a person resumes the run.
+pub const PAUSE_WORKFLOW_RUN: &str = "workflows.pause";
 
 /// Takes a [`WorkflowRunRef`] and returns a [`WorkflowResumeResult`]: a paused
 /// run goes on, running the step that failed again.
@@ -265,10 +275,19 @@ pub struct WorkflowPlanStep {
     /// Names the step in its run, as [`WorkflowStep::name`] does.
     pub name: String,
     pub kind: WorkflowStepKind,
-    /// What an agent step runs on. `None` when an earlier step decides it and
-    /// has not yet.
+    /// What an agent step runs on, or ran on once it has. `None` when an
+    /// earlier step decides it and has not yet.
     #[serde(default)]
     pub model_selection: Option<ModelSelection>,
+    /// Whether [`SET_WORKFLOW_STEP_AGENTS`] can give the step another agent
+    /// now: it is an agent step of a run that has not come to it, or it waits
+    /// for its first turn. `false` from a server without that method.
+    #[serde(default)]
+    pub agent_editable: bool,
+    /// Why not, for an agent step of a run. `None` from a server without that
+    /// method, and for the plan of a run that has not started.
+    #[serde(default)]
+    pub agent_lock: Option<WorkflowAgentLock>,
     /// What an ask step asks.
     #[serde(default)]
     pub question: Option<WorkflowPlanQuestion>,
@@ -515,6 +534,13 @@ pub struct WorkflowStartResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowPauseResult {
+    /// `false` when the run was paused already. One that would have gone on by
+    /// itself waits for a person all the same.
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowResumeResult {
     /// `false` when the run was not paused, as after someone else resumed it.
     pub resumed: bool,
@@ -580,9 +606,12 @@ pub enum WorkflowErrorReason {
     NotFound,
     /// The run has ended, so it cannot change.
     Ended,
-    /// The question was asked again, or the trigger was changed, since the
-    /// client read it.
+    /// The question was asked again, or the trigger or a step's agent was
+    /// changed, since the client read it.
     Stale,
+    /// A step whose agent was to change has started, so it keeps the one it
+    /// has.
+    Started,
     /// The question was decided already; [`WorkflowRequestError::decision`]
     /// says how.
     Decided,

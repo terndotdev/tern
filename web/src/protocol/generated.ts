@@ -138,10 +138,13 @@ export type ProtocolMethods = {
   "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
   "workflows.deleteTrigger": { input: workflow$triggers$WorkflowTriggerRef; result: void; };
   "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
+  "workflows.pause": { input: workflow$WorkflowRunRef; result: workflow$WorkflowPauseResult; };
   "workflows.plan": { input: workflow$WorkflowPlanInput; result: workflow$WorkflowPlan; };
   "workflows.removeWorktree": { input: workflow$WorkflowWorktreeRef; result: workflow$WorkflowWorktree; };
   "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
+  "workflows.retryWithAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
   "workflows.saveTrigger": { input: workflow$triggers$WorkflowTriggerSaveInput; result: workflow$triggers$WorkflowTrigger; };
+  "workflows.setStepAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
   "workflows.setTriggerEnabled": { input: workflow$triggers$WorkflowTriggerSwitchInput; result: workflow$triggers$WorkflowTrigger; };
   "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
   "workflows.subscribe": { input: void; result: workflow$WorkflowRunsSnapshot; };
@@ -2330,7 +2333,7 @@ export type workflow$WorkflowDecision = {
   "at": string;
 };
 export type workflow$WorkflowDecisionOutcome = "answered" | "withdrawn" | "expired" | "unknown";
-export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "decided" | "kept" | "failed" | "unknown";
+export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "started" | "decided" | "kept" | "failed" | "unknown";
 export type workflow$WorkflowHistoryCursor = { "endedAt": string; "runId": ids$WorkflowRunId; };
 export type workflow$WorkflowHistoryInput = { "before"?: workflow$WorkflowHistoryCursor; };
 export type workflow$WorkflowHistoryPage = {
@@ -2343,6 +2346,7 @@ export type workflow$WorkflowPath = {
   "steps": Array<string>;
   "ends": workflow$WorkflowRunStatus | null;
 };
+export type workflow$WorkflowPauseResult = { "paused": boolean; };
 export type workflow$WorkflowPlan = {
   "start": Array<string>;
   "steps": Array<workflow$WorkflowPlanStep>;
@@ -2360,6 +2364,8 @@ export type workflow$WorkflowPlanStep = {
   "name": string;
   "kind": workflow$WorkflowStepKind;
   "modelSelection": shell$ModelSelection | null;
+  "agentEditable": boolean;
+  "agentLock": workflow$agents$WorkflowAgentLock | null;
   "question": workflow$WorkflowPlanQuestion | null;
   "next": Array<workflow$WorkflowPath>;
 };
@@ -2468,6 +2474,17 @@ export type workflow$WorkflowWorktree = {
 };
 export type workflow$WorkflowWorktreeRef = { "runId": ids$WorkflowRunId; "key": string; };
 export type workflow$WorkflowWorktreeState = "making" | "kept" | "unfinished" | "branch_kept" | "removed" | "unknown";
+
+export type workflow$agents$WorkflowAgentLock = "running" | "completed" | "retrying" | "failed" | "ended" | "unknown";
+export type workflow$agents$WorkflowStepAgentChange = {
+  "step": string;
+  "expected": shell$ModelSelection | null;
+  "modelSelection": shell$ModelSelection | null;
+};
+export type workflow$agents$WorkflowStepAgentsInput = {
+  "runId": ids$WorkflowRunId;
+  "changes": Array<workflow$agents$WorkflowStepAgentChange>;
+};
 
 export type workflow$triggers$WorkflowSkipReason = "missed" | "overlap" | "refused" | "unknown";
 export type workflow$triggers$WorkflowSkippedOccurrence = {
