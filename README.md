@@ -7,7 +7,7 @@
 
 <h1 align="center">tern</h1>
 
-<p align="center">여러 코딩 에이전트를 한 화면에서 동시에 실행하는 네이티브 데스크톱 앱입니다.</p>
+<p align="center">여러 코딩 에이전트를 한 화면에서 동시에 실행하는 네이티브 데스크탑 앱입니다.</p>
 
 <p align="center">
   <a href="https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg"><strong>다운로드</strong></a> |
@@ -20,7 +20,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/readme/hero-dark.webp">
-    <img src=".github/readme/hero-light.webp" width="100%" alt="tern 데스크톱 앱 화면. 왼쪽 사이드바에 작업 중, 승인 대기, 완료 상태의 Codex 스레드와 브랜치 이름이 표시되어 있습니다. 가운데에는 검색 API에 요청 한도를 추가한 스레드의 요약, 코드, 확인 결과 표가 있습니다. 오른쪽 패널에는 변경된 파일 3개의 diff가 보입니다.">
+    <img src=".github/readme/hero-light.webp" width="100%" alt="tern 데스크탑 앱 화면. 왼쪽 사이드바에 작업 중, 승인 대기, 완료 상태의 Codex 스레드와 브랜치 이름이 표시되어 있습니다. 가운데에는 검색 API에 요청 한도를 추가한 스레드의 요약, 코드, 확인 결과 표가 있습니다. 오른쪽 패널에는 변경된 파일 3개의 diff가 보입니다.">
   </picture>
 </p>
 
