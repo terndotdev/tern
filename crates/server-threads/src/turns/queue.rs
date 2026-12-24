@@ -8,28 +8,39 @@
 //! once its checkpoint is recorded, any other at once.
 //!
 //! Own mode starts the queued messages it takes, in their queue order: a user's, an agent's, or an
-//! automatic one such as a wake. Each starts in the folder and provider thread it queued in, on
-//! the thread's model or on another model of the thread's provider instance that the provider
-//! applies on its next turn or in a new session. That change is planned through the bridge
-//! (`ProviderSwitchService.plan`), which a write cannot wait on: `start_next` answers
-//! `Started::Prepare`, the caller plans it and asks again with the plan (`Options::selection`).
+//! automatic one such as a wake. Each starts on the thread's model or on another model of the
+//! thread's provider instance that the provider applies on its next turn or in a new session.
+//! That change is planned through the bridge (`ProviderSwitchService.plan`), which a write cannot
+//! wait on: `start_next` answers `Started::Prepare`, the caller plans it and asks again with the
+//! plan (`Options::selection`).
+//!
+//! A run whose thread moved on while it waited, to another provider, conversation or folder, goes
+//! where the thread is: its checkpoint scope, root node and attempt are written again for it
+//! (`executionIdentityEvents`), and a fresh run whose reserved provider thread is no longer free
+//! gets a new one. A wake is cancelled instead when it has nothing left to deliver: every pull
+//! request it tells of moved on, or the provider session whose output it would show is gone. So
+//! no automatic run waits forever behind a switch, holding up the queue (#1275).
+//!
 //! Anything else it leaves queued with a warning: a guest's message, a model change that restarts
-//! the session, a provider switch, a folder that moved, a reserved provider thread another run
-//! took, and a requested result (the orchestration tools, not ported).
+//! the session, a requested result (the orchestration tools, not ported), and a run of a thread
+//! whose model moved to a provider no message has taken the conversation to yet, which starts
+//! once one has.
 //!
 //! What it decides of the rows read here is in `tern-server-threads-model`'s `turns::queue`: the
 //! delivery order and the next run, the held runs a completed run releases, when a failure holds
-//! the queue, what a model change needs, the provider thread it starts on and whether it still
-//! starts where it queued, and the records, events and effects a start writes.
+//! the queue, what a model change needs, the provider thread it starts on, whether it still
+//! starts where it queued and what it takes along when it does not, and the records, events and
+//! effects a start writes.
 
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
+use tern_server_threads_model::turns::intake::pending_provider_thread;
 use tern_server_threads_model::turns::queue::{
-    Selection, Start, agent_message, command_id, continues, delivery_ended_run, drops_fork,
-    effects, events, failed_run, held, held_events, holds, item, model_selection, newer_runs, next,
-    provider_thread as chosen_provider_thread, provider_thread_refusal, reads_failure, refusal,
-    released, released_sessions, releases, reusable, run_ordinal, selection, starting_run,
-    starting_thread, system_event, unattended,
+    Selection, Start, Starting, agent_message, command_id, continues, delivery_ended_run,
+    drops_fork, effects, events, failed_run, held, held_events, holds, item, model_selection,
+    moved, newer_runs, next, provider_thread as chosen_provider_thread, provider_thread_refusal,
+    reads_failure, refusal, released, released_sessions, releases, reserves, reusable, run_ordinal,
+    selection, starting_run, starting_thread, stranded, system_event, unattended,
 };
 
 use super::batch::Batch;
@@ -158,13 +169,21 @@ fn start(
         Some(id) => control::message(transaction, thread_id, id),
         None => Ok(None),
     };
-    // A wake every pull request of which moved on is cancelled instead of started.
+    let conversation = super::boundary::conversation_provider_thread(
+        transaction,
+        thread_id,
+        app_thread.text("activeProviderThreadId"),
+    )?;
+    // A wake with nothing left to deliver is cancelled instead of started: every pull request it
+    // tells of moved on, or the thread left the provider session whose output it would show.
     let mut target = options.queued_run_id.clone();
     while let Some(index) = next(&runs, target.as_deref()) {
         let Some(message) = stored_message(&runs[index])? else {
             break;
         };
-        if !crate::threads::watches::stale_wake(transaction, &app_thread, &message)? {
+        if !stranded(&message, &runs[index], conversation.as_ref())
+            && !crate::threads::watches::stale_wake(transaction, &app_thread, &message)?
+        {
             break;
         }
         let now = iso(jiff::Timestamp::now().as_millisecond());
@@ -219,11 +238,11 @@ fn start(
         return leave(why);
     }
     let fresh = stored.get("freshContext") == Some(&json!(true));
-    let follows = control::follows_thread_selection(&message);
     let thread_selection = app_thread
         .get("modelSelection")
         .cloned()
         .unwrap_or(Value::Null);
+    let follows = control::follows_thread(&message, stored, &thread_selection);
     let model_selection = model_selection(&thread_selection, stored, follows);
     let instance = model_selection["instanceId"]
         .as_str()
@@ -284,25 +303,29 @@ fn start(
     };
     let run_ordinal = run_ordinal(&runs, stored, started_ahead);
     // The conversation the thread follows now; a fresh run starts on the provider thread its
-    // queue reserved.
+    // queue reserved, while that is still free on the thread's provider.
     let stored_thread = match text(stored, "providerThreadId") {
         Some(id) => control::provider_thread(transaction, id)?,
         None => None,
     };
-    let active = if fresh {
-        None
-    } else {
-        super::boundary::conversation_provider_thread(
-            transaction,
-            thread_id,
-            app_thread.text("activeProviderThreadId"),
-        )?
-    };
-    let Some(provider_thread) = chosen_provider_thread(fresh, follows, stored_thread, active)
+    let active = conversation.filter(|_| !fresh);
+    let Some(mut provider_thread) = chosen_provider_thread(fresh, follows, stored_thread, active)
     else {
         return leave("its provider thread is missing");
     };
-    if let Some(why) = provider_thread_refusal(fresh, &provider_thread, &instance) {
+    if fresh
+        && !reserves(&provider_thread, &instance)
+        && let Some(driver) = control::instance_driver(transaction, thread_id, &instance)?
+    {
+        provider_thread = pending_provider_thread(
+            &ids::provider_thread(&driver, &format!("pending:{run_id}:fresh")),
+            &driver,
+            &instance,
+            thread_id,
+            &now,
+        );
+    }
+    if let Some(why) = provider_thread_refusal(&provider_thread, &instance) {
         return leave(why);
     }
     if super::imported::owed_to(transaction, thread_id, &provider_thread)? {
@@ -320,27 +343,15 @@ fn start(
         .query_row([&root_node_id], |row| row.get(0))
         .optional()?
         .flatten();
+    let attempt_id = text(stored, "activeAttemptId").unwrap_or_default();
     let attempt_instance: Option<String> = transaction
         .prepare_cached(
             "SELECT provider_instance_id FROM orchestration_v2_projection_run_attempts \
              WHERE attempt_id = ?1",
         )?
-        .query_row(
-            [text(stored, "activeAttemptId").unwrap_or_default()],
-            |row| row.get(0),
-        )
+        .query_row([attempt_id], |row| row.get(0))
         .optional()?;
     let cwd = intake::workspace(transaction, &app_thread)?;
-    if !reusable(
-        scope_cwd.as_deref(),
-        cwd.as_deref(),
-        stored,
-        &provider_thread,
-        attempt_instance.as_deref(),
-        &instance,
-    ) {
-        return leave("its folder or provider thread changed while it waited");
-    }
 
     let provider_thread_id = text(&provider_thread, "id").unwrap_or_default().to_owned();
     let start = Start {
@@ -352,6 +363,27 @@ fn start(
         run_ordinal,
         fresh,
         now: &now,
+    };
+    let moved = if reusable(
+        scope_cwd.as_deref(),
+        cwd.as_deref(),
+        stored,
+        &provider_thread,
+        attempt_instance.as_deref(),
+        &instance,
+    ) {
+        Vec::new()
+    } else {
+        let Some(cwd) = cwd else {
+            return leave("its thread's project is gone");
+        };
+        let (Some(root), Some(attempt)) = (
+            control::node(transaction, &root_node_id)?,
+            control::attempt(transaction, attempt_id)?,
+        ) else {
+            return leave("its attempt or root node is missing");
+        };
+        moved(&start, root, attempt, &ids::root_scope(thread_id), &cwd)
     };
     let starting_thread = starting_thread(&start, &provider_thread, || {
         ids::provider_session(&instance, thread_id)
@@ -410,9 +442,12 @@ fn start(
         selection_event,
         superseded.as_ref(),
         &released,
-        starting_thread,
-        item,
-        starting_run,
+        Starting {
+            moved,
+            provider_thread: starting_thread,
+            item,
+            run: starting_run,
+        },
     );
     write_system(transaction, &mut events)?;
     let command_id = command_id(&run_id);
@@ -425,3 +460,6 @@ fn start(
     crate::threads::effects::enqueue(transaction, &command_id, thread_id, &effects)?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests;

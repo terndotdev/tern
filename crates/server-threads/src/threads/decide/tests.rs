@@ -1,5 +1,5 @@
-//! When a change of model or runtime mode waits for the background work it would end (#809), and
-//! Stop with an automatic message in the queue (#958).
+//! When a change of model or runtime mode waits for the background work it would end (#809),
+//! Stop with an automatic message in the queue (#958), and what a settle ends or waits for (#1275).
 
 use std::collections::HashSet;
 
@@ -193,4 +193,180 @@ fn stop_holds_a_queued_automatic_message() {
             );
         }
     }
+}
+
+fn settle(seeded: &Seeded) -> Decided {
+    decided(
+        seeded,
+        Kind::Settle {
+            expected_latest_run_id: None,
+            settled_at: None,
+        },
+    )
+}
+
+/// The run's question to the user, answered as a message or by the live session.
+fn asks(seeded: &Seeded, capability: &str) {
+    let request = json!({
+        "id": "question", "nodeId": "asking", "providerTurnId": null, "nativeRequestRef": null,
+        "kind": "user_input", "status": "pending", "responseCapability": { "type": capability },
+        "createdAt": AT, "resolvedAt": null,
+    });
+    let node = json!({
+        "id": "asking", "threadId": COORDINATOR, "runId": "r1", "rootNodeId": "n1",
+        "kind": "user_input_request", "status": "waiting", "startedAt": AT, "completedAt": null,
+    });
+    let item = json!({
+        "id": "asked", "threadId": COORDINATOR, "runId": "r1", "nodeId": "asking",
+        "providerThreadId": "pt", "type": "user_input_request", "status": "waiting",
+        "ordinal": 3, "requestId": "question", "questions": [], "updatedAt": AT,
+    });
+    seeded
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_runtime_requests \
+                 (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json) \
+                 VALUES ('question', ?1, 'asking', 'user_input', 'pending', ?2, ?3)",
+                rusqlite::params![COORDINATOR, AT, request.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_nodes (node_id, thread_id, run_id, \
+                 root_node_id, kind, status, provider_thread_id, payload_json) \
+                 VALUES ('asking', ?1, 'r1', 'n1', 'user_input_request', 'waiting', 'pt', ?2)",
+                rusqlite::params![COORDINATOR, node.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, \
+                 run_id, node_id, provider_thread_id, type, status, ordinal, updated_at, \
+                 payload_json) \
+                 VALUES ('asked', ?1, 'r1', 'asking', 'pt', 'user_input_request', 'waiting', 3, \
+                         ?2, ?3)",
+                rusqlite::params![COORDINATOR, AT, item.to_string()],
+            )
+        })
+        .unwrap();
+}
+
+/// The status the plan leaves `id` in.
+fn left<'a>(plan: &'a Plan, id: &str) -> Option<&'a str> {
+    plan.events
+        .iter()
+        .rfind(|event| event.payload.get("id") == Some(&json!(id)))
+        .and_then(|event| event.payload["status"].as_str())
+}
+
+#[test]
+fn a_settle_cancels_the_automatic_messages_left_in_the_queue() {
+    for held in [false, true] {
+        for (kind, fields) in automatic_messages() {
+            let seeded = idle();
+            seeded.queued_automatic(2, "claude-opus", &fields);
+            if held {
+                // The hold a usage limit left.
+                run(
+                    &seeded,
+                    "UPDATE orchestration_v2_projection_runs SET payload_json = \
+                     json_set(payload_json, '$.queueHeld', json('true')) WHERE run_id = 'r2'",
+                );
+            }
+            let plan = settle(&seeded).unwrap_or_else(|why| panic!("{kind}: {why:?}"));
+            for id in ["r2", "a2", "n2"] {
+                assert_eq!(left(&plan, id), Some("cancelled"), "{kind}: {id}");
+            }
+            // The thread settles once nothing of it waits, then its session is released.
+            let settled = plan
+                .events
+                .iter()
+                .position(|event| event.kind == "thread.settled")
+                .unwrap();
+            assert!(
+                plan.events[settled + 1..]
+                    .iter()
+                    .all(|event| event.kind == "provider-session.detached"),
+                "{kind}: {:?}",
+                plan.events
+            );
+            assert_eq!(plan.events[settled].payload["settledOverride"], "settled");
+        }
+    }
+}
+
+#[test]
+fn a_settle_still_waits_for_the_users_messages_and_a_live_question() {
+    let [(_, wake), ..] = automatic_messages();
+    let seeded = idle();
+    seeded.queued_automatic(2, "claude-opus", &wake);
+    seeded.queued(3, None, false);
+    assert!(refused(settle(&seeded)).contains("has a queued message"));
+
+    let seeded = idle();
+    seeded.queued_automatic(2, "claude-opus", &wake);
+    asks(&seeded, "live");
+    assert!(refused(settle(&seeded)).contains("is waiting on an approval or question"));
+
+    let seeded = coordinator(steers(), "running", "running");
+    seeded.queued_automatic(2, "claude-opus", &wake);
+    assert!(refused(settle(&seeded)).contains("is still running"));
+}
+
+#[test]
+fn a_settle_cancels_a_question_answered_as_a_message() {
+    let seeded = idle();
+    asks(&seeded, "message");
+    let plan = settle(&seeded).unwrap();
+    let kinds: Vec<&str> = plan.events.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds[..4],
+        [
+            "runtime-request.updated",
+            "node.updated",
+            "turn-item.updated",
+            "thread.settled"
+        ]
+    );
+    assert_eq!(left(&plan, "question"), Some("resolved"));
+    assert_eq!(plan.events[0].payload["decision"], "cancel");
+    assert_eq!(left(&plan, "asking"), Some("cancelled"));
+    assert_eq!(left(&plan, "asked"), Some("cancelled"));
+    // No session waits for this answer.
+    assert!(
+        plan.effects
+            .iter()
+            .all(|effect| effect.request["type"] != "runtime-request.respond")
+    );
+}
+
+#[test]
+fn a_quiet_thread_settles_on_its_own_past_an_automatic_message() {
+    let [(_, wake), ..] = automatic_messages();
+    let seeded = idle();
+    seeded.queued_automatic(2, "claude-opus", &wake);
+    run(
+        &seeded,
+        "UPDATE orchestration_v2_projection_runs SET completed_at = '2026-12-10T16:00:00.000Z', \
+         payload_json = json_set(payload_json, '$.completedAt', '2026-12-10T16:00:00.000Z') \
+         WHERE run_id = 'r1'",
+    );
+    let at = |time: &str| super::super::thread::parse_millis(time).unwrap();
+    let sweep = |now: &str| {
+        let command = Command {
+            command_id: "sweep".into(),
+            thread_id: COORDINATOR.into(),
+            kind: Kind::AutoSettle {
+                snapshot_at: AT.into(),
+                settled_at: None,
+            },
+        };
+        seeded
+            .db
+            .read(|tx| {
+                super::super::settlement::decide_auto_settle(tx, &command, AT, None, at(now))
+            })
+            .unwrap()
+    };
+    // Right after its run, the message may still start.
+    assert!(refused(sweep("2026-12-10T16:00:01.000Z")).contains("may still start"));
+    let plan = sweep("2026-12-13T16:00:00.000Z").unwrap();
+    assert_eq!(left(&plan, "r2"), Some("cancelled"));
 }

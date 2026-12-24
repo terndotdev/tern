@@ -533,6 +533,9 @@ fn invariant_a_message_queues_only_behind_runs_on_its_model_or_ones_that_follow_
     let models = ["opus", "sonnet"];
     for case in 0..CASES {
         let selection = json!({ "instanceId": "claude", "model": *draw.pick(&models) });
+        // `run_map`'s runs are on one instance, which the thread may have left.
+        let instance = *draw.pick(&["claude", "codex"]);
+        let thread_selection = json!({ "instanceId": instance, "model": *draw.pick(&models) });
         let queued: Vec<(Map<String, Value>, Map<String, Value>)> = (0..draw.below(4))
             .map(|n| {
                 let run = run_map(&format!("r{n}"), "queued", draw.pick(&models));
@@ -550,10 +553,12 @@ fn invariant_a_message_queues_only_behind_runs_on_its_model_or_ones_that_follow_
             parked,
             queued.iter().map(|(run, stored)| (run, stored)),
             &selection,
+            &thread_selection,
         );
         let other_model = queued.iter().any(|(run, stored)| {
             !stored.contains_key("followsThreadSelection")
                 && !stored.contains_key("delegatedCompletion")
+                && run["modelSelection"]["instanceId"] == instance
                 && run["modelSelection"]["model"] != selection["model"]
         });
         assert_eq!(refused, behind && !parked && other_model, "case {case}");

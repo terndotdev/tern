@@ -10,7 +10,7 @@ use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
 use tern_server_threads::threads::watches::{WakeDraft, WatchEntry, WatchSync, wake_message};
 use tern_server_threads::threads::{Command, Kind};
 
-const TARGET: &str = "target";
+pub(super) const TARGET: &str = "target";
 
 /// An adapter's callbacks that hold its offer current.
 struct Current;
@@ -25,7 +25,7 @@ impl ContinuationGuard for Current {
     }
 }
 
-fn record(own: &Own, sql: &str, id: &str) -> TestResult<Value> {
+pub(super) fn record(own: &Own, sql: &str, id: &str) -> TestResult<Value> {
     let payload: String = own
         .db
         .read(|tx| tx.query_row(sql, [id], |row| row.get(0)))?;
@@ -33,7 +33,7 @@ fn record(own: &Own, sql: &str, id: &str) -> TestResult<Value> {
 }
 
 /// Watches a pull request from `TARGET` and queues the wake of its failed checks.
-async fn watch_wake(own: &Own, number: u64) -> TestResult {
+pub(super) async fn watch_wake(own: &Own, number: u64) -> TestResult {
     let watched = own
         .threads
         .dispatch(&json!({
@@ -108,7 +108,7 @@ pub(super) fn background_wake(own: &Own, target: &str) {
     );
 }
 
-fn queue_message(number: usize) -> TestResult<Value> {
+pub(super) fn queue_message(number: usize) -> TestResult<Value> {
     let mut message = replay::message(TARGET, number);
     message["dispatchMode"] = json!({"type": "queue_after_active"});
     message

@@ -7,11 +7,11 @@ use tern_server_wire::time::iso;
 
 use super::{CASES, Draw};
 use crate::threads::decide::{
-    Facts, Mutation, deleted_effects, deletion, failed_run, holding_instances, mutate,
-    side_chat_follows, visit,
+    Facts, Mutation, QueuedRun, automatic_queued_runs, deleted_effects, deletion, failed_run,
+    holding_instances, mutate, side_chat_follows, visit,
 };
 use crate::threads::plan::{Cascade, Effect, Event, Plan, Refusal, SYSTEM_EVENT};
-use crate::threads::work::{BoundSession, Work};
+use crate::threads::work::{BoundSession, QueuedMessage, Request, Run, Work};
 
 const ID: &str = "t1";
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -236,6 +236,83 @@ fn invariant_settling_a_settled_thread_keeps_its_settlement() {
         assert_eq!(resettled.get("settledAt"), settled.get("settledAt"));
         assert_eq!(resettled.get("updatedAt"), settled.get("updatedAt"));
         assert_eq!(resettled.get("settledOverride"), Some(&json!("settled")));
+    }
+}
+
+#[test]
+fn invariant_a_settle_waits_for_people_and_running_work_not_for_automatic_runs() {
+    let mut draw = Draw::new(0xDEC1_4903);
+    let settle = Mutation::Settle {
+        expected_latest_run_id: None,
+        settled_at: None,
+    };
+    for _ in 0..CASES {
+        let mut facts = facts(Thread::decode(STORED).unwrap(), Vec::new());
+        let mut automatic = Vec::new();
+        for index in 0..draw.below(4) {
+            let message = (draw.below(6) != 0).then(|| QueuedMessage {
+                user: draw.below(6) != 0,
+                created_by_user: draw.below(2) == 0,
+                automatic: draw.below(2) == 0,
+            });
+            let id = format!("q{index}");
+            if message.as_ref().is_some_and(|message| {
+                message.user && !(message.created_by_user && !message.automatic)
+            }) {
+                automatic.push(id.clone());
+            }
+            facts.queued.push(QueuedRun { id, message });
+        }
+        assert_eq!(automatic_queued_runs(&facts.queued), automatic);
+        let user_queued = automatic.len() < facts.queued.len();
+
+        let status = *draw.pick(&["completed", "failed", "running", "waiting"]);
+        facts.work.runs.push(Run {
+            id: "r1".to_owned(),
+            ordinal: 1,
+            status: status.to_owned(),
+            user_message_id: None,
+            delegated_completion: false,
+        });
+        let requests: Vec<(&str, Option<&str>)> = (0..draw.below(3))
+            .map(|_| {
+                *draw.pick(&[
+                    ("user_input", Some("message")),
+                    ("user_input", Some("live")),
+                    ("user_input", None),
+                    ("command", None),
+                ])
+            })
+            .collect();
+        facts.work.pending_requests = requests
+            .iter()
+            .map(|(kind, capability)| Request {
+                kind: (*kind).to_owned(),
+                capability: capability.map(str::to_owned),
+            })
+            .collect();
+        facts.awaited_background_work = draw.below(4) == 0;
+
+        let running = matches!(status, "running" | "waiting");
+        let waits = requests
+            .iter()
+            .any(|request| *request != ("user_input", Some("message")));
+        match mutate("c1", ID, &settle, &facts, BASE) {
+            Ok(plan) => {
+                assert!(
+                    !user_queued && !running && !waits && !facts.awaited_background_work,
+                    "{facts:?}"
+                );
+                assert_eq!(plan.events[0].payload["settledOverride"], "settled");
+            }
+            Err(Refusal::Dispatch(refusal)) => {
+                assert!(
+                    user_queued || running || waits || facts.awaited_background_work,
+                    "{facts:?} {refusal}"
+                );
+            }
+            Err(refusal) => panic!("{facts:?} {refusal:?}"),
+        }
     }
 }
 

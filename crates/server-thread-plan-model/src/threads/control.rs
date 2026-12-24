@@ -67,6 +67,21 @@ pub fn follows_thread_selection(message: &Map<String, Value>) -> bool {
         || message.contains_key("delegatedCompletion")
 }
 
+/// Whether the queued `run` that sends `message` starts on the thread's model and in its
+/// conversation: its message follows the thread, or the thread left the provider instance the run
+/// queued for. Own mode starts no run on another instance than the thread's, so a run that kept
+/// its own would wait forever and hold up the queue behind it.
+pub fn follows_thread(
+    message: &Map<String, Value>,
+    run: &Map<String, Value>,
+    thread_selection: &Value,
+) -> bool {
+    follows_thread_selection(message)
+        || run
+            .get("modelSelection")
+            .is_none_or(|selection| selection["instanceId"] != thread_selection["instanceId"])
+}
+
 /// Whether `latestRootProviderFailure` reads the run's root failure: only a failed run has one.
 pub fn has_root_failure(run: &Map<String, Value>) -> bool {
     text(run, "status") == Some("failed")

@@ -1,13 +1,15 @@
 //! What starting the next queued run decides, ported from `startNextQueuedRun`,
 //! `queuedRunsInDeliveryOrder` and `releaseUnattendedHolds` in `Orchestrator.ts`, from the rows
 //! `tern-server-threads`' `turns::queue` reads: which run is next (`delivery_order`, `next`),
-//! which held runs a completed run releases (`held`, `releases`, `unattended`, `released`), what
-//! own mode leaves queued (`refusal`, `provider_thread_refusal`, `reusable`), when a failure holds
-//! the queue (`failed_run`, `reads_failure`, `holds`, `held_events`), the model it starts on and
-//! what its change needs (`model_selection`, `selection`), where it goes in the transcript
-//! (`newer_runs`, `run_ordinal`), the provider thread it starts on (`provider_thread`), and what a
-//! start writes (`Start`, `starting_thread`, `item`, `released_sessions`, `continues`,
-//! `agent_message`, `delivery_ended_run`, `starting_run`, `drops_fork`, `events`, `effects`).
+//! which held runs a completed run releases (`held`, `releases`, `unattended`, `released`), which
+//! wake has nothing left to deliver (`stranded`), what own mode leaves queued (`refusal`,
+//! `provider_thread_refusal`), when a failure holds the queue (`failed_run`, `reads_failure`,
+//! `holds`, `held_events`), the model it starts on and what its change needs
+//! (`model_selection`, `selection`), where it goes in the transcript (`newer_runs`,
+//! `run_ordinal`), the provider thread it starts on (`provider_thread`, `reserves`), what it takes
+//! along when the thread moved on while it waited (`reusable`, `moved`), and what a start writes
+//! (`Start`, `starting_thread`, `item`, `released_sessions`, `continues`, `agent_message`,
+//! `delivery_ended_run`, `starting_run`, `drops_fork`, `Starting`, `events`, `effects`).
 //!
 //! What reads the store stays there, in the order and behind the checks it was read before: the
 //! thread, its runs and their messages, the wakes it cancels or rebuilds, whether Stop reached a
@@ -174,8 +176,19 @@ pub fn refusal(message: &Record, stored: &Record) -> Option<&'static str> {
     None
 }
 
-/// The model a queued run starts on: the thread's when its message follows the thread, else the
-/// run's own.
+/// Whether a queued wake has nothing left to deliver. The provider's own session made it
+/// (`isBufferedProviderNotification`) and starting it replays what that session did after its
+/// turn, so once the thread's `conversation` is another provider thread than the one it queued
+/// on, no session holds what it would show.
+pub fn stranded(message: &Record, stored: &Record, conversation: Option<&Record>) -> bool {
+    text(message, "createdBy") == Some("agent")
+        && text(message, "creationSource") == Some("provider")
+        && conversation.is_some_and(|conversation| {
+            text(conversation, "id") != text(stored, "providerThreadId")
+        })
+}
+
+/// The model a queued run starts on: the thread's when it follows the thread, else its own.
 pub fn model_selection(thread_selection: &Value, stored: &Record, follows: bool) -> Value {
     if follows {
         thread_selection.clone()
@@ -285,7 +298,7 @@ pub fn run_ordinal(runs: &[Record], stored: &Record, started_ahead: bool) -> i64
 
 /// The provider thread a queued run starts on: a fresh run's the one its queue reserved, any
 /// other's the conversation the thread follows now (`active`, read only for a run that is not
-/// fresh) when its message follows the thread, else the one it queued on.
+/// fresh) when it follows the thread, else the one it queued on.
 pub fn provider_thread(
     fresh: bool,
     follows: bool,
@@ -298,30 +311,28 @@ pub fn provider_thread(
     }
 }
 
-/// Why the provider thread a queued run would start on leaves it queued: a fresh run's reserved
-/// thread that another run took or that is on another instance, or a provider switch.
-pub fn provider_thread_refusal(
-    fresh: bool,
-    provider_thread: &Record,
-    instance: &str,
-) -> Option<&'static str> {
-    let on_instance = text(provider_thread, "providerInstanceId") == Some(instance);
-    if fresh
-        && (!on_instance
-            || !provider_thread
-                .get("firstRunOrdinal")
-                .is_none_or(Value::is_null)
-            || !provider_thread
-                .get("nativeThreadRef")
-                .is_none_or(Value::is_null))
-    {
-        return Some("a fresh run whose reserved provider thread was taken");
-    }
-    (!on_instance).then_some("a provider switch")
+fn on_instance(provider_thread: &Record, instance: &str) -> bool {
+    text(provider_thread, "providerInstanceId") == Some(instance)
+}
+
+/// Whether a fresh run still starts on the provider thread its queue reserved: it is on
+/// `instance`, and no run or native conversation took it. Any other starts a new one.
+pub fn reserves(provider_thread: &Record, instance: &str) -> bool {
+    on_instance(provider_thread, instance)
+        && ["firstRunOrdinal", "nativeThreadRef"]
+            .iter()
+            .all(|key| provider_thread.get(*key).is_none_or(Value::is_null))
+}
+
+/// Why the provider thread a queued run would start on leaves it queued: the thread's model moved
+/// to another instance and no message has taken the conversation there yet.
+pub fn provider_thread_refusal(provider_thread: &Record, instance: &str) -> Option<&'static str> {
+    (!on_instance(provider_thread, instance)).then_some("a provider switch")
 }
 
 /// Whether a queued run still starts where it queued: its root node's folder is the thread's
-/// workspace, its provider thread is the one it starts on, and its attempt is on `instance`.
+/// workspace, its provider thread is the one it starts on, and its attempt is on `instance`. One
+/// that does not takes the thread's along (`moved`).
 pub fn reusable(
     scope_cwd: Option<&str>,
     cwd: Option<&str>,
@@ -334,6 +345,53 @@ pub fn reusable(
         && scope_cwd == cwd
         && text(stored, "providerThreadId") == text(provider_thread, "id")
         && attempt_instance == Some(instance)
+}
+
+/// `executionIdentityEvents`: the run's checkpoint scope, `root` node and `attempt` as it starts,
+/// in the thread's folder `cwd` and on the provider thread and instance of `start`, for a run
+/// whose thread moved to another conversation, provider or folder while it waited.
+pub fn moved(
+    start: &Start<'_>,
+    mut root: Record,
+    mut attempt: Record,
+    scope_id: &str,
+    cwd: &str,
+) -> Vec<Domain> {
+    let scope = ordered(&[
+        ("id", json!(scope_id)),
+        ("threadId", json!(start.thread_id)),
+        ("runId", json!(start.run_id)),
+        ("nodeId", json!(start.root_node_id)),
+        ("parentScopeId", Value::Null),
+        ("providerThreadId", json!(start.provider_thread_id)),
+        ("kind", json!("root_run")),
+        ("ordinalWithinParent", json!(0)),
+        ("advancesAppRunCount", json!(true)),
+        ("cwd", json!(cwd)),
+        ("createdAt", json!(start.now)),
+    ]);
+    root.insert("providerThreadId".into(), json!(start.provider_thread_id));
+    root.insert("checkpointScopeId".into(), json!(scope_id));
+    attempt.insert("providerInstanceId".into(), json!(start.instance));
+    attempt.insert("providerThreadId".into(), json!(start.provider_thread_id));
+    [
+        ("checkpoint-scope.created", scope),
+        ("node.updated", root),
+        ("run-attempt.updated", attempt),
+    ]
+    .into_iter()
+    .map(|(kind, payload)| {
+        system_event(
+            kind,
+            start.thread_id,
+            Some(start.run_id),
+            Some(start.root_node_id),
+            start.instance,
+            start.now,
+            payload,
+        )
+    })
+    .collect()
 }
 
 /// What a queued run starts with, shared by the records it writes.
@@ -522,17 +580,27 @@ pub fn drops_fork(fresh: bool, message: &Record) -> bool {
     fresh && !scheduled(message)
 }
 
+/// The records of a queued run as it starts.
+#[derive(Debug, Clone)]
+pub struct Starting {
+    /// What it takes along when its thread moved on while it waited (`moved`), else nothing.
+    pub moved: Vec<Domain>,
+    /// `starting_thread`.
+    pub provider_thread: Record,
+    /// `item`.
+    pub item: Record,
+    /// `starting_run`.
+    pub run: Record,
+}
+
 /// What a queued run's start writes, in order: the thread's change of model, the fork transfer a
-/// fresh session supersedes, the sessions it releases, then the provider thread, the item and the
-/// run.
+/// fresh session supersedes, the sessions it releases, then its own records (`starting`).
 pub fn events(
     start: &Start<'_>,
     selection: Option<Domain>,
     transfer: Option<&Record>,
     released: &[BoundSession],
-    starting_thread: Record,
-    item: Record,
-    starting_run: Record,
+    starting: Starting,
 ) -> Vec<Domain> {
     let event = |kind, run_id, node_id, payload| {
         system_event(
@@ -563,19 +631,25 @@ pub fn events(
         )
         .domain()
     }));
+    events.extend(starting.moved);
     events.extend([
-        event("provider-thread.updated", None, None, starting_thread),
+        event(
+            "provider-thread.updated",
+            None,
+            None,
+            starting.provider_thread,
+        ),
         event(
             "turn-item.updated",
             Some(start.run_id),
             Some(start.root_node_id),
-            item,
+            starting.item,
         ),
         event(
             "run.updated",
             Some(start.run_id),
             Some(start.root_node_id),
-            starting_run,
+            starting.run,
         ),
     ]);
     events

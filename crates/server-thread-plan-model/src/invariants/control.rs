@@ -10,7 +10,7 @@ use tern_server_wire::time::iso;
 use super::{CASES, Draw};
 use crate::threads::control::{
     Cancel, Edit, Resume, Underway, cancel_runs, cancellation, cancelled_runs, cancels_preparation,
-    deleted_requests, edit_text, follows_thread_selection, has_root_failure,
+    deleted_requests, edit_text, follows_thread, follows_thread_selection, has_root_failure,
     instance_latest_executed, is_active, latest_executed, queue_resume, queued_cancel, queued_edit,
     queued_run, usage_limit, usage_limit_holds_queue,
 };
@@ -589,6 +589,16 @@ fn invariant_a_queued_wake_or_delegated_result_follows_the_threads_model() {
         }
         message.insert("createdBy".into(), json!(*draw.pick(&["agent", "user"])));
         let follows = follows_thread_selection(&message);
+        // A run whose instance the thread left starts where the thread is; any other as its
+        // message says.
+        let instance = *draw.pick(&["codex", "claude"]);
+        let run = json!({ "modelSelection": { "instanceId": instance, "model": "m" } });
+        let thread_selection = json!({ "instanceId": *draw.pick(&["codex", "claude"]) });
+        assert_eq!(
+            follows_thread(&message, run.as_object().unwrap(), &thread_selection),
+            follows || thread_selection["instanceId"] != instance,
+            "{message:?} {thread_selection}"
+        );
         // A person's message keeps the model it was queued with unless it asks otherwise.
         if message["createdBy"] == "user" && !message.contains_key("delegatedCompletion") {
             assert_eq!(

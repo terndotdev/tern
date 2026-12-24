@@ -1090,6 +1090,60 @@ mod tests {
     }
 
     #[test]
+    fn a_settle_disposes_every_result_owed_to_the_wake_it_cancels() {
+        let parent = coordinator(steers(), "running", "running");
+        let (done, done_child) = delegate(&parent.db, "c6", "always");
+        let (late, _) = delegate(&parent.db, "c7", "always");
+        end_child(&parent.db, &done_child, "completed", "Done.");
+        finalize_now(&parent.db, &done_child).unwrap();
+        set_run(&parent.db, COORDINATOR, &[("status", json!("completed"))]);
+        parent.queued_automatic(
+            2,
+            "claude-opus",
+            &json!({
+                "createdBy": "agent", "creationSource": "server",
+                "delegatedCompletion": { "parentRunId": "r1", "generation": 1, "taskIds": [done] },
+            }),
+        );
+        let command = crate::threads::command::Command {
+            command_id: "settle".into(),
+            thread_id: COORDINATOR.into(),
+            kind: crate::threads::command::Kind::Settle {
+                expected_latest_run_id: None,
+                settled_at: None,
+            },
+        };
+        let plan = parent
+            .db
+            .read(|transaction| crate::threads::decide::decide(transaction, &command, 0))
+            .unwrap()
+            .unwrap();
+        let written = |id: &str| {
+            &plan
+                .events
+                .iter()
+                .find(|event| text(&event.payload, "id") == Some(id))
+                .unwrap_or_else(|| panic!("nothing written of {id}"))
+                .payload
+        };
+        assert_eq!(
+            *at(written("r1"), "delegatedCompletion"),
+            json!({ "disposition": "disposed", "nextGeneration": 2, "delivery": null })
+        );
+        assert_eq!(written("r2")["status"], "cancelled");
+        // The task still at work wakes no settled thread when it ends.
+        for id in [&done, &late] {
+            assert_eq!(
+                at(written(id), "completionDelivery")["state"],
+                "disposed",
+                "{id}"
+            );
+        }
+        let kinds: Vec<&str> = plan.events.iter().map(|event| event.kind).collect();
+        assert!(kinds.contains(&"thread.settled"), "{kinds:?}");
+    }
+
+    #[test]
     fn a_cancelled_task_ends_with_the_run_it_stopped_and_wakes_no_one() {
         let parent = coordinator(steers(), "running", "running");
         let (task_id, child) = delegate(&parent.db, "c6", "always");

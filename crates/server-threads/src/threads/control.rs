@@ -29,7 +29,7 @@ use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 use tern_server_threads_model::turns::steer::Facts;
 
 pub(crate) use tern_server_threads_model::threads::control::{
-    follows_thread_selection, hold_event, is_active, latest_executed,
+    follows_thread, hold_event, is_active, latest_executed,
 };
 
 type Decided = Result<Plan, Refusal>;
@@ -82,7 +82,10 @@ pub fn runs(
     )
 }
 
-fn node(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Map<String, Value>>> {
+pub(crate) fn node(
+    transaction: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<Map<String, Value>>> {
     payload(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ?1",
@@ -90,7 +93,7 @@ fn node(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Map<
     )
 }
 
-fn attempt(
+pub(crate) fn attempt(
     transaction: &Transaction<'_>,
     id: &str,
 ) -> rusqlite::Result<Option<Map<String, Value>>> {
@@ -112,6 +115,24 @@ pub(crate) fn provider_thread(
         [id],
     )?
     .map(|stored| schemas::provider_thread(&stored).unwrap_or(stored)))
+}
+
+/// The driver of a provider instance the thread ran on or reserved a provider thread for.
+pub(crate) fn instance_driver(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    instance: &str,
+) -> rusqlite::Result<Option<String>> {
+    transaction
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.driver') \
+             FROM orchestration_v2_projection_provider_threads \
+             WHERE thread_id = ?1 AND provider_instance_id = ?2 \
+             ORDER BY updated_at DESC, provider_thread_id ASC LIMIT 1",
+        )?
+        .query_row([thread_id, instance], |row| row.get(0))
+        .optional()
+        .map(Option::flatten)
 }
 
 pub(crate) fn message(
@@ -227,6 +248,24 @@ fn runtime_request(
         .map(|stored| stored.and_then(decode))
 }
 
+/// The approval or question item that shows the request.
+fn request_item(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    node_id: &str,
+    request_id: &str,
+) -> rusqlite::Result<Option<Map<String, Value>>> {
+    payload(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_turn_items \
+         WHERE thread_id = ?1 AND node_id = ?2 \
+           AND type IN ('approval_request', 'user_input_request') \
+           AND json_extract(payload_json, '$.requestId') = ?3 \
+         ORDER BY ordinal ASC LIMIT 1",
+        [thread_id, node_id, request_id],
+    )
+}
+
 pub(super) fn is_message_answer(
     connection: &rusqlite::Connection,
     thread_id: &str,
@@ -299,15 +338,7 @@ pub(super) fn respond(
     };
     let node_id = text(request, "nodeId").unwrap_or_default();
     let request_node = node(transaction, node_id)?;
-    let item = payload(
-        transaction,
-        "SELECT payload_json FROM orchestration_v2_projection_turn_items \
-         WHERE thread_id = ?1 AND node_id = ?2 \
-           AND type IN ('approval_request', 'user_input_request') \
-           AND json_extract(payload_json, '$.requestId') = ?3 \
-         ORDER BY ordinal ASC LIMIT 1",
-        [thread_id.as_str(), node_id, request_id],
-    )?;
+    let item = request_item(transaction, thread_id, node_id, request_id)?;
     let message_plan = if as_message.is_some() && !respond::declined(decision) {
         let provider_id = match respond::asked_in(&thread, item.as_ref()) {
             Ok(provider_id) => provider_id,
@@ -968,6 +999,79 @@ pub(crate) fn cancellation(
         attempt.as_ref(),
         now,
     ))
+}
+
+/// What settling a thread ends ahead of its own event (`thread.settle`): the open questions, which
+/// `decide` lets through only when they take their answer as a message, and the `automatic` queued
+/// runs, each with the delegated results its wake carries.
+pub(crate) fn settle_cancellation(
+    transaction: &Transaction<'_>,
+    command_id: &str,
+    thread: &Thread,
+    automatic: &[&str],
+    now: i64,
+) -> rusqlite::Result<Result<Vec<Event>, Refusal>> {
+    let thread_id = thread.id();
+    let now_iso = iso(now);
+    let mut events = Vec::new();
+    let questions = payloads(
+        transaction,
+        "SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
+         WHERE thread_id = ?1 AND status = 'pending' \
+         ORDER BY created_at ASC, runtime_request_id ASC",
+        [thread_id],
+    )?;
+    for question in &questions {
+        let request_id = text(question, "id").unwrap_or_default();
+        let node_id = text(question, "nodeId").unwrap_or_default();
+        match respond::respond(respond::Respond {
+            thread_id,
+            thread,
+            command_id,
+            request_id,
+            request: question,
+            delivery: None,
+            decision: Some("cancel"),
+            answers: None,
+            node: node(transaction, node_id)?,
+            item: request_item(transaction, thread_id, node_id, request_id)?,
+            now,
+        }) {
+            Ok(cancelled) => events.extend(cancelled.events),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+    }
+    for run in runs(transaction, thread_id)?
+        .iter()
+        .filter(|run| text(run, "id").is_some_and(|id| automatic.contains(&id)))
+    {
+        let queued_message = match text(run, "userMessageId") {
+            Some(id) => message(transaction, thread_id, id)?,
+            None => None,
+        };
+        if let Some(message) = &queued_message {
+            if let Err(refusal) = model::queued_cancel(message, true) {
+                return Ok(Err(refusal));
+            }
+            if let Some(parent_run_id) = message
+                .get("delegatedCompletion")
+                .and_then(|completion| completion["parentRunId"].as_str())
+            {
+                let runs =
+                    super::delegation::completion::runs_after(transaction, thread_id, &events)?;
+                super::delegation::completion::dispose_cohorts(
+                    transaction,
+                    thread_id,
+                    &runs,
+                    super::delegation::completion::Disposal::Settle { parent_run_id },
+                    &now_iso,
+                    &mut events,
+                )?;
+            }
+        }
+        events.extend(cancellation(transaction, thread_id, run, &now_iso)?);
+    }
+    Ok(Ok(events))
 }
 
 /// What archiving a thread cancels (`thread.archive`): its queued and preparing runs, the

@@ -932,24 +932,41 @@ pub struct QueuedIds<'a> {
 /// The provider thread a fresh run reserves for itself, which it writes ahead of the run.
 pub fn reserved_provider_thread(queued: &Queued<'_>) -> Option<Map<String, Value>> {
     queued.message.fresh_context.then(|| {
-        ordered(&[
-            ("id", json!(queued.ids.pending_provider_thread)),
-            ("driver", json!(queued.driver)),
-            ("providerInstanceId", json!(queued.instance)),
-            ("providerSessionId", Value::Null),
-            ("appThreadId", json!(queued.thread_id)),
-            ("ownerNodeId", Value::Null),
-            ("nativeThreadRef", Value::Null),
-            ("nativeConversationHeadRef", Value::Null),
-            ("status", json!("not_loaded")),
-            ("firstRunOrdinal", Value::Null),
-            ("lastRunOrdinal", Value::Null),
-            ("handoffIds", json!([])),
-            ("forkedFrom", Value::Null),
-            ("createdAt", json!(queued.now)),
-            ("updatedAt", json!(queued.now)),
-        ])
+        pending_provider_thread(
+            queued.ids.pending_provider_thread,
+            queued.driver,
+            queued.instance,
+            queued.thread_id,
+            queued.now,
+        )
     })
+}
+
+/// A provider thread no session has opened yet, `id`, for a run of `thread_id` on `instance`.
+pub fn pending_provider_thread(
+    id: &str,
+    driver: &str,
+    instance: &str,
+    thread_id: &str,
+    now: &str,
+) -> Map<String, Value> {
+    ordered(&[
+        ("id", json!(id)),
+        ("driver", json!(driver)),
+        ("providerInstanceId", json!(instance)),
+        ("providerSessionId", Value::Null),
+        ("appThreadId", json!(thread_id)),
+        ("ownerNodeId", Value::Null),
+        ("nativeThreadRef", Value::Null),
+        ("nativeConversationHeadRef", Value::Null),
+        ("status", json!("not_loaded")),
+        ("firstRunOrdinal", Value::Null),
+        ("lastRunOrdinal", Value::Null),
+        ("handoffIds", json!([])),
+        ("forkedFrom", Value::Null),
+        ("createdAt", json!(now)),
+        ("updatedAt", json!(now)),
+    ])
 }
 
 /// What the queue branch reads besides the message.
@@ -1204,18 +1221,20 @@ pub fn dispatch_selection(retried: Option<&Value>, thread: &Thread) -> Value {
 }
 
 /// `queueTailModelSelection`: a message that queues behind a run (`behind`) without parking for
-/// it waits only behind runs on its own model, `selection`, or ones that follow the thread's,
-/// such as an automatic message. `queued` pairs each queued run with its stored message.
+/// it waits only behind runs on its own model, `selection`, or ones that start on the thread's,
+/// `thread_selection` (`follows_thread`), such as an automatic message. `queued` pairs each queued
+/// run with its stored message.
 pub fn queue_tail_refused<'a>(
     behind: bool,
     parked: bool,
     mut queued: impl Iterator<Item = (&'a Map<String, Value>, &'a Map<String, Value>)>,
     selection: &Value,
+    thread_selection: &Value,
 ) -> bool {
     behind
         && !parked
         && queued.any(|(run, stored)| {
-            !crate::threads::control::follows_thread_selection(stored)
+            !crate::threads::control::follows_thread(stored, run, thread_selection)
                 && !selections_equal(run.get("modelSelection").unwrap_or(&Value::Null), selection)
         })
 }

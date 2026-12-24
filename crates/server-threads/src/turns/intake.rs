@@ -937,6 +937,7 @@ pub(crate) fn decide_message(
         park_on.is_some(),
         queued_messages.iter().map(|(run, stored)| (*run, stored)),
         &model_selection,
+        thread.get("modelSelection").unwrap_or(&Value::Null),
     ) {
         return Ok(Err(not_applied(
             "a message queued behind a run on another model",

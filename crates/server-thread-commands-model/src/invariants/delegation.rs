@@ -1444,13 +1444,16 @@ fn invariant_a_disposal_ends_only_the_cohorts_it_covers_and_disposes_only_unsett
                 task(&format!("node:delegated-task:{index}"), run_id, &mut draw)
             })
             .collect();
-        let disposal = match draw.below(4) {
+        let disposal = match draw.below(5) {
             0 => Disposal::Stop,
             1 => Disposal::Interrupt {
                 run_id: draw.pick(&ids),
                 parent_run_id: draw.below(2).eq(&0).then(|| draw.pick(&ids).as_str()),
             },
-            2 => Disposal::Archive,
+            2 => Disposal::Settle {
+                parent_run_id: draw.pick(&ids),
+            },
+            3 => Disposal::Archive,
             _ => Disposal::Delete,
         };
         let mut events = Vec::new();
@@ -1510,7 +1513,9 @@ fn invariant_a_disposal_ends_only_the_cohorts_it_covers_and_disposes_only_unsett
             let held = mine.iter().any(|task| {
                 text(task, "runId") == Some(id)
                     && match disposal {
-                        Disposal::Stop | Disposal::Interrupt { .. } => !settled(task),
+                        Disposal::Stop | Disposal::Interrupt { .. } | Disposal::Settle { .. } => {
+                            !settled(task)
+                        }
                         Disposal::Archive => {
                             !(matches!(
                                 text(task, "status"),
@@ -1533,7 +1538,8 @@ fn invariant_a_disposal_ends_only_the_cohorts_it_covers_and_disposes_only_unsett
                     run_id,
                     parent_run_id,
                 } => id == run_id || Some(id) == parent_run_id,
-                _ => true,
+                Disposal::Settle { parent_run_id } => id == parent_run_id,
+                Disposal::Stop | Disposal::Archive | Disposal::Delete => true,
             };
             run(id).is_some() && (held || reserved) && scoped
         };

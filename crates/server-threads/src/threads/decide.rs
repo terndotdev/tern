@@ -4,8 +4,9 @@
 //! cases of `dispatchOnce`, and `ThreadDeletion.ts`'s `planThreadDeletion`).
 //!
 //! The events archive and delete add for the thread's runs and delegated cohorts read the store
-//! too, so they go into the decided plan here, after the thread's own event. A delete, archive
-//! or unarchive takes the thread's side chats with it (`Cascade`).
+//! too, so they go into the decided plan here, after the thread's own event, and what a settle
+//! ends goes before it. A delete, archive or unarchive takes the thread's side chats with it
+//! (`Cascade`).
 
 use rusqlite::Transaction;
 
@@ -16,8 +17,8 @@ use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
 use tern_server_projection::shell::rows::{Filter, Location};
 use tern_server_store::Snapshot;
 use tern_server_threads_model::threads::decide::{
-    Facts, Mutation, QueuedRun, SPLICE_AT, deleted_effects, deletion, detaching, failed_run,
-    holding_instances, running, side_chat_follows, user_queued_runs,
+    Facts, Mutation, QueuedRun, SPLICE_AT, automatic_queued_runs, deleted_effects, deletion,
+    detaching, failed_run, holding_instances, running, side_chat_follows, user_queued_runs,
 };
 use tern_server_threads_model::threads::dispatch::side_chat_command;
 
@@ -315,7 +316,8 @@ fn queue_held(
 }
 
 /// `dispatchThreadMutation` for the commands own mode applies. Archive also cancels queued and
-/// preparing runs and disposes delegated cohorts, events that read the store.
+/// preparing runs and disposes delegated cohorts, and a settle cancels the automatic queued runs
+/// and the open questions it does not wait for, events that read the store.
 fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlite::Result<Decided> {
     let thread = match load(transaction, &command.thread_id)? {
         Ok(thread) => thread,
@@ -354,6 +356,20 @@ fn mutate(transaction: &Transaction<'_>, command: &Command, now: i64) -> rusqlit
             )?;
         }
         plan.events.extend(detached);
+    }
+    if let Mutation::Settle { .. } = mutation {
+        match super::control::settle_cancellation(
+            transaction,
+            &command.command_id,
+            &facts.thread,
+            &automatic_queued_runs(&facts.queued),
+            now,
+        )? {
+            Ok(ended) => {
+                plan.events.splice(..0, ended);
+            }
+            Err(refusal) => return Ok(Err(refusal)),
+        }
     }
     Ok(Ok(plan))
 }
