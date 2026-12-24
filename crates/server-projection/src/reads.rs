@@ -141,20 +141,6 @@ pub fn thread_runs(db: &Database, thread_id: &str) -> Result<Value, String> {
     .ok_or_else(|| format!("No orchestration projection exists for thread {thread_id}."))
 }
 
-/// `getThreadProjection` as upstream's store returns it, unbounded, for the Git actions' thread
-/// context.
-pub fn full_projection(db: &Database, thread_id: &str) -> Result<Value, String> {
-    let snapshot = db
-        .snapshot(|transaction| {
-            Ok::<_, rusqlite::Error>(projection::snapshot(transaction, thread_id))
-        })
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("{error:?}"))?;
-    let mut value = bounded::projection_value(snapshot.projection);
-    js::to_wire(&mut value);
-    Ok(value)
-}
-
 /// Shows `visit` every visible row of the thread in timeline order, its fork source's history
 /// first, with the stored item of the ones whose type `reads` names, never more than a few items
 /// at a time. Returns the thread and its own runs in ordinal order; an error for a thread that is
