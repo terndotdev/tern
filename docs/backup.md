@@ -45,7 +45,7 @@ What it returns is the preview: what the file holds and what is here, each proje
 
 ## Taking it in
 
-`tern.backup.import` makes what the user chose ready and writes a plan, and the server carries the plan out when it starts next, before it opens anything. So nothing changes under a running server, and the app restarts both.
+`tern.backup.import` makes what the user chose ready and writes a plan, and the server carries the plan out when it starts next, before it opens anything. So nothing changes under a running server, and the app restarts both. The server before it may still be ending, so the start waits up to ten seconds until no one has the database open; if a program still has it then, everything stays as it was.
 
 - **Paths.** The home folder of the other computer becomes this one's wherever text names it, in settings, messages and tool output alike, and so do tern's folders. A project the user pointed elsewhere goes there. A folder counts only as a whole, the longest one wins, and separators follow this OS (`remap.rs`). Approved workflow definitions keep their text, since the approval is for exactly that.
 - **Programs** that are not where the settings say are forgotten, so tern looks for them.

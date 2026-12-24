@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::backup::Backup;
 use rusqlite::config::DbConfig;
@@ -73,7 +74,7 @@ pub fn live(path: &Path) -> Result<Connection, Failure> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags).map_err(unreadable)?;
     connection
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(Duration::from_secs(5))
         .map_err(unreadable)?;
     Ok(connection)
 }
@@ -156,7 +157,7 @@ pub fn automatic(connection: &Connection) -> Result<u32, Failure> {
 /// deleted, now or before, is left in its pages.
 pub fn snapshot(live: &Connection, to: &Path) -> Result<Vec<String>, Failure> {
     let mut copy = Connection::open(to).map_err(unreadable)?;
-    let pause = std::time::Duration::from_millis(50);
+    let pause = Duration::from_millis(50);
     Backup::new(live, &mut copy)
         .and_then(|backup| backup.run_to_completion(i32::MAX, pause, None))
         .map_err(unreadable)?;
@@ -349,6 +350,30 @@ pub fn settle(path: &Path, remap: &Remap, now: &str) -> Result<(), Failure> {
         transaction.commit()
     };
     run().map_err(unreadable)
+}
+
+/// Waits until no one has the database at `path` open any more, and leaves all of it in its one
+/// file.
+pub fn close(path: &Path, wait: Duration) -> Result<(), Failure> {
+    let connection = Connection::open(path).map_err(unreadable)?;
+    let give_up = Instant::now() + wait;
+    loop {
+        // SQLite takes the write-ahead log away only for the last one that has it open.
+        let mode = connection.pragma_update_and_check(None, "journal_mode", "DELETE", |row| {
+            row.get::<_, String>(0)
+        });
+        match mode {
+            Ok(mode) if mode == "delete" => return Ok(()),
+            Err(error) if error.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy) => {
+                return Err(unreadable(error));
+            }
+            _ if Instant::now() < give_up => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let message = "Another program has tern's database open. Close it and try again.";
+                return Err(Failure::new(Reason::Disk, message));
+            }
+        }
+    }
 }
 
 /// Has the clients that may connect to the database at `here` connect to the one at `path` too,

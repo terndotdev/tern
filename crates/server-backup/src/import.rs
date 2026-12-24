@@ -254,9 +254,7 @@ impl Backup {
         }
         let remap = self.remap(opened, &input.projects)?;
         let ready = opened.folder.join("ready");
-        if ready.exists() {
-            fs::remove_dir_all(&ready).map_err(disk(&ready))?;
-        }
+        pending::remove(&ready).map_err(disk(&ready))?;
         let ready = private_folder(&opened.folder, "ready")?;
         let time = jiff::ZonedDateTime::now()
             .strftime("%Y%m%d-%H%M%S")
