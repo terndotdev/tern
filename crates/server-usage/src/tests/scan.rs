@@ -265,6 +265,79 @@ async fn a_damaged_cache_is_read_again_without_an_error() {
 }
 
 #[tokio::test]
+async fn an_entry_lost_or_damaged_while_the_server_runs_is_read_again() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    let usage = Usage::new("host".into());
+    let first = read_in(&usage, dirs(), state.path()).await;
+    let entries = cache_files(state.path());
+    let damage = || {
+        for (index, entry) in entries.iter().enumerate() {
+            if index % 2 == 0 {
+                std::fs::remove_file(entry).unwrap();
+            } else {
+                // The first line still says what the transcript was read at.
+                let text = std::fs::read_to_string(entry).unwrap();
+                std::fs::write(entry, text.lines().next().unwrap()).unwrap();
+            }
+        }
+    };
+
+    damage();
+    assert_eq!(read_in(&usage, dirs(), state.path()).await, first);
+    // Reading them again kept them again.
+    let restarted = Usage::new("host".into());
+    rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
+    assert_eq!(read_in(&restarted, dirs(), state.path()).await, first);
+
+    // A provisional answer comes from the entries alone, so without them it is a current one.
+    damage();
+    let provisional = UsageSummaryInput {
+        provisional: Some(true),
+        ..input(WINDOW.0, WINDOW.1)
+    };
+    let current = usage
+        .summary_offline_in(provisional, dirs(), state.path())
+        .await
+        .unwrap();
+    assert!(
+        current
+            .sources
+            .iter()
+            .all(|source| source.refreshing.is_none())
+    );
+    assert_eq!(comparable(current), fresh(dirs()).await);
+}
+
+#[tokio::test]
+async fn what_the_disk_does_not_take_stays_in_memory_until_it_does() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    transcripts(root.path());
+    let dirs = || resolved(root.path());
+    // A file where the cache's folder goes refuses every write.
+    let blocked = state.path().join("usage-cache");
+    std::fs::write(&blocked, b"").unwrap();
+    let usage = Usage::new("host".into());
+    let first = read_in(&usage, dirs(), state.path()).await;
+    assert_eq!(first, fresh(dirs()).await);
+
+    // Unchanged by size and mtime, so what is in memory answers.
+    rewrite_keeping_size_and_mtime(&root.path().join("projects/p1/s1.jsonl"));
+    assert_eq!(read_in(&usage, dirs(), state.path()).await, first);
+
+    std::fs::remove_file(&blocked).unwrap();
+    assert_eq!(read_in(&usage, dirs(), state.path()).await, first);
+    assert_eq!(cache_files(state.path()).len(), 6);
+    assert_eq!(
+        read_in(&Usage::new("host".into()), dirs(), state.path()).await,
+        first
+    );
+}
+
+#[tokio::test]
 async fn the_cache_forgets_a_transcript_that_is_gone() {
     let root = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();

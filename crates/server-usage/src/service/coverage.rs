@@ -30,7 +30,7 @@ impl Coverage {
         &self,
         folders: &[Folder],
         since: i64,
-        cache: &HashMap<Key, Cached>,
+        transcripts: &Transcripts,
     ) -> Option<Vec<Listed>> {
         let mut seen = HashSet::new();
         folders
@@ -44,8 +44,9 @@ impl Coverage {
                     return None;
                 }
                 for file in &saved.files {
-                    let entry = cache.get(&(file.path.clone(), folder.format))?;
-                    if !file.path.starts_with(&folder.dir) || !entry.matches(file) {
+                    if !file.path.starts_with(&folder.dir)
+                        || !transcripts.is_current(file, folder.format)
+                    {
                         return None;
                     }
                 }

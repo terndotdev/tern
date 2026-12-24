@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use tern_server_provider::model_options::{ModelSelection, OptionValue};
 
-use crate::cache::{Cached, Key};
+use crate::cache::Cached;
 use crate::record::{Record, Speed};
 use crate::transcript::Parsed;
 
@@ -70,53 +70,49 @@ pub fn restore(previous: &Cached, parsed: &mut Parsed) {
     }
 }
 
-/// One read-only query per scan. Missing or ambiguous evidence leaves the request at
-/// standard speed and eligible for retry even if the transcript never changes.
-pub fn resolve<'a>(
-    state_dir: &Path,
-    files: impl Iterator<Item = (&'a Key, &'a mut Cached)>,
+/// Fills in the speed of `cached`'s requests in the window that `selections` tells, and says
+/// whether it filled any.
+pub fn resolve(
+    cached: &mut Cached,
+    selections: &HashMap<String, Selection>,
     mut in_window: impl FnMut(i64) -> bool,
-    changed: &mut HashSet<Key>,
-) {
-    let mut pending = Vec::new();
-    for (key, file) in files {
-        for record in file.records.iter_mut().chain(&mut file.tail_records) {
-            if record.history.as_ref().is_some_and(|turn| !turn.resolved)
-                && in_window(record.timestamp_ms)
-            {
-                pending.push((key, record));
-            }
-        }
-    }
-    if pending.is_empty() {
-        return;
-    }
-    let ids = pending
-        .iter()
-        .filter_map(|(_, record)| record.history.as_ref().map(|turn| turn.id.as_str()))
-        .collect();
-    let Ok(matches) = lookup(state_dir, &ids) else {
-        return;
-    };
-    for (key, record) in pending {
+) -> bool {
+    let mut resolved = false;
+    for record in cached.records.iter_mut().chain(&mut cached.tail_records) {
         if let Some(turn) = &mut record.history
-            && let Some(Some(found)) = matches.get(&turn.id)
+            && !turn.resolved
+            && let Some(found) = selections.get(&turn.id)
             && found.session == record.session_id
             && found.model == record.model
+            && in_window(record.timestamp_ms)
         {
             record.speed = found.speed;
             turn.resolved = true;
-            if !changed.contains(key) {
-                changed.insert(key.clone());
-            }
+            resolved = true;
         }
     }
+    resolved
 }
 
-struct Selection {
+/// What a Codex turn's first running selection said.
+pub struct Selection {
     session: String,
     model: String,
     speed: Speed,
+}
+
+/// The selections of the native turns `ids`, in one read-only query per scan. Missing or
+/// ambiguous evidence leaves the request at standard speed and eligible for retry even if the
+/// transcript never changes.
+pub fn selections(state_dir: &Path, ids: &HashSet<&str>) -> HashMap<String, Selection> {
+    if ids.is_empty() {
+        return HashMap::new();
+    }
+    let found = lookup(state_dir, ids).unwrap_or_default();
+    found
+        .into_iter()
+        .filter_map(|(id, selection)| Some((id, selection?)))
+        .collect()
 }
 
 fn lookup(
