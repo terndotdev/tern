@@ -127,6 +127,14 @@ fn repoint(
 }
 
 impl Threads {
+    /// Where the No project's threads keep their folders on this server ([`scratch_root`]), as an
+    /// absolute path.
+    pub fn scratch_root(&self) -> io::Result<PathBuf> {
+        let root = scratch_root(&self.state_dir)
+            .ok_or_else(|| io::Error::other("the server's data folder has no parent folder"))?;
+        std::path::absolute(root)
+    }
+
     /// Moves a thread's recorded folder from `from` to `to` (`thread.metadata.update`, as the
     /// server dispatches it), unless the thread is deleted or works elsewhere by now. It only
     /// writes the database; the folder's files are the caller's.
