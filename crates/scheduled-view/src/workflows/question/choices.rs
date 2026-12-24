@@ -9,9 +9,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::WorkflowQuestionId;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowQuestion};
+use tern_scheduled::workflows::names::Names;
 use tern_ui::look;
 
 use super::Decisions;
+use crate::host;
 use crate::workflows::Host;
 
 /// The choices that a digit picks, 1 to 9.
@@ -76,21 +78,23 @@ impl Decisions {
         enabled: bool,
         cx: &Context<Self>,
     ) -> Div {
+        let models = host::task_choices(cx).models;
+        let names = self.names(&question.run_id, cx).with_models(&models);
         let choices = question.choices.iter().enumerate();
         // The radios stand under the question, and their rows reach past them.
         v_flex()
             .mx(px(-7.))
             .children(choices.map(|(index, choice)| {
                 let picked = picked == Some(choice.value.as_str());
-                self.render_choice(question, choice, index, picked, enabled, cx)
+                self.render_choice(question, (index, choice), names, picked, enabled, cx)
             }))
     }
 
     fn render_choice(
         &self,
         question: &WorkflowQuestion,
-        choice: &WorkflowChoice,
-        index: usize,
+        (index, choice): (usize, &WorkflowChoice),
+        names: Names,
         picked: bool,
         enabled: bool,
         cx: &Context<Self>,
@@ -99,7 +103,6 @@ impl Decisions {
         let id = format!("workflow-choice-{}-{}", question.question_id, choice.value);
         let id = SharedString::from(id);
         let focus = self.stops.focus(&id, cx);
-        let names = self.names(&question.run_id, cx);
         let name = names.choice(&choice.value).to_owned();
         let means = names.means(choice);
         let label = match &means {

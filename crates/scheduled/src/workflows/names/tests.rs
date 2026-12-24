@@ -17,6 +17,14 @@ fn is_korean(text: &str) -> bool {
     text.chars().any(|at| ('가'..='힣').contains(&at))
 }
 
+/// Whether some of `text` is in English still, but for what fills a blank.
+fn has_english(text: &str) -> bool {
+    let text = text.replace("{branch}", "");
+    let words = text.split(|at: char| !at.is_ascii_alphabetic());
+    // The two implementations go by a letter each.
+    words.into_iter().any(|word| word.len() > 1)
+}
+
 #[test]
 fn all_that_the_servers_own_workflows_say_has_words_in_korean() {
     let said: Value = serde_json::from_str(SAID).unwrap();
@@ -32,6 +40,11 @@ fn all_that_the_servers_own_workflows_say_has_words_in_korean() {
         }
         for title in texts(&said["questions"]) {
             assert!(is_korean(&names.question(&title)), "{workflow}: {title}");
+        }
+        for line in texts(&said["lines"]) {
+            let shown = names.text(&line);
+            assert!(is_korean(&shown) && !has_english(&shown), "{line}: {shown}");
+            assert_eq!(shown.contains("{branch}"), line.contains("{branch}"));
         }
         for ending in texts(&said["endings"]) {
             assert!(is_korean(&names.detail(&ending)), "{workflow}: {ending}");
@@ -78,6 +91,53 @@ fn what_tern_does_not_know_shows_as_the_server_sent_it() {
     // What only says its name again adds nothing to it.
     assert_eq!(other.means(&choice("ship", Some(" ship "))), None);
     assert_eq!(other.means(&choice("ship", None)), None);
+}
+
+#[test]
+fn a_choice_names_its_model_as_the_model_picker_does() {
+    let models = testing::models();
+    let choice = |model: &str| choice("first", Some(&format!("The first answer, by {model}.")));
+    let named = |model: &str, locale| {
+        let names = Names::of(SECOND_OPINION, locale).with_models(&models);
+        names.means(&choice(model)).unwrap().into_owned()
+    };
+    assert_eq!(named("gpt-5-mini", EN), "By GPT-5 mini.");
+    assert_eq!(named("gpt-5-mini", KO), "GPT-5 mini의 답변이에요.");
+    // The server no longer has it, so nothing says what it was called.
+    assert_eq!(named("gpt-4", KO), "gpt-4의 답변이에요.");
+}
+
+#[test]
+fn a_question_says_what_the_run_found_and_keeps_the_agents_words() {
+    let review = "Changes: +120 −8 lines in 3 files, on the branch tern/list.\n\
+                  Verification: passed, says the agent that made the changes.\n\
+                  Review: the reviewer found something to fix.\n\n\
+                  The review:\n\n1. **Lock** the list.\nReview: findings\n\n\
+                  On the changes:\n\nVerification: passed";
+    // Two spaces keep Markdown from joining the next line to it.
+    assert_eq!(
+        Names::of("implement-review", KO).text(review),
+        "변경 사항: 파일 3개에서 +120 −8줄, 브랜치 tern/list  \n\
+         검증: 구현한 에이전트가 통과했다고 해요.  \n\
+         리뷰: 리뷰한 에이전트가 고칠 점이 있다고 해요.  \n\n\
+         리뷰 내용:  \n\n1. **Lock** the list.\nReview: findings\n\n\
+         구현한 에이전트의 설명:  \n\nVerification: passed"
+    );
+    let results = "A: +3 −1 lines in 1 file, on the branch tern/a. Verification passed, says its agent.\n\
+                   B: nothing changed, on the branch tern/b. Verification failed, says its agent.";
+    assert_eq!(
+        Names::of("compare-implementations", KO).text(results),
+        "구현 A: 파일 1개에서 +3 −1줄, 브랜치 tern/a. 에이전트가 검증을 통과했다고 해요.  \n\
+         구현 B: 바뀐 것 없음, 브랜치 tern/b. 에이전트가 검증에 실패했다고 해요.  "
+    );
+    // In English the words are the server's, and the lines stay apart too.
+    assert_eq!(
+        Names::of("compare-implementations", EN).text(results),
+        format!("{}  ", results.replace('\n', "  \n"))
+    );
+    // Here the user asked it.
+    let own = "The review:\nis it right?";
+    assert_eq!(Names::of(SECOND_OPINION, KO).text(own), own);
 }
 
 #[test]

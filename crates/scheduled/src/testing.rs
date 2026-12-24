@@ -16,6 +16,7 @@ use tern_protocol::workflow::{
     WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus, WorkflowTemplate,
     WorkflowThread, WorkflowWait,
 };
+use tern_providers_interface::ModelChoice;
 
 use crate::workflows::older::OlderPage;
 use crate::workflows::server::Answer;
@@ -270,6 +271,23 @@ pub fn shaped_workflows(now: Timestamp) -> Workflows {
     runs.runs.splice(0..0, shapes(now).map(|shape| shape.run));
     workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
     workflows
+}
+
+/// The models that the runs' agents work on, by the names tern shows.
+pub fn models() -> Vec<ModelChoice> {
+    let model = |slug: &str, name: &str| ModelChoice {
+        instance_id: "codex".into(),
+        provider: "Codex".into(),
+        driver: Some("codex".into()),
+        slug: slug.into(),
+        name: name.into(),
+        short_name: name.into(),
+        is_legacy: false,
+        runtime_modes: None,
+        plan_mode: true,
+        options: Vec::new(),
+    };
+    vec![model("gpt-5", "GPT-5"), model("gpt-5-mini", "GPT-5 mini")]
 }
 
 /// Opens `run` in `workflows`, or none, and answers as the server of

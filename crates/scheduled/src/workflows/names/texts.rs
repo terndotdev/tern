@@ -14,6 +14,8 @@ pub(super) struct Texts {
     pub steps: &'static [(&'static str, Words)],
     /// What the run asks a person.
     pub question: Sentence,
+    /// What the server itself says of the steps before the question.
+    pub lines: &'static [Sentence],
     pub choices: &'static [Choice],
     /// Why a run ended.
     pub endings: &'static [Sentence],
@@ -53,6 +55,8 @@ pub(super) static TEXTS: [Texts; 3] = [
             ("decide", DECISION),
         ],
         question: as_said("Which answer do you go with?", "어떤 답변으로 진행할까요?"),
+        // The question goes by what the user asked.
+        lines: &[],
         choices: &[
             Choice {
                 value: "first",
@@ -113,6 +117,46 @@ pub(super) static TEXTS: [Texts; 3] = [
             ("fix", ["Fixes", "수정"]),
         ],
         question: as_said("Do you accept the changes?", "변경 사항을 받아들일까요?"),
+        lines: &[
+            as_said(
+                "Changes: {size}, on the branch {branch}.",
+                "변경 사항: {size}, 브랜치 {branch}",
+            ),
+            as_said(
+                "Verification: passed, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 통과했다고 해요.",
+            ),
+            as_said(
+                "Verification: failed, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 실패했다고 해요.",
+            ),
+            as_said(
+                "Verification: not run, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 실행하지 않았다고 해요.",
+            ),
+            as_said(
+                "Verification: unknown, because the agent that made the changes did not say how it went.",
+                "검증: 구현한 에이전트가 결과를 말하지 않아서 알 수 없어요.",
+            ),
+            as_said(
+                "Review: the reviewer found nothing to fix.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 없다고 해요.",
+            ),
+            as_said(
+                "Review: the reviewer found something to fix.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 있다고 해요.",
+            ),
+            as_said(
+                "Review: the reviewer did not say whether something has to be fixed. Read what it says.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 있는지 분명히 말하지 않았어요. 리뷰 내용을 읽어 보세요.",
+            ),
+            as_said(
+                "This was the run's last round. To go on after it, end the run and work in its worktree.",
+                "이 실행의 마지막 차수예요. 더 고치려면 실행을 끝내고 워크트리에서 이어서 작업해 주세요.",
+            ),
+            as_said("The review:", "리뷰 내용:"),
+            as_said("On the changes:", "구현한 에이전트의 설명:"),
+        ],
         choices: &[
             Choice {
                 value: "accept",
@@ -168,6 +212,16 @@ pub(super) static TEXTS: [Texts; 3] = [
             "Which implementation do you keep?",
             "어떤 구현으로 진행할까요?",
         ),
+        lines: &[
+            as_said(
+                "A: {size}, on the branch {branch}. {checks}",
+                "구현 A: {size}, 브랜치 {branch}. {checks}",
+            ),
+            as_said(
+                "B: {size}, on the branch {branch}. {checks}",
+                "구현 B: {size}, 브랜치 {branch}. {checks}",
+            ),
+        ],
         choices: &[
             Choice {
                 value: "keep-a",
@@ -213,6 +267,45 @@ pub(super) static TEXTS: [Texts; 3] = [
             ),
         ],
     },
+];
+
+/// What the server says in a blank of a longer sentence, by the blank.
+pub(super) static PARTS: &[(&str, &[Sentence])] = &[
+    (
+        "size",
+        &[
+            as_said("nothing changed", "바뀐 것 없음"),
+            as_said(
+                "+{added} −{deleted} lines in 1 file",
+                "파일 1개에서 +{added} −{deleted}줄",
+            ),
+            as_said(
+                "+{added} −{deleted} lines in {files} files",
+                "파일 {files}개에서 +{added} −{deleted}줄",
+            ),
+        ],
+    ),
+    (
+        "checks",
+        &[
+            as_said(
+                "Verification passed, says its agent.",
+                "에이전트가 검증을 통과했다고 해요.",
+            ),
+            as_said(
+                "Verification failed, says its agent.",
+                "에이전트가 검증에 실패했다고 해요.",
+            ),
+            as_said(
+                "Not verified: its agent says that it did not run every check.",
+                "에이전트가 검증을 다 하지 않았다고 해요.",
+            ),
+            as_said(
+                "Not verified: its agent did not say how the checks went.",
+                "에이전트가 검증 결과를 말하지 않았어요.",
+            ),
+        ],
+    ),
 ];
 
 /// What the server's engine says of a run of any workflow that waits for a

@@ -28,7 +28,6 @@ use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowThread,
 };
-use tern_providers_interface::ModelChoice;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
@@ -45,20 +44,8 @@ const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
 
 /// The models the fake runs' agents work on.
 fn task_choices(_: &App) -> TaskChoices {
-    let model = |slug: &str, name: &str| ModelChoice {
-        instance_id: "codex".into(),
-        provider: "Codex".into(),
-        driver: Some("codex".into()),
-        slug: slug.into(),
-        name: name.into(),
-        short_name: name.into(),
-        is_legacy: false,
-        runtime_modes: None,
-        plan_mode: true,
-        options: Vec::new(),
-    };
     TaskChoices {
-        models: vec![model("gpt-5", "GPT-5"), model("gpt-5-mini", "GPT-5 mini")],
+        models: testing::models(),
         ..Default::default()
     }
 }

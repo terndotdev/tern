@@ -53,8 +53,8 @@ mod tests {
     /// What tern's app has names for, in the languages it speaks.
     const SAID: &str = include_str!("../../../scheduled/src/workflows/names/said.json");
 
-    /// What a template says to a person: its steps' ids, and the questions, choices and endings
-    /// its plan words itself.
+    /// What a template says to a person: its steps' ids, the questions, choices and endings its
+    /// plan words itself, and what its own step says of the others.
     fn said(template: &Template) -> Value {
         let model = json!({ "instanceId": "codex", "model": "{model}" });
         let mut input: Map<String, Value> = Map::new();
@@ -88,7 +88,57 @@ mod tests {
             }
         }
         let steps: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
-        json!({ "steps": steps, "questions": questions, "choices": choices, "endings": endings })
+        json!({
+            "steps": steps,
+            "questions": questions,
+            "lines": lines(template.workflow),
+            "choices": choices,
+            "endings": endings,
+        })
+    }
+
+    /// Each line that the step before a question can have in its text, but for an agent's.
+    fn lines(workflow: &str) -> Vec<String> {
+        let changes = |files: u32| json!({ "branch": "{branch}", "files": files, "added": 3 * files, "deleted": files });
+        let mut lines: Vec<String> = Vec::new();
+        let mut add = |line: &str| {
+            if !line.is_empty() && !lines.iter().any(|known| known == line) {
+                lines.push(line.to_owned());
+            }
+        };
+        if workflow == implement_review::WORKFLOW {
+            for (files, checks, verdict, last) in [
+                (1, "passed", "clean", false),
+                (2, "failed", "findings", false),
+                (2, "not run", "fine", true),
+                (2, "fine", "clean", true),
+            ] {
+                let work = format!("Verification: {checks}");
+                let review = format!("Review: {verdict}");
+                let input = json!({
+                    "work": { "answer": work }, "changes": changes(files),
+                    "review": { "answer": review }, "last": last,
+                });
+                let summary = implement_review::summary(input.as_object().unwrap());
+                let text = summary["text"].as_str().unwrap().lines();
+                text.filter(|line| ![work.as_str(), &review].contains(line))
+                    .for_each(&mut add);
+            }
+        }
+        if workflow == compare_implementations::WORKFLOW {
+            use compare_implementations::{A, B, line};
+            for (files, checks) in [
+                (0, "not reported"),
+                (1, "passed"),
+                (2, "failed"),
+                (2, "not run"),
+            ] {
+                for one in [A, B] {
+                    add(&line(one.name, &changes(files), checks));
+                }
+            }
+        }
+        lines
     }
 
     fn endings_of(step: &PlanStep) -> Vec<&str> {
@@ -109,7 +159,7 @@ mod tests {
     }
 
     /// The app shows these in its own words, so what is new here needs a name there too: add it
-    /// to `said.json`, then to `names.rs` beside it.
+    /// to `said.json`, then to `texts.rs` beside it.
     #[test]
     fn the_app_knows_all_that_the_templates_say() {
         let said: Map<String, Value> = builtin()

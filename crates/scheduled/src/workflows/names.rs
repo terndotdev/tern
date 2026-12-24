@@ -1,6 +1,6 @@
 //! What tern calls its own workflows, their steps and what they ask, in words.
-//! The server names steps and choices by ids and writes its sentences in
-//! English, as [`texts`] has them. What this version of tern does not know,
+//! The server names steps, choices and models by ids and writes its sentences
+//! in English, as [`texts`] has them. What this version of tern does not know,
 //! such as a newer server's step, shows as the server sent it.
 
 use std::borrow::Cow;
@@ -8,10 +8,14 @@ use std::borrow::Cow;
 use tern_l10n::Locale;
 use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
+use tern_providers_interface::ModelChoice;
 
-use texts::{Choice, HELD, Sentence, TEXTS, Texts, Words};
+use texts::{Choice, HELD, PARTS, Sentence, TEXTS, Texts, Words};
 
 mod texts;
+
+/// Ends a line of Markdown that the next one does not continue.
+const LINE_BREAK: &str = "  ";
 
 /// The title of `thread` as tern shows it: one that works on a workflow's step
 /// says which by the step's name.
@@ -30,6 +34,7 @@ pub struct Names<'a> {
     workflow: &'a str,
     /// `None` for a workflow that is not one of tern's own.
     texts: Option<&'static Texts>,
+    models: &'a [ModelChoice],
     locale: Locale,
 }
 
@@ -39,8 +44,15 @@ impl<'a> Names<'a> {
         Self {
             workflow,
             texts: TEXTS.iter().find(|texts| texts.workflow == workflow),
+            models: &[],
             locale,
         }
+    }
+
+    /// The same, with `models` by their names. One that is not among them goes
+    /// by its id.
+    pub fn with_models(self, models: &'a [ModelChoice]) -> Self {
+        Self { models, ..self }
     }
 
     fn pick(&self, words: Words) -> &'static str {
@@ -118,6 +130,23 @@ impl<'a> Names<'a> {
         self.reworded(title, known.unwrap_or_default())
     }
 
+    /// What a question goes by, or a step came to, which the server sent as
+    /// `text`: Markdown, in which each line that is the server's own stays one.
+    /// What an agent wrote in it stays as it is.
+    pub fn text<'s>(&self, text: &'s str) -> Cow<'s, str> {
+        let known = self.texts.map_or(&[][..], |texts| texts.lines);
+        if known.is_empty() {
+            return text.into();
+        }
+        let lines = text
+            .split('\n')
+            .map(|line| match self.reworded(line, known) {
+                Cow::Owned(words) => Cow::Owned(words + LINE_BREAK),
+                line => line,
+            });
+        lines.collect::<Vec<_>>().join("\n").into()
+    }
+
     fn known_choice(&self, value: &str) -> Option<&'static Choice> {
         let choices = self.texts?.choices;
         choices.iter().find(|choice| choice.value == value)
@@ -160,21 +189,36 @@ impl<'a> Names<'a> {
         words.map_or(Cow::Borrowed(said), Cow::Owned)
     }
 
-    /// `sentence` with its blanks filled in, a step's by what it is called.
+    /// `sentence` with its blanks filled in: a step and a model by what they
+    /// are called, and what the server words itself in tern's words.
     fn write(&self, sentence: &str, blanks: &[(&str, &str)]) -> String {
         let mut text = String::new();
         let mut rest = sentence;
         while let Some((words, after)) = rest.split_once('{') {
             let (blank, left) = after.split_once('}').unwrap_or((after, ""));
             text.push_str(words);
-            match blanks.iter().find(|(name, _)| *name == blank) {
-                Some(("step", step)) => text.push_str(&self.step(step)),
-                Some((_, value)) => text.push_str(value),
-                None => {}
+            if let Some((_, value)) = blanks.iter().find(|(name, _)| *name == blank) {
+                text.push_str(&match blank {
+                    "step" => self.step(value),
+                    "model" => self.model(value).into(),
+                    _ => {
+                        let part = PARTS.iter().find(|(name, _)| *name == blank);
+                        self.reworded(value, part.map_or(&[][..], |(_, known)| known))
+                    }
+                });
             }
             rest = left;
         }
         text + rest
+    }
+
+    /// What the model `slug` is called.
+    fn model<'s>(&self, slug: &'s str) -> &'s str
+    where
+        'a: 's,
+    {
+        let model = self.models.iter().find(|model| model.slug == slug);
+        model.map_or(slug, |model| &model.name)
     }
 }
 

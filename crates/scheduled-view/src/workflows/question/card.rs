@@ -144,8 +144,9 @@ impl Decisions {
             .child(title(question, self.names(&question.run_id, cx)))
             .children(question.text.as_ref().map(|body| {
                 let id = format!("workflow-question-text-{}", question.question_id);
-                let body = SharedString::from(body.clone());
-                let body = TextView::markdown(SharedString::from(id), body);
+                let names = self.names(&question.run_id, cx);
+                let body =
+                    TextView::markdown(SharedString::from(id), names.text(body).into_owned());
                 div().text_sm().child(web_links(body))
             }))
             .children(self.render_evidence(workflows, question, cx))
