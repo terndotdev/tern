@@ -338,7 +338,6 @@ impl Engine {
                     (Some(_), None) => return Err(DefinitionError::Taken(name)),
                     (_, Some(_)) => return Err(DefinitionError::Changed(name)),
                 }
-                folder.write(&definition)?;
                 let at = store.stamp();
                 store.write(|transaction| {
                     let mut record = records::record(transaction, &name)?;
@@ -347,9 +346,12 @@ impl Engine {
                         by: author(&who),
                         at: at.clone(),
                     });
-                    records::set_record(transaction, &name, &record, &at)
-                })?;
-                Ok(name)
+                    records::set_record(transaction, &name, &record, &at)?;
+                    // Before the record is committed, so an agent's draft is never there as one
+                    // that nobody is known to have saved.
+                    folder.write(&definition)?;
+                    Ok(name)
+                })
             })
             .await
     }

@@ -442,7 +442,19 @@ fn a_draft_is_changed_only_from_what_it_is_now() {
         assert!(matches!(refused, Err(DefinitionError::Changed(_))));
         let refused = engine.save_draft(note("file"), None, person(false)).await;
         assert!(matches!(refused, Err(DefinitionError::NotPermitted)));
-        assert_eq!(only(&engine).await.hash, Some(format::hash(&note("sort"))));
+        let kept = only(&engine).await;
+        assert_eq!(kept.hash, Some(format::hash(&note("sort"))));
+
+        // One that could not be written leaves the draft, and who saved it, as they were.
+        let (folder, aside) = (dir.path().join("workflows"), dir.path().join("aside"));
+        std::fs::rename(&folder, &aside).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let refused = save(note("file"), None).await;
+        assert!(matches!(refused, Err(DefinitionError::Files(_))));
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(&aside, &folder).unwrap();
+        assert!(kept.saved.is_some());
+        assert_eq!(only(&engine).await, kept);
     });
 }
 
