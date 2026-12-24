@@ -53,6 +53,8 @@ tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session 
 - **Linux before 1.20261226** kept both in macOS's folder. A computer that has `~/Library/Application Support/tern` keeps using it and nothing is moved: the database and the settings hold absolute paths into it, such as the Claude accounts' folders. The new folders win once they hold `settings.json`, `server.json` or `server`, so an older tern run later does not hide them. `~/.local/share/tern` alone does not count, since the browser preview kept its data there before.
 - **The home folder** is `HOME`, else `USERPROFILE` on Windows, which sets no `HOME`. tern-server reads it from the standard library.
 
+A backup file takes them to another computer without a credential ([moving tern](backup.md)).
+
 ### Credential storage on Linux
 
 The desktop app saves connection tokens in the default collection of the desktop's Secret Service. When the keyring is unavailable, the app cannot reconnect using a saved token. A new pairing can still connect for the current run, and the app warns that it could not save the connection. The app removes a legacy token from its file only after it confirms the keyring copy. To restore saved connections, start or unlock the keyring and restart tern.

@@ -9765,6 +9765,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-server-backup"
+version = "1.20261219.1"
+dependencies = [
+ "flate2",
+ "jiff",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "tern-protocol",
+ "tern-server-paths",
+ "tern-server-store",
+ "tern-server-wire",
+ "tracing",
+]
+
+[[package]]
 name = "tern-server-bridge"
 version = "1.20261219.1"
 dependencies = [

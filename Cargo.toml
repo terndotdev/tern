@@ -73,6 +73,7 @@ tern-server-acp-antigravity = { path = "crates/server-acp-antigravity" }
 tern-server-acp-core = { path = "crates/server-acp-core" }
 tern-server-assets = { path = "crates/server-assets" }
 tern-server-auth = { path = "crates/server-auth" }
+tern-server-backup = { path = "crates/server-backup" }
 tern-server-bridge = { path = "crates/server-bridge" }
 tern-server-claude = { path = "crates/server-claude" }
 tern-server-codex = { path = "crates/server-codex" }

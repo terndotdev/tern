@@ -1,0 +1,332 @@
+//! Whole exports from a computer that is a scratch home of its own.
+
+use std::fs;
+use std::path::PathBuf;
+
+use rusqlite::Connection;
+use serde_json::json;
+use tern_protocol::backup::*;
+use tern_server_store::db::Database;
+
+use crate::{Backup, Failure};
+
+const KEY: &str = "sk-ant-fake00000000000000000000";
+/// What each fake credential file holds, so an archive can be searched for it.
+const SECRET: &str = "FAKE-CREDENTIAL-CONTENT";
+
+struct Computer {
+    _root: tempfile::TempDir,
+    home: PathBuf,
+    folders: BackupFolders,
+    base: PathBuf,
+    backup: Backup,
+}
+
+/// A home folder of `user` with tern's folders in `place`, and an open and shut database.
+fn computer(user: &str, place: &str) -> Computer {
+    let root = tempfile::tempdir().unwrap();
+    let home = tern_server_paths::canonicalize(root.path())
+        .unwrap()
+        .join(user);
+    let data = home.join(place);
+    let base = data.join("server");
+    fs::create_dir_all(&base).unwrap();
+    drop(Database::open(&base.join("userdata")).unwrap());
+    let id = format!("environment-{user}");
+    let backup = Backup::new(
+        base.clone(),
+        Some(home.clone()),
+        Box::new(move || Ok(id.clone())),
+    );
+    Computer {
+        _root: root,
+        folders: BackupFolders {
+            config: data.display().to_string(),
+            data: data.display().to_string(),
+        },
+        home,
+        base,
+        backup,
+    }
+}
+
+impl Computer {
+    fn write(&self, path: &str, text: impl AsRef<[u8]>) {
+        let path = self.home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn data(&self, path: &str, text: impl AsRef<[u8]>) {
+        self.write(&format!("{}/{path}", self.folders.data), text);
+    }
+
+    fn database(&self) -> Connection {
+        Connection::open(self.base.join("userdata/statev2.sqlite")).unwrap()
+    }
+
+    fn path(&self, path: &str) -> String {
+        self.home.join(path).display().to_string()
+    }
+
+    fn export(&self, name: &str) -> Result<BackupExported, Failure> {
+        self.backup.export(&BackupExportInput {
+            path: self.path(name),
+            folders: self.folders.clone(),
+            sections: ALL.to_vec(),
+            agents: AGENTS.to_vec(),
+        })
+    }
+}
+
+const ALL: [BackupSection; 3] = [
+    BackupSection::App,
+    BackupSection::Server,
+    BackupSection::Chats,
+];
+const AGENTS: [BackupAgent; 3] = [BackupAgent::Claude, BackupAgent::Codex, BackupAgent::Gemini];
+
+/// al's computer: settings, a thread with an attachment, CLIs, and sign-ins that stay.
+fn als() -> Computer {
+    let al = computer("al", "Library/tern");
+    let home = al.path("");
+    let home = home.trim_end_matches('/');
+    al.data(
+        "settings.json",
+        json!({ "theme": "dark", "themes": [{ "name": "Mine" }], "nodePath": "/no/such/node" })
+            .to_string(),
+    );
+    al.data(
+        "server.json",
+        json!({ "servers": [{ "origin": "wss://vps", "token": SECRET }], "active": "wss://vps" })
+            .to_string(),
+    );
+    al.data("muted-threads.json", r#"["wss://vps t1"]"#);
+    al.data(
+        "claude-accounts.json",
+        json!({ "accounts": [
+            { "id": "a", "email": "al@example.com", "home": { "kind": "profile", "folder": "p" } },
+            { "id": "b", "home": { "kind": "default" } },
+        ] })
+        .to_string(),
+    );
+    al.data("tokens.json", SECRET);
+    al.data("claude-profiles/p/.credentials.json", SECRET);
+    al.data("server/userdata/secrets/key.bin", SECRET);
+    al.data("server/userdata/environment-id", "environment-al");
+    let claude = json!({ "driver": "claudeAgent", "config": {
+        "homePath": format!("{}/claude-profiles/p", al.folders.data),
+        "binaryPath": format!("{home}/bin/claude"),
+    } });
+    al.data(
+        "server/userdata/settings.json",
+        json!({
+            "worktreesDirectory": format!("{home}/trees"),
+            "customSkills": { "review": {
+                "description": "Reviews.", "instructions": format!("Look in {home}/work."),
+            } },
+            "customHooks": { "h": {
+                "event": "stop", "command": format!("{home}/bin/notify done"), "timeout": 60,
+            } },
+            "mcpServers": { "linear": { "transport": {
+                "type": "http", "url": "https://mcp.example/a",
+                "headers": [{ "name": "Authorization", "value": SECRET, "sensitive": true }],
+            } } },
+            "providerInstances": { "claudeAgent": claude },
+        })
+        .to_string(),
+    );
+    al.data("server/userdata/workflows/ship.json", r#"{"name":"ship"}"#);
+    al.data("server/userdata/attachments/t1/shot.png", [0x89, 1, 2, 3]);
+    al.write(".claude/CLAUDE.md", format!("Notes are in {home}/notes.\n"));
+    al.write(
+        ".claude/settings.json",
+        json!({ "env": { "ANTHROPIC_API_KEY": KEY } }).to_string(),
+    );
+    al.write(".claude/skills/pdf/SKILL.md", "Read PDFs.");
+    al.write(".claude/skills/pdf/key.md", format!("It is {KEY}"));
+    al.write(".claude/.credentials.json", SECRET);
+    al.write(".claude/projects/x/session.jsonl", SECRET);
+    al.write(".claude.json", SECRET);
+    al.write(
+        ".codex/config.toml",
+        format!("model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.\"{home}/work\"]\n"),
+    );
+    al.write(".codex/auth.json", SECRET);
+    al.write(".gemini/GEMINI.md", "Be brief.");
+    al.write(".gemini/oauth_creds.json", SECRET);
+    fill(&al, "One", &format!("{home}/work"));
+    al
+}
+
+/// A project with a thread that ran, and everything around it that does not move along as it is.
+fn fill(computer: &Computer, title: &str, folder: &str) {
+    let now = "2026-12-24T00:00:00.000Z";
+    let thread = json!({
+        "id": "t1", "worktreePath": format!("{folder}/tree"),
+        "limitRecovery": { "autoResume": true },
+        "pullRequests": [{ "url": "https://x/1", "watch": { "state": "on" } }],
+    });
+    let native = json!({ "id": "pt1", "status": "idle", "nativeThreadRef": { "nativeId": "n1" } });
+    let message = json!({ "id": "m1", "text": format!("Open {folder}/main.rs") });
+    let database = computer.database();
+    let run = |sql: &str, values: &[&str]| {
+        database
+            .execute(sql, rusqlite::params_from_iter(values))
+            .unwrap();
+    };
+    run(
+        "INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, \
+         created_at, updated_at) VALUES ('p1', ?1, ?2, '[]', ?3, ?3)",
+        &[title, folder, now],
+    );
+    run(
+        "INSERT INTO orchestration_v2_projection_threads (thread_id, project_id, title, \
+         default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json) \
+         VALUES ('t1', 'p1', ?1, 'claudeAgent', 'full-access', 'default', ?2, ?2, ?3)",
+        &[title, now, &thread.to_string()],
+    );
+    run(
+        "INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, \
+         provider, status, updated_at, payload_json) VALUES ('pt1', 't1', 'claudeAgent', 'idle', \
+         ?1, ?2)",
+        &[now, &native.to_string()],
+    );
+    run(
+        "INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, streaming, \
+         created_at, updated_at, payload_json, search_text) VALUES ('m1', 't1', 'user', 0, ?1, ?1, \
+         ?2, ?3)",
+        &[now, &message.to_string(), &format!("Open {folder}/main.rs")],
+    );
+    run(
+        "INSERT INTO scheduled_tasks (task_id, title, prompt, enabled, schedule_json, project_id, \
+         workspace_strategy_json, model_selection_json, runtime_mode, interaction_mode, created_by, \
+         creation_source, created_at, updated_at, next_run_at, last_run_status, run_count, \
+         webhook_token, webhook_secret) VALUES ('s1', 'Daily', 'Go', 1, '{}', 'p1', '{}', '{}', \
+         'full-access', 'default', 'user', 'app', ?1, ?1, ?1, 'never', 0, ?2, ?2)",
+        &[now, SECRET],
+    );
+    run(
+        "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key, title, \
+         status, started_at, updated_at) VALUES ('r1', 'ship', 1, 'x', 'k', 'Ship', 'running', ?1, \
+         ?1)",
+        &[now],
+    );
+    run(
+        "INSERT INTO orchestration_v2_effect_outbox (effect_id, command_id, thread_id, effect_type, \
+         payload_json, status, available_at, created_at, updated_at) VALUES ('e1', 'c1', 't1', \
+         'provider-turn.start', '{}', 'pending', ?1, ?1, ?1)",
+        &[now],
+    );
+    client(computer, SECRET);
+}
+
+fn client(computer: &Computer, session: &str) {
+    let sql = "INSERT INTO auth_sessions (session_id, subject, scopes, method, issued_at, \
+               expires_at) VALUES (?1, 'phone', '[]', 'x', 'x', 'x')";
+    computer.database().execute(sql, [session]).unwrap();
+}
+
+/// Everything in a backup file, unpacked.
+fn unpacked(path: &str) -> Vec<u8> {
+    let mut content = Vec::new();
+    let file = fs::File::open(path).unwrap();
+    std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(file), &mut content).unwrap();
+    content
+}
+
+fn holds(content: &[u8], text: &str) -> bool {
+    content
+        .windows(text.len())
+        .any(|window| window == text.as_bytes())
+}
+
+#[test]
+fn a_backup_holds_no_credential_and_says_what_it_left() {
+    let al = als();
+    let exported = al.export("a.tern-backup").unwrap();
+    let content = unpacked(&exported.path);
+    assert!(holds(&content, "Look in "));
+    assert!(!holds(&content, SECRET) && !holds(&content, KEY));
+    let left: Vec<&str> = exported
+        .left_out
+        .iter()
+        .map(|left| left.path.as_str())
+        .collect();
+    for expected in [
+        "settings.json: mcpServers.linear.transport.headers.Authorization",
+        "~/.claude/settings.json: env.ANTHROPIC_API_KEY",
+        "~/.claude/skills/pdf/key.md",
+        "~/.codex/config.toml: notify_token",
+    ] {
+        assert!(left.contains(&expected), "{expected} in {left:?}");
+    }
+    // What tern does while it exports is not left behind.
+    assert_eq!(fs::read_dir(al.base.join("exports")).unwrap().count(), 0);
+}
+
+#[test]
+fn threads_at_work_stop_an_export_of_the_chats() {
+    let al = als();
+    al.database()
+        .execute(
+            "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, \
+             status, requested_at, payload_json) VALUES ('r', 't1', 1, 'x', 'running', 'x', '{}')",
+            [],
+        )
+        .unwrap();
+    let survey = al.backup.survey(&al.folders).unwrap();
+    assert_eq!(survey.running_threads, 1);
+    assert_eq!(survey.agents.len(), 3);
+    let refused = al.export("a.tern-backup").unwrap_err();
+    assert_eq!(refused.reason, BackupErrorReason::Running);
+    assert!(!al.home.join("a.tern-backup").exists());
+}
+
+#[test]
+fn an_export_writes_nowhere_among_terns_own_files() {
+    let al = als();
+    let refused = al.export("Library/tern/settings.json").unwrap_err();
+    assert_eq!(refused.reason, BackupErrorReason::Folder);
+    let settings = fs::read(al.home.join("Library/tern/settings.json")).unwrap();
+    assert!(settings.starts_with(b"{"));
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_followed_only_within_the_home_folder() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    let al = computer("al", "tern");
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("a.md"), "outside").unwrap();
+    al.write("dotfiles/CLAUDE.md", "Kept elsewhere.");
+    al.write(".ssh/id_ed25519", "a key");
+    al.write(".claude/skills/own/SKILL.md", "Mine.");
+    let link = |to: &Path, at: &str| symlink(to, al.home.join(".claude").join(at)).unwrap();
+    link(&al.home.join("dotfiles/CLAUDE.md"), "CLAUDE.md");
+    link(outside.path(), "skills/theirs");
+    link(&al.home.join(".ssh"), "skills/keys");
+    link(&al.home.join(".claude/skills"), "skills/own/again");
+    let found = crate::agents::collect(&al.home, BackupAgent::Claude);
+    let paths: Vec<&str> = found.items.iter().map(|item| item.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "agents/claude/CLAUDE.md",
+            "agents/claude/skills/own/SKILL.md"
+        ]
+    );
+    let left: Vec<_> = (found.left_out.iter())
+        .map(|left| (left.path.as_str(), left.reason))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("~/.claude/skills/keys", BackupLeftOutReason::Credential),
+            ("~/.claude/skills/own/again", BackupLeftOutReason::Link),
+            ("~/.claude/skills/theirs", BackupLeftOutReason::Link),
+        ]
+    );
+}

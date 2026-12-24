@@ -1,0 +1,167 @@
+//! What the AI CLIs keep in their own folders in the home folder and tern takes along when the
+//! user asks: instructions, skills, commands, rules and settings, without the credentials in them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use tern_protocol::backup::{BackupAgent, BackupLeftOut, BackupLeftOutReason as Why};
+
+use crate::archive::Item;
+use crate::places::{AgentFolder, is_portable, is_private};
+use crate::secrets;
+
+const FILE_LIMIT: u64 = 10 * 1024 * 1024;
+const FILES_LIMIT: usize = 20_000;
+const DEPTH_LIMIT: usize = 16;
+
+/// What there is of one CLI's configuration to take along, and what stays.
+#[derive(Default)]
+pub struct Found {
+    pub items: Vec<Item>,
+    pub left_out: Vec<BackupLeftOut>,
+}
+
+impl Found {
+    pub fn leave(&mut self, path: impl Into<String>, reason: Why) {
+        self.left_out.push(BackupLeftOut {
+            path: path.into(),
+            reason,
+        });
+    }
+}
+
+pub fn collect(home: &Path, agent: BackupAgent) -> Found {
+    let folder = AgentFolder::of(agent);
+    let mut found = Found::default();
+    // Links are followed only within the home folder, since dotfiles are often kept elsewhere
+    // in it and linked in place.
+    let Ok(home) = tern_server_paths::canonicalize(home) else {
+        return found;
+    };
+    for entry in folder.entries() {
+        let from = home.join(folder.folder).join(entry);
+        let names = vec![entry.to_owned()];
+        add(&home, folder, &from, &names, &mut Vec::new(), &mut found);
+    }
+    found
+}
+
+fn add(
+    home: &Path,
+    folder: &AgentFolder,
+    from: &Path,
+    names: &[String],
+    above: &mut Vec<PathBuf>,
+    found: &mut Found,
+) {
+    if fs::symlink_metadata(from).is_err() {
+        return;
+    }
+    let shown = format!("~/{}/{}", folder.folder, names.join("/"));
+    let Ok(real) = tern_server_paths::canonicalize(from) else {
+        return found.leave(shown, Why::Unreadable);
+    };
+    if !real.starts_with(home) || real == home {
+        return found.leave(shown, Why::Link);
+    }
+    // The names a link leads through count as its own does.
+    let inside = real.strip_prefix(home).unwrap_or(&real);
+    if inside
+        .iter()
+        .any(|name| is_private(&name.to_string_lossy()))
+    {
+        return found.leave(shown, Why::Credential);
+    }
+    let Ok(metadata) = fs::metadata(&real) else {
+        return found.leave(shown, Why::Unreadable);
+    };
+    if metadata.is_dir() {
+        if above.contains(&real) || above.len() >= DEPTH_LIMIT {
+            return found.leave(shown, Why::Link);
+        }
+        let Ok(entries) = fs::read_dir(&real) else {
+            return found.leave(shown, Why::Unreadable);
+        };
+        let mut inside: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
+        inside.sort();
+        above.push(real.clone());
+        for name in inside {
+            let shown = format!("{shown}/{}", name.to_string_lossy());
+            match name.to_str() {
+                // What tools leave behind is not worth a word; a sign-in is.
+                Some(name) if is_private(name) => {
+                    if real.join(name).is_file() && !name.eq_ignore_ascii_case(".ds_store") {
+                        found.leave(shown, Why::Credential);
+                    }
+                }
+                Some(name) if is_portable(name) => {
+                    let names = [names, &[name.to_owned()]].concat();
+                    add(home, folder, &real.join(name), &names, above, found);
+                }
+                _ => found.leave(shown, Why::Unreadable),
+            }
+        }
+        above.pop();
+        return;
+    }
+    if !metadata.is_file() {
+        return found.leave(shown, Why::Unreadable);
+    }
+    if metadata.len() > FILE_LIMIT || found.items.len() >= FILES_LIMIT {
+        return found.leave(shown, Why::TooLarge);
+    }
+    let Ok(content) = fs::read(&real) else {
+        return found.leave(shown, Why::Unreadable);
+    };
+    let mut removed = Vec::new();
+    let content = match cleaned(names, content, &mut removed) {
+        Ok(content) => content,
+        Err(reason) => return found.leave(shown, reason),
+    };
+    for at in removed {
+        found.leave(format!("{shown}: {at}"), Why::Credential);
+    }
+    let mut item = Item::bytes(
+        format!("agents/{}/{}", folder.name, names.join("/")),
+        content,
+    );
+    item.executable = is_executable(&metadata);
+    found.items.push(item);
+}
+
+/// The file without its credentials, or why it stays. Only the settings at the top of the folder
+/// are taken apart; any other file with a credential in it stays whole.
+fn cleaned(names: &[String], content: Vec<u8>, removed: &mut Vec<String>) -> Result<Vec<u8>, Why> {
+    let clean = match names {
+        [name] if name.ends_with(".json") => {
+            let mut value: Value = serde_json::from_slice(&content).map_err(|_| Why::Unreadable)?;
+            secrets::json(&mut value, "", removed);
+            if removed.is_empty() {
+                content
+            } else {
+                serde_json::to_vec_pretty(&value).map_err(|_| Why::Unreadable)?
+            }
+        }
+        [name] if name.ends_with(".toml") => {
+            let text = String::from_utf8(content).map_err(|_| Why::Unreadable)?;
+            secrets::toml(&text, removed).into_bytes()
+        }
+        _ => content,
+    };
+    if secrets::holds_token(&clean) {
+        return Err(Why::Credential);
+    }
+    Ok(clean)
+}
+
+#[cfg(unix)]
+fn is_executable(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(windows)]
+fn is_executable(_metadata: &fs::Metadata) -> bool {
+    false
+}

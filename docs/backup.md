@@ -1,0 +1,35 @@
+# Moving tern to another computer
+
+tern writes what the user chose to one file, `<name>.tern-backup`, to take it to another computer. `tern-server` does it (`tern-server-backup`), for the tern app that runs it, over `tern.backup.*` (`tern_protocol::backup`). Any other client is refused with `notAllowed`, whatever its scopes: the calls read whole folders of the computer.
+
+**Decided by the user (#1435):** a backup file never holds a credential, so every account needs signing in again. The AI CLIs' own configuration goes along only when the user chooses it.
+
+## What goes along
+
+| Part | Path in the file | What |
+| --- | --- | --- |
+| `app` | `app/` | The app's settings with the themes and the shortcuts, the servers it follows without their tokens, the muted threads, and the Claude accounts in their order, each one signed out |
+| `server` | `server/` | The server's settings with the skills, hooks and MCP servers written in tern, and the workflow definitions |
+| `chats` | `chats/` | A copy of the database, and the attachments |
+| An AI CLI, each chosen on its own | `agents/<name>/` | Instructions, settings, skills, agents, commands, rules and hooks of `~/.claude`, `~/.codex` or `~/.gemini` |
+
+`places.rs` lists every path a file may have, and both writing and reading go by it. A CLI's sign-in, sessions and caches have no place there, and neither has whatever a CLI adds later.
+
+## What stays
+
+Each of these is named to the user after an export, by its path or its setting and never by its value (`leftOut`):
+
+- **Credentials.** `userdata/secrets`, the keyring, `tokens.json`, the accounts' folders and the CLIs' sign-ins are not read. A setting that holds one is blanked or dropped, by its name and by the shape of its value (`secrets.rs`), and any other file with one in it stays whole. A reference to a password manager's item goes along, since it is no secret.
+- **What lets a client in**: pairing links, sessions, linked devices and servers, webhook tokens and deliveries, workflow hooks and approved commands are deleted from the database's copy, which is then written anew (`VACUUM`), so nothing deleted is left in its pages.
+- **Links** that lead out of the home folder. One within it is followed, since dotfiles are often kept elsewhere and linked in place.
+- **Files over 10 MB** in a CLI's folder, and names that not every OS can hold.
+
+What was said in a thread goes along as it is, a key someone pasted into a message too, so the file is worth as much care as tern's own folder.
+
+Usage caches, logs, worktrees and the folders of threads without a project stay without a word.
+
+## The file
+
+A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it.
+
+The database is copied with SQLite's online backup, so the server goes on meanwhile. An export of the chats waits for agents to finish (`running`): a turn cut in the middle could not go on elsewhere.

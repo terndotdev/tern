@@ -1,0 +1,32 @@
+[package]
+name = "tern-server-backup"
+description = "tern-server's backup file: what a computer's tern takes along to another, without a credential"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+
+[dependencies]
+flate2 = "1"
+jiff.workspace = true
+regex = "1"
+# The online backup copies a database other connections still write.
+rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tar = "0.4"
+tempfile = "3"
+tern-protocol.workspace = true
+tern-server-paths.workspace = true
+tern-server-store.workspace = true
+tern-server-wire.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
