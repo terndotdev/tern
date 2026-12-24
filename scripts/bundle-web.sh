@@ -21,8 +21,13 @@ cp "$root/assets/icons"/tern-{light,dark}.svg "$stage/assets/icons/"
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 dist="$(cd "$out" && pwd)/dist"
-npm --prefix "$stage/web" ci
-npm --prefix "$stage/web" run build -- --outDir "$dist"
+# Run npm from inside the stage: npm 11 fails `npm ci` when --prefix goes
+# through a symlink, as macOS's temporary folder (/var/folders) does.
+(
+	cd "$stage/web"
+	npm ci
+	npm run build -- --outDir "$dist"
+)
 test -s "$dist/index.html"
 test -s "$dist/.vite/manifest.json"
 test -s "$dist/sw.js"
