@@ -23,6 +23,15 @@ ureq.workspace = true
 url.workspace = true
 uuid.workspace = true
 
+# Tests play a server on another computer, behind TLS.
+[dev-dependencies]
+base64.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tern-backend.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite.workspace = true
+
 [lints]
 workspace = true
 

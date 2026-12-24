@@ -4,6 +4,7 @@
 
 use gpui_kit::App;
 use tern_connections::pairing::PairingError;
+use tern_core::transport::ReachError;
 use tern_l10n::Locale;
 
 /// The servers' text in the language the window shows.
@@ -36,6 +37,8 @@ pub struct Text {
     pub connected_but_unsaved: fn(&str) -> String,
     pub session_rejected: &'static str,
     pub server_session_rejected: fn(&str) -> String,
+    /// tern did not dial a server because its address is not encrypted.
+    pub server_unencrypted: fn(&str) -> String,
     pub session_unreadable: fn(&str) -> String,
     pub session_remove_failed: fn(&str) -> String,
     pub pairing_error: fn(&PairingError) -> String,
@@ -87,7 +90,7 @@ static EN: Text = Text {
     connect_heading: "Connect to a server",
     add_server_heading: "Add a server",
     connect_help: "Paste the pairing link from the server on the other machine. A server address and a code work too.",
-    server_placeholder: "Server, such as 192.168.0.2:3773",
+    server_placeholder: "Server, such as server.example.com",
     code_placeholder: "Pairing link or code",
     connect: "Connect",
     connecting: "Connecting…",
@@ -96,6 +99,11 @@ static EN: Text = Text {
     session_rejected: "The server no longer accepts this session. Pair again.",
     server_session_rejected: |name| {
         format!("{name} no longer accepts this session. Pair again to use it.")
+    },
+    server_unencrypted: |name| {
+        format!(
+            "tern didn't connect to {name} because its address isn't encrypted. Remove the server and pair again with an address that starts with wss:// or https://."
+        )
     },
     session_unreadable: |error| format!("Could not read the saved session. {error}."),
     session_remove_failed: |error| format!("Could not remove the saved connection. {error}."),
@@ -159,7 +167,7 @@ static KO: Text = Text {
     connect_heading: "서버에 연결",
     add_server_heading: "서버 추가",
     connect_help: "다른 컴퓨터의 서버에서 받은 페어링 링크를 붙여 넣으세요. 서버 주소와 코드로도 연결할 수 있어요.",
-    server_placeholder: "서버 (예: 192.168.0.2:3773)",
+    server_placeholder: "서버 (예: server.example.com)",
     code_placeholder: "페어링 링크 또는 코드",
     connect: "연결",
     connecting: "연결 중…",
@@ -169,15 +177,34 @@ static KO: Text = Text {
     server_session_rejected: |name| {
         format!("“{name}” 서버가 세션을 거부했어요. 다시 페어링하세요.")
     },
+    server_unencrypted: |name| {
+        format!(
+            "“{name}” 서버의 주소가 암호화되지 않아 연결하지 않았어요. 서버를 제거하고 wss:// 또는 https://로 시작하는 주소로 다시 페어링하세요."
+        )
+    },
     session_unreadable: |error| format!("저장된 세션을 읽지 못했어요. {error}."),
     session_remove_failed: |error| format!("저장된 연결을 삭제하지 못했어요. {error}."),
-    pairing_error: |error| match error {
+    pairing_error: |error| {
+        match error {
         PairingError::NoServer => "서버 주소를 입력하세요".to_owned(),
         PairingError::NoCode => "페어링 코드나 링크를 입력하세요".to_owned(),
         PairingError::BadServer(server) => format!("“{server}”은(는) 올바른 서버 주소가 아니에요"),
         PairingError::Expired => "페어링 코드가 틀렸거나 이미 쓰였거나 만료됐어요".to_owned(),
         PairingError::Refused(reason) => format!("서버가 페어링 코드를 거부했어요: {reason}"),
         PairingError::Unreachable(reason) => format!("서버에 연결할 수 없어요: {reason}"),
+        PairingError::Reach(error) => match error {
+            ReachError::Invalid(server) => {
+                format!("“{server}”은(는) 올바른 서버 주소가 아니에요")
+            }
+            ReachError::Unencrypted(server) => format!(
+                "“{server}”은(는) 암호화되지 않은 주소라 연결하지 않아요. wss:// 또는 https://로 시작하는 주소를 입력하세요"
+            ),
+            ReachError::NoTls => "서버가 HTTPS를 쓰지 않아요. 리버스 프록시 등으로 서버에 HTTPS를 설정하고 그 주소를 입력하세요".to_owned(),
+            ReachError::Untrusted => "이 컴퓨터가 서버의 인증서를 신뢰하지 않아요. 인증서를 발급한 인증 기관을 이 컴퓨터의 신뢰하는 인증서에 추가하고 다시 시도하세요".to_owned(),
+            ReachError::BadCertificate(reason) => format!("서버의 인증서가 올바르지 않아요: {reason}"),
+            ReachError::NoAuthorities => "이 컴퓨터가 신뢰하는 인증서를 읽지 못했어요. 인증서가 설치되어 있는지 확인하고 tern을 다시 시작한 뒤 시도하세요".to_owned(),
+        },
+    }
     },
     remove_server_title: "서버를 제거할까요?",
     remove_server_body: |name| {

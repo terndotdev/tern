@@ -336,7 +336,7 @@ fn usage_servers(cx: &App) -> Vec<tern_usage_view::host::Server> {
                 ConnectionStatus::Connecting | ConnectionStatus::Disconnected(_) => {
                     Link::Connecting
                 }
-                ConnectionStatus::Unauthorized => Link::Refused,
+                ConnectionStatus::Unauthorized | ConnectionStatus::Unencrypted => Link::Refused,
             };
             Some(tern_usage_view::host::Server {
                 key: key.origin().to_owned(),

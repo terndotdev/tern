@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tern_backend::Events;
-use tern_core::Endpoint;
+use tern_core::{Endpoint, transport};
 use tern_protocol::device::DevicePlatform;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -187,10 +187,13 @@ fn video(
     device: &str,
 ) {
     let stopped = || own.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: ureq::Agent = match transport::agent(url) {
+        Ok(agent) => agent.build().into(),
+        Err(error) => {
+            events.send(DeviceEvent::Status(device.to_owned(), error.to_string()));
+            return;
+        }
+    };
     let mut rotator = Rotator::new();
     while !stopped() {
         let response = agent
@@ -281,8 +284,8 @@ async fn helper(
         if let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) {
             request.headers_mut().insert(AUTHORIZATION, value);
         }
-        let socket = match tokio_tungstenite::connect_async(request).await {
-            Ok((socket, _)) => socket,
+        let socket = match transport::websocket(request, None).await {
+            Ok(socket) => socket,
             Err(_) => {
                 tokio::time::sleep(RETRY_DELAY).await;
                 continue;
@@ -344,8 +347,8 @@ async fn android_socket(
         if let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) {
             request.headers_mut().insert(AUTHORIZATION, value);
         }
-        let socket = match tokio_tungstenite::connect_async(request).await {
-            Ok((socket, _)) => socket,
+        let socket = match transport::websocket(request, None).await {
+            Ok(socket) => socket,
             Err(error) => {
                 events.send(DeviceEvent::Status(device.clone(), error.to_string()));
                 tokio::time::sleep(RETRY_DELAY).await;

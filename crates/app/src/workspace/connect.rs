@@ -44,7 +44,10 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext as _, TestAppContext};
 
-    use super::{Backend, ServerKey, Workspace, local_server, prefs, saved, test_support};
+    use super::{
+        Backend, ConnectionStatus, Event, ServerKey, Workspace, local_server, prefs, saved,
+        test_support,
+    };
 
     #[test]
     fn failed_start_leaves_the_active_server_alone() {
@@ -100,6 +103,38 @@ mod tests {
                 assert!(current.backend.same_backend(&backend));
                 assert_eq!(current.token, "old");
                 assert_eq!(this.notice.as_deref(), Some(message.as_str()));
+            })
+        });
+    }
+
+    #[test]
+    fn servers_with_an_unencrypted_address_stay_and_a_notice_names_each() {
+        test_support::run_in_scratch(&format!("{}::unencrypted_in_scratch", module_path!()));
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "runs in the subprocess with a scratch home"]
+    fn unencrypted_in_scratch(cx: &mut TestAppContext) {
+        let (workspace, cx) = test_support::open_window(cx);
+        cx.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                let keys = ["ws://192.168.0.2:3773", "ws://studio.example:3773"]
+                    .map(|origin| ServerKey(origin.into()));
+                for key in &keys {
+                    let (_, events) = tokio::sync::mpsc::unbounded_channel();
+                    let started = Ok((Backend::unconnected(), events));
+                    this.finish_start(key.clone(), "token".into(), started, cx);
+                }
+                for key in &keys {
+                    this.receive(key, Event::Status(ConnectionStatus::Unencrypted), cx);
+                }
+                let notice = this.notice.clone().unwrap();
+                for key in &keys {
+                    let server = this.servers.get(key).unwrap();
+                    assert_eq!(server.status, ConnectionStatus::Unencrypted);
+                    assert!(notice.contains(key.label()), "{notice}");
+                }
+                assert!(notice.contains("wss://"), "{notice}");
             })
         });
     }
