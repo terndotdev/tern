@@ -28,7 +28,7 @@ use super::super::rows::Place;
 use super::super::run::{column, fact, facts, note, section, skeleton};
 use super::super::steps::{INDENT, stands_for};
 use super::super::text::t as page;
-use super::super::{Go, flow, launcher, list, marks, names, tabs};
+use super::super::{Go, Leave, flow, launcher, list, marks, names, open_pane, tabs};
 use super::text::t;
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
@@ -133,33 +133,15 @@ impl LibraryPane {
     /// The open workflow, with the way back to the list when it takes the
     /// list's place.
     pub(super) fn render_open(&self, back: bool, cx: &Context<Self>) -> AnyElement {
-        let open = cx.processor(Self::render_parts);
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .children(back.then(|| {
-                let (app, focus) = (self.app.clone(), self.focus.clone());
-                h_flex()
-                    .flex_none()
-                    .h(px(40.))
-                    .px_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("workflow-library-back")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .label(t(cx).back)
-                            .on_click(move |_, window, cx| {
-                                focus.focus(window, cx);
-                                app.browse(Browsing::Leave, cx);
-                            }),
-                    )
-            }))
-            .child(div().flex_1().min_h_0().w_full().child(in_room(open)))
-            .into_any_element()
+        let back = back.then(|| {
+            let (app, focus) = (self.app.clone(), self.focus.clone());
+            let leave: Leave = Box::new(move |window, cx| {
+                focus.focus(window, cx);
+                app.browse(Browsing::Leave, cx);
+            });
+            ("workflow-library-back", t(cx).back, leave)
+        });
+        open_pane(in_room(cx.processor(Self::render_parts)), back, cx)
     }
 
     /// What there is of the open workflow, in the `room` it has.

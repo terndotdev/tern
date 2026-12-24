@@ -1,7 +1,6 @@
 //! The open run: where it stands, what it asks, its steps and what happened in
 //! it.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -18,7 +17,7 @@ use super::question::{cancel_button, pause_button};
 use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, activity, marks, names, workflow_title};
+use super::{Leave, WorkflowsPage, activity, marks, names, open_pane, workflow_title};
 use crate::host;
 
 /// The widest the run's lines go. A flow can be wider.
@@ -44,36 +43,18 @@ impl WorkflowsPage {
     /// The open run, with the way back to the list when it takes the list's
     /// place.
     pub(super) fn render_run(&self, back: bool, cx: &Context<Self>) -> AnyElement {
-        let border = cx.theme().border;
         let run = cx.processor(Self::render_open);
         let page = cx.entity();
         let run = in_room_settled(run, move |cx| page.read(cx).is_settled(cx));
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .children(back.then(|| {
-                let (app, focus) = (self.app.clone(), self.focus.clone());
-                h_flex()
-                    .flex_none()
-                    .h(px(40.))
-                    .px_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        Button::new("workflow-run-back")
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowLeft)
-                            .label(t(cx).back)
-                            .on_click(move |_, window, cx| {
-                                focus.focus(window, cx);
-                                app.open_run(None, cx);
-                            }),
-                    )
-            }))
-            .child(div().flex_1().min_h_0().w_full().child(run))
-            .into_any_element()
+        let back = back.then(|| {
+            let (app, focus) = (self.app.clone(), self.focus.clone());
+            let leave: Leave = Box::new(move |window, cx| {
+                focus.focus(window, cx);
+                app.open_run(None, cx);
+            });
+            ("workflow-run-back", t(cx).back, leave)
+        });
+        open_pane(run, back, cx)
     }
 
     /// What there is of the open run, in the `room` it has.

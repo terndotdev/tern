@@ -6,18 +6,15 @@ use tern_protocol::workflow::{WorkflowDefinitionMark, WorkflowStartKind};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled::workflows::state::library::DefinitionState;
 
+use super::super::list::Words;
+
 pub(super) fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
 }
 
 pub(super) struct Text {
     // The list.
-    pub loading: &'static str,
-    pub offline_hint: &'static str,
-    pub unread: &'static str,
-    pub stale: &'static str,
-    pub updating: &'static str,
-    pub stale_unread: fn(&str) -> String,
+    pub list: Words,
     pub off: &'static str,
     pub yours: &'static str,
     pub refresh: &'static str,
@@ -131,12 +128,14 @@ impl Text {
 }
 
 static EN: Text = Text {
-    loading: "Loading the workflows",
-    offline_hint: "tern keeps trying. The workflows show once the server is back.",
-    unread: "Couldn't load the workflows",
-    stale: "Not connected to the server. These are the workflows as they were last.",
-    updating: "Updating the workflows…",
-    stale_unread: |reason| format!("Couldn't update the workflows. {reason}"),
+    list: Words {
+        loading: "Loading the workflows",
+        offline_hint: "tern keeps trying. The workflows show once the server is back.",
+        unread: "Couldn't load the workflows",
+        stale: "Not connected to the server. These are the workflows as they were last.",
+        updating: "Updating the workflows…",
+        stale_unread: |reason| format!("Couldn't update the workflows. {reason}"),
+    },
     off: "Workflows are off on this server, so none can start.",
     yours: "Your workflows",
     refresh: "Refresh",
@@ -227,12 +226,14 @@ static EN: Text = Text {
 };
 
 static KO: Text = Text {
-    loading: "워크플로우를 불러오는 중",
-    offline_hint: "다시 연결하고 있어요. 연결되면 워크플로우가 보여요.",
-    unread: "워크플로우를 불러오지 못했어요",
-    stale: "서버와 연결이 끊겼어요. 마지막으로 받은 상태예요.",
-    updating: "새로 불러오는 중…",
-    stale_unread: |reason| format!("새로 불러오지 못했어요. {reason}"),
+    list: Words {
+        loading: "워크플로우를 불러오는 중",
+        offline_hint: "다시 연결하고 있어요. 연결되면 워크플로우가 보여요.",
+        unread: "워크플로우를 불러오지 못했어요",
+        stale: "서버와 연결이 끊겼어요. 마지막으로 받은 상태예요.",
+        updating: "새로 불러오는 중…",
+        stale_unread: |reason| format!("새로 불러오지 못했어요. {reason}"),
+    },
     off: "이 서버에서 워크플로우가 꺼져 있어서 시작할 수 없어요.",
     yours: "내 워크플로우",
     refresh: "새로고침",

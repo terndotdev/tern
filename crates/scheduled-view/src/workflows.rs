@@ -13,10 +13,9 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
@@ -500,48 +499,96 @@ impl WorkflowsPage {
             state => state,
         };
         let narrow = self.is_narrow();
-        let panes = h_flex().flex_1().min_h_0().w_full().items_stretch();
-        let panes = if narrow && open.is_some() {
-            panes.child(self.render_run(true, cx))
-        } else {
-            let list = match state {
-                Some(state) => state,
-                None => self.render_list(workflows, narrow, window, cx),
-            };
-            let border = cx.theme().border;
-            panes
-                .child(
-                    v_flex()
-                        .h_full()
-                        .min_w_0()
-                        .map(|pane| match narrow {
-                            true => pane.flex_1(),
-                            false => pane
-                                .flex_none()
-                                .w(px(LIST_WIDTH))
-                                .border_r_1()
-                                .border_color(border),
-                        })
-                        .child(list),
-                )
-                .children((!narrow).then(|| {
-                    match open {
-                        Some(_) => self.render_run(false, cx),
-                        None => look::empty_state(Lucide::Workflow, t(cx).pick_run, None, cx)
-                            .flex_1()
-                            .into_any_element(),
-                    }
-                }))
-        };
+        let covered = narrow && open.is_some();
+        let list = (!covered).then(|| match state {
+            Some(state) => state,
+            None => self.render_list(workflows, narrow, window, cx),
+        });
+        let open = open.map(|_| self.render_run(narrow, cx));
         v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
             .children(list::notice(workflows, &self.app, cx))
-            .child(panes)
+            .child(side_by_side(
+                list,
+                open,
+                (Lucide::Workflow, t(cx).pick_run),
+                narrow,
+                cx,
+            ))
             .into_any_element()
     }
 }
+
+/// A `list` beside what is `open` of it, or beside the hint to `pick` one. On a
+/// `narrow` page either has the whole of it.
+fn side_by_side(
+    list: Option<AnyElement>,
+    open: Option<AnyElement>,
+    (icon, pick): (Lucide, &'static str),
+    narrow: bool,
+    cx: &App,
+) -> Div {
+    let border = cx.theme().border;
+    let hint = (open.is_none() && !narrow).then(|| {
+        look::empty_state(icon, pick, None, cx)
+            .flex_1()
+            .into_any_element()
+    });
+    let list = list.map(|list| {
+        let pane = v_flex().h_full().min_w_0().child(list);
+        match narrow {
+            true => pane.flex_1(),
+            false => pane
+                .flex_none()
+                .w(px(LIST_WIDTH))
+                .border_r_1()
+                .border_color(border),
+        }
+    });
+    h_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .items_stretch()
+        .children(list)
+        .children(open.or(hint))
+}
+
+/// What is open of a list, under the way `back` to the list whose place it took:
+/// the button's id and label, and what leaves for the list.
+fn open_pane(
+    content: impl IntoElement,
+    back: Option<(&'static str, &'static str, Leave)>,
+    cx: &App,
+) -> AnyElement {
+    let back = back.map(|(id, label, leave)| {
+        let button = Button::new(id)
+            .debug_selector(move || id.into())
+            .ghost()
+            .small()
+            .icon(IconName::ArrowLeft)
+            .label(label)
+            .on_click(move |_, window, cx| leave(window, cx));
+        h_flex()
+            .flex_none()
+            .h(px(40.))
+            .px_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(button)
+    });
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .children(back)
+        .child(div().flex_1().min_h_0().w_full().child(content))
+        .into_any_element()
+}
+
+type Leave = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// What the model picker says of a step that the user gives back the agent of
 /// its run's plan, which only the server knows.
