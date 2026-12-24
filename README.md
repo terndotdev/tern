@@ -56,7 +56,10 @@ macOS는 Apple Silicon Mac을 지원합니다. Apple 공증을 거쳐 다운받�
 
 ## 코드 구조
 
-앱은 Rust와 [GPUI](https://gpui.rs)로 작성했습니다. [Rust 서버](docs/server.md)가 스레드, Git, 터미널을 관리하고 Codex와 Antigravity를 실행합니다. Claude Code는 [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 사용하는 [Node.js 어댑터](bridge/)를 통해 실행합니다. [웹 클라이언트](web/)는 React와 TypeScript로 구성되어 있습니다.
+- **데스크탑 앱**: Rust와 [GPUI](https://gpui.rs)로 작성했습니다.
+- **[Rust 서버](docs/server.md)**: 스레드, Git, 터미널을 관리하고 Codex와 Antigravity를 실행합니다.
+- **[Node.js 어댑터](bridge/)**: [Claude Agent SDK](docs/integrations.md#the-claude-agent-sdk)를 통해 Claude Code를 실행합니다.
+- **[웹 클라이언트](web/)**: React와 TypeScript로 구성되어 있습니다.
 
 [![tern 코드 구조](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)](https://raw.githubusercontent.com/terndotdev/tern/crate-map/crate-map.svg)
 
