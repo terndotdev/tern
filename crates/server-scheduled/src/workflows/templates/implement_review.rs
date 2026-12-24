@@ -24,6 +24,7 @@ use crate::workflows::engine::{Parameter, ParameterKind, Template};
 use crate::workflows::plan::{
     Ask, Choice, End, Ending, InputKind, Plan, PlanStep, Source, Target, Transition,
 };
+use crate::workflows::returns::{Returns, Shape};
 use crate::workflows::store::cut;
 use crate::workflows::workspace::changes::{PATCH, REVISION, size};
 
@@ -379,6 +380,27 @@ pub(in crate::workflows) fn summing(id: &str, of: [&str; 3], last: bool) -> Plan
     .input(LAST, InputKind::Boolean, Source::Value(last.into()))
 }
 
+/// Checks that an agent whose step `returns` something says there what [`summary`] reads of it: how
+/// its checks went, or what its review found. `Err` says why not, as a clause.
+pub(in crate::workflows) fn concludes(returns: &Returns, review: bool) -> Result<(), String> {
+    let (label, words): (_, &[&str]) = match review {
+        true => (VERDICT, &[CLEAN, FINDINGS]),
+        false => (CHECKS, &[PASSED, FAILED, NOT_RUN]),
+    };
+    let field = label.to_lowercase();
+    match returns.shape().at(&field)? {
+        Shape::Text { one_of, .. }
+            if !one_of.is_empty() && one_of.iter().all(|word| words.contains(&word.as_str())) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "{field:?} needs an enum of nothing but {}",
+            words.join(", ")
+        )),
+    }
+}
+
 /// How the round went ([`RESULT`]) and what the person deciding reads, from what the
 /// implementation agent and the reviewer said and what was changed.
 pub(in crate::workflows) fn summary(input: &Map<String, Value>) -> Value {
@@ -447,5 +469,19 @@ mod tests {
         // A person looks at what nobody said.
         assert_eq!(result(PASSED, "looks fine"), UNCLEAR);
         assert_eq!(result("done", CLEAN), CLEAN);
+    }
+
+    #[test]
+    fn a_step_that_returns_how_it_went_is_not_read_by_its_last_line() {
+        let returned = |field: &str, word: &str| json!({ "answer": "Review: clean", "returns": { field: word } });
+        let input = json!({
+            WORK: returned("verification", PASSED), REVIEWED: returned("review", FINDINGS),
+            CHANGED: {}, LAST: false,
+        });
+        let summary = summary(input.as_object().unwrap());
+        assert_eq!(
+            (&summary[RESULT], &summary["review"]),
+            (&json!(TO_FIX), &json!(FINDINGS))
+        );
     }
 }

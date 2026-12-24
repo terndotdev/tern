@@ -163,21 +163,6 @@ pub(super) fn unreadable(what: String) -> FromSqlError {
     FromSqlError::Other(what.into())
 }
 
-macro_rules! from_sql {
-    ($($name:ident),+) => {
-        $(impl FromSql for $name {
-            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-                let text = value.as_str()?;
-                Self::parse(text).ok_or_else(|| {
-                    unreadable(format!("{text:?} is not a {}", stringify!($name)))
-                })
-            }
-        })+
-    };
-}
-
-from_sql!(RunStatus, StepKind, StepStatus);
-
 /// A JSON column.
 pub(super) struct Json(pub(super) Value);
 
@@ -197,6 +182,23 @@ pub(super) fn count(row: &Row<'_>, index: usize) -> rusqlite::Result<u32> {
             index,
             rusqlite::types::Type::Integer,
             format!("{value} is not a count").into(),
+        )
+    })
+}
+
+/// A column that holds one of a closed set of names, which `parse` knows.
+pub(super) fn named<T>(
+    row: &Row<'_>,
+    index: usize,
+    parse: fn(&str) -> Option<T>,
+) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    parse(&text).ok_or_else(|| {
+        let column = row.as_ref().column_name(index).unwrap_or("name");
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            format!("{text:?} is not a {column} tern knows").into(),
         )
     })
 }
@@ -249,7 +251,7 @@ pub(super) fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
         idempotency_key: row.get(4)?,
         title: row.get(5)?,
         subject: row.get(6)?,
-        status: row.get(7)?,
+        status: named(row, 7, RunStatus::parse)?,
         detail: row.get(8)?,
         result: row.get::<_, Option<Json>>(9)?.map(|Json(value)| value),
         pauses: count(row, 10)?,
@@ -278,8 +280,8 @@ fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
     let thread_id: Option<String> = row.get(5)?;
     Ok(Step {
         name: row.get(0)?,
-        kind: row.get(1)?,
-        status: row.get(2)?,
+        kind: named(row, 1, StepKind::parse)?,
+        status: named(row, 2, StepStatus::parse)?,
         attempts: count(row, 3)?,
         detail: row.get(4)?,
         // Where it stands in line is read from the pools.
@@ -303,7 +305,7 @@ fn read_step(row: &Row<'_>) -> rusqlite::Result<Step> {
 pub(super) fn live(transaction: &Transaction<'_>, run_id: &str) -> Result<RunStatus, StoreError> {
     let status: Option<RunStatus> = transaction
         .prepare_cached("SELECT status FROM workflow_runs WHERE run_id = ?1")?
-        .query_row([run_id], |row| row.get(0))
+        .query_row([run_id], |row| named(row, 0, RunStatus::parse))
         .optional()?;
     match status {
         None => Err(StoreError::NoRun(run_id.to_owned())),
@@ -327,7 +329,9 @@ pub(super) fn running_attempt(
         .prepare_cached(
             "SELECT status, attempts FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
         )?
-        .query_row([run_id, step], |row| Ok((row.get(0)?, count(row, 1)?)))
+        .query_row([run_id, step], |row| {
+            Ok((named(row, 0, StepStatus::parse)?, count(row, 1)?))
+        })
         .optional()?;
     match found {
         None => Err(StoreError::NoStep {
@@ -385,7 +389,9 @@ pub(super) fn say_doing(
                  CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 ELSE 2 END, started_at, rowid \
              LIMIT 1",
         )?
-        .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .query_row([run_id], |row| {
+            Ok((named(row, 0, StepKind::parse)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?;
     let (status, detail) = match doing {
         Some((_, _, Some(pool))) => (RunStatus::Waiting, Some(format!("queue {pool}"))),
@@ -434,7 +440,7 @@ fn startable(transaction: &Transaction<'_>, run_id: &str, step: &str) -> Result<
     live(transaction, run_id)?;
     let status: Option<StepStatus> = transaction
         .prepare_cached("SELECT status FROM workflow_steps WHERE run_id = ?1 AND name = ?2")?
-        .query_row([run_id, step], |row| row.get(0))
+        .query_row([run_id, step], |row| named(row, 0, StepStatus::parse))
         .optional()?;
     if status == Some(StepStatus::Completed) {
         return Err(StoreError::StepCompleted {

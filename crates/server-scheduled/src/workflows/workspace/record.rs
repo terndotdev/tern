@@ -8,7 +8,9 @@ use tern_server_vcs::worktrees::Owned;
 
 use crate::workflows::WorktreeState;
 use crate::workflows::engine::StepCall;
-use crate::workflows::store::{Json, StoreError, WorkflowStore, running_attempt, unreadable};
+use crate::workflows::store::{
+    Json, StoreError, WorkflowStore, named, running_attempt, unreadable,
+};
 
 const KIND: &str = "worktree";
 
@@ -66,13 +68,6 @@ impl Worktree {
     }
 }
 
-impl FromSql for WorktreeState {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        let text = value.as_str()?;
-        Self::parse(text).ok_or_else(|| unreadable(format!("{text:?} is not a worktree's state")))
-    }
-}
-
 /// The columns of [`Worktree::address`], checked.
 struct Address(Value);
 
@@ -108,7 +103,7 @@ fn read_worktree(row: &Row<'_>) -> rusqlite::Result<Worktree> {
         base: address["base"].as_str().map(str::to_owned),
         base_ref: text("baseRef"),
         base_commit: text("baseCommit"),
-        state: row.get(2)?,
+        state: named(row, 2, WorktreeState::parse)?,
         steps: steps
             .as_array()
             .into_iter()

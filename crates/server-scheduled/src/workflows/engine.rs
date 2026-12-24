@@ -46,7 +46,7 @@ use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
 use super::definitions::{self, Defined, Folder};
-use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
+use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool, kind_of};
 use super::pools::{self, Beginning, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
@@ -1339,17 +1339,6 @@ fn inputs(
             Ok((input.name.clone(), value))
         })
         .collect()
-}
-
-fn kind_of(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "true or false",
-        Value::Number(_) => "a number",
-        Value::String(_) => "text",
-        Value::Array(_) => "a list",
-        Value::Object(_) => "an object",
-    }
 }
 
 #[cfg(test)]

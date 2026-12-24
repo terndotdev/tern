@@ -1,0 +1,20 @@
+[package]
+name = "tern-server-workflow-model"
+description = "What tern-server's workflows decide without I/O: the validated plan a run follows and what it does next, the shape an agent step returns its result in, and the names the records of runs, steps and worktrees are kept under"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer and tier; see docs/crates.md. `pure` makes scripts/check-layers.py refuse
+# tokio, rusqlite and the file system here.
+[package.metadata.tern]
+layer = "server"
+tier = "feature"
+pure = true
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

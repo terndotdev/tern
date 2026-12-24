@@ -9319,6 +9319,7 @@ dependencies = [
  "tern-server-threads",
  "tern-server-vcs",
  "tern-server-wire",
+ "tern-server-workflow-model",
  "tokio",
  "tracing",
  "uuid",
@@ -9564,6 +9565,13 @@ dependencies = [
  "regex",
  "ring",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tern-server-workflow-model"
+version = "1.20261219.1"
+dependencies = [
  "serde_json",
 ]
 

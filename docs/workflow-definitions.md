@@ -42,11 +42,39 @@ A definition is at most 100 KiB long. It has nothing in it that an agent reads a
 
 One turn of an agent, in a thread of its own.
 
-- `role`, and `prompt`: fixed words, with nothing filled in. What the run works on goes in `quotes`, each a `tag` and where it is `from`, and is added after the prompt in that tag. So the approved prompt is all that an agent is told besides its material.
+- `role`, and `prompt`: fixed words, with nothing filled in. What the run works on goes in `quotes`, each a `tag` and where it is `from`, and is added after the prompt in that tag. So the approved prompt is all that an agent is told besides its material, and what tern says of `returns`.
 - `access`: `approval-required`, `auto-accept-edits`, `auto` or `full-access`. The last two let an agent push or post without asking, so a definition with one of them is never on a schedule. `"publishes": true` says the same of an agent whose prompt has it publish something in another mode.
 - `worktree`: a name for a worktree the run owns, which steps share by naming it too. `base` is the input with the branch to start it from. Without `worktree` the agent works in the project's folder.
 - `continues`: an earlier step of the same role, access and worktree whose thread it goes on in.
 - `timeoutMinutes`: at most 1,440, which is also what it is without one.
+- `returns`: what the agent returns as data ([below](#returns)).
+
+### `returns`
+
+The shape of one JSON object that the agent ends its last message with, as a JSON Schema:
+
+```json
+"returns": {
+  "type": "object",
+  "properties": {
+    "verdict": { "type": "string", "enum": ["ready", "unclear"] },
+    "tasks": {
+      "type": "array", "maxItems": 6,
+      "items": {
+        "type": "object",
+        "properties": { "title": { "type": "string" } },
+        "required": ["title"]
+      }
+    }
+  },
+  "required": ["verdict", "tasks"]
+}
+```
+
+- tern asks for the object after everything else in the prompt, with the schema. It keeps the object only when it has the shape. Otherwise the step fails and says what differs, and the run pauses until a person resumes it, which asks the agent again.
+- The types are `object`, `array`, `string`, `number`, `integer` and `boolean`, at most 8 levels deep. Each can have a `description`. An object has `properties` and `required`, an array `items`, `minItems` and `maxItems`, and a string `enum` and `maxLength`. A keyword tern does not check is refused, and a field the schema does not name is never taken, which `"additionalProperties": false` can say too.
+- Other steps read it as the field `returns`, or a part of it by its path, such as `returns.verdict`. Only what is `required` can be read, since nothing else is always there. A quote of a text is that text, and a quote of anything else is its JSON.
+- The step's `next` can go on by a text in it. When that has an `enum`, a case can only be one of its values.
 
 ### `ask`
 
@@ -55,7 +83,7 @@ A question to a person. It has a `title`, a `text` (words, or where they are fro
 ### `do`
 
 - `worktree-changes` with `{ "step": … }` reads what that agent's worktree holds: `patch`, `files`, `added`, `deleted`, `branch`, `baseRef` and `baseCommit`.
-- `summarize-review` with `{ "work": …, "changes": …, "review": …, "last": false }` says how a round of work and its review went, as [Implement and review](server-orchestration.md#the-implement-and-review-workflow) does. It reads the last lines of the two agents, `Verification: passed`, `failed` or `not run` and `Review: clean` or `findings`, so their prompts ask for them. Its fields are `result` (`to-fix`, `clean` or `unclear`), `verification`, `review` and `text`, which is what a person reads. With `last`, the text says that no round follows.
+- `summarize-review` with `{ "work": …, "changes": …, "review": …, "last": false }` says how a round of work and its review went, as [Implement and review](server-orchestration.md#the-implement-and-review-workflow) does. It reads the last lines of the two agents, `Verification: passed`, `failed` or `not run` and `Review: clean` or `findings`, so their prompts ask for them. An agent whose step `returns` something says it there instead, in a required text `verification` or `review` whose `enum` has only those words. Its fields are `result` (`to-fix`, `clean` or `unclear`), `verification`, `review` and `text`, which is what a person reads. With `last`, the text says that no round follows.
 
 ### Next
 
@@ -63,7 +91,7 @@ What follows a step is one of these. A step without `next` ends the run as compl
 
 - `"review"`: a step by its id.
 - `{ "branches": ["a", "b"], "join": "compare" }`: steps side by side, then the one that waits for all of them.
-- `{ "on": "result", "cases": [{ "is": "to-fix", "next": … }], "otherwise": … }`: by a text field of the step's own output.
+- `{ "on": "result", "cases": [{ "is": "to-fix", "next": … }], "otherwise": … }`: by a text field of the step's own output, or of what its agent `returns`.
 - `{ "end": "completed", "detail": …, "result": { "step": … } }`: the end, which is `completed`, `stopped` or `skipped`.
 
-A step reads `{ "input": … }` or `{ "step": …, "field": … }`, with `"optional": true` for a step that only some paths run. An agent's step has the fields `answer` and `model`. Everything read must be there on every path, and steps cannot go round in a cycle. A definition that breaks a rule is refused with the step and what is wrong with it.
+A step reads `{ "input": … }` or `{ "step": …, "field": … }`, with `"optional": true` for a step that only some paths run. An agent's step has the fields `answer` and `model`, and [`returns`](#returns) when it declares that. Everything read must be there on every path, and steps cannot go round in a cycle. A definition that breaks a rule is refused with the step and what is wrong with it.
