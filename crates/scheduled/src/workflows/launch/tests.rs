@@ -232,3 +232,17 @@ fn an_edited_schedule_keeps_what_it_has_and_takes_the_version_of_now() {
     assert_eq!((save.version, save.enabled), (3, false));
     assert_eq!(save.title, None, "the server names its runs");
 }
+
+#[test]
+fn what_a_person_starts_each_time_takes_no_schedule() {
+    let startable = filled("custom/release-notes").startable;
+    assert_eq!(startable.clone().on_schedule(), Ok(startable.clone()));
+    let publishes = Startable {
+        publishes: true,
+        ..startable.clone()
+    };
+    assert_eq!(publishes.on_schedule(), Err(Unready::ManualOnly));
+    let mut manual = startable;
+    manual.template.starts = vec![WorkflowStartKind::Manual];
+    assert_eq!(manual.on_schedule(), Err(Unready::ManualOnly));
+}

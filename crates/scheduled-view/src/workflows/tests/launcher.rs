@@ -13,12 +13,15 @@ struct Offered(TaskChoices);
 
 impl Global for Offered {}
 
-fn choices() -> TaskChoices {
-    let project = |id: &str| TaskProject {
+pub(super) fn project(id: &str) -> TaskProject {
+    TaskProject {
         id: ProjectId(id.into()),
         title: id.into(),
         root: format!("/tmp/{id}"),
-    };
+    }
+}
+
+pub(super) fn choices() -> TaskChoices {
     let mut models = testing::models();
     // The one the definition names.
     models[1].slug = "gpt-5.4".into();
@@ -29,33 +32,36 @@ fn choices() -> TaskChoices {
     }
 }
 
+/// Has the server offer `choices` to the dialogs.
+pub(super) fn offer(choices: TaskChoices, cx: &mut App) {
+    cx.set_global(Offered(choices));
+    cx.set_global(host::Host {
+        backend: |_| None,
+        task_choices: |cx| cx.global::<Offered>().0.clone(),
+        default_task_model: |_, _| Some(testing::models()[0].selection()),
+        task_model: |choice, _, _| choice.selection(),
+        latest_run_thread: |_, _| None,
+        open_thread: |_, _, _| {},
+        default_base: |_| (None, true),
+    });
+}
+
 impl<'a> Shown<'a> {
     /// The dialog that starts `entry`, open over the library.
     fn starting(entry: &'static str, choices: TaskChoices, cx: &'a mut TestAppContext) -> Self {
-        cx.update(|cx| {
-            cx.set_global(Offered(choices));
-            cx.set_global(host::Host {
-                backend: |_| None,
-                task_choices: |cx| cx.global::<Offered>().0.clone(),
-                default_task_model: |_, _| Some(testing::models()[0].selection()),
-                task_model: |choice, _, _| choice.selection(),
-                latest_run_thread: |_, _| None,
-                open_thread: |_, _, _| {},
-                default_base: |_| (None, true),
-            });
-        });
+        cx.update(|cx| offer(choices, cx));
         let mut shown = Self::library(1100., cx);
         shown.click(entry);
         shown.click("workflow-start");
         shown
     }
 
-    fn is_open(&mut self) -> bool {
+    pub(super) fn is_open(&mut self) -> bool {
         self.cx.update(|window, cx| window.has_active_dialog(cx))
     }
 
     /// Lets the server answer the form.
-    fn wait(&mut self) {
+    pub(super) fn wait(&mut self) {
         self.cx.executor().advance_clock(ANSWERS_IN);
         self.draw();
     }
@@ -78,12 +84,12 @@ const RELEASE: &str = "workflow-entry-custom/release-notes";
 fn a_definition_starts_as_it_shows_and_its_run_opens(cx: &mut TestAppContext) {
     let mut shown = Shown::starting(RELEASE, choices(), cx);
     // The keys are in the first field, which is still to be filled in.
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     assert_eq!(shown.started(), []);
     shown.write("Fix the cache");
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     // It is not sent twice.
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     let started = shown.started();
     let [start] = &started[..] else {
         panic!("{started:?}")
@@ -117,11 +123,11 @@ fn a_start_that_failed_stays_to_be_sent_again(cx: &mut TestAppContext) {
         shown
             .fake
             .update(shown.cx, |fake, _| fake.fails = Some(fails));
-        shown.click("launcher-start");
+        shown.click("launcher-send");
         shown.wait();
         assert!(shown.is_open());
     }
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     shown.wait();
     assert!(!shown.is_open());
     let started = shown.started();
@@ -138,18 +144,18 @@ fn nothing_starts_without_an_agent_or_a_connection(cx: &mut TestAppContext) {
     };
     let mut shown = Shown::starting(RELEASE, none, cx);
     shown.write("Fix the cache");
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     assert_eq!(shown.started(), []);
     shown.cx.update(|window, cx| {
         cx.set_global(Offered(choices()));
         window.refresh();
     });
     shown.change(|workflows| workflows.status(&ConnectionStatus::Disconnected("Gone.".into())));
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     assert_eq!(shown.started(), []);
     // What was written is still there once the server is.
     shown.change(|workflows| *workflows = testing::workflow_library(Timestamp::now()));
-    shown.click("launcher-start");
+    shown.click("launcher-send");
     assert_eq!(shown.started()[0].input["brief"], "Fix the cache");
 }
 

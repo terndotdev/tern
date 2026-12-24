@@ -18,8 +18,8 @@ use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowDefinitionContent, WorkflowDefinitionStatus, WorkflowErrorReason, WorkflowInputKind,
-    WorkflowPlan, WorkflowPlanStep, WorkflowStartInput, WorkflowStepKind, WorkflowTemplate,
-    WorkflowTemplateInput, WorkflowTrigger, WorkflowTriggerSaveInput,
+    WorkflowPlan, WorkflowPlanStep, WorkflowStartInput, WorkflowStartKind, WorkflowStepKind,
+    WorkflowTemplate, WorkflowTemplateInput, WorkflowTrigger, WorkflowTriggerSaveInput,
 };
 use tern_providers_interface::ModelChoice;
 use tern_providers_interface::modes;
@@ -34,6 +34,7 @@ pub struct Startable {
     template: WorkflowTemplate,
     /// The access modes of the steps each input names the agent of.
     modes: HashMap<String, BTreeSet<String>>,
+    /// Whether an agent may push or post without asking.
     publishes: bool,
 }
 
@@ -44,6 +45,9 @@ pub enum Unready {
     Gone,
     /// The server has no project, or no agent it can run now.
     NeedsProject,
+    /// Only a person starts it: it takes no schedule, or an agent may push or
+    /// post without asking, which a person confirms each time.
+    ManualOnly,
     Failed(Failure),
 }
 
@@ -140,10 +144,13 @@ impl Startable {
         &self.template
     }
 
-    /// Whether an agent may push or post without asking. The server starts none
-    /// of it on a schedule.
-    pub fn publishes(&self) -> bool {
-        self.publishes
+    /// The same, unless the server would start none of it on a schedule.
+    pub fn on_schedule(self) -> Result<Self, Unready> {
+        let takes = self.template.starts.contains(&WorkflowStartKind::Schedule);
+        match takes && !self.publishes {
+            true => Ok(self),
+            false => Err(Unready::ManualOnly),
+        }
     }
 
     /// Those of `models` that can do what `input` names an agent for.

@@ -2,8 +2,9 @@
 //! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
 //! open. The workspace shows it and puts its functions in a [`Host`].
 //!
-//! The workflows there are to start runs from are in [`library`], on a server
-//! that keeps definitions.
+//! The workflows there are to start runs from are in [`library`], and the
+//! schedules that start them by themselves in [`schedules`], on a server that
+//! keeps definitions. [`launcher`] asks what either starts with.
 //!
 //! What the open run asks of the user is in [`question`]: its questions, why it
 //! is paused, and the button that ends it.
@@ -17,7 +18,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
@@ -33,6 +34,7 @@ use library::LibraryPane;
 use question::Decisions;
 use rows::{Move, Rows};
 use said::Said;
+use schedules::SchedulesPane;
 use stops::Stops;
 use text::t;
 
@@ -47,6 +49,7 @@ mod question;
 mod rows;
 mod run;
 mod said;
+mod schedules;
 pub mod setting;
 mod steps;
 mod stops;
@@ -145,6 +148,12 @@ pub trait Host {
     fn current_project(&self, cx: &App) -> Option<ProjectId>;
     /// What `workflow` takes (`server::startable`).
     fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>>;
+    /// Turns the schedule `trigger` on or off (`Workflows::switch_schedule`).
+    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App);
+    /// Deletes the schedule `trigger` (`Workflows::delete_schedule`).
+    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App);
+    /// Asks for the schedules again after they failed to come.
+    fn follow_schedules(&self, cx: &mut App);
     /// Sends `command` for a form, which shows what came of it
     /// (`Workflows::finish_asked`).
     fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>>;
@@ -153,8 +162,21 @@ pub trait Host {
 /// Where a part of the page leads to.
 #[derive(Debug, Clone)]
 enum Go {
-    /// A run that just started.
     Run(WorkflowRunId),
+    /// A workflow of the library, by what a start names it by.
+    Workflow(String),
+    Schedule(WorkflowTriggerId),
+}
+
+impl Go {
+    /// To what came of a form.
+    fn to(done: Done) -> Option<Self> {
+        match done {
+            Done::Started(run) => Some(Self::Run(run.run_id)),
+            Done::Scheduled(trigger) => Some(Self::Schedule(trigger.trigger_id)),
+            _ => None,
+        }
+    }
 }
 
 /// What the page shows under its header.
@@ -162,6 +184,7 @@ enum Go {
 enum Section {
     Runs,
     Library,
+    Schedules,
 }
 
 /// The workflows page, which shows in place of the conversation.
@@ -171,6 +194,7 @@ pub struct WorkflowsPage {
     focus: FocusHandle,
     section: Section,
     library: Entity<LibraryPane>,
+    schedules: Entity<SchedulesPane>,
     /// Whether the app opened something since the page was last drawn.
     arrived: bool,
     /// Which runs the list shows. `None` until the runs came, when the list
@@ -199,7 +223,7 @@ pub struct WorkflowsPage {
     bounds: Bounds<Pixels>,
     /// Where the open run is drawn, below the way back to the list.
     view: Bounds<Pixels>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl WorkflowsPage {
@@ -216,14 +240,22 @@ impl WorkflowsPage {
         let decisions = cx.new(|_| Decisions::new(app.clone(), stops.clone()));
         let focus = cx.focus_handle();
         let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), cx));
-        let leads = cx.subscribe_in(&library, window, |page, _, go, window, cx| {
-            page.go(go.clone(), window, cx)
-        });
+        let schedules = cx.new(|cx| SchedulesPane::new(app.clone(), focus.clone(), cx));
+        let subscriptions = [
+            focus_lost,
+            cx.subscribe_in(&library, window, |page, _, go, window, cx| {
+                page.go(go, window, cx)
+            }),
+            cx.subscribe_in(&schedules, window, |page, _, go, window, cx| {
+                page.go(go, window, cx)
+            }),
+        ];
         Self {
             app,
             focus,
             section: Section::Runs,
             library,
+            schedules,
             arrived: false,
             filter: None,
             reveal: true,
@@ -238,7 +270,7 @@ impl WorkflowsPage {
             clock: None,
             bounds: Bounds::default(),
             view: Bounds::default(),
-            _subscriptions: [focus_lost, leads],
+            _subscriptions: subscriptions,
         }
     }
 
@@ -253,23 +285,30 @@ impl WorkflowsPage {
     }
 
     /// Follows a part of the page to where it leads.
-    fn go(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
-        let (app, focus) = (self.app.clone(), self.focus.clone());
-        match go {
+    fn go(&mut self, go: &Go, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        // The app reaches the page, which is busy with this.
+        let app = self.app.clone();
+        match go.clone() {
             Go::Run(run) => {
                 self.section = Section::Runs;
                 self.filter = None;
-                // The app reaches the page, which is busy with this.
-                window.defer(cx, move |window, cx| {
-                    focus.focus(window, cx);
-                    app.open_run(Some(run), cx);
-                });
+                cx.defer(move |cx| app.open_run(Some(run), cx));
+            }
+            Go::Workflow(workflow) => {
+                self.section = Section::Library;
+                cx.defer(move |cx| app.browse(Browsing::Open(workflow), cx));
+            }
+            Go::Schedule(trigger) => {
+                self.section = Section::Schedules;
+                self.schedules
+                    .update(cx, |schedules, cx| schedules.open(Some(trigger), cx));
             }
         }
         cx.notify();
     }
 
-    /// What shows of `workflows`: no library on a server that keeps no
+    /// What shows of `workflows`: only the runs on a server that keeps no
     /// definitions.
     fn section(&self, workflows: Option<&Workflows>) -> Section {
         match workflows.and_then(Workflows::library) {
@@ -301,11 +340,19 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
-        if self.section(Some(workflows)) == Section::Library {
-            self.library.update(cx, |library, cx| {
-                library.key_down(&keystroke.key, window, cx)
-            });
-            return;
+        let key = &keystroke.key;
+        match self.section(Some(workflows)) {
+            Section::Runs => {}
+            Section::Library => {
+                return self
+                    .library
+                    .update(cx, |library, cx| library.key_down(key, window, cx));
+            }
+            Section::Schedules => {
+                return self
+                    .schedules
+                    .update(cx, |schedules, cx| schedules.key_down(key, window, cx));
+            }
         }
         if self.stops.focused(window, cx).is_some() {
             if let Some(to) = Move::of(&keystroke.key) {
@@ -358,16 +405,30 @@ impl WorkflowsPage {
             return;
         }
         let focus = self.focus.clone();
-        if self.section(app.workflows(cx)) == Section::Library {
-            let covers_list = self.library.read(cx).covers_list(cx);
-            window.defer(cx, move |window, cx| match covers_list {
-                true => {
-                    focus.focus(window, cx);
-                    app.browse(Browsing::Leave, cx);
+        match self.section(app.workflows(cx)) {
+            Section::Runs => {}
+            Section::Library => {
+                let covers_list = self.library.read(cx).covers_list(cx);
+                window.defer(cx, move |window, cx| match covers_list {
+                    true => {
+                        focus.focus(window, cx);
+                        app.browse(Browsing::Leave, cx);
+                    }
+                    false => app.close(window, cx),
+                });
+                return;
+            }
+            Section::Schedules => {
+                match self.schedules.read(cx).covers_list(cx) {
+                    true => {
+                        focus.focus(window, cx);
+                        self.schedules
+                            .update(cx, |schedules, cx| schedules.open(None, cx));
+                    }
+                    false => window.defer(cx, move |window, cx| app.close(window, cx)),
                 }
-                false => app.close(window, cx),
-            });
-            return;
+                return;
+            }
         }
         let open = app
             .workflows(cx)
@@ -425,7 +486,7 @@ impl WorkflowsPage {
             .children(menu)
     }
 
-    /// The runs and the library, on a server that has both.
+    /// The runs, the library and the schedules, on a server that has them all.
     fn render_sections(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let workflows = self.app.workflows(cx);
         workflows.and_then(Workflows::library)?;
@@ -440,6 +501,11 @@ impl WorkflowsPage {
                     Section::Library,
                     text.library,
                     "workflow-section-library".into(),
+                ),
+                (
+                    Section::Schedules,
+                    text.schedules,
+                    "workflow-section-schedules".into(),
                 ),
             ],
             self.section(workflows),
@@ -468,10 +534,11 @@ impl WorkflowsPage {
         self.bounds = room;
         let app = self.app.clone();
         let content = match app.workflows(cx) {
-            Some(workflows) if self.section(Some(workflows)) == Section::Library => {
-                self.library.clone().into_any_element()
-            }
-            Some(workflows) => self.render_workflows(workflows, window, cx),
+            Some(workflows) => match self.section(Some(workflows)) {
+                Section::Runs => self.render_workflows(workflows, window, cx),
+                Section::Library => self.library.clone().into_any_element(),
+                Section::Schedules => self.schedules.clone().into_any_element(),
+            },
             None => {
                 look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
             }

@@ -21,30 +21,47 @@ pub(super) struct Text {
     pub no_agent: &'static str,
     pub cancel: &'static str,
     pub start: &'static str,
+    // A schedule.
+    pub new_schedule: &'static str,
+    pub edit_schedule: &'static str,
+    /// What the schedule does, with what the workflow is called.
+    pub schedules: fn(&str) -> String,
+    /// That an edit leaves the version it starts now for the one of now.
+    pub newer: fn(u32, u32) -> String,
+    pub name: &'static str,
+    pub schedule: &'static str,
+    pub long_interval: &'static str,
+    pub create: &'static str,
+    pub save: &'static str,
     pub try_again: &'static str,
     // Why there is nothing to fill in.
     pub gone: &'static str,
     pub needs_project: &'static str,
+    pub manual_only: &'static str,
     pub unread: fn(&str) -> String,
-    // Why it cannot start, or did not.
-    pub offline: &'static str,
+    // Why nothing can be sent, or came of it. What takes a flag says it of a
+    // schedule for `true`, and else of a run.
+    pub offline: fn(bool) -> &'static str,
     pub off: &'static str,
     pub missing: fn(&str, Why) -> String,
-    unanswered: &'static str,
-    failed: fn(&str) -> String,
+    unanswered: fn(bool) -> &'static str,
+    changed: &'static str,
+    failed: fn(bool, &str) -> String,
 }
 
 impl Text {
-    /// Why the run did not start, or may not have.
-    pub fn unstarted(&self, failure: &Failure) -> String {
+    /// Why the run did not start or the schedule was not saved, or may not have
+    /// been.
+    pub fn unsent(&self, failure: &Failure, scheduled: bool) -> String {
         match failure {
-            Failure::Offline => self.offline.to_owned(),
-            Failure::Unanswered => self.unanswered.to_owned(),
-            Failure::Refused(refusal) if refusal.reason == WorkflowErrorReason::Off => {
-                self.off.to_owned()
-            }
-            Failure::Refused(refusal) => refusal.message.clone(),
-            Failure::Failed(reason) => (self.failed)(reason),
+            Failure::Offline => (self.offline)(scheduled).to_owned(),
+            Failure::Unanswered => (self.unanswered)(scheduled).to_owned(),
+            Failure::Refused(refusal) => match refusal.reason {
+                WorkflowErrorReason::Off => self.off.to_owned(),
+                WorkflowErrorReason::Stale => self.changed.to_owned(),
+                _ => refusal.message.clone(),
+            },
+            Failure::Failed(reason) => (self.failed)(scheduled, reason),
         }
     }
 }
@@ -59,11 +76,30 @@ static EN: Text = Text {
     no_agent: "No agent here has the access this needs. Connect one in Settings > Providers.",
     cancel: "Cancel",
     start: "Start",
+    new_schedule: "New schedule",
+    edit_schedule: "Edit schedule",
+    schedules: |title| {
+        format!(
+            "Starts ‘{title}’ at the times you set. A time is skipped while the run before it hasn't ended."
+        )
+    },
+    newer: |now, newer| {
+        format!("It starts version {now} now. Once you save, it starts version {newer}.")
+    },
+    name: "Name",
+    schedule: "Schedule",
+    long_interval: "An interval can be up to 366 days.",
+    create: "Create",
+    save: "Save",
     try_again: "Try again",
     gone: "The server has no version of this workflow that can start.",
     needs_project: "Add a project to this server and connect an agent first.",
+    manual_only: "This workflow can't start on a schedule. It doesn't allow one, or a step may push or post, which you confirm each time.",
     unread: |reason| format!("Couldn't load what the workflow needs. {reason}"),
-    offline: "Not connected to the server. You can start once it's back.",
+    offline: |scheduled| match scheduled {
+        true => "Not connected to the server. You can save once it's back.",
+        false => "Not connected to the server. You can start once it's back.",
+    },
     off: "Workflows are off on this server. Turn them on in Settings > Labs.",
     missing: |input, why| match why {
         Why::Empty => format!("Fill in ‘{input}’."),
@@ -72,8 +108,19 @@ static EN: Text = Text {
         Why::NoAgent => format!("Choose a model for ‘{input}’."),
         Why::Unknown => format!("This version of tern can't fill in ‘{input}’. Update tern."),
     },
-    unanswered: "The server didn't answer. The run may have started. Starting it again won't make a second one.",
-    failed: |reason| format!("Couldn't start the run. {reason}"),
+    unanswered: |scheduled| match scheduled {
+        true => {
+            "The server didn't answer. The schedule may have been saved. Saving it again won't make a second one."
+        }
+        false => {
+            "The server didn't answer. The run may have started. Starting it again won't make a second one."
+        }
+    },
+    changed: "The schedule changed since you opened it, so nothing was saved. Close this and edit it again.",
+    failed: |scheduled, reason| match scheduled {
+        true => format!("Couldn't save the schedule. {reason}"),
+        false => format!("Couldn't start the run. {reason}"),
+    },
 };
 
 static KO: Text = Text {
@@ -86,11 +133,30 @@ static KO: Text = Text {
     no_agent: "필요한 권한으로 작업할 수 있는 에이전트가 없어요. 설정의 에이전트에서 연결하세요.",
     cancel: "취소",
     start: "시작",
+    new_schedule: "새 일정",
+    edit_schedule: "일정 편집",
+    schedules: |title| {
+        format!(
+            "정한 때마다 ‘{title}’ 워크플로우를 시작해요. 앞 실행이 아직 끝나지 않았으면 그 차례는 건너뛰어요."
+        )
+    },
+    newer: |now, newer| {
+        format!("지금은 이전 버전({now})으로 시작해요. 저장하면 새 버전({newer})으로 시작해요.")
+    },
+    name: "이름",
+    schedule: "일정",
+    long_interval: "간격은 366일까지 정할 수 있어요.",
+    create: "만들기",
+    save: "저장",
     try_again: "다시 시도",
     gone: "서버에 시작할 수 있는 버전이 없어요.",
     needs_project: "이 서버에 프로젝트를 추가하고 에이전트를 먼저 연결하세요.",
+    manual_only: "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어서 직접 시작해야 해요.",
     unread: |reason| format!("필요한 내용을 불러오지 못했어요. {reason}"),
-    offline: "서버와 연결이 끊겼어요. 다시 연결되면 시작할 수 있어요.",
+    offline: |scheduled| match scheduled {
+        true => "서버와 연결이 끊겼어요. 다시 연결되면 저장할 수 있어요.",
+        false => "서버와 연결이 끊겼어요. 다시 연결되면 시작할 수 있어요.",
+    },
     off: "이 서버에서 워크플로우가 꺼져 있어요. 설정의 실험실에서 켜세요.",
     missing: |input, why| match why {
         Why::Empty => format!("‘{input}’ 항목을 입력하세요."),
@@ -103,6 +169,17 @@ static KO: Text = Text {
             )
         }
     },
-    unanswered: "서버가 응답하지 않았어요. 이미 시작됐을 수도 있어요. 다시 시작해도 두 번 실행되지 않아요.",
-    failed: |reason| format!("시작하지 못했어요. {reason}"),
+    unanswered: |scheduled| match scheduled {
+        true => {
+            "서버가 응답하지 않았어요. 이미 저장됐을 수도 있어요. 다시 저장해도 두 개가 되지 않아요."
+        }
+        false => {
+            "서버가 응답하지 않았어요. 이미 시작됐을 수도 있어요. 다시 시작해도 두 번 실행되지 않아요."
+        }
+    },
+    changed: "편집하는 동안 일정이 바뀌어서 저장하지 않았어요. 창을 닫고 다시 편집하세요.",
+    failed: |scheduled, reason| match scheduled {
+        true => format!("저장하지 못했어요. {reason}"),
+        false => format!("시작하지 못했어요. {reason}"),
+    },
 };

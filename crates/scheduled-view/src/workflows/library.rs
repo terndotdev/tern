@@ -350,7 +350,7 @@ impl LibraryPane {
 
 /// What a workflow is called: as its definition says, or in the user's
 /// language when it is tern's own.
-fn title(entry: &Entry, cx: &App) -> String {
+pub(super) fn title(entry: &Entry, cx: &App) -> String {
     match entry {
         Entry::Definition(definition) => definition_title(definition).to_owned(),
         Entry::BuiltIn(template) => names(&template.name, cx).workflow().to_owned(),

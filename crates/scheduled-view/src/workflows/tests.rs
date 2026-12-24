@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread};
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
@@ -32,6 +32,7 @@ mod flow;
 mod launcher;
 mod library;
 mod question;
+mod schedules;
 
 /// How long the server takes to answer a form.
 const ANSWERS_IN: Duration = Duration::from_millis(50);
@@ -208,18 +209,49 @@ impl Host for FakeHost {
         Task::ready(testing::startable(workflows, workflow, Timestamp::now()))
     }
 
-    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
-        let failure = self.0.update(cx, |fake, _| {
-            fake.carried_out.push(command);
-            fake.fails.take()
+    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.send(|workflows| workflows.switch_schedule(trigger, on))
         });
-        let started = WorkflowStartResult {
-            run_id: WorkflowRunId("run-1".into()),
-            started: true,
-        };
+    }
+
+    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.send(|workflows| workflows.delete_schedule(trigger))
+        });
+    }
+
+    fn follow_schedules(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push("schedules".into()));
+    }
+
+    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
+        let (failure, saving) = self.0.update(cx, |fake, _| {
+            fake.carried_out.push(command.clone());
+            let failure = fake.fails.take();
+            let saves = failure.is_none() && matches!(command, Command::SaveTrigger(_));
+            let workflows = fake.workflows.as_mut().filter(|_| saves);
+            let saving =
+                workflows.and_then(|workflows| testing::send_workflow_command(workflows, command));
+            (failure, saving)
+        });
+        let fake = self.0.clone();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ANSWERS_IN).await;
-            failure.map_or(Ok(Done::Started(started)), Err)
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            let saved = fake.update(cx, |fake, cx| {
+                cx.notify();
+                let workflows = fake.workflows.as_mut()?;
+                testing::take_schedule_command(workflows, saving?, Timestamp::now())
+            });
+            Ok(saved.unwrap_or_else(|| {
+                Done::Started(WorkflowStartResult {
+                    run_id: WorkflowRunId("run-1".into()),
+                    started: true,
+                })
+            }))
         })
     }
 }

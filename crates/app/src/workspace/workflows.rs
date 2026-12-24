@@ -1,12 +1,12 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
-//! conversation, over the active server's workflow runs and the library of
-//! workflows it has to start. It opens from the sidebar's footer, the Go menu,
-//! the command palette, from the thread panel of a run's step, and from an alert
-//! about a run.
+//! conversation, over the active server's workflow runs, the library of
+//! workflows it has to start and the schedules that start them. It opens from
+//! the sidebar's footer, the Go menu, the command palette, from the thread panel
+//! of a run's step, and from an alert about a run.
 
 use std::rc::Rc;
 
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::launch::{Startable, Unready};
@@ -515,6 +515,24 @@ impl Host for WorkspaceHost {
             Some(asked) => cx.spawn(async move |_| asked.await),
             None => Task::ready(Err(Unready::Failed(Failure::Offline))),
         }
+    }
+
+    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.switch_schedule(trigger, on), cx)
+        });
+    }
+
+    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.delete_schedule(trigger), cx)
+        });
+    }
+
+    fn follow_schedules(&self, cx: &mut App) {
+        self.change(cx, |server| {
+            server::follow_triggers(&mut server.workflows, &server.backend)
+        });
     }
 
     fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {

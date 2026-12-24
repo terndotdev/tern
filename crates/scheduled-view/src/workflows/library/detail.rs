@@ -23,12 +23,13 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 use tern_ui::surfaces;
 
+use super::super::launcher::Purpose;
 use super::super::question::{aside, failure_card, tinted};
 use super::super::rows::Place;
 use super::super::run::{column, fact, facts, note, section, skeleton};
 use super::super::steps::{INDENT, stands_for};
 use super::super::text::t as page;
-use super::super::{Go, Leave, flow, launcher, list, marks, names, open_pane, tabs};
+use super::super::{Leave, flow, launcher, list, marks, names, open_pane, tabs};
 use super::text::t;
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
@@ -306,7 +307,9 @@ impl LibraryPane {
             Entry::Definition(definition) => Some(self.delete_button(workflows, definition, cx)),
             Entry::BuiltIn(_) => None,
         };
-        let start = self.start_button(workflows, entry, cx);
+        let launch = [Purpose::Start, Purpose::Schedule]
+            .into_iter()
+            .filter_map(|purpose| self.launch_button(workflows, entry, purpose, cx));
         v_flex()
             .gap_3()
             .pb_4()
@@ -332,7 +335,7 @@ impl LibraryPane {
                                 h_flex()
                                     .flex_none()
                                     .gap_2()
-                                    .children(start)
+                                    .children(launch)
                                     .children(delete),
                             ),
                     )
@@ -342,41 +345,55 @@ impl LibraryPane {
             .child(known)
     }
 
-    /// The button that starts the workflow. `None` for one that a person cannot
-    /// start: a definition no one approved, or one that says so.
-    fn start_button(
+    /// The button that has the workflow run, now or on a schedule as `purpose`
+    /// says. `None` for one that does not start so: a definition no one
+    /// approved, or one that says so.
+    fn launch_button(
         &self,
         workflows: &Workflows,
         entry: &Entry,
+        purpose: Purpose,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let offered = workflows.offered(entry.workflow())?;
-        if !offered.starts.contains(&WorkflowStartKind::Manual) {
+        let text = t(cx);
+        let workflow = entry.workflow().to_owned();
+        let (id, label, start, ready) = match purpose {
+            Purpose::Start => (
+                "workflow-start",
+                text.start,
+                WorkflowStartKind::Manual,
+                self.app.is_on(cx),
+            ),
+            _ => (
+                "workflow-schedule",
+                text.schedule,
+                WorkflowStartKind::Schedule,
+                workflows.can_schedule(),
+            ),
+        };
+        let offered = workflows.offered(&workflow)?;
+        if !offered.starts.contains(&start) {
             return None;
         }
-        let (app, pane) = (self.app.clone(), cx.weak_entity());
-        let (workflow, title) = (entry.workflow().to_owned(), title(entry, cx));
-        let title = SharedString::from(title);
-        let ready = workflows.can_start(&workflow, WorkflowStartKind::Manual) && self.app.is_on(cx);
-        let button = Button::new("workflow-start").small();
+        let ready = ready && workflows.can_start(&workflow, start);
         // The approval is what a change is read for.
-        let button = match workflows.can_approve() {
-            true => button.outline(),
-            false => button.primary(),
+        let first = start == WorkflowStartKind::Manual && !workflows.can_approve();
+        let button = Button::new(id).small();
+        let button = match first {
+            true => button.primary(),
+            false => button.outline(),
         };
+        let (app, pane) = (self.app.clone(), cx.weak_entity());
+        let title = SharedString::from(title(entry, cx));
         let button = button
-            .label(t(cx).start)
+            .label(label)
             .disabled(!ready)
             .on_click(move |_, window, cx| {
-                let pane = pane.clone();
-                let started = move |run, _: &mut Window, cx: &mut App| {
-                    // The page can have gone with the dialog open.
-                    let _ = pane.update(cx, |_, cx| cx.emit(Go::Run(run)));
-                };
-                let (app, workflow) = (app.clone(), workflow.clone());
-                launcher::open(app, workflow, title.clone(), started, window, cx);
+                let (app, purpose) = (app.clone(), purpose.clone());
+                let (workflow, title) = (workflow.clone(), title.clone());
+                launcher::open(app, workflow, title, purpose, pane.clone(), window, cx);
             });
-        Some(self.stops.button("workflow-start", button, cx))
+        Some(self.stops.button(id, button, cx))
     }
 
     /// The button that deletes `definition`, once the user confirmed it.

@@ -40,6 +40,7 @@ pub(super) struct Text {
     by_you: &'static str,
     by_schedule: &'static str,
     pub start: &'static str,
+    pub schedule: &'static str,
     // What keeps it from being used as its file has it.
     pub invalid: &'static str,
     pub missing: &'static str,
@@ -166,6 +167,7 @@ static EN: Text = Text {
     by_you: "Manual",
     by_schedule: "Schedule",
     start: "Start…",
+    schedule: "Schedule…",
     invalid: "No run can follow this file. Fix it, then refresh the list.",
     missing: "The file of this workflow is gone.",
     still_used: |version| format!("Version {version}, which you approved, is still in use."),
@@ -264,6 +266,7 @@ static KO: Text = Text {
     by_you: "직접 시작",
     by_schedule: "일정",
     start: "시작…",
+    schedule: "일정 만들기…",
     invalid: "이 파일로는 실행할 수 없어요. 파일을 고친 뒤 목록을 새로고침하세요.",
     missing: "이 워크플로우의 파일이 없어졌어요.",
     still_used: |version| format!("승인한 버전({version})은 계속 사용할 수 있어요."),
