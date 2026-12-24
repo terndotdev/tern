@@ -409,8 +409,10 @@ mod tests {
     }
 
     /// Ends the run as a crash does: nothing is cleaned up, and the system
-    /// lets go of the marker.
+    /// lets go of the marker. Closing the marker alone may not: a program
+    /// another test is just starting has a copy of it until it execs.
     fn crash(session: Session) {
+        session.0.file.unlock().unwrap();
         drop(session);
     }
 
