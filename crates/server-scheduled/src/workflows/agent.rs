@@ -14,14 +14,16 @@
 //!   earlier agent steps answered ([`AgentStep::plan_quoting`]) or other words of the run's
 //!   ([`quoting`]), each an input of the step, so the step runs after them.
 //! - A step can go on in the thread of an earlier one ([`continuing`]), as the same agent with all
-//!   it did there.
+//!   it did there. Once a person gave one of the two another agent, it starts a thread of its own
+//!   instead, in the same worktree ([`super::agents`]).
 //! - The step's output is what the agent said last, with the thread, the run and the model it
 //!   came from. A provider's failure, a usage limit, a turn that takes too long or one a person
 //!   stops fails the step, which pauses the run and says why. The step stays with its provider,
-//!   account and model: nothing here picks another.
+//!   account and model: only a person picks another.
 //! - A retry goes on in the step's thread, with what the agent already did there. A thread whose
 //!   model or modes a person changed since is not used behind their back: the step fails and says
-//!   what differs.
+//!   what differs. A step retried with another agent starts a new thread, once what is left of the
+//!   earlier agent's turn has stopped.
 //! - A step works in the project's own folder, or in a worktree the run owns when it names one
 //!   ([`StepWorktree`], [`super::workspace`]), which is made or checked before the thread is asked.
 //! - Stopping a step stops the turn it asked for and nothing else of the thread, also when a
@@ -53,12 +55,12 @@ pub const OPERATION: &str = "agent";
 
 const PROJECT: &str = "projectId";
 pub(super) const MODEL_SELECTION: &str = "modelSelection";
-const RUNTIME_MODE: &str = "runtimeMode";
+pub(super) const RUNTIME_MODE: &str = "runtimeMode";
 const INTERACTION_MODE: &str = "interactionMode";
 const PROMPT: &str = "prompt";
 const TIMEOUT_MINUTES: &str = "timeoutMinutes";
 const BASE_REF: &str = "baseRef";
-const THREAD: &str = "threadId";
+pub(super) const THREAD: &str = "threadId";
 /// What the name of an input the prompt quotes starts with; its tag follows.
 const QUOTED: &str = "quoted:";
 
@@ -150,6 +152,15 @@ pub fn quoting(step: PlanStep, tag: &str, from: Source) -> PlanStep {
 pub fn continuing(step: PlanStep, of: &str) -> PlanStep {
     let thread = Source::output(of, "/threadId");
     step.after(of).input(THREAD, InputKind::Text, thread)
+}
+
+/// The step whose thread `step` goes on in, if it does.
+pub(super) fn continued(step: &PlanStep) -> Option<&str> {
+    let thread = step.inputs.iter().find(|input| input.name == THREAD)?;
+    match &thread.from {
+        Source::Output { step: of, .. } => Some(of),
+        _ => None,
+    }
 }
 
 /// A step's inputs, read.
@@ -406,6 +417,9 @@ impl AgentSteps {
                  choose another by itself."
             ));
         }
+        if let Some(left) = &call.left {
+            self.leave(left).await?;
+        }
         let worktree = match &call.worktree {
             None => None,
             Some(name) => Some(
@@ -458,6 +472,32 @@ impl AgentSteps {
         }
     }
 
+    /// Makes sure nothing is left of the turn another agent worked on the step in, in the thread
+    /// the step leaves for a new one: the two can share a worktree. `Err` says why it cannot
+    /// start.
+    async fn leave(&self, thread: &StepThread) -> Result<(), String> {
+        let Some(message_id) = thread.turn_id.clone() else {
+            return Ok(());
+        };
+        let left = OwnTurn {
+            thread_id: thread.thread_id.clone(),
+            message_id,
+        };
+        self.stop_soon(left.clone()).await;
+        match self.read(&left).await {
+            Ok(Turn::Absent | Turn::Ended(_)) => Ok(()),
+            Ok(_) => Err(
+                "the agent that worked on it before is still stopping. Wait until it has stopped \
+                 in its thread."
+                    .to_owned(),
+            ),
+            Err(error) => Err(format!(
+                "tern could not tell whether the agent that worked on it before has stopped: {}",
+                sentence(&error)
+            )),
+        }
+    }
+
     /// What was asked for was refused: whatever of it is under way is stopped, and the step links
     /// again to where it was before when it has no turn of its own to link to.
     async fn take_back(&self, call: &StepCall, own: &OwnTurn) {
@@ -469,7 +509,8 @@ impl AgentSteps {
         let taken_back = self
             .store
             .blocking(move |store| {
-                store.step_thread_taken_back(&at.run_id, &at.step, at.attempt, at.thread.as_ref())
+                let earlier = at.thread.as_ref().or(at.left.as_ref());
+                store.step_thread_taken_back(&at.run_id, &at.step, at.attempt, earlier)
             })
             .await;
         // Left as it is, the step links to a thread that was never made, and a retry makes one.

@@ -103,10 +103,13 @@ method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::Work
 method workflows.cancel takes workflow::WorkflowCancelInput
 method workflows.deleteTrigger takes workflow::triggers::WorkflowTriggerRef
 method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
+method workflows.pause takes workflow::WorkflowRunRef gives workflow::WorkflowPauseResult
 method workflows.plan takes workflow::WorkflowPlanInput gives workflow::WorkflowPlan
 method workflows.removeWorktree takes workflow::WorkflowWorktreeRef gives workflow::WorkflowWorktree
 method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
+method workflows.retryWithAgents takes workflow::agents::WorkflowStepAgentsInput
 method workflows.saveTrigger takes workflow::triggers::WorkflowTriggerSaveInput gives workflow::triggers::WorkflowTrigger
+method workflows.setStepAgents takes workflow::agents::WorkflowStepAgentsInput
 method workflows.setTriggerEnabled takes workflow::triggers::WorkflowTriggerSwitchInput gives workflow::triggers::WorkflowTrigger
 method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
 method workflows.subscribe gives workflow::WorkflowRunsSnapshot
@@ -3685,6 +3688,7 @@ type workflow::WorkflowErrorReason (read and written) = one of {
   "not_found"
   "ended"
   "stale"
+  "started"
   "decided"
   "kept"
   "failed"
@@ -3711,6 +3715,9 @@ type workflow::WorkflowPath (read and written) = {
   ends?: workflow::WorkflowRunStatus | null (as read)
   ends: workflow::WorkflowRunStatus | null (as written)
 }
+type workflow::WorkflowPauseResult (read and written) = {
+  paused: bool
+}
 type workflow::WorkflowPlan (read and written) = {
   start: array<string>
   steps: array<workflow::WorkflowPlanStep>
@@ -3730,6 +3737,10 @@ type workflow::WorkflowPlanStep (read and written) = {
   kind: workflow::WorkflowStepKind
   modelSelection?: shell::ModelSelection | null (as read)
   modelSelection: shell::ModelSelection | null (as written)
+  agentEditable?: bool (as read)
+  agentEditable: bool (as written)
+  agentLock?: workflow::agents::WorkflowAgentLock | null (as read)
+  agentLock: workflow::agents::WorkflowAgentLock | null (as written)
   question?: workflow::WorkflowPlanQuestion | null (as read)
   question: workflow::WorkflowPlanQuestion | null (as written)
   next: array<workflow::WorkflowPath>
@@ -3925,6 +3936,23 @@ type workflow::WorkflowWorktreeState (read and written) = one of {
   "branch_kept"
   "removed"
   "unknown" and any other
+}
+type workflow::agents::WorkflowAgentLock (read and written) = one of {
+  "running"
+  "completed"
+  "retrying"
+  "failed"
+  "ended"
+  "unknown" and any other
+}
+type workflow::agents::WorkflowStepAgentChange (read and written) = {
+  step: string
+  expected: shell::ModelSelection | null (read by `deserialize`)
+  modelSelection: shell::ModelSelection | null (read by `deserialize`)
+}
+type workflow::agents::WorkflowStepAgentsInput (read and written) = {
+  runId: ids::WorkflowRunId
+  changes: array<workflow::agents::WorkflowStepAgentChange>
 }
 type workflow::triggers::WorkflowSkipReason (read and written) = one of {
   "missed"

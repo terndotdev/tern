@@ -175,6 +175,8 @@ fn planned(name: &str, next: Vec<WorkflowPath>) -> WorkflowPlanStep {
         name: name.into(),
         kind: WorkflowStepKind::Step,
         model_selection: None,
+        agent_editable: false,
+        agent_lock: None,
         question: None,
         next,
     }

@@ -22,7 +22,7 @@ use crate::workflows::agent::{AgentStep, StepWorktree, quoting};
 use crate::workflows::builtin;
 use crate::workflows::engine::{Parameter, ParameterKind, StepCall, Template};
 use crate::workflows::plan::{
-    Ask, Choice, End, Ending, InputKind, Plan, PlanStep, Source, Target, Transition,
+    Ask, Choice, End, Ending, InputKind, MODEL, Plan, PlanStep, Source, Target, Transition,
 };
 use crate::workflows::sentence;
 use crate::workflows::store::cut;
@@ -308,13 +308,14 @@ impl Task<'_> {
 /// Asks the person which to go on with, beside what each changed and the three threads.
 fn decide(input: &Value) -> Result<PlanStep, String> {
     let keep = |one: &Implementation, other: &Implementation| {
-        let model = input[one.model]["model"]
-            .as_str()
-            .ok_or_else(|| format!("the input {} names no model.", one.model))?;
+        if !input[one.model]["model"].is_string() {
+            return Err(format!("the input {} names no model.", one.model));
+        }
         let (name, other) = (one.name, other.name);
-        Ok::<_, String>(Choice::new(one.keep).description(&format!(
-            "Go on with {name}, by {model}. {other} stays in its worktree until you remove it."
-        )))
+        let description = format!(
+            "Go on with {name}, by {MODEL}. {other} stays in its worktree until you remove it."
+        );
+        Ok(Choice::new(one.keep).description(&description).by(one.step))
     };
     let both = "Go on with both, each in its own worktree.";
     let ask = Ask::new(

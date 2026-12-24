@@ -2,7 +2,8 @@
 //! to the ordinary launch service.
 use serde_json::{Value, json};
 use tern_server_files::node;
-use tern_server_threads::{threads::Answer, turns::intake::model_selection};
+use tern_server_threads::threads::Answer;
+use tern_server_threads::turns::{intake::model_selection, selection::SESSION_MODE_OPTIONS};
 use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::encoding::sha256_hex;
 
@@ -359,7 +360,7 @@ pub(crate) fn check_model(
         if !seen.insert(id) {
             return Err(format!("Option {id} was specified more than once."));
         }
-        let mode = crate::delegation::SESSION_MODE_OPTIONS.contains(&id)
+        let mode = SESSION_MODE_OPTIONS.contains(&id)
             || known.iter().any(|model| {
                 model["capabilities"]["optionDescriptors"]
                     .as_array()

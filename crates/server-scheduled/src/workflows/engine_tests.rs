@@ -62,6 +62,8 @@ struct Fake {
     calls: Mutex<Vec<(String, u32)>>,
     /// The run and step of each call, in order.
     order: Mutex<Vec<(String, String)>>,
+    /// All each call was given, in order, with those only asked about after a restart.
+    given: Mutex<Vec<StepCall>>,
     /// How many agent steps are under way, and the most there have been.
     agents: Arc<[AtomicUsize; 2]>,
     recovered: Mutex<Vec<(String, u32)>>,
@@ -100,6 +102,14 @@ impl Fake {
             .collect()
     }
 
+    /// What the latest call of `step` was given.
+    fn given(&self, step: &str) -> StepCall {
+        let given = self.given.lock().unwrap();
+        let last = given.iter().rfind(|call| call.step == step);
+        last.unwrap_or_else(|| panic!("step {step} did not run"))
+            .clone()
+    }
+
     fn most_agents(&self) -> usize {
         self.agents[1].load(Ordering::SeqCst)
     }
@@ -124,6 +134,7 @@ impl Drop for Working {
 
 impl Executor for Fake {
     fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
+        self.given.lock().unwrap().push(call.clone());
         self.calls
             .lock()
             .unwrap()
@@ -160,6 +171,7 @@ impl Executor for Fake {
     }
 
     fn recover(&self, call: StepCall) -> Boxed<Recovery> {
+        self.given.lock().unwrap().push(call.clone());
         self.recovered
             .lock()
             .unwrap()
@@ -258,6 +270,12 @@ fn templates(versions: &[u32]) -> Templates {
         version: 1,
         parameters: &[],
         plan: parallel_tests::opinions,
+    });
+    all.push(Template {
+        workflow: "relay",
+        version: 1,
+        parameters: &[],
+        plan: agents_tests::relay,
     });
     all.extend(pools_tests::templates());
     all.extend(triggers_tests::templates());
@@ -871,6 +889,8 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
     });
 }
 
+#[path = "agents_tests.rs"]
+mod agents_tests;
 #[path = "parallel_tests.rs"]
 mod parallel_tests;
 #[path = "pools_tests.rs"]

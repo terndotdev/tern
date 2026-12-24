@@ -576,6 +576,14 @@ impl super::turns::ProviderRegistry for ForTurns {
         })
     }
 
+    fn listed(&self) -> Value {
+        let providers = self.0.upgrade();
+        let registry = providers
+            .as_ref()
+            .and_then(|providers| providers.registry());
+        registry.map_or(Value::Null, |registry| registry.current())
+    }
+
     fn refresh_usage(
         &self,
         instance_id: &str,

@@ -58,6 +58,10 @@ pub fn selections_equal(left: &Value, right: &Value) -> bool {
         && options(left) == options(right)
 }
 
+/// Option ids that set an agent's own session mode whatever the descriptors say: today's, and the
+/// one it had before, which the agent's adapter still takes.
+pub const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode"];
+
 /// A session bound to the thread, as the plan reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bound {

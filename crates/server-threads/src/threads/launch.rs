@@ -812,6 +812,17 @@ impl Threads {
         intake::Providers::driver(self.turns.as_ref(), instance).err()
     }
 
+    /// The provider `instance` as clients see it, with its models and the runtime modes it
+    /// offers. `None` when the registry does not list it, such as before it started.
+    pub fn provider(&self, instance: &str) -> Option<Value> {
+        let Value::Array(providers) = self.turns.providers()?.listed() else {
+            return None;
+        };
+        providers
+            .into_iter()
+            .find(|provider| provider["instanceId"] == instance)
+    }
+
     /// A decoded launch, as `ThreadLaunchService.launch` runs it for the server's own callers
     /// too: a scheduled task's run, and a workflow's agent step, whose launch alone names the run
     /// it is for (`Create::workflow_run`). `check_base` runs `checkWorktreeBase` first, as `ws.ts`

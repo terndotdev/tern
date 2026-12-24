@@ -392,7 +392,7 @@ pub(super) fn say_doing(
 }
 
 /// Goes on with a paused run, and with `since`, only from the pause that began then and rests.
-fn resume(
+pub(super) fn resume(
     transaction: &Transaction<'_>,
     run_id: &str,
     since: Option<&str>,

@@ -177,8 +177,8 @@ pub(super) static TEXTS: [Texts; 3] = [
                 value: "another-round",
                 name: ["Another round", "한 번 더 고치기"],
                 means: as_said(
-                    "Say what should change. The same agent works on it, and it is reviewed again.",
-                    "고칠 점을 적으면 같은 에이전트가 고치고 다시 리뷰해요.",
+                    "Say what should change. An agent works on it, and it is reviewed again.",
+                    "고칠 점을 적으면 에이전트가 고치고 다시 리뷰해요.",
                 ),
             },
             Choice {

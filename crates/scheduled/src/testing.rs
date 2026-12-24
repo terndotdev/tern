@@ -436,6 +436,8 @@ pub fn second_opinion_plan(asked: &WorkflowPlanInput) -> WorkflowPlan {
         name: name.into(),
         kind,
         model_selection: None,
+        agent_editable: false,
+        agent_lock: None,
         question: None,
         next,
     };
@@ -493,6 +495,8 @@ fn plan() -> WorkflowPlan {
         model_selection: Some(ModelSelection(
             json!({"instanceId": "codex", "model": model}),
         )),
+        agent_editable: false,
+        agent_lock: None,
         question: None,
         next: vec![WorkflowPath {
             when: None,
@@ -510,6 +514,8 @@ fn plan() -> WorkflowPlan {
                 name: "decide".into(),
                 kind: WorkflowStepKind::Ask,
                 model_selection: None,
+                agent_editable: false,
+                agent_lock: None,
                 question: Some(WorkflowPlanQuestion {
                     title: Some("Which answer do you go with?".into()),
                     choices: choices(),

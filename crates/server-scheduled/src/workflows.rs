@@ -14,6 +14,8 @@
 //!   a step without a place waits in line for one, which a restart keeps.
 //! - An agent step works in a regular thread of its own, which it links to ([`agent`]), in the
 //!   project's folder or in a worktree the run owns ([`workspace`]).
+//! - A person can give a step another agent until it starts, or as it is tried again after a failure
+//!   ([`agents`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //! - What else a template needs done, such as reading what a run changed, is one of tern's own
@@ -28,6 +30,7 @@
 //! `workflows/WorkflowStore.ts`. The operations are in [`store`].
 
 pub mod agent;
+pub mod agents;
 pub mod builtin;
 pub mod engine;
 pub mod plan;

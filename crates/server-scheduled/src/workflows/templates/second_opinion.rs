@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::workflows::agent::AgentStep;
 use crate::workflows::engine::{Parameter, ParameterKind, Template};
 use crate::workflows::plan::{
-    Ask, Choice, End, Ending, Plan, PlanStep, Source, Target, Transition,
+    Ask, Choice, End, Ending, MODEL, Plan, PlanStep, Source, Target, Transition,
 };
 use crate::workflows::store::cut;
 
@@ -95,11 +95,11 @@ fn plan(input: &Value) -> Result<Plan, String> {
     if question.is_empty() {
         return Err(format!("the input {QUESTION} is empty."));
     }
-    let model = |name: &str| {
-        input[name]["model"]
-            .as_str()
-            .ok_or_else(|| format!("the input {name} names no model."))
-    };
+    for name in [FIRST_MODEL, SECOND_MODEL] {
+        if !input[name]["model"].is_string() {
+            return Err(format!("the input {name} names no model."));
+        }
+    }
 
     let ask = answer_prompt(question);
     let answer = |id: &str, model: &str| {
@@ -122,7 +122,7 @@ fn plan(input: &Value) -> Result<Plan, String> {
             answer(FIRST_ANSWER, FIRST_MODEL),
             answer(SECOND_ANSWER, SECOND_MODEL),
             compare,
-            decide(question, model(FIRST_MODEL)?, model(SECOND_MODEL)?),
+            decide(question),
         ],
     ))
 }
@@ -172,7 +172,7 @@ fn comparison_prompt(question: &str) -> String {
 }
 
 /// Asks the person which answer they go with, beside the question and the three threads.
-fn decide(question: &str, first: &str, second: &str) -> PlanStep {
+fn decide(question: &str) -> PlanStep {
     let shown = cut(question, QUESTION_SHOWN);
     let more = if shown.len() < question.len() {
         "…"
@@ -182,8 +182,12 @@ fn decide(question: &str, first: &str, second: &str) -> PlanStep {
     let ask = Ask::new(
         Source::Value(json!("Which answer do you go with?")),
         vec![
-            Choice::new(FIRST).description(&format!("The first answer, by {first}.")),
-            Choice::new(SECOND).description(&format!("The second answer, by {second}.")),
+            Choice::new(FIRST)
+                .description(&format!("The first answer, by {MODEL}."))
+                .by(FIRST_ANSWER),
+            Choice::new(SECOND)
+                .description(&format!("The second answer, by {MODEL}."))
+                .by(SECOND_ANSWER),
             Choice::new(SYNTHESIS).description("What the comparison makes of both answers."),
             Choice::new(NONE).description("None of them. The run ends here."),
         ],

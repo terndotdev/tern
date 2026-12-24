@@ -6,6 +6,8 @@
 //!   length it takes. An input the template does not declare is refused, so nothing that looks like
 //!   a plan, a path or a command gets any further. A model the project can stand in for is filled
 //!   in here, so the run keeps the one it started with.
+//! - `agents` has what they ask of the agents of a run's steps, each checked against what its step
+//!   needs of one.
 //! - `triggers` has what they ask of the schedules that start workflows, whose inputs are checked
 //!   the same way when a person saves one or turns one on.
 //! - What a request changes is carried through on a task of its own, so a client that goes away
@@ -13,6 +15,7 @@
 //! - A refusal says what went wrong and what to do next ([`WorkflowRequestError`]). What failed
 //!   inside the server goes to its log, not to the client.
 
+mod agents;
 mod triggers;
 
 use std::collections::HashMap;
@@ -26,19 +29,21 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PLAN_WORKFLOW,
-    REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN, SAVE_WORKFLOW_TRIGGER,
-    SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
-    WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
-    WorkflowHistoryInput, WorkflowPlan, WorkflowPlanInput, WorkflowRequestError,
-    WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput, WorkflowStartResult,
-    WorkflowWithdrawInput, WorkflowWorktree, WorkflowWorktreeRef,
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN,
+    PLAN_WORKFLOW, REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS,
+    SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS, SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW,
+    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowAnswerInput, WorkflowCancelInput,
+    WorkflowDecision, WorkflowErrorReason, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan,
+    WorkflowPlanInput, WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef,
+    WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput, WorkflowWorktree,
+    WorkflowWorktreeRef,
 };
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::model_selection;
 use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::schema::js_trim;
 
+use super::agents::{Agents, Assigned, When};
 use super::engine::{Engine, EngineError, Parameter, ParameterKind, Template};
 use super::questions::{self, Person, QuestionError, Respondent};
 use super::store::{StoreError, cut};
@@ -91,6 +96,22 @@ async fn answered(
         START_WORKFLOW => {
             let input = read(payload)?;
             exit(carried(async move { start(&engine, &threads, input).await }).await)
+        }
+        PAUSE_WORKFLOW_RUN => {
+            let input = read(payload)?;
+            exit(carried(async move { pause(&engine, input).await }).await)
+        }
+        SET_WORKFLOW_STEP_AGENTS => {
+            let input = read(payload)?;
+            let change =
+                async move { agents::change(&engine, &threads, input, When::Ahead, who).await };
+            exit(carried(change).await)
+        }
+        RETRY_WORKFLOW_STEPS => {
+            let input = read(payload)?;
+            let retry =
+                async move { agents::change(&engine, &threads, input, When::Again, who).await };
+            exit(carried(retry).await)
         }
         RESUME_WORKFLOW_RUN => {
             let input = read(payload)?;
@@ -171,7 +192,13 @@ async fn plan(
 ) -> Asked<WorkflowPlan> {
     let (inputs, _) = checked(engine, threads, &input.workflow, input.version, input.input).await?;
     let plan = engine.plan(&input.workflow, input.version, &inputs)?;
-    Ok(view_plan(&plan, &inputs, &HashMap::new()))
+    let agents = Agents {
+        plan: &plan,
+        input: &inputs,
+        outputs: &HashMap::new(),
+        assigned: &Assigned::default(),
+    };
+    Ok(view_plan(agents, None))
 }
 
 async fn start(
@@ -213,6 +240,11 @@ fn title(given: Option<&str>, subject: Option<&Subject>, workflow: &str) -> Stri
         .find(|title| !title.is_empty())
         .unwrap_or(workflow)
         .to_owned()
+}
+
+async fn pause(engine: &Arc<Engine>, input: WorkflowRunRef) -> Asked<WorkflowPauseResult> {
+    let paused = engine.pause(input.run_id.as_str()).await?;
+    Ok(WorkflowPauseResult { paused })
 }
 
 async fn resume(engine: &Arc<Engine>, input: WorkflowRunRef) -> Asked<WorkflowResumeResult> {
@@ -379,25 +411,37 @@ fn words(parameter: &Parameter, value: Value, limit: usize) -> Asked<String> {
 /// A provider instance this server can run, with its model.
 fn model(threads: &Threads, parameter: &Parameter, value: &Value) -> Asked<Value> {
     let name = parameter.name;
-    let selection = model_selection(Some(value))
-        .ok()
-        .filter(|selection| !longer(&selection.to_string(), MODEL_LIMIT))
-        .ok_or_else(|| {
-            invalid(format!(
-                "The input {name} names no provider and model that tern can read. Pick a model \
-                 again."
-            ))
-        })?;
-    let instance = selection["instanceId"].as_str().unwrap_or_default();
-    match threads.unavailable(instance) {
-        None => Ok(selection),
-        Some(what) => Err(refused(
+    selection(threads, value).map_err(|unusable| match unusable {
+        Unusable::Unreadable => invalid(format!(
+            "The input {name} names no provider and model that tern can read. Pick a model again."
+        )),
+        Unusable::Unavailable(what) => refused(
             WorkflowErrorReason::NotFound,
             format!(
                 "tern cannot run {what}, which the input {name} names. Check the provider in \
                  tern's settings, or pick another model."
             ),
-        )),
+        ),
+    })
+}
+
+/// Why no agent works on what a client picked.
+enum Unusable {
+    /// It names no provider and model.
+    Unreadable,
+    /// This server cannot run the provider, as in "a turn on the disabled provider codex".
+    Unavailable(String),
+}
+
+/// The provider instance and the model `value` names, as the server reads them.
+fn selection(threads: &Threads, value: &Value) -> Result<Value, Unusable> {
+    let selection = model_selection(Some(value))
+        .ok()
+        .filter(|selection| !longer(&selection.to_string(), MODEL_LIMIT))
+        .ok_or(Unusable::Unreadable)?;
+    match threads.unavailable(selection["instanceId"].as_str().unwrap_or_default()) {
+        None => Ok(selection),
+        Some(what) => Err(Unusable::Unavailable(what)),
     }
 }
 

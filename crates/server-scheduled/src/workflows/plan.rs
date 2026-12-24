@@ -44,6 +44,9 @@ use super::{Outcome, RunStatus, StepKind};
 /// The plan format this version of tern carries out.
 pub const PLAN_FORMAT: u32 = 1;
 
+/// Stands in a choice's description for the model of the step the choice goes [by](Choice::by).
+pub const MODEL: &str = "{model}";
+
 /// How long a worktree's name can be, which leaves room for the rest of its branch's.
 const WORKTREE_NAME_MAX: usize = 40;
 
@@ -232,7 +235,10 @@ impl Ask {
 pub struct Choice {
     /// What the person picks, and what the ask step's output holds at `/choice`.
     pub value: String,
+    /// [`MODEL`] in it is the model of the agent step `by`, which a person can change after the
+    /// run started.
     pub description: Option<String>,
+    pub by: Option<String>,
     /// Picking it needs a reason, which the answer must give.
     pub require_reason: bool,
     /// What picking it approves, such as the contents of a worktree: read when the question is
@@ -246,6 +252,7 @@ impl Choice {
         Self {
             value: value.to_owned(),
             description: None,
+            by: None,
             require_reason: false,
             approves: None,
         }
@@ -254,6 +261,22 @@ impl Choice {
     pub fn description(mut self, description: &str) -> Self {
         self.description = Some(description.to_owned());
         self
+    }
+
+    /// Names the model of the agent step `step` where its description says [`MODEL`].
+    pub fn by(mut self, step: &str) -> Self {
+        self.by = Some(step.to_owned());
+        self
+    }
+
+    /// The description with the model `named` gives for a step.
+    pub fn described(&self, named: impl FnOnce(&str) -> Option<String>) -> Option<String> {
+        let description = self.description.as_deref()?;
+        let Some(by) = &self.by else {
+            return Some(description.to_owned());
+        };
+        let model = named(by).unwrap_or_else(|| "an unknown model".to_owned());
+        Some(description.replace(MODEL, &model))
     }
 
     pub fn require_reason(mut self) -> Self {
