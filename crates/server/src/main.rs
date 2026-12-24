@@ -17,6 +17,7 @@ mod managed_codex_token;
 const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [--exit-with-stdin]
                    [--no-dev-session] [--app-session]
        tern-server codex-shadow-login --base-dir <absolute-dir> <instance-id>
+       tern-server take-in-import <dir>
        tern-server auth pairing create --base-dir <dir> [--json] [--label <label>] [--ttl <ttl>]
                    [--scope <scope>]... [--base-url <url>]
 
@@ -28,6 +29,9 @@ const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [-
   --app-session      issue tern's app a session at start, revoking the one an earlier start
                      issued, and print `tern-server session <token>` to standard output before
                      the listening line
+
+`take-in-import` puts the backup file tern's app opened for the base folder in place, prints how
+that went as JSON and exits. A server that starts does the same first (docs/backup.md).
 
 `auth pairing create` mints a one-time pairing code in the base folder, as `t3 auth pairing
 create` does, whether or not the server runs. The code is valid for 5 minutes unless --ttl
@@ -59,6 +63,7 @@ enum Mode {
         dev_session: bool,
         app_session: bool,
     },
+    TakeInImport(PathBuf),
     Pairing(Pairing),
 }
 
@@ -167,6 +172,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         return Ok(Args {
             listen: String::new(),
             mode: Mode::Pairing(parse_pairing(args)?),
+            exit_with_stdin: false,
+        });
+    }
+    if args.peek().is_some_and(|arg| arg == "take-in-import") {
+        let (_, dir, rest) = (args.next(), args.next(), args.next());
+        let (Some(dir), None) = (dir, rest) else {
+            return Err("take-in-import takes the base folder".into());
+        };
+        return Ok(Args {
+            listen: String::new(),
+            mode: Mode::TakeInImport(dir.into()),
             exit_with_stdin: false,
         });
     }
@@ -377,11 +393,26 @@ fn main() -> ExitCode {
                     app: app_session,
                 },
             )),
+            Mode::TakeInImport(dir) => take_in_import(&dir),
             Mode::Pairing(pairing) => create_pairing(&pairing),
         };
         runtime.shutdown_timeout(SHUTDOWN_GRACE);
         code
     })
+}
+
+fn take_in_import(base_dir: &Path) -> ExitCode {
+    let taken = own::Own::take_in_import(base_dir).map_err(|error| error.to_string());
+    match taken.and_then(|last| serde_json::to_string(&last).map_err(|error| error.to_string())) {
+        Ok(last) => {
+            println!("{last}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Cannot take in the backup: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn with_runtime(

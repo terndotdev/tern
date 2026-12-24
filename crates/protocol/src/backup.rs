@@ -28,6 +28,11 @@ pub const DISCARD_BACKUP: &str = "tern.backup.discard";
 /// Returns a [`BackupLastImport`].
 pub const LAST_BACKUP_IMPORT: &str = "tern.backup.lastImport";
 
+/// The file in the server's base folder that says an import is staged, there
+/// until it is taken in or given up. The app looks for it as it starts, since
+/// the import replaces files the app reads too.
+pub const STAGED_IMPORT: &str = "import-pending.json";
+
 /// The `_tag` of a [`BackupError`].
 pub const BACKUP_ERROR: &str = "BackupError";
 

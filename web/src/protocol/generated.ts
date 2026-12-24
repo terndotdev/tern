@@ -19,6 +19,7 @@ export const PROTOCOL_TEXTS = [
   "fresh",
   "history",
   "https://chatgpt.com/#settings/Usage",
+  "import-pending.json",
   "invalidWindow",
   "local",
   "missing",
