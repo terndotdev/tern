@@ -27,6 +27,12 @@ use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::textures::drop_image;
 
+mod decode;
+mod thumbnails;
+
+use decode::Head;
+use thumbnails::Thumbnail;
+
 /// The largest image read from the web or a file, so a huge one cannot
 /// fill memory.
 const READ_LIMIT: u64 = 64 * 1024 * 1024;
@@ -193,7 +199,7 @@ pub struct SentImageRef {
     pub name: SharedString,
 }
 
-/// An image ready to draw, with its size.
+/// An image read whole, with its size.
 #[derive(Clone)]
 pub struct Loaded {
     pub image: Arc<Image>,
@@ -209,104 +215,115 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// With its pixels decoded, a vector's by `svg`.
-    fn decoded(mut self, svg: SvgRenderer) -> Self {
-        self.pixels = self.image.to_image_data(svg).ok();
-        self
+    /// `image` with its size, read from its header, or `None` when it is no
+    /// image GPUI draws.
+    fn measured(image: Arc<Image>) -> Option<Self> {
+        let head = match image.format {
+            ImageFormat::Svg => Head::VECTOR,
+            _ => decode::head(Cursor::new(&image.bytes))?,
+        };
+        Some(Self {
+            image,
+            natural: head.natural,
+            vector: head.vector,
+            pixels: None,
+        })
     }
 
-    /// What it is drawn from: its pixels once decoded.
-    pub(crate) fn source(&self) -> ImageSource {
-        match &self.pixels {
-            Some(pixels) => ImageSource::Render(pixels.clone()),
-            None => ImageSource::Image(self.image.clone()),
+    /// What the viewer draws: its pixels once decoded.
+    pub(crate) fn picture(&self) -> Picture {
+        Picture {
+            source: match &self.pixels {
+                Some(pixels) => ImageSource::Render(pixels.clone()),
+                None => ImageSource::Image(self.image.clone()),
+            },
+            natural: self.natural,
+            vector: self.vector,
         }
     }
 }
 
+/// What the viewer draws an image from, with the size it has whole.
+pub(crate) struct Picture {
+    pub source: ImageSource,
+    pub natural: Extent,
+    pub vector: bool,
+}
+
 /// `bytes` as an image GPUI draws, or `None` when they hold none.
-fn decode(bytes: Vec<u8>) -> Option<Loaded> {
-    let format = match image::guess_format(&bytes) {
-        Ok(format) => gpui_format(format)?,
-        Err(_) if is_svg(&bytes) => ImageFormat::Svg,
-        Err(_) => return None,
-    };
-    loaded(Arc::new(Image::from_bytes(format, bytes)))
+fn image_of(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = decode::head(Cursor::new(&bytes))?.format;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
-/// `image` with its size, read from its header.
-fn loaded(image: Arc<Image>) -> Option<Loaded> {
-    if image.format == ImageFormat::Svg {
-        // A vector has no size of its own worth keeping; it fills the room.
-        return Some(Loaded {
-            image,
-            natural: Extent::new(1., 1.),
-            vector: true,
-            pixels: None,
-        });
-    }
-    let (width, height) = image::ImageReader::new(Cursor::new(&image.bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()?;
-    Some(Loaded {
-        image,
-        natural: Extent::new(width as f32, height as f32),
-        vector: false,
-        pixels: None,
-    })
-}
-
-fn gpui_format(format: image::ImageFormat) -> Option<ImageFormat> {
-    Some(match format {
-        image::ImageFormat::Png => ImageFormat::Png,
-        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
-        image::ImageFormat::Gif => ImageFormat::Gif,
-        image::ImageFormat::WebP => ImageFormat::Webp,
-        image::ImageFormat::Bmp => ImageFormat::Bmp,
-        image::ImageFormat::Tiff => ImageFormat::Tiff,
-        _ => return None,
-    })
-}
-
-fn is_svg(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
-    head.contains("<svg")
-}
-
-/// Reads `item`'s image, off the UI thread when it must. `None` while a
-/// sent image is still being fetched, which the caller asks again for.
-pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Loaded>>> {
+/// Reads the bytes of `item`'s image, off the UI thread when it must. `None`
+/// while a sent image is still being fetched, which the caller asks again
+/// for.
+fn read(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Arc<Image>>>> {
     let executor = cx.background_executor();
-    if let Some(MediaState::Ready(loaded)) =
-        cache_key(&item.source).and_then(|key| cx.try_global::<MediaCache>()?.0.get(&key).cloned())
-    {
-        return Some(Task::ready(Some(loaded)));
-    }
     Some(match &item.source {
-        Source::Image(preview) => Task::ready(loaded(preview.clone())),
+        Source::Image(image) => Task::ready(Some(image.clone())),
         Source::Sent(id) => match sent.borrow().get(id) {
-            Some(SentImage::Ready(preview, _)) => Task::ready(loaded(preview.clone())),
+            Some(SentImage::Ready(image, _)) => Task::ready(Some(image.clone())),
             Some(SentImage::Failed) => Task::ready(None),
             Some(SentImage::Loading) | None => return None,
         },
         Source::File(path) => {
-            let (path, svg) = (path.clone(), cx.svg_renderer());
-            executor.spawn(async move { Some(read_file(&path).and_then(decode)?.decoded(svg)) })
+            let path = path.clone();
+            executor.spawn(async move { read_file(&path).and_then(image_of) })
         }
         Source::Web(url) => {
-            let (url, svg) = (url.to_string(), cx.svg_renderer());
-            executor.spawn(async move { Some(fetch(&url).and_then(decode)?.decoded(svg)) })
+            let fetched = thumbnails::bytes(item, cx).or_else(|| match cached(item, cx) {
+                Some(MediaState::Ready(loaded)) => Some(loaded.image),
+                _ => None,
+            });
+            if let Some(image) = fetched {
+                return Some(Task::ready(Some(image)));
+            }
+            let url = url.to_string();
+            executor.spawn(async move { fetch(&url).and_then(image_of) })
         }
     })
 }
 
+/// Reads `item`'s image for the viewer, off the UI thread when it must, with
+/// every pixel it has. `None` while a sent image is still being fetched,
+/// which the caller asks again for. The viewer lets go of it with
+/// [`release`].
+pub(crate) fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Option<Loaded>>> {
+    if let Some(MediaState::Ready(loaded)) = cached(item, cx) {
+        return Some(Task::ready(Some(loaded)));
+    }
+    let read = read(item, sent, cx)?;
+    // GPUI decodes those the thread view holds, once for every view.
+    let decodes = matches!(item.source, Source::File(_) | Source::Web(_));
+    let svg = cx.svg_renderer();
+    Some(cx.background_executor().spawn(async move {
+        let mut loaded = Loaded::measured(read.await?)?;
+        if decodes {
+            loaded.pixels = Some(decode::pixels(&loaded.image, None, &svg)?);
+        }
+        Some(loaded)
+    }))
+}
+
+/// What the conversation draws `item` from, for the viewer to show in its
+/// place until it has read all of it, or when it cannot.
+pub(crate) fn stand_in(item: &ViewerItem, cx: &App) -> Option<Picture> {
+    let Some(Thumbnail::Ready(small)) = thumbnails::get(item, cx) else {
+        return None;
+    };
+    Some(Picture {
+        source: ImageSource::Render(small.pixels?),
+        natural: small.natural,
+        vector: small.vector,
+    })
+}
+
 /// Lets go of `loaded`, which [`load`] read of `item` for a view that is done
-/// with it: its pixels go from the windows' memory too. Those the
-/// conversation's cache holds stay, since its thumbnails draw them, and so
-/// does an image without pixels of its own, which GPUI decodes and keeps for
-/// every view that draws it.
+/// with it: its pixels go from the windows' memory too. Those a Markdown
+/// preview draws too stay, and so does an image without pixels of its own,
+/// which GPUI decodes and keeps for every view that draws it.
 pub(crate) fn release(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
     let Some(pixels) = loaded.pixels else {
         return;
@@ -326,16 +343,22 @@ pub(crate) fn release(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
 /// hold the thread until something writes to it.
 fn read_file(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
-    if !std::fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
+    open_file(path)?
         .take(READ_LIMIT + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     (bytes.len() as u64 <= READ_LIMIT).then_some(bytes)
+}
+
+/// The image file at `path`, if it is a regular one of at most
+/// [`READ_LIMIT`] bytes.
+fn open_file(path: &Path) -> Option<std::fs::File> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > READ_LIMIT {
+        return None;
+    }
+    std::fs::File::open(path).ok()
 }
 
 /// The bytes of a web image. ureq blocks, so it runs on a background
@@ -474,34 +497,39 @@ fn act<V: ImageHost>(
         }
         ImageMenuItem::CopyImage | ImageMenuItem::SaveImage | ImageMenuItem::OpenExternally => {
             let window = window.window_handle();
-            let failure = (action == ImageMenuItem::OpenExternally)
-                .then_some((window, t(cx).image_open_failed));
+            let opening =
+                (action == ImageMenuItem::OpenExternally).then_some(t(cx).image_open_failed);
             with_image(
                 &item,
                 view,
-                failure,
+                window,
+                opening,
                 cx,
-                move |item, loaded, cx| match action {
+                move |item, image, cx| match action {
                     ImageMenuItem::CopyImage => {
                         let _ = window.update(cx, |_, window, cx| {
-                            copy_from_menu(image_clipboard_item(&loaded), window, cx);
+                            copy_from_menu(image_clipboard_item(&image), window, cx);
                         });
                     }
-                    ImageMenuItem::SaveImage => save_image(item, loaded, cx),
-                    _ => open_externally(item, loaded, window, cx),
+                    ImageMenuItem::SaveImage => save_image(item, image, cx),
+                    _ => open_externally(item, image, window, cx),
                 },
             );
         }
     }
 }
 
-/// Runs `then` with `item`'s image once it is read.
+/// Runs `then` with `item`'s image once it is read, or says in `window` that
+/// it cannot be, such as a file deleted since the conversation drew it.
+/// `opening` is what to say instead when the image was to be opened, which it
+/// says of one still being fetched too.
 fn with_image<V: ImageHost>(
     item: &ViewerItem,
     view: &WeakEntity<V>,
-    failure: Option<(AnyWindowHandle, &'static str)>,
+    window: AnyWindowHandle,
+    opening: Option<&'static str>,
     cx: &mut App,
-    then: impl FnOnce(&ViewerItem, Loaded, &mut App) + 'static,
+    then: impl FnOnce(&ViewerItem, Arc<Image>, &mut App) + 'static,
 ) {
     let Some(sent) = view
         .upgrade()
@@ -509,27 +537,27 @@ fn with_image<V: ImageHost>(
     else {
         return;
     };
-    let Some(task) = load(item, &sent, cx) else {
-        if let Some((window, failure)) = failure {
+    let Some(task) = read(item, &sent, cx) else {
+        if let Some(failure) = opening {
             crate::desktop::show_failure(window, failure, cx);
         }
         return;
     };
     let item = item.clone();
+    let failure = opening.unwrap_or(t(cx).image_unavailable);
     cx.spawn(async move |cx| {
-        if let Some(loaded) = task.await {
-            cx.update(|cx| then(&item, loaded, cx));
-        } else if let Some((window, failure)) = failure {
-            cx.update(|cx| crate::desktop::show_failure(window, failure, cx));
-        }
+        let image = task.await;
+        cx.update(|cx| match image {
+            Some(image) => then(&item, image, cx),
+            None => crate::desktop::show_failure(window, failure, cx),
+        });
     })
     .detach();
 }
 
 /// Prepares the image for the pasteboard. Pasting takes PNG most widely,
 /// so other bitmaps go as PNG, as upstream copies them.
-fn image_clipboard_item(loaded: &Loaded) -> ClipboardItem {
-    let image = &loaded.image;
+fn image_clipboard_item(image: &Image) -> ClipboardItem {
     let image = match image.format {
         ImageFormat::Png | ImageFormat::Svg => Image::from_bytes(image.format, image.bytes.clone()),
         _ => match image::load_from_memory(&image.bytes)
@@ -550,7 +578,7 @@ fn image_clipboard_item(loaded: &Loaded) -> ClipboardItem {
 
 /// The name `item` saves as: its file's name, or its own name with the
 /// extension its format takes.
-fn file_name_for(item: &ViewerItem, loaded: &Loaded) -> String {
+fn file_name_for(item: &ViewerItem, image: &Image) -> String {
     let name = match &item.location {
         Some(ImageLocation::File(path)) => logic::file_name(path, &item.name),
         Some(ImageLocation::Web(url)) => logic::file_name(url, &item.name),
@@ -559,33 +587,32 @@ fn file_name_for(item: &ViewerItem, loaded: &Loaded) -> String {
     if Path::new(&name).extension().is_some() {
         name
     } else {
-        format!("{name}.{}", loaded.image.format.extension())
+        format!("{name}.{}", image.format.extension())
     }
 }
 
 /// Asks where to save the image, in Downloads first, and writes it there.
-fn save_image(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
+fn save_image(item: &ViewerItem, image: Arc<Image>, cx: &mut App) {
     let home = tern_core::dirs::home().unwrap_or_default();
     let downloads = home.join("Downloads");
     let directory = if downloads.is_dir() { downloads } else { home };
-    let name = file_name_for(item, &loaded);
+    let name = file_name_for(item, &image);
     let chosen = cx.prompt_for_new_path(&directory, Some(&name));
     cx.background_executor()
         .spawn(async move {
             if let Ok(Ok(Some(path))) = chosen.await {
                 // The save panel said where; a failure leaves nothing behind.
-                let _ = std::fs::write(path, &loaded.image.bytes);
+                let _ = std::fs::write(path, &image.bytes);
             }
         })
         .detach();
 }
 
 /// Gives the external viewer a file it can read after the launcher exits.
-fn open_externally(item: &ViewerItem, loaded: Loaded, window: AnyWindowHandle, cx: &mut App) {
+fn open_externally(item: &ViewerItem, image: Arc<Image>, window: AnyWindowHandle, cx: &mut App) {
     let path = item.local_file().map(Path::to_path_buf);
-    let name = file_name_for(item, &loaded);
+    let name = file_name_for(item, &image);
     let failure = t(cx).image_open_failed;
-    let image = loaded.image;
     crate::desktop::launch(window, failure, cx, move |runtime| {
         if let Some(path) = path {
             return runtime.block_on(crate::desktop::open_image(&path));
@@ -697,7 +724,7 @@ pub fn render_media<V: ImageHost>(
             else {
                 return unavailable(id, &image.alt, muted).into_any_element();
             };
-            if media_state(&item, cx).is_none() {
+            if thumbnails::measure(&item, cx).is_none() {
                 return unavailable(id, &image.alt, muted).into_any_element();
             }
             match thumbnail(id.clone(), &item, Extent::new(most, most), cx) {
@@ -718,17 +745,17 @@ pub fn render_media<V: ImageHost>(
 
 /// The size `state` shows at, at most `most`: an image in its own shape, a
 /// vector as a square, and the spinner's box while it is read.
-fn shown_size(state: Option<&MediaState>, most: Extent) -> Extent {
+fn shown_size(state: Option<&Thumbnail>, most: Extent) -> Extent {
     match state {
-        Some(MediaState::Ready(loaded)) if loaded.vector => {
+        Some(Thumbnail::Ready(small)) if small.vector => {
             let side = (most.height / 2.).min(most.width);
             Extent::new(side, side)
         }
-        Some(MediaState::Ready(loaded)) => {
+        Some(Thumbnail::Ready(small)) => {
             let scale = 1_f32
-                .min(most.width / loaded.natural.width.max(1.))
-                .min(most.height / loaded.natural.height.max(1.));
-            Extent::new(loaded.natural.width * scale, loaded.natural.height * scale)
+                .min(most.width / small.natural.width.max(1.))
+                .min(most.height / small.natural.height.max(1.));
+            Extent::new(small.natural.width * scale, small.natural.height * scale)
         }
         _ => {
             let width = (most.height / 2.).min(most.width);
@@ -738,9 +765,10 @@ fn shown_size(state: Option<&MediaState>, most: Extent) -> Extent {
 }
 
 /// `item` as a thumbnail at most `most` big in its own shape, with
-/// upstream's frame for media (`rounded-lg border border-border/40`), or a
-/// spinner while it is read. `None` once it could not be read. It reads
-/// what [`preload`] started.
+/// upstream's frame for media (`rounded-lg border border-border/40`) and a
+/// spinner in it while it is read. `None` once it could not be read. Its
+/// size is what [`preload`] started reading, and its pixels are decoded for
+/// its place once it is laid out ([`thumbnails::pixels`]).
 pub fn thumbnail(
     id: SharedString,
     item: &ViewerItem,
@@ -749,23 +777,38 @@ pub fn thumbnail(
 ) -> Option<Stateful<Div>> {
     let theme = cx.theme();
     let (border, muted, radius) = (theme.border, theme.muted_foreground, px(look::RADIUS_LG));
-    let state = cached(item, cx);
+    let state = thumbnails::get(item, cx);
     let size = shown_size(state.as_ref(), most);
-    let picture = match state {
-        Some(MediaState::Ready(loaded)) => img(loaded.source())
+    let (picture, reading) = match state {
+        Some(Thumbnail::Ready(small)) => {
+            // The frame's border takes a point off each side, and all there
+            // is of an image a point or two across.
+            let place = Extent::new((size.width - 2.).max(1.), (size.height - 2.).max(1.));
+            let item = item.clone();
+            let picture = img(ImageSource::Custom(Arc::new(move |window, cx| {
+                thumbnails::pixels(&item, place, window, cx).map(Ok)
+            })))
+            .debug_selector(|| "thumbnail-picture".into())
             .size_full()
+            // Left to itself, the image's own shape would set its height, a
+            // fraction of a point off, and blur it.
+            .aspect_ratio(place.width / place.height)
             .rounded(radius)
-            .object_fit(ObjectFit::Contain)
-            .into_any_element(),
-        Some(MediaState::Failed) => return None,
-        _ => div()
-            .size_full()
+            .object_fit(ObjectFit::Contain);
+            (Some(picture), small.pixels.is_none())
+        }
+        Some(Thumbnail::Failed) => return None,
+        _ => (None, true),
+    };
+    let spinner = reading.then(|| {
+        div()
+            .absolute()
+            .inset_0()
             .flex()
             .items_center()
             .justify_center()
             .child(Spinner::new().small().color(muted))
-            .into_any_element(),
-    };
+    });
     // Upstream's media tooltip: where the image is, or its name.
     let tooltip: SharedString = match &item.location {
         Some(ImageLocation::File(path)) => path.clone().into(),
@@ -775,6 +818,7 @@ pub fn thumbnail(
     Some(
         div()
             .id(id)
+            .relative()
             .flex_none()
             .w(px(size.width))
             .h(px(size.height))
@@ -782,7 +826,8 @@ pub fn thumbnail(
             .rounded(radius)
             .border_1()
             .border_color(border.opacity(0.4))
-            .child(picture)
+            .children(picture)
+            .children(spinner)
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             }),
@@ -892,7 +937,7 @@ fn inline_media<V: ImageHost>(
     let Some(item) = ViewerItem::at(&image.src, &image.alt, context.folder.as_deref()) else {
         return unavailable(id, &image.alt, muted).into_any_element();
     };
-    if media_state(&item, cx).is_none() {
+    if thumbnails::measure(&item, cx).is_none() {
         return unavailable(id, &image.alt, muted).into_any_element();
     }
     let most = f32::from(rems(30.).to_pixels(rem));
@@ -904,7 +949,7 @@ fn inline_media<V: ImageHost>(
     let room = cx
         .try_global::<InlineRooms>()
         .and_then(|rooms| rooms.0.get(&key).copied());
-    let width = shown_size(cached(&item, cx).as_ref(), Extent::new(most, most)).width;
+    let width = shown_size(thumbnails::get(&item, cx).as_ref(), Extent::new(most, most)).width;
     let fit = Extent::new(room.map_or(most, |room| room.min(most)), most);
     let Some(cell) = thumbnail(id.clone(), &item, fit, cx) else {
         return unavailable(id, &image.alt, muted).into_any_element();
@@ -1021,16 +1066,16 @@ fn media_gallery<V>(context: &MediaContext<V>, place: Place) -> Option<(Items, u
     Some((items.into(), index?))
 }
 
-/// An image read for the conversation, by where it is.
+/// How far reading an image for a Markdown preview has come.
 #[derive(Clone)]
-pub enum MediaState {
+enum MediaState {
     Loading,
     Ready(Loaded),
     Failed,
 }
 
-/// The images answers show, read once each for every frame that draws them
-/// and for the viewer.
+/// The images Markdown previews show, by where each is, read whole and once
+/// for every frame that draws them.
 #[derive(Default)]
 struct MediaCache(HashMap<String, MediaState>);
 
@@ -1044,7 +1089,8 @@ fn cache_key(source: &Source) -> Option<String> {
     }
 }
 
-/// How far reading `item` has come, if it was started.
+/// How far reading `item` for a Markdown preview has come, if it was
+/// started.
 fn cached(item: &ViewerItem, cx: &App) -> Option<MediaState> {
     cx.try_global::<MediaCache>()?
         .0
@@ -1073,7 +1119,8 @@ pub fn markdown_image(src: &str, folder: Option<&str>, local: bool) -> ImageSour
                 .entry(key.clone())
                 .or_insert_with(|| {
                     tern_conversation::html_images::data_url(&key)
-                        .and_then(decode)
+                        .and_then(image_of)
+                        .and_then(Loaded::measured)
                         .map_or(MediaState::Failed, MediaState::Ready)
                 })
                 .clone();
@@ -1119,13 +1166,14 @@ fn unreadable() -> ImageCacheError {
     ImageCacheError::Asset("the image could not be read".into())
 }
 
-/// Starts reading `item` for its thumbnail, unless it was.
+/// Starts reading how large `item` is for its thumbnail, unless it was. None
+/// of its pixels are decoded before a row that shows it is laid out.
 pub fn preload(item: &ViewerItem, cx: &mut App) {
-    media_state(item, cx);
+    thumbnails::measure(item, cx);
 }
 
-/// How far reading `item` has come, starting it the first time. The window
-/// draws again once it is read.
+/// How far reading `item` for a Markdown preview has come, starting it the
+/// first time. The window draws again once it is read.
 fn media_state(item: &ViewerItem, cx: &mut App) -> Option<MediaState> {
     let key = cache_key(&item.source)?;
     if let Some(state) = cx.default_global::<MediaCache>().0.get(&key) {
@@ -1135,7 +1183,12 @@ fn media_state(item: &ViewerItem, cx: &mut App) -> Option<MediaState> {
         .0
         .insert(key.clone(), MediaState::Loading);
     let empty: SentImages = Rc::default();
-    let task = load(item, &empty, cx)?;
+    let (read, svg) = (read(item, &empty, cx)?, cx.svg_renderer());
+    let task = cx.background_spawn(async move {
+        let mut loaded = Loaded::measured(read.await?)?;
+        loaded.pixels = Some(decode::whole(&loaded.image, &svg)?);
+        Some(loaded)
+    });
     cx.spawn(async move |cx| {
         let state = match task.await {
             Some(loaded) => MediaState::Ready(loaded),

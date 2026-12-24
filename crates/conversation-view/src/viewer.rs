@@ -24,7 +24,7 @@ use crate::text::t;
 use tern_core::label_text::composed;
 use tern_ui::look::{Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
-use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, SentImages};
+use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages};
 
 #[cfg(test)]
 mod tests;
@@ -123,10 +123,8 @@ impl<V: ImageHost> ImageViewer<V> {
         // The images it read go with it, however it goes: closed, or another
         // opened in its place.
         cx.on_release(|this, cx| {
-            for (index, load) in this.loads.drain() {
-                if let (Load::Ready(loaded), Some(item)) = (load, this.items.get(index)) {
-                    images::release(item, loaded, cx);
-                }
+            for index in this.loads.keys().copied().collect::<Vec<_>>() {
+                this.let_go(index, cx);
             }
         })
         .detach();
@@ -181,19 +179,60 @@ impl<V: ImageHost> ImageViewer<V> {
         self.loads.insert(index, Load::Reading(reading));
     }
 
-    /// The zoom of the image on screen, fitted to `room`, starting at the
-    /// fit for an image just shown.
-    fn view_for(&mut self, room: Extent) -> Option<&mut ZoomView> {
-        let index = self.gallery.index();
-        let Some(Load::Ready(loaded)) = self.loads.get(&index) else {
-            return None;
-        };
-        let (natural, vector) = (loaded.natural, loaded.vector);
-        match &mut self.view {
-            Some((shown, view)) if *shown == index => view.set_room(room),
-            _ => self.view = Some((index, ZoomView::new(natural, room, vector))),
+    /// Lets go of the image at `index`, read or still being read.
+    fn let_go(&mut self, index: usize, cx: &mut App) {
+        if let (Some(Load::Ready(loaded)), Some(item)) =
+            (self.loads.remove(&index), self.items.get(index))
+        {
+            images::release(item, loaded, cx);
         }
-        self.view.as_mut().map(|(_, view)| view)
+    }
+
+    /// Lets go of the images it stepped away from, each of which takes as
+    /// much memory as it has pixels. One the thread view holds is kept: it
+    /// has none of its own here.
+    fn let_go_of_others(&mut self, index: usize, cx: &mut App) {
+        let others: Vec<_> = (self.loads.iter())
+            .filter(|(at, load)| {
+                **at != index
+                    && match load {
+                        Load::Reading(_) => true,
+                        Load::Ready(loaded) => loaded.pixels.is_some(),
+                        Load::Failed => false,
+                    }
+            })
+            .map(|(at, _)| *at)
+            .collect();
+        for index in others {
+            self.let_go(index, cx);
+        }
+    }
+
+    /// What to draw the image at `index` from: all of it once it is read,
+    /// and what the conversation draws it from until then, so that it shows
+    /// as soon as it is opened. A file deleted since shows as that too, as it
+    /// still does in the conversation.
+    fn picture(&self, index: usize, cx: &App) -> Option<Picture> {
+        match self.loads.get(&index)? {
+            Load::Ready(loaded) => Some(loaded.picture()),
+            Load::Reading(_) | Load::Failed => images::stand_in(self.items.get(index)?, cx),
+        }
+    }
+
+    /// The zoom of `picture`, the image on screen, fitted to `room`, starting
+    /// at the fit for an image just shown. A file that changed since the
+    /// conversation read it may have another size, and starts anew.
+    fn view_for(&mut self, picture: &Picture, room: Extent) -> ZoomView {
+        let index = self.gallery.index();
+        let view = match self.view {
+            Some((shown, mut view)) if shown == index && view.natural() == picture.natural => {
+                view.set_room(room);
+                view
+            }
+            _ => ZoomView::new(picture.natural, room, picture.vector),
+        };
+        self.view = Some((index, view));
+        view
     }
 
     /// The image's zoom, if it shows.
@@ -281,16 +320,14 @@ impl<V: ImageHost> ImageViewer<V> {
         let index = self.gallery.index();
         let theme = cx.theme();
         let (border, background, radius) = (theme.border, theme.background, theme.radius);
-        match self.loads.get(&index) {
-            Some(Load::Ready(loaded)) => {
-                let image = loaded.source();
-                let Some(view) = self.view_for(room).copied() else {
-                    return div().into_any_element();
-                };
+        let failed = matches!(self.loads.get(&index), Some(Load::Failed));
+        match self.picture(index, cx) {
+            Some(picture) => {
+                let view = self.view_for(&picture, room);
                 let (frame, content, scroll) = (view.frame(), view.content(), view.scroll());
                 let bounds = self.frame.clone();
                 let dragging = self.drag.is_some_and(|drag| drag.moved);
-                let picture = img(image)
+                let picture = img(picture.source)
                     .absolute()
                     .object_fit(ObjectFit::Contain)
                     .map(|this| {
@@ -383,7 +420,7 @@ impl<V: ImageHost> ImageViewer<V> {
                     }))
                     .into_any_element()
             }
-            Some(Load::Failed) => div()
+            None if failed => div()
                 .id("image-viewer-failed")
                 .flex()
                 .flex_col()
@@ -412,7 +449,7 @@ impl<V: ImageHost> ImageViewer<V> {
                     }),
                 )
                 .into_any_element(),
-            _ => div()
+            None => div()
                 .flex()
                 .size(px(VIEWER_BUTTON))
                 .items_center()
@@ -456,6 +493,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let index = self.gallery.index();
         self.ensure_loaded(index, cx);
+        self.let_go_of_others(index, cx);
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         let title = f32::from(TITLE_BAR_HEIGHT);

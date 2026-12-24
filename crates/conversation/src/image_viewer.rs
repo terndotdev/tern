@@ -125,6 +125,11 @@ impl ZoomView {
         }
     }
 
+    /// The image's own size, which it was made with.
+    pub fn natural(&self) -> Extent {
+        self.natural
+    }
+
     pub fn zoom(&self) -> f32 {
         self.zoom
     }
