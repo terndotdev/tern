@@ -5,13 +5,15 @@ use tern_backend::{Backend, Session};
 use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW,
-    RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, START_WORKFLOW,
-    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult,
-    WorkflowPlan, WorkflowPlanInput, WorkflowResumeResult,
+    ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN, PAUSE_WORKFLOW_RUN,
+    PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION, RESUME_WORKFLOW_RUN,
+    RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION,
+    WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan, WorkflowPlanInput,
+    WorkflowResumeResult,
 };
 
 use super::older::OlderPage;
+use super::state::library::{Ask, Browsing, Reading, Said, Sample};
 use super::state::{CommandId, Workflows};
 use super::{Command, Done, Failure};
 
@@ -59,9 +61,62 @@ pub fn load_older(
     })
 }
 
+/// Asks for the definitions again: after the server failed to send them, and
+/// as the user comes for them, since a file edited by hand shows no other way.
+pub fn follow_definitions(workflows: &mut Workflows, backend: &Backend) {
+    if workflows.reload_definitions() {
+        backend.follow_workflow_definitions();
+    }
+}
+
+/// Takes in what the user does in the library and reads the workflow that is
+/// open ([`read`]).
+pub fn browse(
+    workflows: &mut Workflows,
+    backend: &Backend,
+    browsing: Browsing,
+    sample: Option<&Sample>,
+) -> Option<impl Future<Output = Reading> + use<>> {
+    workflows.browse(browsing);
+    read(workflows, backend, sample)
+}
+
+/// Asks for the open workflow of the library, once the answer is awaited,
+/// which [`Workflows::take_read`] takes in. `None` when it was read, and
+/// before the server said what it has, so this is asked for after all that a
+/// server sends. The plan of one of tern's own needs a `sample`.
+pub fn read(
+    workflows: &mut Workflows,
+    backend: &Backend,
+    sample: Option<&Sample>,
+) -> Option<impl Future<Output = Reading> + use<>> {
+    let session = backend.session()?;
+    let (id, ask) = workflows.begin_read(sample)?;
+    Some(async move {
+        let said = match ask {
+            Ask::Definition(definition) => {
+                let detail = session.call(READ_WORKFLOW_DEFINITION, definition).await;
+                detail.map(Said::Definition)
+            }
+            Ask::Plan(input) => session.call(PLAN_WORKFLOW, input).await.map(Said::Plan),
+        };
+        Reading {
+            id,
+            result: said.map_err(|error| unread(&error)),
+        }
+    })
+}
+
+/// Why something was not read. Asking again does no harm, so an answer that
+/// got lost counts as no connection.
+fn unread(error: &RpcError) -> Failure {
+    match error {
+        RpcError::Interrupted | RpcError::Closed(_) => Failure::Offline,
+        error => Failure::said(error),
+    }
+}
+
 /// The plan a run started with `input` would follow, before anything starts.
-/// Asking again does no harm, so an answer that got lost counts as no
-/// connection.
 pub fn plan(
     backend: &Backend,
     input: WorkflowPlanInput,
@@ -70,10 +125,7 @@ pub fn plan(
     async move {
         let session = session.ok_or(Failure::Offline)?;
         let plan = session.call(PLAN_WORKFLOW, input).await;
-        plan.map_err(|error| match error {
-            RpcError::Interrupted | RpcError::Closed(_) => Failure::Offline,
-            error => Failure::said(&error),
-        })
+        plan.map_err(|error| unread(&error))
     }
 }
 
@@ -135,6 +187,14 @@ async fn carry_out(session: &Session, command: Command) -> Result<Done, RpcError
         Command::Withdraw(input) => {
             let decision = session.call(WITHDRAW_WORKFLOW_QUESTION, input).await?;
             Ok(Done::Decided(decision))
+        }
+        Command::Approve(input) => {
+            let detail = session.call(APPROVE_WORKFLOW_DEFINITION, input).await?;
+            Ok(Done::Approved(detail))
+        }
+        Command::RemoveDefinition(input) => {
+            let _: serde_json::Value = session.call(REMOVE_WORKFLOW_DEFINITION, input).await?;
+            Ok(Done::Removed)
         }
     }
 }

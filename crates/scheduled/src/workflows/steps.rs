@@ -222,6 +222,20 @@ pub fn steps(detail: &WorkflowRunDetail) -> Vec<Step<'_>> {
     steps
 }
 
+/// The steps of a run that would follow `plan`, before it starts.
+pub fn planned(plan: &WorkflowPlan) -> Vec<Step<'_>> {
+    let steps = plan.steps.iter();
+    steps
+        .map(|planned| Step {
+            name: &planned.name,
+            kind: planned.kind,
+            state: StepState::Pending,
+            planned: Some(planned),
+            taken: None,
+        })
+        .collect()
+}
+
 /// The step to go to for one named `gone` that worked through a list, once its
 /// workers have taken its place: the first that has not started, else the first
 /// of them. `None` for any other step.

@@ -105,6 +105,16 @@ impl ServerConfig {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.workflows)
     }
+
+    /// Whether it also has the methods of definitions, and says of each
+    /// template what a start gives it.
+    pub fn supports_workflow_definitions(&self) -> bool {
+        self.supports_workflows()
+            && self
+                .environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.workflow_definitions)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

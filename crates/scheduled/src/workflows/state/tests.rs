@@ -148,7 +148,7 @@ fn the_first_runs_end_the_loading() {
     receive(&mut workflows, runs(10));
     assert_eq!(*workflows.standing(), Standing::Loaded);
     assert!(!workflows.is_stale());
-    assert_eq!(workflows.templates().len(), 1);
+    assert_eq!(workflows.templates().len(), 3);
     assert_eq!(asked(&workflows), ["question-1"]);
     assert!(workflows.open_run().is_none());
 }

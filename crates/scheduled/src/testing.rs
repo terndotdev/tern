@@ -13,8 +13,8 @@ use tern_protocol::workflow::{
     WorkflowErrorReason, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan,
     WorkflowPlanInput, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
     WorkflowRequestError, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject,
-    WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus, WorkflowTemplate,
-    WorkflowThread, WorkflowWait,
+    WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus, WorkflowThread,
+    WorkflowWait,
 };
 use tern_providers_interface::ModelChoice;
 
@@ -23,8 +23,13 @@ use crate::workflows::server::Answer;
 use crate::workflows::state::{CommandId, Workflows};
 use crate::workflows::{Command, Done, Failure};
 
+mod library;
 mod shapes;
 
+pub use library::{
+    browse_workflows, keep_definitions, take_definition_command, workflow_definition,
+    workflow_definitions, workflow_library, workflow_templates,
+};
 pub use shapes::{
     WORKER, branching_run, joined_run, rounds_run, sequential_run, split, split_run, splitting_run,
 };
@@ -132,11 +137,7 @@ pub fn workflow_runs(now: Timestamp) -> WorkflowRunsSnapshot {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
     WorkflowRunsSnapshot {
         revision: 10,
-        workflows: vec![WorkflowTemplate {
-            name: WORKFLOW.into(),
-            version: 1,
-            ..WorkflowTemplate::default()
-        }],
+        workflows: workflow_templates(),
         runs: vec![
             WorkflowRun {
                 status: WorkflowRunStatus::Waiting,
@@ -307,6 +308,11 @@ pub fn receive_older_workflow_run(workflows: &mut Workflows) {
 /// after. The one that branches waits for a person to approve it.
 pub fn shaped_workflows(now: Timestamp) -> Workflows {
     let mut workflows = workflows(now);
+    workflows.receive(WorkflowEvent::Runs(Box::new(shaped_runs(now))));
+    workflows
+}
+
+fn shaped_runs(now: Timestamp) -> WorkflowRunsSnapshot {
     let mut runs = workflow_runs(now);
     let branching = branching_run(now);
     let planned = branching.plan.into_iter().flat_map(|plan| plan.steps);
@@ -326,8 +332,7 @@ pub fn shaped_workflows(now: Timestamp) -> Workflows {
         deadline: None,
     });
     runs.runs.splice(0..0, shapes(now).map(|shape| shape.run));
-    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
-    workflows
+    runs
 }
 
 /// The models that the runs' agents work on, by the names tern shows.

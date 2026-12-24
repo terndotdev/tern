@@ -242,7 +242,7 @@ pub enum Event {
     /// The server refused or ended the scheduled task stream, as one
     /// without scheduled tasks does.
     ScheduledTasksUnavailable,
-    /// The server's workflow runs, or the one the UI has open.
+    /// The server's workflow runs, the one the UI has open, or its definitions.
     Workflows(WorkflowEvent),
 }
 
@@ -357,6 +357,8 @@ enum Request {
     OpenWorkflowRun(Option<WorkflowRunId>),
     /// Ask for the workflow runs again.
     FollowWorkflows,
+    /// Ask for the workflow definitions again.
+    FollowWorkflowDefinitions,
 }
 
 /// A feature's call: sends itself on the connection and answers on its own.
@@ -1184,9 +1186,7 @@ async fn session(
                         id: id.clone(),
                         environment: config.environment.clone(),
                     }));
-                    if config.supports_workflows() {
-                        workflows.start(&connection, workflow_run.as_ref());
-                    }
+                    workflows.start(&connection, &config, workflow_run.as_ref());
                     let _ = events.send(Event::Config(*config));
                 }
                 Ok(ConfigStreamEvent::ProviderStatuses { payload }) => {
@@ -1270,6 +1270,7 @@ async fn session(
                     *workflow_run = run;
                 }
                 Request::FollowWorkflows => workflows.follow(&connection),
+                Request::FollowWorkflowDefinitions => workflows.follow_definitions(&connection),
                 Request::FollowOutput(thread, item) => {
                     let input = SubscribeCommandOutputInput {
                         thread_id: thread.clone(),

@@ -50,6 +50,14 @@ async fn connected() -> (Connection, Server) {
     (Connection::from_socket(client), Server(server))
 }
 
+/// What a server says of itself that `can` do these.
+fn config(can: &[&str]) -> ServerConfig {
+    let can: serde_json::Map<String, Value> =
+        can.iter().map(|can| ((*can).into(), true.into())).collect();
+    let environment = json!({"environmentId": "home", "capabilities": can});
+    serde_json::from_value(json!({"providers": [], "environment": environment})).unwrap()
+}
+
 fn runs(revision: u64) -> Value {
     json!({"revision": revision, "workflows": [], "runs": [], "questions": []})
 }
@@ -103,8 +111,10 @@ async fn nothing_is_followed_until_the_server_says_it_has_workflows() {
     streams.follow(&connection);
     // The probe is the first the server hears.
     quiet(&mut streams, &connection, &mut server).await;
+    streams.start(&connection, &config(&[]), Some(&run("run-1")));
+    quiet(&mut streams, &connection, &mut server).await;
 
-    streams.start(&connection, Some(&run("run-1")));
+    streams.start(&connection, &config(&["workflows"]), Some(&run("run-1")));
     let list = server.asked(SUBSCRIBE_WORKFLOWS).await;
     let open = server.heard().await;
     assert_eq!(open["tag"], SUBSCRIBE_WORKFLOW_RUN);
@@ -112,7 +122,7 @@ async fn nothing_is_followed_until_the_server_says_it_has_workflows() {
     server.chunk(&list, runs(3)).await;
     assert!(matches!(next(&mut streams).await, WorkflowEvent::Runs(runs) if runs.revision == 3));
     // The config again asks for nothing again.
-    streams.start(&connection, Some(&run("run-1")));
+    streams.start(&connection, &config(&["workflows"]), Some(&run("run-1")));
     quiet(&mut streams, &connection, &mut server).await;
 }
 
@@ -120,7 +130,7 @@ async fn nothing_is_followed_until_the_server_says_it_has_workflows() {
 async fn opening_another_run_ends_the_stream_of_the_last() {
     let (connection, mut server) = connected().await;
     let mut streams = WorkflowStreams::default();
-    streams.start(&connection, Some(&run("run-1")));
+    streams.start(&connection, &config(&["workflows"]), Some(&run("run-1")));
     server.asked(SUBSCRIBE_WORKFLOWS).await;
     let first = server.asked(SUBSCRIBE_WORKFLOW_RUN).await;
 
@@ -145,7 +155,7 @@ async fn opening_another_run_ends_the_stream_of_the_last() {
 async fn a_stream_that_fails_says_so_and_one_that_ends_after_its_last_detail_does_not() {
     let (connection, mut server) = connected().await;
     let mut streams = WorkflowStreams::default();
-    streams.start(&connection, Some(&run("run-1")));
+    streams.start(&connection, &config(&["workflows"]), Some(&run("run-1")));
     let list = server.asked(SUBSCRIBE_WORKFLOWS).await;
     let open = server.asked(SUBSCRIBE_WORKFLOW_RUN).await;
 
@@ -203,7 +213,7 @@ async fn a_stream_that_fails_says_so_and_one_that_ends_after_its_last_detail_doe
 async fn a_lost_connection_is_left_to_the_session_to_report() {
     let (connection, mut server) = connected().await;
     let mut streams = WorkflowStreams::default();
-    streams.start(&connection, Some(&run("run-1")));
+    streams.start(&connection, &config(&["workflows"]), Some(&run("run-1")));
     server.asked(SUBSCRIBE_WORKFLOWS).await;
     server.asked(SUBSCRIBE_WORKFLOW_RUN).await;
     let call = connection.call::<Value>("probe", json!({}));
@@ -213,4 +223,40 @@ async fn a_lost_connection_is_left_to_the_session_to_report() {
         event = streams.next() => panic!("unexpected {event:?}"),
         answer = call => assert!(matches!(answer, Err(RpcError::Closed(_)))),
     }
+}
+
+#[tokio::test]
+async fn definitions_are_followed_only_where_the_server_has_them() {
+    let (connection, mut server) = connected().await;
+    let mut streams = WorkflowStreams::default();
+    streams.start(&connection, &config(&["workflows"]), None);
+    server.asked(SUBSCRIBE_WORKFLOWS).await;
+    streams.follow_definitions(&connection);
+    quiet(&mut streams, &connection, &mut server).await;
+
+    // The server was updated under the connection's config stream.
+    let newer = config(&["workflows", "workflowDefinitions"]);
+    streams.start(&connection, &newer, None);
+    let first = server.asked(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
+    let definitions = json!({"revision": 4, "definitions": []});
+    server.chunk(&first, definitions.clone()).await;
+    assert!(matches!(
+        next(&mut streams).await,
+        WorkflowEvent::Definitions(definitions) if definitions.revision == 4
+    ));
+
+    // Asked for again, they come from the new stream alone.
+    streams.follow_definitions(&connection);
+    let second = server.asked(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
+    assert_eq!(server.heard().await["requestId"], first);
+    let refusal = json!({
+        "_tag": "WorkflowRequestError", "message": "Try again.", "reason": "failed",
+    });
+    let failure = json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": refusal}]});
+    server.exit(&second, failure).await;
+    assert!(matches!(
+        next(&mut streams).await,
+        WorkflowEvent::DefinitionsFailed(RpcError::Failed(error)) if error == refusal
+    ));
+    quiet(&mut streams, &connection, &mut server).await;
 }

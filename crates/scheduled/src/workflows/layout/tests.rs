@@ -341,6 +341,16 @@ fn an_edge_says_whether_the_run_went_that_way() {
 }
 
 #[test]
+fn a_plan_is_laid_out_as_the_run_that_follows_it() {
+    for run in runs() {
+        let plan = run.plan.as_ref().unwrap();
+        let flow = Flow::of_plan(plan, &METRICS);
+        assert_eq!(shape(&flow), shape(&Flow::new(&run, &METRICS)));
+        assert!(flow.edges.iter().all(|edge| !edge.taken));
+    }
+}
+
+#[test]
 fn nothing_moves_while_a_run_goes_on() {
     for mut run in runs() {
         let shown = run.clone();

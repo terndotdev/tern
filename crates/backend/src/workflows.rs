@@ -1,13 +1,14 @@
-//! The workflow streams of a session: the server's runs, followed on every
-//! connection to a server that has workflows, and one run's steps, followed
-//! while the UI has that run open. What the UI makes of them is the
-//! scheduled feature's (`tern_scheduled::workflows`).
+//! The workflow streams of a session: the server's runs and the definitions
+//! people and agents keep there, followed on every connection to a server that
+//! has them, and one run's steps, followed while the UI has that run open.
+//! What the UI makes of them is the scheduled feature's
+//! (`tern_scheduled::workflows`).
 
 use super::*;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS, WorkflowRunDetail, WorkflowRunRef,
-    WorkflowRunsSnapshot,
+    SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
+    WorkflowDefinitionsSnapshot, WorkflowRunDetail, WorkflowRunRef, WorkflowRunsSnapshot,
 };
 
 /// What a server that has workflows sends of them. One without any
@@ -27,6 +28,12 @@ pub enum WorkflowEvent {
     /// As [`Self::RunsFailed`], for the open run.
     /// [`Backend::open_workflow_run`] asks again.
     RunFailed(WorkflowRunId, RpcError),
+    /// The definitions, whole, as [`Self::Runs`]. One without any
+    /// ([`ServerConfig::supports_workflow_definitions`]) is not asked.
+    Definitions(Box<WorkflowDefinitionsSnapshot>),
+    /// As [`Self::RunsFailed`], for the definitions.
+    /// [`Backend::follow_workflow_definitions`] asks again.
+    DefinitionsFailed(RpcError),
 }
 
 impl Backend {
@@ -42,6 +49,13 @@ impl Backend {
     pub fn follow_workflows(&self) {
         let _ = self.requests.send(Request::FollowWorkflows);
     }
+
+    /// Asks for the server's definitions again, which then also have what was
+    /// edited by hand since: the server does not watch their files. Each
+    /// connection asks on its own.
+    pub fn follow_workflow_definitions(&self) {
+        let _ = self.requests.send(Request::FollowWorkflowDefinitions);
+    }
 }
 
 /// The workflow streams of one connection. Dropping them ends them on the
@@ -50,7 +64,10 @@ impl Backend {
 pub(super) struct WorkflowStreams {
     /// Whether the server said it has workflows.
     supported: bool,
+    /// Whether it said it has definitions.
+    defines: bool,
     runs: Option<Subscription<WorkflowRunsSnapshot>>,
+    definitions: Option<Subscription<WorkflowDefinitionsSnapshot>>,
     open: Option<OpenRun>,
 }
 
@@ -65,13 +82,22 @@ struct OpenRun {
 // Opening a stream fails only once the connection is gone, and then the
 // session ends with the reason, so `ok()` below hides nothing.
 impl WorkflowStreams {
-    /// Follows the runs, and `open`, now that the server said it has
-    /// workflows. A config it sends again changes nothing.
-    pub(super) fn start(&mut self, connection: &Connection, open: Option<&WorkflowRunId>) {
-        if !self.supported {
+    /// Follows the runs, the definitions and `open`, as far as the `config`
+    /// says that the server has them. One it sends again changes nothing.
+    pub(super) fn start(
+        &mut self,
+        connection: &Connection,
+        config: &ServerConfig,
+        open: Option<&WorkflowRunId>,
+    ) {
+        if !self.supported && config.supports_workflows() {
             self.supported = true;
             self.follow(connection);
             self.open(connection, open);
+        }
+        if !self.defines && config.supports_workflow_definitions() {
+            self.defines = true;
+            self.follow_definitions(connection);
         }
     }
 
@@ -80,6 +106,15 @@ impl WorkflowStreams {
         if self.supported {
             self.runs = connection
                 .subscribe(SUBSCRIBE_WORKFLOWS, serde_json::json!({}))
+                .ok();
+        }
+    }
+
+    /// Follows the definitions in place of the stream followed so far.
+    pub(super) fn follow_definitions(&mut self, connection: &Connection) {
+        if self.defines {
+            self.definitions = connection
+                .subscribe(SUBSCRIBE_WORKFLOW_DEFINITIONS, serde_json::json!({}))
                 .ok();
         }
     }
@@ -101,30 +136,26 @@ impl WorkflowStreams {
         loop {
             let open = self.open.as_mut().map(|open| &mut open.details);
             let event = tokio::select! {
-                item = next_item(self.runs.as_mut()) => self.runs_item(item),
+                item = next_item(self.runs.as_mut()) => {
+                    let runs = whole(&mut self.runs, item);
+                    runs.map(|runs| match runs {
+                        Ok(runs) => WorkflowEvent::Runs(runs),
+                        Err(error) => WorkflowEvent::RunsFailed(error),
+                    })
+                }
+                item = next_item(self.definitions.as_mut()) => {
+                    let definitions = whole(&mut self.definitions, item);
+                    definitions.map(|definitions| match definitions {
+                        Ok(definitions) => WorkflowEvent::Definitions(definitions),
+                        Err(error) => WorkflowEvent::DefinitionsFailed(error),
+                    })
+                }
                 item = next_item(open) => self.open_item(item),
             };
             if let Some(event) = event {
                 return event;
             }
         }
-    }
-
-    fn runs_item(
-        &mut self,
-        item: Option<Result<WorkflowRunsSnapshot, RpcError>>,
-    ) -> Option<WorkflowEvent> {
-        let error = match item {
-            Some(Ok(runs)) => return Some(WorkflowEvent::Runs(Box::new(runs))),
-            // The stream goes on, and the next ones may be readable.
-            Some(Err(error @ RpcError::Decode(_))) => {
-                return Some(WorkflowEvent::RunsFailed(error));
-            }
-            Some(Err(error)) => error,
-            None => RpcError::Interrupted,
-        };
-        self.runs = None;
-        lost(error).map(WorkflowEvent::RunsFailed)
     }
 
     fn open_item(
@@ -149,6 +180,24 @@ impl WorkflowStreams {
             .and_then(lost)
             .map(|error| WorkflowEvent::RunFailed(id, error))
     }
+}
+
+/// What an `item` of a stream of whole snapshots brings: the snapshot, or why
+/// none came. `None` once the connection is gone. A stream that ended is put
+/// away.
+fn whole<T>(
+    stream: &mut Option<Subscription<T>>,
+    item: Option<Result<T, RpcError>>,
+) -> Option<Result<Box<T>, RpcError>> {
+    let error = match item {
+        Some(Ok(snapshot)) => return Some(Ok(Box::new(snapshot))),
+        // The stream goes on, and the next ones may be readable.
+        Some(Err(error @ RpcError::Decode(_))) => return Some(Err(error)),
+        Some(Err(error)) => error,
+        None => RpcError::Interrupted,
+    };
+    *stream = None;
+    lost(error).map(Err)
 }
 
 /// Why a stream ended, unless the connection did: the session ends then, and
