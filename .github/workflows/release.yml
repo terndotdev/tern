@@ -345,17 +345,104 @@ jobs:
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/linux-packages" "$RUNNER_TEMP/linux-release"
 
+  build-windows:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' || contains(fromJSON(needs.validate.outputs.platforms), 'windows')
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      ref: ${{ needs.validate.outputs.ref }}
+      version: ${{ needs.validate.outputs.version }}
+      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'windows') }}
+
+  release-windows:
+    needs: [validate, build-windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && contains(fromJSON(needs.validate.outputs.platforms), 'windows')
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Validate release inputs
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          HANDOFF_ID: ${{ needs.build-windows.outputs.handoff-id }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
+            echo 'Signed Windows artifacts require the matching release tag and commit.' >&2
+            exit 1
+          fi
+          if [[ ! "$HANDOFF_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'The tested package handoff is missing.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build-windows.outputs.handoff-id }}
+          path: ${{ runner.temp }}/windows-packages
+      - name: Verify the tested Windows files
+        env:
+          SOURCE_SHA: ${{ needs.validate.outputs.ref }}
+          INSTALLER_SHA256: ${{ needs.build-windows.outputs.installer-sha256 }}
+        shell: python
+        run: |
+          import hashlib
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def verify(directory, expected, script):
+              installer = directory / "tern-windows-x86_64.exe"
+              helper = directory / "install-windows.ps1"
+              if set(directory.iterdir()) != {installer, helper} or any(
+                  path.is_symlink() or not path.is_file() for path in (installer, helper)
+              ):
+                  raise ValueError("Unexpected files in the Windows handoff")
+              if helper.read_bytes() != script.read_bytes():
+                  raise ValueError("The PowerShell installer differs from the tested source")
+              with installer.open("rb") as stream:
+                  if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                      raise ValueError("The installer differs from the tested bytes")
+
+          if __name__ == "__main__":
+              head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=30).strip()
+              if head != os.environ["SOURCE_SHA"]:
+                  raise ValueError("The signing checkout differs from the tested commit")
+              verify(Path(os.environ["RUNNER_TEMP"]) / "windows-packages",
+                     os.environ["INSTALLER_SHA256"], Path("scripts/install-windows.ps1"))
+      - name: Sign the Windows checksums
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: ./scripts/sign-release-checksums.sh "$RUNNER_TEMP/windows-packages" windows
+      - name: Upload the signed Windows release assets
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-release
+          path: ${{ runner.temp }}/windows-packages/
+          if-no-files-found: error
+          overwrite: true
+      - name: Remove the package staging directory
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/windows-packages"
+
   # Needs every release-<id> job. It reads which platforms ship, and their
   # files, from validate's outputs, which come from the platform table.
   publish:
-    needs: [validate, release-macos, release-linux]
+    needs: [validate, release-macos, release-linux, release-windows]
     # A disabled platform can skip signing. Every enabled signer must succeed.
     if: >-
       !cancelled() && !failure() && needs.validate.result == 'success' &&
       github.event_name == 'push' && github.ref_type == 'tag' &&
       needs.validate.outputs.platforms != '[]' &&
       (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || needs.release-macos.result == 'success') &&
-      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || needs.release-linux.result == 'success')
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || needs.release-linux.result == 'success') &&
+      (!contains(fromJSON(needs.validate.outputs.platforms), 'windows') || needs.release-windows.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

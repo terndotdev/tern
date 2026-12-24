@@ -33,6 +33,17 @@
         "tern-desktop-{version}-1-x86_64.pkg.tar.zst"
       ],
       "signer": {}
+    },
+    {
+      "id": "windows",
+      "producer": "release-windows.yml",
+      "assets": [
+        "tern-windows-x86_64.exe",
+        "install-windows.ps1",
+        "SHA256SUMS-windows",
+        "SHA256SUMS-windows.sig"
+      ],
+      "signer": {}
     }
   ]
 }
