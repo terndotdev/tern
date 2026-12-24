@@ -29,7 +29,7 @@ use tern_server_threads_model::threads::stop::STOPPED_BY_USER;
 use tern_server_threads_model::turns::steer::Facts;
 
 pub(crate) use tern_server_threads_model::threads::control::{
-    follows_thread_selection, hold_event, is_active, latest_executed,
+    follows_thread, hold_event, is_active, latest_executed,
 };
 
 type Decided = Result<Plan, Refusal>;
@@ -82,7 +82,10 @@ pub fn runs(
     )
 }
 
-fn node(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Map<String, Value>>> {
+pub(crate) fn node(
+    transaction: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<Map<String, Value>>> {
     payload(
         transaction,
         "SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = ?1",
@@ -90,7 +93,7 @@ fn node(transaction: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<Map<
     )
 }
 
-fn attempt(
+pub(crate) fn attempt(
     transaction: &Transaction<'_>,
     id: &str,
 ) -> rusqlite::Result<Option<Map<String, Value>>> {
@@ -112,6 +115,24 @@ pub(crate) fn provider_thread(
         [id],
     )?
     .map(|stored| schemas::provider_thread(&stored).unwrap_or(stored)))
+}
+
+/// The driver of a provider instance the thread ran on or reserved a provider thread for.
+pub(crate) fn instance_driver(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    instance: &str,
+) -> rusqlite::Result<Option<String>> {
+    transaction
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.driver') \
+             FROM orchestration_v2_projection_provider_threads \
+             WHERE thread_id = ?1 AND provider_instance_id = ?2 \
+             ORDER BY updated_at DESC, provider_thread_id ASC LIMIT 1",
+        )?
+        .query_row([thread_id, instance], |row| row.get(0))
+        .optional()
+        .map(Option::flatten)
 }
 
 pub(crate) fn message(

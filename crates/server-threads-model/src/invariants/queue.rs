@@ -3,20 +3,22 @@
 //! nobody reviews, and only as the newest run; a failure holds every queued run only on its own
 //! instance and not for a request's shape; a model change applies only on the thread's instance
 //! with a plan made for that run that keeps or opens its session; a run starts on the provider
-//! thread it queued on, or the conversation the thread follows, only where it queued; and a start
-//! writes the run, its item and its provider thread in its place, with the sessions it releases
-//! detached before the turn starts.
+//! thread it queued on, or the conversation the thread follows, and takes the thread's folder,
+//! provider thread and instance along when it no longer starts where it queued; only a wake whose
+//! own session is gone has nothing left to deliver; and a start writes the run, its item and its
+//! provider thread in its place, with the sessions it releases detached before the turn starts.
 
 use serde_json::{Map, Value, json};
 
 use super::{CASES, Draw};
 use crate::threads::work::BoundSession;
 use crate::turns::queue::{
-    FRESH_CONTEXT_DETACH_REASON, Options, PreparedSelection, Selection, Start, agent_message,
-    command_id, continues, delivery_ended_run, delivery_order, drops_fork, effects, events,
-    failed_run, held, held_events, holds, item, model_selection, newer_runs, next, provider_thread,
-    provider_thread_refusal, reads_failure, released, released_sessions, releases, reusable,
-    run_ordinal, selection, starting_run, starting_thread, unattended,
+    FRESH_CONTEXT_DETACH_REASON, Options, PreparedSelection, Selection, Start, Starting,
+    agent_message, command_id, continues, delivery_ended_run, delivery_order, drops_fork, effects,
+    events, failed_run, held, held_events, holds, item, model_selection, moved, newer_runs, next,
+    provider_thread, provider_thread_refusal, reads_failure, released, released_sessions, releases,
+    reserves, reusable, run_ordinal, selection, starting_run, starting_thread, stranded,
+    unattended,
 };
 use crate::turns::selection::{Plan, Transition};
 
@@ -345,10 +347,11 @@ fn invariant_a_queued_run_starts_on_its_provider_thread_only_where_it_queued() {
         }
         let on_instance = thread["providerInstanceId"] == instance;
         let used = thread.contains_key("firstRunOrdinal") || thread.contains_key("nativeThreadRef");
-        match provider_thread_refusal(fresh, &thread, instance) {
-            None => assert!(on_instance && !(fresh && used)),
-            Some(_) => assert!(!on_instance || (fresh && used)),
-        }
+        assert_eq!(reserves(&thread, instance), on_instance && !used);
+        assert_eq!(
+            provider_thread_refusal(&thread, instance).is_none(),
+            on_instance
+        );
 
         let scope_cwd = *draw.pick(&[None, Some("/w/a"), Some("/w/b")]);
         let cwd = *draw.pick(&[None, Some("/w/a"), Some("/w/b")]);
@@ -360,6 +363,106 @@ fn invariant_a_queued_run_starts_on_its_provider_thread_only_where_it_queued() {
                 && scope_cwd == cwd
                 && stored["providerThreadId"] == "pt-stored"
                 && attempt == Some(instance)
+        );
+    }
+}
+
+#[test]
+fn invariant_a_run_its_thread_moved_away_from_takes_the_threads_place_along() {
+    let mut draw = Draw::new(0x9E0E_0008);
+    for _ in 0..CASES {
+        let instance = *draw.pick(INSTANCES);
+        let start = Start {
+            thread_id: "t1",
+            run_id: "r9",
+            root_node_id: "n9",
+            instance,
+            provider_thread_id: "pt-active",
+            run_ordinal: 4,
+            fresh: draw.below(2) == 0,
+            now: NOW,
+        };
+        let root = map(json!({
+            "id": "n9",
+            "status": "pending",
+            "providerThreadId": *draw.pick(&[None, Some("pt-stored")]),
+            "checkpointScopeId": *draw.pick(&[None, Some("scope-1")]),
+        }));
+        let attempt = map(json!({
+            "id": "a9",
+            "status": "pending",
+            "providerInstanceId": *draw.pick(INSTANCES),
+            "providerThreadId": "pt-stored",
+        }));
+        let written = moved(&start, root.clone(), attempt.clone(), "scope-1", "/w/b");
+        assert_eq!(
+            written.iter().map(|event| event.kind).collect::<Vec<_>>(),
+            [
+                "checkpoint-scope.created",
+                "node.updated",
+                "run-attempt.updated"
+            ]
+        );
+        for event in &written {
+            assert_eq!(event.run_id.as_deref(), Some("r9"));
+            assert_eq!(event.node_id.as_deref(), Some("n9"));
+            assert_eq!(event.provider_instance_id.as_deref(), Some(instance));
+            assert_eq!(event.payload["providerThreadId"], "pt-active");
+        }
+        let [scope, node, moved_attempt] = &written[..] else {
+            unreachable!("three events");
+        };
+        assert_eq!(scope.payload["id"], "scope-1");
+        assert_eq!(node.payload["checkpointScopeId"], "scope-1");
+        assert_eq!(moved_attempt.payload["providerInstanceId"], instance);
+        for (written, stored, changed) in [
+            (node, &root, ["providerThreadId", "checkpointScopeId"]),
+            (
+                moved_attempt,
+                &attempt,
+                ["providerThreadId", "providerInstanceId"],
+            ),
+        ] {
+            for (key, value) in stored
+                .iter()
+                .filter(|(key, _)| !changed.contains(&key.as_str()))
+            {
+                assert_eq!(&written.payload[key], value, "{key}");
+            }
+        }
+        // What it wrote is where it starts, so asking again moves nothing.
+        assert!(reusable(
+            text(&scope.payload, "cwd"),
+            Some("/w/b"),
+            &map(json!({ "providerThreadId": "pt-active" })),
+            &map(json!({ "id": "pt-active" })),
+            text(&moved_attempt.payload, "providerInstanceId"),
+            instance,
+        ));
+    }
+}
+
+#[test]
+fn invariant_only_a_providers_own_wake_is_stranded_and_only_away_from_its_conversation() {
+    let mut draw = Draw::new(0x9E0E_0009);
+    for _ in 0..CASES {
+        let (created_by, source) = *draw.pick(&[
+            ("agent", "provider"),
+            ("agent", "mcp"),
+            ("user", "web"),
+            ("system", "provider"),
+        ]);
+        let message = map(json!({ "createdBy": created_by, "creationSource": source }));
+        let stored = map(json!({ "providerThreadId": *draw.pick(&["pt-1", "pt-2"]) }));
+        let conversation =
+            (draw.below(4) != 0).then(|| map(json!({ "id": *draw.pick(&["pt-1", "pt-2"]) })));
+        assert_eq!(
+            stranded(&message, &stored, conversation.as_ref()),
+            (created_by, source) == ("agent", "provider")
+                && conversation
+                    .as_ref()
+                    .is_some_and(|conversation| conversation["id"] != stored["providerThreadId"]),
+            "{message:?} {stored:?} {conversation:?}"
         );
     }
 }
@@ -594,14 +697,21 @@ fn invariant_a_start_writes_its_records_in_place_and_detaches_before_the_turn_st
             kind: "thread.model-selection-updated",
             ..Default::default()
         });
+        let along = (draw.below(2) == 0).then(|| crate::turns::domain::Domain {
+            kind: "node.updated",
+            ..Default::default()
+        });
         let written = events(
             &start,
             selection_event,
             transfer.as_ref(),
             &released,
-            starting.clone(),
-            item.clone(),
-            started.clone(),
+            Starting {
+                moved: along.iter().cloned().collect(),
+                provider_thread: starting.clone(),
+                item: item.clone(),
+                run: started.clone(),
+            },
         );
         let mut kinds = Vec::new();
         if with_selection {
@@ -611,6 +721,7 @@ fn invariant_a_start_writes_its_records_in_place_and_detaches_before_the_turn_st
             kinds.push("context-transfer.updated");
         }
         kinds.extend(released.iter().map(|_| "provider-session.detached"));
+        kinds.extend(along.iter().map(|event| event.kind));
         kinds.extend([
             "provider-thread.updated",
             "turn-item.updated",

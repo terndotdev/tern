@@ -195,8 +195,40 @@ impl Thread {
             message["creationSource"] = json!("mcp");
             message["senderThreadId"] = json!(sender);
         }
+        let attempt = json!({
+            "id": format!("a{ordinal}"), "runId": run_id, "attemptOrdinal": 1,
+            "rootNodeId": format!("n{ordinal}"), "providerInstanceId": "claude",
+            "providerThreadId": "pt", "providerTurnId": null, "reason": "initial",
+            "status": "pending", "startedAt": null, "completedAt": null,
+        });
+        let node = json!({
+            "id": format!("n{ordinal}"), "threadId": COORDINATOR, "runId": run_id,
+            "parentNodeId": null, "rootNodeId": format!("n{ordinal}"), "kind": "root_turn",
+            "status": "pending", "countsForRun": true, "providerThreadId": "pt",
+            "providerTurnId": null, "nativeItemRef": null, "runtimeRequestId": null,
+            "checkpointScopeId": null, "startedAt": null, "completedAt": null,
+        });
         self.db
             .write(|tx| {
+                tx.execute(
+                    "INSERT INTO orchestration_v2_projection_run_attempts (attempt_id, \
+                     thread_id, run_id, attempt_ordinal, root_node_id, provider, \
+                     provider_thread_id, status, payload_json, provider_instance_id) \
+                     VALUES (?1, ?2, ?3, 1, ?4, 'claudeAgent', 'pt', 'pending', ?5, 'claude')",
+                    rusqlite::params![
+                        format!("a{ordinal}"),
+                        COORDINATOR,
+                        run_id,
+                        format!("n{ordinal}"),
+                        attempt.to_string()
+                    ],
+                )?;
+                tx.execute(
+                    "INSERT INTO orchestration_v2_projection_nodes (node_id, thread_id, run_id, \
+                     root_node_id, kind, status, provider_thread_id, payload_json) \
+                     VALUES (?1, ?2, ?3, ?1, 'root_turn', 'pending', 'pt', ?4)",
+                    rusqlite::params![format!("n{ordinal}"), COORDINATOR, run_id, node.to_string()],
+                )?;
                 tx.execute(
                     "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, \
                      provider, provider_thread_id, status, requested_at, completed_at, \
