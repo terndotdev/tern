@@ -22,6 +22,8 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
+use crate::transport::{self, ReachError};
+
 // The same cadence as upstream's client: ping every 5 seconds, and give up on
 // a server that has sent nothing for 15.
 const PING_INTERVAL: Duration = Duration::from_secs(5);
@@ -69,7 +71,8 @@ impl Heartbeat {
 /// Where a server listens and how to authenticate to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
-    /// The server's WebSocket origin, such as `ws://127.0.0.1:3773`.
+    /// The server's WebSocket origin, such as `wss://server.example`, or
+    /// `ws://127.0.0.1:3773` for one on this computer.
     pub origin: String,
     pub bearer_token: String,
 }
@@ -82,6 +85,9 @@ pub enum ConnectError {
     /// 426 for an orchestration protocol it does not speak.
     #[error("the server refused the connection with HTTP {status}: {body}")]
     Refused { status: u16, body: String },
+    /// The address or the server's TLS does not let tern talk to it.
+    #[error(transparent)]
+    Reach(#[from] ReachError),
     #[error(transparent)]
     WebSocket(WsError),
 }
@@ -162,20 +168,7 @@ impl Connection {
         let config = WebSocketConfig::default()
             .max_message_size(None)
             .max_frame_size(None);
-        let (socket, _) =
-            tokio_tungstenite::connect_async_with_config(request, Some(config), false)
-                .await
-                .map_err(|error| match error {
-                    WsError::Http(response) => ConnectError::Refused {
-                        status: response.status().as_u16(),
-                        body: response
-                            .body()
-                            .as_deref()
-                            .map(|body| String::from_utf8_lossy(body).into_owned())
-                            .unwrap_or_default(),
-                    },
-                    other => ConnectError::WebSocket(other),
-                })?;
+        let socket = transport::websocket(request, Some(config)).await?;
         Ok(Self::from_socket(socket))
     }
 

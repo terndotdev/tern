@@ -20,6 +20,7 @@ pub mod testing;
 pub mod text_find;
 pub mod timestamps;
 pub mod tone;
+pub mod transport;
 pub mod usage_pace;
 
 pub use connection::{ConnectError, Connection, Endpoint, RpcError, Subscription};

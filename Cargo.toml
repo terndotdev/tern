@@ -124,7 +124,9 @@ tern-usage = { path = "crates/usage" }
 tern-usage-view = { path = "crates/usage-view" }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
-tokio-tungstenite = "0.30"
+# TLS for wss:// with rustls, which ureq already builds. tern hands it the
+# certificate authorities this computer trusts (crates/core/src/transport.rs).
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt"] }
 # Composes decomposed Korean in labels (NFC). `url` already brings it in.
