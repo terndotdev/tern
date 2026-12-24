@@ -38,6 +38,7 @@ method preview.stopLocalServer takes preview::StopLocalServerInput gives preview
 method previewAutomation.report takes preview_automation::ReportInput
 method previewAutomation.respond takes preview_automation::RespondInput
 method previewAutomation.subscribeRequests gives preview_automation::RequestItem
+method projects.ensureScratch gives project::EnsureScratchResult
 method projects.listEntries takes project::ListEntriesInput gives project::ListEntriesResult
 method projects.mutate takes project::ProjectMutation
 method projects.readFile takes project::ReadFileInput gives project::ReadFileResult
@@ -1707,6 +1708,9 @@ type project::ContentMatch (read) = {
   lineContent: string
   matchRanges: array<project::MatchRange>
 }
+type project::EnsureScratchResult (read) = {
+  projectId: ids::ProjectId
+}
 type project::EntryKind (read and written) = one of {
   "file"
   "directory"
@@ -2492,6 +2496,7 @@ type server::ServerConfig (read) = {
   environment?: server::EnvironmentDescriptor | null
   availableEditors?: array<string>
   shellRevealInFileManager?: bool
+  scratchWorkspaceRoot?: string | null
 }
 type server::ServerProvider (read) = {
   instanceId: string

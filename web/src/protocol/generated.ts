@@ -74,6 +74,7 @@ export type ProtocolMethods = {
   "previewAutomation.report": { input: preview_automation$ReportInput; result: void; };
   "previewAutomation.respond": { input: preview_automation$RespondInput; result: void; };
   "previewAutomation.subscribeRequests": { input: void; result: preview_automation$RequestItem; };
+  "projects.ensureScratch": { input: void; result: project$EnsureScratchResult; };
   "projects.listEntries": { input: project$ListEntriesInput; result: project$ListEntriesResult; };
   "projects.mutate": { input: project$ProjectMutation; result: void; };
   "projects.readFile": { input: project$ReadFileInput; result: project$ReadFileResult; };
@@ -1019,6 +1020,7 @@ export type project$ContentMatch = {
   "lineContent": string;
   "matchRanges": Array<project$MatchRange>;
 };
+export type project$EnsureScratchResult = { "projectId": ids$ProjectId; };
 export type project$EntryKind = "file" | "directory";
 export type project$ListEntriesInput = { "cwd": string; "directoryPath": string; };
 export type project$ListEntriesResult = { "entries": Array<project$ProjectEntry>; "truncated": boolean; };
@@ -1515,6 +1517,7 @@ export type server$ServerConfig = {
   "environment"?: server$EnvironmentDescriptor | null;
   "availableEditors"?: Array<string>;
   "shellRevealInFileManager"?: boolean;
+  "scratchWorkspaceRoot"?: string | null;
 };
 export type server$ServerProvider = {
   "instanceId": string;
