@@ -1,0 +1,54 @@
+# Workflow definitions
+
+A workflow definition is a JSON file that says which agents work on something, in which order, and what a person decides on the way. tern compiles it to the same plan its own workflows have ([Second opinion](server-orchestration.md#the-second-opinion-workflow) and the others), so one engine carries both out.
+
+A definition is data. Its steps are an agent's turn, a question to a person, or one of two operations tern has. None is a shell command, a Node program or a script, and a field tern does not know is refused.
+
+[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json) is a whole one, and tern's tests compile it. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
+
+The server does not load definitions yet (#1421).
+
+## The file
+
+| Field | What it holds |
+| :-- | :-- |
+| `format` | `1`. A tern that reads only older formats says to update it. |
+| `name` | The name of the file: at most 40 lowercase letters, digits and hyphens |
+| `title`, `description` | For whoever picks it |
+| `on` | What may start it: `{ "type": "manual" }`, `{ "type": "schedule" }` or both. Manual alone when it is left out. A `schedule` in the second one is only a suggestion: a person saves the schedule. |
+| `inputs` | What a start gives: `name`, `type` (`project` or `text`), `required`, `maxLength` and `description`. A definition with an agent has one `project`. |
+| `roles` | The agents, by `name`, with a `description`. `agent` is the one the role has when a start names no other (`instanceId`, `model` and `options`); a role without it takes the project's own model. A start gives a role another agent as an input of its name. |
+| `start` | The first step, or branches (see [Next](#next)) |
+| `steps` | At most 50, each with an `id` and exactly one of `agent`, `ask` and `do` |
+
+A definition is at most 100 KiB long. It has nothing in it that an agent reads and a person would not see, so control characters, the characters that turn the direction of text and Unicode's invisible tags are refused.
+
+### `agent`
+
+One turn of an agent, in a thread of its own.
+
+- `role`, and `prompt`: fixed words, with nothing filled in. What the run works on goes in `quotes`, each a `tag` and where it is `from`, and is added after the prompt in that tag. So the approved prompt is all that an agent is told besides its material.
+- `access`: `approval-required`, `auto-accept-edits`, `auto` or `full-access`. The last two let an agent push or post without asking, so a definition with one of them is never on a schedule. `"publishes": true` says the same of an agent whose prompt has it publish something in another mode.
+- `worktree`: a name for a worktree the run owns, which steps share by naming it too. `base` is the input with the branch to start it from. Without `worktree` the agent works in the project's folder.
+- `continues`: an earlier step of the same role, access and worktree whose thread it goes on in.
+- `timeoutMinutes`: at most 1,440, which is also what it is without one.
+
+### `ask`
+
+A question to a person. It has a `title`, a `text` (words, or where they are from), `references` to steps whose threads it links, and `choices`. A choice has a `value`, a `description`, `requireReason`, its own `next`, and `approves`: the `worktree-changes` step whose changes it approves, so it is refused when they changed since. `unanswered` is where the run goes when the question is withdrawn; it stops without one.
+
+### `do`
+
+- `worktree-changes` with `{ "step": … }` reads what that agent's worktree holds: `patch`, `files`, `added`, `deleted`, `branch`, `baseRef` and `baseCommit`.
+- `summarize-review` with `{ "work": …, "changes": …, "review": …, "last": false }` says how a round of work and its review went, as [Implement and review](server-orchestration.md#the-implement-and-review-workflow) does. It reads the last lines of the two agents, `Verification: passed`, `failed` or `not run` and `Review: clean` or `findings`, so their prompts ask for them. Its fields are `result` (`to-fix`, `clean` or `unclear`), `verification`, `review` and `text`, which is what a person reads. With `last`, the text says that no round follows.
+
+### Next
+
+What follows a step is one of these. A step without `next` ends the run as completed.
+
+- `"review"`: a step by its id.
+- `{ "branches": ["a", "b"], "join": "compare" }`: steps side by side, then the one that waits for all of them.
+- `{ "on": "result", "cases": [{ "is": "to-fix", "next": … }], "otherwise": … }`: by a text field of the step's own output.
+- `{ "end": "completed", "detail": …, "result": { "step": … } }`: the end, which is `completed`, `stopped` or `skipped`.
+
+A step reads `{ "input": … }` or `{ "step": …, "field": … }`, with `"optional": true` for a step that only some paths run. An agent's step has the fields `answer` and `model`. Everything read must be there on every path, and steps cannot go round in a cycle. A definition that breaks a rule is refused with the step and what is wrong with it.

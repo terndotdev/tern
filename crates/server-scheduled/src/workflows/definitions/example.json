@@ -1,0 +1,121 @@
+{
+  "format": 1,
+  "name": "fix-and-review",
+  "title": "Fix and review",
+  "description": "One agent fixes what the brief describes, another reviews it, and you decide.",
+  "on": [
+    { "type": "manual" },
+    { "type": "schedule", "schedule": { "type": "fixed_time", "timeOfDay": "09:00" } }
+  ],
+  "inputs": [
+    { "name": "project", "type": "project" },
+    { "name": "brief", "type": "text", "maxLength": 8000, "description": "What is wrong, and how to see it." },
+    { "name": "base", "type": "text", "required": false, "maxLength": 200, "description": "The branch to start from." }
+  ],
+  "roles": [
+    {
+      "name": "fixer",
+      "description": "Makes the change.",
+      "agent": { "instanceId": "codex", "model": "gpt-5.4" }
+    },
+    { "name": "reviewer", "description": "Only reads. The project's own model when you pick none." }
+  ],
+  "start": "fix",
+  "steps": [
+    {
+      "id": "fix",
+      "agent": {
+        "role": "fixer",
+        "access": "auto-accept-edits",
+        "worktree": "fix",
+        "base": { "input": "base" },
+        "prompt": "Fix what the brief below describes, in the folder you are in. Leave the changes there and publish nothing. End your last message with one of these lines, as it is here:\n\nVerification: passed\nVerification: failed\nVerification: not run",
+        "quotes": [{ "tag": "brief", "from": { "input": "brief" } }]
+      },
+      "next": "changes"
+    },
+    { "id": "changes", "do": "worktree-changes", "with": { "step": "fix" }, "next": "review" },
+    {
+      "id": "review",
+      "agent": {
+        "role": "reviewer",
+        "access": "approval-required",
+        "worktree": "fix",
+        "prompt": "Review the changes below, which another agent made for the brief. Only read. End your last message with one of these lines, as it is here:\n\nReview: clean\nReview: findings",
+        "quotes": [
+          { "tag": "brief", "from": { "input": "brief" } },
+          { "tag": "changes", "from": { "step": "changes", "field": "patch" } }
+        ],
+        "timeoutMinutes": 60
+      },
+      "next": "summary"
+    },
+    {
+      "id": "summary",
+      "do": "summarize-review",
+      "with": { "work": "fix", "changes": "changes", "review": "review" },
+      "next": {
+        "on": "result",
+        "cases": [{ "is": "to-fix", "next": "again" }],
+        "otherwise": "decide"
+      }
+    },
+    {
+      "id": "again",
+      "agent": {
+        "role": "fixer",
+        "access": "auto-accept-edits",
+        "worktree": "fix",
+        "continues": "fix",
+        "prompt": "Deal with what the review below found.",
+        "quotes": [{ "tag": "review", "from": { "step": "review" } }]
+      },
+      "next": "final-changes"
+    },
+    {
+      "id": "final-changes",
+      "do": "worktree-changes",
+      "with": { "step": "again" },
+      "next": "decide-again"
+    },
+    {
+      "id": "decide",
+      "ask": {
+        "title": "Do you take the fix?",
+        "text": { "step": "summary", "field": "text" },
+        "references": ["fix", "review"],
+        "choices": [
+          {
+            "value": "take",
+            "description": "Take the changes as they were reviewed.",
+            "approves": "changes",
+            "next": { "end": "completed", "result": { "step": "decide" } }
+          },
+          {
+            "value": "leave",
+            "description": "Say why.",
+            "requireReason": true,
+            "next": { "end": "stopped", "detail": "You left the fix." }
+          }
+        ]
+      }
+    },
+    {
+      "id": "decide-again",
+      "ask": {
+        "title": "Do you take the fix after its review?",
+        "text": { "step": "again", "field": "answer" },
+        "references": ["review", "again"],
+        "choices": [
+          {
+            "value": "take",
+            "approves": "final-changes",
+            "next": { "end": "completed", "result": { "step": "decide-again" } }
+          },
+          { "value": "leave", "next": { "end": "stopped", "detail": "You left the fix." } }
+        ],
+        "unanswered": { "end": "skipped" }
+      }
+    }
+  ]
+}

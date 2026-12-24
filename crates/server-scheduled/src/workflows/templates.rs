@@ -58,12 +58,12 @@ mod tests {
     fn said(template: &Template) -> Value {
         let model = json!({ "instanceId": "codex", "model": "{model}" });
         let mut input: Map<String, Value> = Map::new();
-        for parameter in template.parameters {
+        for parameter in &template.parameters {
             let value = match parameter.kind {
                 ParameterKind::Model | ParameterKind::ProjectModel => model.clone(),
                 ParameterKind::Project | ParameterKind::Text { .. } => json!("words"),
             };
-            input.insert(parameter.name.to_owned(), value);
+            input.insert(parameter.name.to_string(), value);
         }
         let plan = (template.plan)(&input.into()).unwrap();
         let mut questions: Vec<Value> = Vec::new();
@@ -91,7 +91,7 @@ mod tests {
         json!({
             "steps": steps,
             "questions": questions,
-            "lines": lines(template.workflow),
+            "lines": lines(&template.workflow),
             "choices": choices,
             "endings": endings,
         })
@@ -164,7 +164,7 @@ mod tests {
     fn the_app_knows_all_that_the_templates_say() {
         let said: Map<String, Value> = builtin()
             .iter()
-            .map(|template| (template.workflow.to_owned(), said(template)))
+            .map(|template| (template.workflow.clone(), said(template)))
             .collect();
         let known: Value = serde_json::from_str(SAID).unwrap();
         let said = Value::Object(said);

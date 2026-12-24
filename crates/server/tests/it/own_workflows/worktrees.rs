@@ -31,12 +31,7 @@ async fn a_runs_worktree_is_followed_and_removed_once_nothing_in_it_can_be_lost(
     std::fs::create_dir(&project)?;
     git(&project, &["init", "-q"])?;
     git(&project, &["commit", "-q", "--allow-empty", "-m", "first"])?;
-    let templates = Templates::new(vec![Template {
-        workflow: "build",
-        version: 1,
-        parameters: &[],
-        plan: build,
-    }]);
+    let templates = Templates::new(vec![Template::new("build", 1, &[], build)]);
     let mut server = Server::start(root.path(), templates, true).await?;
     let (mut desk, _) = server.client("Desk", &[READ, OPERATE, WRITE]).await?;
     let (mut phone, _) = server.client("Phone", &[READ]).await?;

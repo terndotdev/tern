@@ -25,12 +25,7 @@ fn announce(_: &Value) -> Result<Plan, String> {
 }
 
 pub(super) fn templates() -> Vec<Template> {
-    vec![Template {
-        workflow: "announce",
-        version: 1,
-        parameters: &[],
-        plan: announce,
-    }]
+    vec![Template::new("announce", 1, &[], announce)]
 }
 
 fn daily(time: &str) -> Value {

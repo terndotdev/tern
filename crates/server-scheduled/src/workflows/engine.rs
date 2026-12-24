@@ -25,9 +25,10 @@
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
 //!   pauses. Existing runs are kept as they are, and their questions can still be answered.
 //!
-//! Plans come only from tern's own templates ([`Templates`]), and their steps name built-in
+//! Plans come only from the server's templates ([`Templates`]), and their steps name built-in
 //! operations the [`Executor`] performs: nothing a client sends is run as a command or a script.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -41,6 +42,7 @@ use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
+use super::definitions::Defined;
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
 use super::pools::{self, Beginning, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
@@ -66,24 +68,98 @@ const TURNED_OFF: &str = "Workflows were turned off, so the run paused after the
 
 pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// One version of one of tern's workflows: what a person gives it, and what builds a run's plan
-/// from that.
+/// Builds a run's plan from its inputs. `Err` says what is wrong with them, for the person who gave
+/// them.
+pub type PlanOf = Arc<dyn Fn(&Value) -> Result<Plan, String> + Send + Sync>;
+
+/// One version of a workflow, tern's own or a definition's: what a person gives it, and what builds
+/// a run's plan from that.
+#[derive(Clone)]
 pub struct Template {
-    pub workflow: &'static str,
+    pub workflow: String,
     pub version: u32,
     /// Every input a client may start it with, each checked before a run starts
     /// ([`super::requests`]).
-    pub parameters: &'static [Parameter],
-    /// `Err` says what is wrong with the inputs, for the person who gave them.
-    pub plan: fn(&Value) -> Result<Plan, String>,
+    pub parameters: Vec<Parameter>,
+    pub plan: PlanOf,
+    /// What the definition it was compiled from says of it; `None` for one of tern's own.
+    pub defined: Option<Defined>,
+}
+
+impl Template {
+    /// One of tern's own, which a person or a schedule can start.
+    pub fn new(
+        workflow: &str,
+        version: u32,
+        parameters: &[Parameter],
+        plan: impl Fn(&Value) -> Result<Plan, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            workflow: workflow.to_owned(),
+            version,
+            parameters: parameters.to_vec(),
+            plan: Arc::new(plan),
+            defined: None,
+        }
+    }
+
+    /// The plan of a run started with `input`, checked.
+    pub fn plan(&self, input: &Value) -> Result<Plan, EngineError> {
+        let plan = (self.plan)(input).map_err(|why| EngineError::Input {
+            workflow: self.workflow.clone(),
+            why,
+        })?;
+        plan.validate().map_err(|error| EngineError::Plan {
+            workflow: self.workflow.clone(),
+            version: self.version,
+            error,
+        })?;
+        Ok(plan)
+    }
+
+    /// Whether `by` may start its runs, as its definition says.
+    pub(super) fn startable(&self, by: Start) -> Result<(), EngineError> {
+        match &self.defined {
+            Some(defined) if !defined.starts.contains(&by) => Err(EngineError::NotStartedSo {
+                workflow: self.workflow.clone(),
+                by,
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What starts a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Someone who asks for it.
+    Manual,
+    /// A schedule a person saved ([`super::triggers`]).
+    Schedule,
 }
 
 /// One of the inputs a person gives a template.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Parameter {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub kind: ParameterKind,
     pub required: bool,
+    /// What it is when a start leaves it out, such as the agent a definition gives a role.
+    pub default: Option<Value>,
+    /// For the person who fills it in.
+    pub description: Option<String>,
+}
+
+impl Parameter {
+    pub const fn new(name: &'static str, kind: ParameterKind, required: bool) -> Self {
+        Self {
+            name: Cow::Borrowed(name),
+            kind,
+            required,
+            default: None,
+            description: None,
+        }
+    }
 }
 
 /// What an input of a template is. None is a path, a command or a plan: what a run does follows
@@ -219,6 +295,11 @@ pub enum EngineError {
         /// The versions of the workflow this tern has.
         available: Vec<u32>,
     },
+    /// The workflow's definition does not let `by` start it.
+    NotStartedSo {
+        workflow: String,
+        by: Start,
+    },
     /// The template refused the run's inputs.
     Input {
         workflow: String,
@@ -263,6 +344,22 @@ impl std::fmt::Display for EngineError {
                     ),
                 }
             }
+            Self::NotStartedSo {
+                workflow,
+                by: Start::Manual,
+            } => write!(
+                f,
+                "Only a schedule starts the {workflow} workflow, as its definition says. Save a \
+                 schedule for it, or change its definition."
+            ),
+            Self::NotStartedSo {
+                workflow,
+                by: Start::Schedule,
+            } => write!(
+                f,
+                "No schedule starts the {workflow} workflow, as its definition says. Start it \
+                 yourself, or change its definition."
+            ),
             Self::Input { workflow, why } => {
                 write!(
                     f,
@@ -471,7 +568,9 @@ impl Engine {
         if !self.enabled() {
             return Err(EngineError::Off);
         }
-        self.plan(&run.workflow, run.version, &run.input)?;
+        let template = self.template(&run.workflow, run.version)?;
+        template.startable(Start::Manual)?;
+        template.plan(&run.input)?;
         let (run, started) = self.store.blocking(move |store| store.start(&run)).await?;
         if started {
             self.drive(run.summary.id.clone());
@@ -799,17 +898,7 @@ impl Engine {
 
     /// The run's plan, built by the template version it started with and checked.
     pub fn plan(&self, workflow: &str, version: u32, input: &Value) -> Result<Plan, EngineError> {
-        let template = self.template(workflow, version)?;
-        let plan = (template.plan)(input).map_err(|why| EngineError::Input {
-            workflow: workflow.to_owned(),
-            why,
-        })?;
-        plan.validate().map_err(|error| EngineError::Plan {
-            workflow: workflow.to_owned(),
-            version,
-            error,
-        })?;
-        Ok(plan)
+        self.template(workflow, version)?.plan(input)
     }
 
     /// Pauses the run, whose steps that have not started let others have their places. `false`

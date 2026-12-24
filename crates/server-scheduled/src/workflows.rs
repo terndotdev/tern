@@ -3,6 +3,7 @@
 //!
 //! - A run is one template's name and version, started once per idempotency key, with the
 //!   inputs it keeps for its whole life and the title and subject it was started with.
+//! - A template is one of tern's own, or compiled from a JSON definition ([`definitions`]).
 //! - A step records each attempt, its outcome and the thread an agent step works in. A
 //!   completed step keeps a [`Checkpoint`]: the whole output the steps after it read, which a
 //!   run resumed after a restart reads back instead of doing the step again.
@@ -32,6 +33,7 @@
 pub mod agent;
 pub mod agents;
 pub mod builtin;
+pub mod definitions;
 pub mod engine;
 pub mod plan;
 pub mod pools;

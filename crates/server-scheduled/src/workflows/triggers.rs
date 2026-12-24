@@ -16,6 +16,7 @@
 //! - Runs of one trigger never overlap: an occurrence due while the run before it has not ended,
 //!   such as one that waits for a person, is skipped.
 //! - A skipped occurrence is recorded with why ([`Skipped`]).
+//! - A definition says whether a schedule may start it at all ([`Start::Schedule`]).
 //! - A plan that publishes something ([`super::plan::Plan::publishes`]) is never scheduled, since
 //!   a person confirms each start of one.
 //!
@@ -32,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tern_protocol::workflow::MAX_WORKFLOW_INTERVAL_MS;
 
-use super::engine::{Engine, EngineError};
+use super::engine::{Engine, EngineError, Start};
 use super::store::{self, Json, StoreError, TITLE_KEPT, WorkflowStore, cut};
 use super::{NewRun, RunStatus, RunSummary, Subject};
 use crate::schedule::{
@@ -190,7 +191,7 @@ impl Trigger {
 }
 
 /// The schedule as it is kept, when a workflow can run on it.
-fn schedule_of(value: &Value) -> Option<Value> {
+pub(super) fn schedule_of(value: &Value) -> Option<Value> {
     decode_upsert(value).filter(|schedule| match schedule["type"].as_str() {
         Some("interval") => schedule["everyMs"].as_u64() <= Some(MAX_WORKFLOW_INTERVAL_MS),
         Some("fixed_time") => true,
@@ -649,11 +650,9 @@ impl Engine {
     /// Whether a schedule may start it: this tern has the template, which takes the inputs and
     /// publishes nothing.
     fn schedulable(&self, configuration: &Configuration) -> Result<(), TriggerError> {
-        let plan = self.plan(
-            &configuration.workflow,
-            configuration.template_version,
-            &configuration.input,
-        )?;
+        let template = self.template(&configuration.workflow, configuration.template_version)?;
+        template.startable(Start::Schedule)?;
+        let plan = template.plan(&configuration.input)?;
         if plan.publishes() {
             return Err(TriggerError::Publishes {
                 workflow: configuration.workflow.clone(),

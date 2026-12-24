@@ -129,20 +129,11 @@ const PARAMETERS: &[Parameter] = &[
 ];
 
 const fn parameter(name: &'static str, kind: ParameterKind, required: bool) -> Parameter {
-    Parameter {
-        name,
-        kind,
-        required,
-    }
+    Parameter::new(name, kind, required)
 }
 
 pub(super) fn template() -> Template {
-    Template {
-        workflow: WORKFLOW,
-        version: 1,
-        parameters: PARAMETERS,
-        plan,
-    }
+    Template::new(WORKFLOW, 1, PARAMETERS, plan)
 }
 
 /// What the run is asked to do, as the prompts say it.

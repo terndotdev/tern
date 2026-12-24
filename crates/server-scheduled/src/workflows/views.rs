@@ -67,7 +67,7 @@ impl Engine {
             workflows: templates
                 .iter()
                 .map(|template| WorkflowTemplate {
-                    name: template.workflow.to_owned(),
+                    name: template.workflow.clone(),
                     version: template.version,
                 })
                 .collect(),

@@ -21,12 +21,7 @@ fn announce(_: &Value) -> Result<Plan, String> {
 
 fn with_announce() -> Templates {
     let mut all = offered();
-    all.push(Template {
-        workflow: "announce",
-        version: 1,
-        parameters: &[],
-        plan: announce,
-    });
+    all.push(Template::new("announce", 1, &[], announce));
     Templates::new(all)
 }
 
