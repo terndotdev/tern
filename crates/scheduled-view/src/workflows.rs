@@ -19,6 +19,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::Filter;
 use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
@@ -30,6 +31,7 @@ use stops::Stops;
 use text::t;
 
 mod activity;
+mod agents;
 mod flow;
 pub mod launcher;
 mod list;
@@ -105,8 +107,21 @@ pub trait Host {
     fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App);
     /// Has the open run go on (`Workflows::resume`).
     fn resume(&self, cx: &mut App);
+    /// Has the open run start no further step (`Workflows::pause`).
+    fn pause(&self, cx: &mut App);
     /// Ends the open run (`Workflows::cancel`).
     fn cancel(&self, cx: &mut App);
+    /// Takes in what the user does about the agent of the picked step
+    /// (`Workflows::edit_agent`).
+    fn edit_agent(&self, editing: AgentEditing, cx: &mut App);
+    /// Gives the steps the agent the user picked (`Workflows::change_agents`).
+    fn change_agents(&self, cx: &mut App);
+    /// The app's model picker, as the button that opens it. It is on
+    /// `Workflows::picked_agent`, and disabled unless
+    /// `Workflows::can_pick_agent`.
+    fn agent_picker(&self, cx: &App) -> Option<AnyElement>;
+    /// Opens the model picker, or closes it.
+    fn open_agent_picker(&self, open: bool, window: &mut Window, cx: &mut App);
     /// Puts a command that failed away.
     fn dismiss(&self, command: CommandId, cx: &mut App);
 }
@@ -122,6 +137,10 @@ pub struct WorkflowsPage {
     /// Whether the step that is picked is yet to be scrolled to, once the
     /// server sent the open run.
     reveal: bool,
+    /// Whether what there is to say of the picked step is to be scrolled to.
+    reveal_picked: bool,
+    /// What the model picker is there for.
+    agent: agents::Followed,
     /// The run that was last drawn.
     shown: Option<WorkflowRunId>,
     runs: Rows<WorkflowRunId>,
@@ -160,6 +179,8 @@ impl WorkflowsPage {
             focus: cx.focus_handle(),
             filter: None,
             reveal: true,
+            reveal_picked: false,
+            agent: agents::Followed::default(),
             shown: None,
             runs: Rows::default(),
             steps: Rows::default(),
@@ -206,7 +227,7 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
-        if self.stops.focused(window).is_some() {
+        if self.stops.focused(window, cx).is_some() {
             if let Some(to) = Move::of(&keystroke.key) {
                 self.scroll_run(to);
                 cx.stop_propagation();
@@ -246,10 +267,15 @@ impl WorkflowsPage {
         cx.notify();
     }
 
-    /// Goes from the open run back to the list where only one of them shows,
-    /// else leaves the page.
+    /// Puts away the agent the user is picking, if they are. Else goes from the
+    /// open run back to the list where only one of them shows, else leaves the
+    /// page.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
+        if self.is_picking_agent(cx) {
+            cx.defer(move |cx| app.edit_agent(AgentEditing::Leave, cx));
+            return;
+        }
         let open = app
             .workflows(cx)
             .and_then(Workflows::open_run)
@@ -382,6 +408,12 @@ impl WorkflowsPage {
     }
 }
 
+/// What the model picker says of a step that the user gives back the agent of
+/// its run's plan, which only the server knows.
+pub fn planned_agent(cx: &App) -> &'static str {
+    agents::text::t(cx).planned
+}
+
 /// What `workflow` and its parts are called in the language the window shows.
 pub(crate) fn names<'a>(workflow: &'a str, cx: &App) -> Names<'a> {
     Names::of(workflow, tern_ui::text::locale(cx))
@@ -397,7 +429,7 @@ impl Render for WorkflowsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
         self.stops.start_frame();
-        self.follow_focus(window);
+        self.follow_focus(window, cx);
         if let Some(workflows) = app.workflows(cx) {
             if self.filter.is_none() && workflows.has_runs() {
                 self.filter = Some(workflows.opening_filter());
@@ -405,6 +437,15 @@ impl Render for WorkflowsPage {
             let open = workflows.open_run();
             self.turn_to(open);
             self.keep_time(open, cx);
+        }
+        let turns = self.follow_agent(app.workflows(cx));
+        if !turns.is_empty() {
+            // The app reaches the page, which is being drawn.
+            window.defer(cx, move |window, cx| {
+                for open in turns {
+                    app.open_agent_picker(open, window, cx);
+                }
+            });
         }
         let body = cx.processor(Self::render_body);
         v_flex()

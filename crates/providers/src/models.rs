@@ -8,6 +8,10 @@ use tern_protocol::shell::ModelSelection;
 pub use tern_providers_interface::ModelChoice;
 use tern_providers_interface::provider_status;
 
+/// The options that set an agent's own mode whatever its provider says of them:
+/// the name they go by now, and the former one that is still read.
+const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode"];
+
 /// The models of every provider that can run now, in the server's order
 /// with the user's own order over it, without the models the user hid.
 ///
@@ -315,6 +319,18 @@ pub fn with_option(selection: &ModelSelection, id: &str, value: OptionValue) -> 
     let mut next = selection.0.clone();
     next["options"] = Value::Array(options);
     ModelSelection(next)
+}
+
+/// `choice` without the options that set an agent's own mode. A step of a
+/// workflow works in the access mode its workflow gives it, which such an
+/// option would go around, so servers refuse one.
+pub fn within_run_mode(choice: &ModelChoice) -> ModelChoice {
+    let mut choice = choice.clone();
+    choice.options.retain(|option| {
+        let id = option.id.as_str();
+        option.role.as_deref() != Some("mode") && !SESSION_MODE_OPTIONS.contains(&id)
+    });
+    choice
 }
 
 #[cfg(test)]

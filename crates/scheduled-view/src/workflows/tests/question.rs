@@ -45,13 +45,6 @@ impl Shown<'_> {
         self.draw();
     }
 
-    fn sent(&mut self) -> Vec<Command> {
-        self.fake.read_with(self.cx, |fake, _| {
-            let sent = fake.sent.iter();
-            sent.map(|(_, command)| command.clone()).collect()
-        })
-    }
-
     /// The choices that were sent, each with its reason.
     fn answers(&mut self) -> Vec<(String, Option<String>)> {
         let sent = self.sent().into_iter();
@@ -60,17 +53,6 @@ impl Shown<'_> {
             other => panic!("not an answer: {other:?}"),
         })
         .collect()
-    }
-
-    /// How the server answers the last command.
-    fn answered(&mut self, result: Result<Done, Failure>) {
-        let command = self.fake.read_with(self.cx, |fake, _| {
-            let (command, _) = fake.sent.last().expect("nothing was sent");
-            *command
-        });
-        self.change(|workflows| {
-            testing::answer_workflow_command(workflows, command, result);
-        });
     }
 
     fn reason(&mut self) -> Option<String> {
@@ -100,9 +82,9 @@ fn first_was(decision: WorkflowDecision) -> Failure {
 #[gpui_kit::test]
 fn the_keyboard_reads_the_results_and_answers(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
-    // The way back and the run's button, then what the three steps said, then
-    // the choices.
-    shown.press("tab tab tab enter tab tab enter");
+    // The way back and the run's two buttons, then what the three steps said,
+    // then the choices.
+    shown.press("tab tab tab tab enter tab tab enter");
     assert_eq!(shown.asked(), ["thread-first-answer", "thread-compare"]);
     shown.press("tab tab enter");
     assert_eq!(shown.answers(), [("second".into(), None)]);
@@ -261,8 +243,8 @@ fn a_paused_run_goes_on_once(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_run_ends_once_the_user_confirms_it(cx: &mut TestAppContext) {
     let mut shown = on_run("run-2", cx);
-    // With the keyboard alone, past the way back.
-    shown.press("tab tab enter");
+    // With the keyboard alone, past the way back and the pause.
+    shown.press("tab tab tab enter");
     let asks = |shown: &mut Shown| shown.cx.update(|window, cx| window.has_active_dialog(cx));
     assert!(asks(&mut shown));
     shown.press("escape");
@@ -304,7 +286,7 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
         let page = shown.page.clone();
         let focused = shown
             .cx
-            .update(|window, cx| page.read(cx).stops.focused(window));
+            .update(|window, cx| page.read(cx).stops.focused(window, cx));
         match focused {
             Some((_, stop)) => {
                 assert_eq!(stop.intersect(&view(&mut shown)), stop, "stop {stops}");
@@ -314,8 +296,8 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
             None => {}
         }
     }
-    // The run's button, three threads and four choices.
-    assert_eq!(stops, 8);
+    // The run's two buttons, three threads and four choices.
+    assert_eq!(stops, 9);
 
     shown.press("shift-tab");
     let list = shown.open_run();

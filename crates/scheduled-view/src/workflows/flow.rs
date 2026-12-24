@@ -18,7 +18,7 @@ use super::rows::Place;
 use super::run::{VIEW_PADDING, WIDTH};
 use super::steps::{INDENT, Shown, render_state};
 use super::text::t;
-use super::{WorkflowsPage, marks};
+use super::{WorkflowsPage, agents, marks};
 
 /// A flow at its full size, with 16px text. Three columns fit in the width of
 /// the run's lines.
@@ -130,7 +130,8 @@ impl WorkflowsPage {
     }
 
     /// A step: its name and the thread it works in, then how far it is and
-    /// since when, then what it is and on which attempt.
+    /// since when, then what it is, on which attempt, and whether it takes
+    /// another agent.
     fn render_card(
         &self,
         node: &Node,
@@ -143,17 +144,26 @@ impl WorkflowsPage {
         let step = &node.step;
         let picked = shown.picked == Some(step.name);
         let border = match step.state {
-            _ if picked => theme.foreground,
             StepState::NeedsYou | StepState::Interrupted => theme.warning.opacity(0.6),
             StepState::Failed => theme.danger.opacity(0.6),
+            _ if picked => theme.ring,
             _ => theme.border,
+        };
+        // As strong as the sidebar's picked row, whose own fill is a card's
+        // white in light.
+        let fill = match (picked, theme.is_dark()) {
+            (false, _) => theme.popover,
+            (true, false) => theme.popover.blend(theme.accent),
+            (true, true) => theme.popover.blend(theme.sidebar_accent),
         };
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         let model = shown.model(step);
         let kind = model.unwrap_or_else(|| (text.step_kind)(step.kind).to_owned());
+        // Its tooltip says why it takes no other agent, or that it does.
+        let agent = agents::mark(shown.agent(step), shown);
         // The card may cut some of it, or be too small to read.
         let tooltip = SharedString::from(shown.said_of(step, cx).join("\n"));
-        // Outside the border, which tells the picked step.
+        // Outside the border, which tells the picked step and its state.
         let ring = BoxShadow {
             color: theme.ring.opacity(0.6),
             offset: Point::default(),
@@ -177,7 +187,7 @@ impl WorkflowsPage {
         self.step(card, step, shown, focus, cx)
             .border_1()
             .border_color(border)
-            .bg(theme.popover)
+            .bg(fill)
             .focus_visible(move |style| style.shadow(vec![ring]))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .child(
@@ -215,7 +225,8 @@ impl WorkflowsPage {
                     .child(div().flex_1().min_w_0().truncate().child(kind))
                     .children(
                         (attempts > 1).then(|| div().flex_none().child((text.attempt)(attempts))),
-                    ),
+                    )
+                    .children(agent),
             )
     }
 }

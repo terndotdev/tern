@@ -5,8 +5,9 @@ use tern_backend::{Backend, Session};
 use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PLAN_WORKFLOW, RESUME_WORKFLOW_RUN,
-    START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput,
+    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW,
+    RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, START_WORKFLOW,
+    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult,
     WorkflowPlan, WorkflowPlanInput, WorkflowResumeResult,
 };
 
@@ -110,6 +111,18 @@ async fn carry_out(session: &Session, command: Command) -> Result<Done, RpcError
         Command::Resume(input) => {
             let WorkflowResumeResult { resumed } = session.call(RESUME_WORKFLOW_RUN, input).await?;
             Ok(Done::Resumed(resumed))
+        }
+        Command::Pause(input) => {
+            let WorkflowPauseResult { paused } = session.call(PAUSE_WORKFLOW_RUN, input).await?;
+            Ok(Done::Paused(paused))
+        }
+        Command::SetAgents(input) => {
+            let _: serde_json::Value = session.call(SET_WORKFLOW_STEP_AGENTS, input).await?;
+            Ok(Done::AgentsChanged)
+        }
+        Command::RetryWithAgents(input) => {
+            let _: serde_json::Value = session.call(RETRY_WORKFLOW_STEPS, input).await?;
+            Ok(Done::AgentsChanged)
         }
         Command::Cancel(input) => {
             let _: serde_json::Value = session.call(CANCEL_WORKFLOW_RUN, input).await?;

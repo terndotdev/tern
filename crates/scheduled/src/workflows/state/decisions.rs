@@ -272,8 +272,8 @@ impl Workflows {
         })
     }
 
-    /// The commands on the open run that failed, without the answers to the
-    /// questions on screen, each of which tells of its own.
+    /// The commands on the open run that failed, without those that what they
+    /// were about tells of on screen: a question, or the agent of a step.
     pub fn failures(&self) -> Vec<&Sent> {
         let Some(open) = &self.open else {
             return Vec::new();
@@ -331,8 +331,10 @@ impl Workflows {
     }
 
     /// Puts away the failed answers whose questions said on screen how they
-    /// were decided, as the open run leaves it.
+    /// were decided, and a failed change of the agent the user was picking, as
+    /// the open run leaves it.
     pub(super) fn put_told_away(&mut self) {
+        self.forget_failed_change();
         let told: Vec<_> = self
             .asked()
             .into_iter()
@@ -351,14 +353,15 @@ impl OpenRun {
             .any(|asked| asked.question.question_id == *question)
     }
 
-    /// Whether the question `sent` was to answer is on screen and says why it
-    /// failed.
+    /// Whether what `sent` was about is on screen and says why it failed: the
+    /// question it was to answer, or the step it was to give another agent.
     fn tells_of(&self, sent: &Sent) -> bool {
-        sent.command.is_answer()
+        let answers = sent.command.is_answer()
             && sent
                 .command
                 .question()
-                .is_some_and(|question| self.shows(question))
+                .is_some_and(|question| self.shows(question));
+        answers || self.picks_what(sent)
     }
 
     /// The agent steps at work, whose turns end with the run. `None` while

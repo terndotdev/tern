@@ -235,7 +235,7 @@ impl<'a> Names<'a> {
 }
 
 /// `id` without the number at its end, and that number.
-fn number(id: &str) -> Option<(&str, u32)> {
+pub(super) fn number(id: &str) -> Option<(&str, u32)> {
     let (rest, number) = id.rsplit_once('-')?;
     Some((rest, number.parse().ok()?))
 }

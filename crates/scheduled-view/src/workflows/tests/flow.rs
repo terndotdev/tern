@@ -20,16 +20,7 @@ const JOINED: [&str; 7] = [
     "workflow-step-comparison",
 ];
 
-impl<'a> Shown<'a> {
-    /// The page `width` wide, where `run` was opened, a run of some shape.
-    fn at(width: f32, run: &str, cx: &'a mut TestAppContext) -> Self {
-        let now = Timestamp::now();
-        let mut shown = Self::new(width, Some(testing::shaped_workflows(now)), cx);
-        let run = Some(WorkflowRunId(run.into()));
-        shown.change(|workflows| testing::open_workflow_run(workflows, run, now));
-        shown
-    }
-
+impl Shown<'_> {
     fn resize(&mut self, width: f32, height: f32) {
         self.cx.simulate_resize(size(px(width), px(height)));
         self.draw();

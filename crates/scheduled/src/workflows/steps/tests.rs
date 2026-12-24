@@ -5,7 +5,8 @@ use tern_protocol::ids::WorkflowRunId;
 
 use super::*;
 use crate::testing::{
-    branching_run, joined_run, sequential_run, workflow_run, workflow_run_detail, workflow_runs,
+    branching_run, joined_run, rounds_run, sequential_run, workflow_run, workflow_run_detail,
+    workflow_runs,
 };
 use crate::workflows::state::Workflows;
 
@@ -29,7 +30,7 @@ fn runs() -> Vec<WorkflowRunDetail> {
     let listed = workflow_runs(now).runs.into_iter();
     listed
         .filter_map(|run| workflow_run_detail(&run.run_id, now))
-        .chain([sequential_run(now), branching_run(now), joined_run(now)])
+        .chain([sequential_run, branching_run, joined_run, rounds_run].map(|shape| shape(now)))
         .collect()
 }
 
@@ -259,4 +260,29 @@ fn a_lost_connection_completes_nothing() {
         assert!(open.is_stale());
         assert_eq!(states(open.detail().unwrap()), states(&detail));
     }
+}
+
+#[test]
+fn a_step_does_what_the_first_round_of_it_did() {
+    let rounds = rounds_run(Timestamp::UNIX_EPOCH).plan.unwrap();
+    let of = |step| role("implement-review", &rounds, step);
+    for (step, role) in [
+        ("implement", "implement"),
+        ("fix-2", "implement"),
+        ("review", "review"),
+        ("review-3", "review"),
+        ("decide", "decide"),
+        ("a-step-the-plan-lacks-2", "a-step-the-plan-lacks-2"),
+    ] {
+        assert_eq!(of(step), role);
+    }
+
+    // `fix` is the implementation's in that workflow alone.
+    assert_eq!(role("another", &rounds, "fix-2"), "fix-2");
+    // Those side by side do each their own.
+    let mut sides = joined_run(Timestamp::UNIX_EPOCH).plan.unwrap();
+    for (index, step) in sides.steps.iter_mut().enumerate() {
+        step.name = format!("answer-{}", index + 1);
+    }
+    assert_eq!(role("compare-answers", &sides, "answer-2"), "answer-2");
 }

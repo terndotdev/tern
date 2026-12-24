@@ -14,7 +14,7 @@ use tern_ui::look::{self, SkeletonShape::*};
 use tern_ui::room::in_room_settled;
 
 use super::list::try_again;
-use super::question::cancel_button;
+use super::question::{cancel_button, pause_button};
 use super::rows::{Move, Place};
 use super::steps::Shown;
 use super::text::t;
@@ -144,9 +144,12 @@ impl WorkflowsPage {
         cx: &Context<Self>,
     ) {
         if let Some(listed) = workflows.listed(open.id()) {
+            let pause = pause_button(self.app.clone(), cx);
+            let pause = pause.map(|pause| self.stops.button("workflow-pause", pause, cx));
             let cancel = cancel_button(self.app.clone(), cx);
             let cancel = cancel.map(|cancel| self.stops.button("workflow-cancel", cancel, cx));
-            parts.push(column(render_heading(&listed, cancel, cx)));
+            let buttons = pause.into_iter().chain(cancel).collect();
+            parts.push(column(render_heading(&listed, buttons, cx)));
             parts.extend(render_notes(&listed, cx).into_iter().map(column));
             parts.push(column(self.decisions.clone()));
         }
@@ -210,10 +213,14 @@ impl WorkflowsPage {
         }
         parts.push(self.render_flow(detail, &shown, parts.len(), window, cx));
         let picked = steps.iter().find(|step| Some(step.name) == shown.picked);
-        parts.extend(picked.map(|step| {
+        let reveals = std::mem::take(&mut self.reveal_picked);
+        if let Some(step) = picked {
+            if reveals {
+                self.steps.scroll.scroll_to_item(parts.len());
+            }
             let picked = self.render_picked(step, &shown, cx);
-            column(div().pt_3().child(picked))
-        }));
+            parts.push(column(div().pt_3().child(picked)));
+        }
     }
 
     /// Draws the page again as soon as a step of `open` that is under way reads
@@ -250,8 +257,8 @@ impl WorkflowsPage {
     }
 
     /// Scrolls the open run to the button or the field that focus came to.
-    pub(super) fn follow_focus(&mut self, window: &Window) {
-        let Some((focus, at)) = self.stops.focused(window) else {
+    pub(super) fn follow_focus(&mut self, window: &Window, cx: &App) {
+        let Some((focus, at)) = self.stops.focused(window, cx) else {
             self.followed = None;
             return;
         };
@@ -298,7 +305,7 @@ impl WorkflowsPage {
     }
 }
 
-fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement {
+fn render_heading(listed: &Listed, buttons: Vec<Div>, cx: &App) -> AnyElement {
     let text = t(cx);
     let run = listed.run;
     let names = names(&run.workflow, cx);
@@ -314,7 +321,7 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
             v_flex()
                 .gap_1()
                 .child(
-                    // The button goes below the title without room for both.
+                    // The buttons go below the title without room for both.
                     h_flex()
                         .flex_wrap()
                         .items_start()
@@ -329,7 +336,10 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
                                 .debug_selector(|| "workflow-run-title".into())
                                 .child(names.title(run).to_owned()),
                         )
-                        .children(cancel.map(|cancel| cancel.flex_none())),
+                        .children(
+                            (!buttons.is_empty())
+                                .then(|| h_flex().flex_none().gap_2().children(buttons)),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -383,20 +393,40 @@ fn render_notes(listed: &Listed, cx: &App) -> Vec<AnyElement> {
 
 /// What is known, each under its name.
 pub(super) fn facts<const N: usize>(facts: [(&'static str, Option<String>); N], cx: &App) -> Div {
-    v_flex().w_full().gap_1().text_xs().children(
-        facts
-            .into_iter()
-            .filter_map(|(name, value)| Some(fact(name, div().child(value?), cx))),
-    )
+    v_flex()
+        .w_full()
+        .gap_1()
+        .text_xs()
+        .children(known(facts, cx))
+}
+
+/// More of [`facts`], as far as they are known.
+pub(super) fn known<const N: usize>(
+    facts: [(&'static str, Option<String>); N],
+    cx: &App,
+) -> impl Iterator<Item = Div> {
+    let facts = facts.into_iter();
+    facts.filter_map(|(name, value)| Some(fact(name, div().child(value?), cx)))
 }
 
 /// One more of [`facts`].
 pub(super) fn fact(name: &'static str, value: Div, cx: &App) -> Div {
+    fact_under(div().child(name), value, cx)
+}
+
+/// One more of [`facts`] whose value starts with a small button, which the name
+/// is on one line with.
+pub(super) fn fact_with_control(name: &'static str, value: Div, cx: &App) -> Div {
+    // The button's height and its border's.
+    fact_under(h_flex().h(px(26.)).child(name), value, cx)
+}
+
+fn fact_under(name: Div, value: Div, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     h_flex()
         .items_start()
         .gap_3()
-        .child(div().flex_none().w(px(96.)).text_color(muted).child(name))
+        .child(name.flex_none().w(px(96.)).text_color(muted))
         .child(value.flex_1().min_w_0())
 }
 

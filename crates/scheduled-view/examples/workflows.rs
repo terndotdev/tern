@@ -13,8 +13,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, Theme, ThemeMode, h_flex,
+    v_flex,
 };
 use gpui_kit::*;
 use jiff::Timestamp;
@@ -29,11 +31,12 @@ use tern_protocol::workflow::{
     WorkflowRunsSnapshot, WorkflowThread,
 };
 use tern_scheduled::testing;
+use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices};
 use tern_scheduled_view::thread_panel;
-use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
+use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent};
 use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
@@ -148,8 +151,15 @@ impl Reply {
                     Done::Decided(decided(&answer.choice, answer.reason.clone(), None))
                 }
                 Command::Resume(_) => Done::Resumed(true),
+                Command::Pause(_) => Done::Paused(true),
+                Command::SetAgents(_) | Command::RetryWithAgents(_) => Done::AgentsChanged,
                 _ => Done::Cancelled,
             }),
+            Self::AnotherWasFirst if command.agents().is_some() => Err(refused(
+                WorkflowErrorReason::Started,
+                "The step already started.",
+                None,
+            )),
             Self::AnotherWasFirst => Err(refused(
                 WorkflowErrorReason::Decided,
                 "The question was already answered.",
@@ -380,11 +390,62 @@ impl Host for ExampleHost {
         });
     }
 
+    fn pause(&self, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.pause(), cx);
+        });
+    }
+
     fn cancel(&self, cx: &mut App) {
         self.update(cx, |example, cx| {
             example.send(|workflows| workflows.cancel(), cx);
         });
     }
+
+    fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.change(|workflows| workflows.edit_agent(editing), cx);
+        });
+    }
+
+    fn change_agents(&self, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.change_agents(), cx);
+        });
+    }
+
+    /// A menu in place of the app's model picker, which is another crate's.
+    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
+        let workflows = self.workflows(cx)?;
+        let (models, picked) = (testing::models(), workflows.picked_agent().cloned());
+        let named = models.iter().find(|model| {
+            let picked = picked.as_ref();
+            picked.is_some_and(|picked| model.is(picked))
+        });
+        let label = named.map_or_else(|| planned_agent(cx).into(), |model| model.name.clone());
+        let example = self.0.clone();
+        let picker = Button::new("agent-picker")
+            .outline()
+            .small()
+            .label(label)
+            .dropdown_caret(true)
+            .disabled(!workflows.can_pick_agent())
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                models.iter().fold(menu, |menu, model| {
+                    let (example, agent) = (example.clone(), model.selection());
+                    menu.item(
+                        PopupMenuItem::new(model.name.clone()).on_click(move |_, _, cx| {
+                            let pick = AgentEditing::Pick(Pick::Agent(agent.clone()));
+                            ExampleHost(example.clone()).edit_agent(pick, cx);
+                        }),
+                    )
+                })
+            });
+        Some(picker.into_any_element())
+    }
+
+    /// The menu opens by its button alone.
+    fn open_agent_picker(&self, _: bool, _: &mut Window, _: &mut App) {}
 
     fn dismiss(&self, command: CommandId, cx: &mut App) {
         self.update(cx, |example, cx| {
