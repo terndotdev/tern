@@ -21,6 +21,14 @@ fn refused(change: impl FnOnce(&mut Value)) -> String {
     read(content).unwrap_err()
 }
 
+/// What the step reads as its input `name`.
+fn reads<'a>(plan: &'a Plan, step: &str, name: &str) -> Option<&'a Source> {
+    let mut inputs = plan.step(step).unwrap().inputs.iter();
+    inputs
+        .find(|input| input.name == name)
+        .map(|input| &input.from)
+}
+
 #[test]
 fn a_definition_compiles_to_the_plan_its_steps_say() {
     let definition = read(example()).unwrap();
@@ -73,6 +81,108 @@ fn a_definition_compiles_to_the_plan_its_steps_say() {
         (end.ending, end.detail.as_deref()),
         (Ending::Stopped, Some(UNANSWERED))
     );
+}
+
+/// The example whose first agent returns how it went, and which files it left for later.
+fn returning() -> Value {
+    let mut content = example();
+    step(&mut content, "fix")["agent"]["returns"] = json!({
+        "type": "object",
+        "properties": {
+            "verification": { "type": "string", "enum": ["passed", "failed", "not run"] },
+            "left": { "type": "array", "items": { "type": "string" } },
+            "note": { "type": "string" },
+        },
+        "required": ["verification", "left"],
+    });
+    content
+}
+
+#[test]
+fn steps_read_and_go_on_by_what_an_agent_returns() {
+    let mut content = returning();
+    step(&mut content, "review")["agent"]["quotes"] = json!([
+        { "tag": "went", "from": { "step": "fix", "field": "returns.verification" } },
+        { "tag": "left", "from": { "step": "fix", "field": "returns.left" } },
+        { "tag": "all", "from": { "step": "fix", "field": "returns" } },
+    ]);
+    step(&mut content, "fix")["next"] = json!({
+        "on": "returns.verification",
+        "cases": [{ "is": "failed", "next": { "end": "stopped" } }],
+        "otherwise": "changes",
+    });
+    let definition = read(content.clone()).unwrap();
+    let plan = &definition.plan;
+    let schema = step(&mut content, "fix")["agent"]["returns"].clone();
+    assert_eq!(reads(plan, "fix", "returns"), Some(&Source::Value(schema)));
+    let next = &plan.step("fix").unwrap().next;
+    let returned = |went: &str| json!({ "answer": "", "returns": { "verification": went } });
+    assert_eq!(next.target(&returned("passed")), &Target::step("changes"));
+    assert!(matches!(next.target(&returned("failed")), Target::End(_)));
+    // A text is quoted as it is, and the rest as the data it is.
+    for (name, pointer) in [
+        ("quoted:went", "/returns/verification"),
+        ("quoted-data:left", "/returns/left"),
+        ("quoted-data:all", "/returns"),
+    ] {
+        let source = Source::output("fix", pointer);
+        assert_eq!(reads(plan, "review", name), Some(&source), "{name}");
+    }
+}
+
+#[test]
+fn what_an_agent_may_not_return_is_not_read() {
+    type Change = fn(&mut Value);
+    for (says, field) in [
+        ("\"note\" can be left out", "returns.note"),
+        ("there is no \"notes\"", "returns.notes"),
+        ("it has answer, model, returns", "returned"),
+    ] {
+        let mut content = returning();
+        step(&mut content, "review")["agent"]["quotes"][0]["from"] =
+            json!({ "step": "fix", "field": field });
+        let why = read(content).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
+    let cases: &[(&str, Change)] = &[
+        ("which it never is", |content| {
+            step(content, "fix")["next"] = json!({
+                "on": "returns.verification",
+                "cases": [{ "is": "done", "next": "changes" }], "otherwise": "changes",
+            });
+        }),
+        ("no text it always has", |content| {
+            step(content, "fix")["next"] =
+                json!({ "on": "returns.left", "cases": [], "otherwise": "changes" });
+        }),
+        ("cannot return that: returns has \"$ref\"", |content| {
+            step(content, "fix")["agent"]["returns"] = json!({ "type": "object", "$ref": "a" });
+        }),
+        ("two things in the tag brief", |content| {
+            step(content, "review")["agent"]["quotes"][1]["tag"] = json!("brief");
+        }),
+    ];
+    for (says, change) in cases {
+        let mut content = returning();
+        change(&mut content);
+        let why = read(content).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
+}
+
+#[test]
+fn a_summary_reads_what_the_agents_return_in_place_of_their_last_lines() {
+    let with = |verdicts: Value| {
+        let mut content = example();
+        step(&mut content, "review")["agent"]["returns"] = json!({
+            "type": "object", "required": ["review"],
+            "properties": { "review": { "type": "string", "enum": verdicts } },
+        });
+        read(content)
+    };
+    with(json!(["clean", "findings"])).unwrap();
+    let why = with(json!(["clean", "bad"])).unwrap_err();
+    assert!(why.contains("nothing but clean, findings"), "{why}");
 }
 
 #[test]

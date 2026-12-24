@@ -2,11 +2,13 @@
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
 //! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion`,
 //! `implement_review` and `compare_implementations` tern's templates of those names.
-//! `changed_agents` has the steps a person gives another agent.
+//! `changed_agents` has the steps a person gives another agent, and `returns` those whose agent
+//! returns data beside its words.
 
 mod changed_agents;
 mod compare_implementations;
 mod implement_review;
+mod returns;
 mod second_opinion;
 mod worktrees;
 
@@ -88,10 +90,10 @@ impl Server {
         let own = Own::open_with(base, base, scratch_tools(&root.join("home")))?;
         let state = base.join("userdata");
         let environment = move || environment_id(&state).map_err(|error| error.to_string());
-        Ok(Self::with_steps(own, Arc::new(environment)))
+        Self::with_steps(own, Arc::new(environment))
     }
 
-    fn with_steps(own: Arc<Own>, environment: EnvironmentId) -> Self {
+    fn with_steps(own: Arc<Own>, environment: EnvironmentId) -> TestResult<Self> {
         let turns = fake_provider::controlled(&own);
         let store = WorkflowStore::new(own.db.clone());
         let worktrees = Workspaces::new(own.threads.clone(), store.clone());
@@ -108,12 +110,13 @@ impl Server {
         let mut templates = templates::builtin();
         templates.push(template(WORKFLOW, plan));
         templates.push(template(worktrees::WORKFLOW, worktrees::plan));
-        Self {
+        templates.push(returns::template()?);
+        Ok(Self {
             engine: Engine::new(store, Templates::new(templates), Arc::new(steps)),
             worktrees,
             own,
             turns,
-        }
+        })
     }
 
     /// A new server with project `p`, and its workflows on.
@@ -709,7 +712,7 @@ async fn a_run_cancelled_as_its_thread_starts_stops_the_turn_it_got() -> TestRes
             .map_err(|error| error.to_string())?;
         Ok("env".to_owned())
     };
-    let server = Server::with_steps(own, Arc::new(environment))
+    let server = Server::with_steps(own, Arc::new(environment))?
         .with_project(dir.path())
         .await?;
     server.engine.set_enabled(true);

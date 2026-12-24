@@ -11,6 +11,7 @@ pub mod second_opinion;
 use serde_json::Value;
 
 use super::engine::Template;
+use super::returns::RETURNS;
 
 /// Every version of every template, in the order clients list them.
 pub fn builtin() -> Vec<Template> {
@@ -21,9 +22,14 @@ pub fn builtin() -> Vec<Template> {
     ]
 }
 
-/// Which of `words`, given in lower case, an agent's answer ends with after `label`. `None` when
-/// its last line says something else, or its provider ended it early.
+/// Which of `words`, given in lower case, an agent's answer ends with after `label`, or what it
+/// returned in the field of that name when its step declares what it returns. `None` when its last
+/// line says something else, or its provider ended it early.
 fn conclusion(output: &Value, label: &str, words: &[&'static str]) -> Option<&'static str> {
+    if let Some(returned) = output.get(RETURNS) {
+        let said = returned[label.to_lowercase()].as_str()?;
+        return words.iter().find(|known| **known == said).copied();
+    }
     if output["notice"].is_string() {
         return None;
     }

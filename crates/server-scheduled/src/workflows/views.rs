@@ -36,6 +36,7 @@ use super::definitions::{self, views::template};
 use super::engine::{Engine, Template, Templates};
 use super::plan::{Ask, Choice, PlanStep, Target, Transition};
 use super::questions::{self, Question};
+use super::returns::RETURNS;
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
 use super::triggers::{self, SkipReason, Skipped, Trigger};
 use super::workspace::changes::PATCH;
@@ -386,12 +387,19 @@ fn step(record: Step, outputs: &HashMap<String, Value>) -> WorkflowStep {
     let output = outputs.get(&record.name);
     let (result, decided) = match record.kind {
         StepKind::Ask => (None, output.and_then(decision)),
-        // The rest of an agent's output says where its answer came from.
-        StepKind::Agent => (output.and_then(|output| output.get("answer")), None),
+        // What it returned is in its answer too. The rest of an agent's output says where that
+        // came from.
+        StepKind::Agent => (
+            output.and_then(|output| output.get(RETURNS).or_else(|| output.get("answer"))),
+            None,
+        ),
         _ => (output, None),
     };
     let mut result = result.cloned();
-    if let Some(Value::Object(fields)) = &mut result {
+    // What an agent returned under that name is no patch of tern's.
+    if let Some(Value::Object(fields)) = &mut result
+        && record.kind != StepKind::Agent
+    {
         fields.shift_remove(PATCH);
     }
     let result = result.map(shown);

@@ -8,6 +8,8 @@
 //!   produced is quoted after them, each in a tag, so whoever approves a definition reads all that
 //!   an agent is told besides the material it works on. Characters that show nothing of what they
 //!   say are refused for the same reason ([`is_hidden`]).
+//! - An agent's step can say what its agent `returns` ([`Returns`]), whose fields later steps read
+//!   and lead on by.
 //! - Everything a run relies on is checked here: the names of steps, roles and inputs, the fields
 //!   of outputs that steps read, and then the graph itself ([`Plan::validate`]).
 //! - The same definition compiles to the same plan for good, since runs that wait for a person for
@@ -23,12 +25,15 @@ use sha2::{Digest, Sha256};
 use tern_server_threads::turns::intake::model_selection;
 
 use crate::workflows::StepKind;
-use crate::workflows::agent::{AgentStep, StepWorktree, continuing, quoting};
+use crate::workflows::agent::{
+    AgentStep, StepWorktree, continuing, quoting, quoting_data, returning,
+};
 use crate::workflows::builtin;
 use crate::workflows::engine::{Parameter, ParameterKind, Start};
 use crate::workflows::plan::{
     Ask, Choice, End, Ending, Plan, PlanStep, Source, Target, Transition,
 };
+use crate::workflows::returns::{RETURNS, Returns, Shape, pointer};
 use crate::workflows::templates::implement_review;
 use crate::workflows::triggers::schedule_of;
 use crate::workflows::workspace::changes::REVISION;
@@ -209,6 +214,8 @@ struct AgentPart {
     quotes: Vec<Quote>,
     continues: Option<String>,
     timeout_minutes: Option<u32>,
+    /// What its agent returns beside its words, as a JSON Schema.
+    returns: Option<Value>,
     #[serde(default)]
     publishes: bool,
 }
@@ -332,7 +339,18 @@ enum Holds {
     Maybe,
     /// All an agent's step produced, which is quoted as what the agent answered.
     Answer,
+    /// Part of what an agent returned that is no text, which is quoted as JSON.
+    Data,
     Other,
+}
+
+impl Holds {
+    fn of(shape: &Shape) -> Self {
+        match shape {
+            Shape::Text { .. } => Self::Text,
+            _ => Self::Data,
+        }
+    }
 }
 
 impl Work {
@@ -430,10 +448,9 @@ pub fn read(content: Value) -> Result<Definition, String> {
         return Err(format!("it has more than {STEPS_LIMIT} steps."));
     }
     let steps = steps(document.steps)?;
-    let works = steps.iter().map(|step| (step.id.as_str(), &step.work));
     let compiler = Compiler {
         parameters: &parameters,
-        works: works.collect(),
+        steps: steps.iter().map(|step| (step.id.as_str(), step)).collect(),
     };
     let start = compiler.target("its start", document.start)?;
     let steps = steps.iter().map(|step| compiler.step(step));
@@ -582,7 +599,41 @@ fn parameters(inputs: Vec<InputPart>, roles: Vec<RolePart>) -> Result<Vec<Parame
 struct Step {
     id: String,
     work: Work,
+    /// What its agent returns.
+    returns: Option<Returns>,
     next: Option<Value>,
+}
+
+impl Step {
+    /// The shape of the field `name` when that is what the step's agent returns, or a part of it.
+    fn returned(&self, name: &str) -> Option<Result<&Shape, String>> {
+        let path = returned_path(name)?;
+        Some(self.returns.as_ref()?.shape().at(path))
+    }
+
+    /// Where the field `name` of what the step produces is, and what it holds. `Err` says why no
+    /// step can read it.
+    fn field(&self, name: &str) -> Result<(String, Holds), String> {
+        if let Some(shape) = self.returned(name) {
+            let path = returned_path(name).unwrap_or_default();
+            return Ok((format!("/{RETURNS}{}", pointer(path)), Holds::of(shape?)));
+        }
+        let fields = self.work.fields();
+        if let Some((_, holds)) = fields.iter().find(|(known, _)| *known == name) {
+            return Ok((format!("/{name}"), *holds));
+        }
+        let mut known: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+        known.extend(self.returns.as_ref().map(|_| RETURNS));
+        Err(format!("it has {}", known.join(", ")))
+    }
+}
+
+/// Where in what an agent returned the field `name` is, when it is one of those.
+fn returned_path(name: &str) -> Option<&str> {
+    match name.strip_prefix(RETURNS)? {
+        "" => Some(""),
+        rest => rest.strip_prefix('.'),
+    }
 }
 
 fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
@@ -610,7 +661,7 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
                 "{what} has \"with\", which goes with \"do\" alone."
             ));
         }
-        let work = match (step.agent, step.ask, step.r#do) {
+        let mut work = match (step.agent, step.ask, step.r#do) {
             (Some(agent), None, None) => Work::Agent(part(&what, agent)?),
             (None, Some(ask), None) => Work::Ask(part(&what, ask)?),
             (None, None, Some(name)) => Work::Do(operation(&what, &name, step.with)?),
@@ -620,9 +671,15 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
                 ));
             }
         };
+        let returns = match &mut work {
+            Work::Agent(agent) => agent.returns.take(),
+            _ => None,
+        };
+        let returns = returns.map(|schema| Returns::read(&schema)).transpose();
         read.push(Step {
             id: step.id,
             work,
+            returns: returns.map_err(|why| format!("{what} cannot return that: {why}."))?,
             next: step.next,
         });
     }
@@ -654,14 +711,14 @@ fn after(step: PlanStep, of: &str) -> PlanStep {
 
 struct Compiler<'a> {
     parameters: &'a [Parameter],
-    works: HashMap<&'a str, &'a Work>,
+    steps: HashMap<&'a str, &'a Step>,
 }
 
 impl Compiler<'_> {
     fn step(&self, step: &Step) -> Result<PlanStep, String> {
         let (id, what) = (&step.id, format!("step {}", step.id));
         let next = match &step.next {
-            Some(next) => self.transition(&what, &step.work, next.clone())?,
+            Some(next) => self.transition(&what, step, next.clone())?,
             None => Transition::To(Target::End(End::new(Ending::Completed))),
         };
         match &step.work {
@@ -669,12 +726,12 @@ impl Compiler<'_> {
                 "{what} is a question, which goes on by its choices and has no \"next\"."
             )),
             Work::Ask(ask) => self.ask(id, &what, ask),
-            Work::Agent(agent) => Ok(self.agent(id, &what, agent)?.then(next)),
+            Work::Agent(agent) => Ok(self.agent(step, &what, agent)?.then(next)),
             Work::Do(does) => Ok(self.does(id, &what, does)?.then(next)),
         }
     }
 
-    fn agent(&self, id: &str, what: &str, agent: &AgentPart) -> Result<PlanStep, String> {
+    fn agent(&self, of: &Step, what: &str, agent: &AgentPart) -> Result<PlanStep, String> {
         let kind = |kind: ParameterKind| self.parameters.iter().find(|has| has.kind == kind);
         let project = kind(ParameterKind::Project).ok_or_else(|| {
             format!("{what} has an agent work, so the workflow needs an input of type project.")
@@ -725,9 +782,10 @@ impl Compiler<'_> {
             timeout_minutes: minutes.map(|minutes| Source::Value(json!(minutes))),
             worktree: worktree.map(|name| StepWorktree { name, base }),
         }
-        .plan(id);
+        .plan(&of.id);
         if let Some(of) = &agent.continues {
-            let same = matches!(self.work(what, of)?, Work::Agent(earlier) if
+            let earlier = self.earlier(what, of)?;
+            let same = matches!(&earlier.work, Work::Agent(earlier) if
                 (&earlier.role, &earlier.access, &earlier.worktree)
                     == (&agent.role, &agent.access, &agent.worktree));
             if !same {
@@ -738,7 +796,11 @@ impl Compiler<'_> {
             }
             step = continuing(step, of);
         }
+        let mut tags = HashSet::new();
         for Quote { tag, from } in &agent.quotes {
+            if !tags.insert(tag) {
+                return Err(format!("{what} quotes two things in the tag {tag}."));
+            }
             if !is_word(tag, |byte| byte == b'_') {
                 return Err(format!(
                     "{what} quotes in the tag {tag:?}. A tag is a letter and then letters, digits \
@@ -746,10 +808,16 @@ impl Compiler<'_> {
                 ));
             }
             let (source, holds) = self.source(what, from)?;
-            if holds == Holds::Other {
-                return Err(format!("{what} quotes in the tag {tag} what is no text."));
-            }
-            step = quoting(step, tag, source);
+            step = match holds {
+                Holds::Other => {
+                    return Err(format!("{what} quotes in the tag {tag} what is no text."));
+                }
+                Holds::Data => quoting_data(step, tag, source),
+                Holds::Text | Holds::Maybe | Holds::Answer => quoting(step, tag, source),
+            };
+        }
+        if let Some(returns) = &of.returns {
+            step = returning(step, returns);
         }
         step.publishes = *unasked || agent.publishes;
         Ok(step)
@@ -757,11 +825,15 @@ impl Compiler<'_> {
 
     fn does(&self, id: &str, what: &str, does: &Do) -> Result<PlanStep, String> {
         match does {
-            Do::Changes(ChangesPart { step }) => match self.work(what, step)? {
-                Work::Agent(AgentPart {
-                    worktree: Some(worktree),
+            Do::Changes(ChangesPart { step }) => match self.earlier(what, step)? {
+                Step {
+                    work:
+                        Work::Agent(AgentPart {
+                            worktree: Some(worktree),
+                            ..
+                        }),
                     ..
-                }) => Ok(builtin::changes(id, worktree).after(step)),
+                } => Ok(builtin::changes(id, worktree).after(step)),
                 _ => Err(format!(
                     "{what} reads what step {step} changed, which is not an agent's with a \
                      worktree."
@@ -773,16 +845,21 @@ impl Compiler<'_> {
                 review,
                 last,
             }) => {
-                let fits = matches!(self.work(what, work)?, Work::Agent(_))
-                    && matches!(self.work(what, changes)?, Work::Do(Do::Changes(_)))
-                    && matches!(self.work(what, review)?, Work::Agent(_));
-                if !fits {
-                    return Err(format!(
-                        "{what} needs an agent's step as its work and as its review, and a step \
-                         that does {} as its changes.",
-                        builtin::CHANGES
-                    ));
+                for (step, is_review) in [(work, false), (review, true)] {
+                    let earlier = self.earlier(what, step)?;
+                    if !matches!(earlier.work, Work::Agent(_)) {
+                        return Err(format!(
+                            "{what} needs an agent's step as its work and as its review, which \
+                             step {step} is not."
+                        ));
+                    }
+                    if let Some(returns) = &earlier.returns {
+                        implement_review::concludes(returns, is_review).map_err(|why| {
+                            format!("{what} cannot read how step {step} went: {why}.")
+                        })?;
+                    }
                 }
+                self.reads_changes(what, changes)?;
                 Ok(implement_review::summing(
                     id,
                     [work, changes, review],
@@ -804,12 +881,7 @@ impl Compiler<'_> {
             choice.description.clone_from(&part.description);
             choice.require_reason = part.require_reason;
             if let Some(changes) = &part.approves {
-                if !matches!(self.work(what, changes)?, Work::Do(Do::Changes(_))) {
-                    return Err(format!(
-                        "{what} approves what step {changes} read, which does not do {}.",
-                        builtin::CHANGES
-                    ));
-                }
+                self.reads_changes(what, changes)?;
                 choice = choice.approves(Source::output(changes, &format!("/{REVISION}")));
                 read.push(changes.clone());
             }
@@ -843,9 +915,20 @@ impl Compiler<'_> {
         Ok(read.iter().fold(step, |step, of| after(step, of)))
     }
 
-    fn work(&self, what: &str, step: &str) -> Result<&Work, String> {
-        let work = self.works.get(step).copied();
-        work.ok_or_else(|| format!("{what} names step {step}, which the definition lacks."))
+    fn earlier(&self, what: &str, step: &str) -> Result<&Step, String> {
+        let found = self.steps.get(step).copied();
+        found.ok_or_else(|| format!("{what} names step {step}, which the definition lacks."))
+    }
+
+    /// Checks that the step `changes` reads what was changed in a worktree.
+    fn reads_changes(&self, what: &str, changes: &str) -> Result<(), String> {
+        match self.earlier(what, changes)?.work {
+            Work::Do(Do::Changes(_)) => Ok(()),
+            _ => Err(format!(
+                "{what} takes step {changes} for one that read changes, but it does not do {}.",
+                builtin::CHANGES
+            )),
+        }
     }
 
     /// Where `from` reads, and what that holds.
@@ -873,22 +956,15 @@ impl Compiler<'_> {
                 field,
                 optional,
             } => {
-                let work = self.work(what, step)?;
+                let earlier = self.earlier(what, step)?;
                 let (pointer, holds) = match field {
-                    None if matches!(work, Work::Agent(_)) => (String::new(), Holds::Answer),
-                    None => (String::new(), Holds::Other),
-                    Some(field) => {
-                        let known = work.fields().iter().find(|(name, _)| name == field);
-                        let Some((_, holds)) = known else {
-                            let known: Vec<_> =
-                                work.fields().iter().map(|(name, _)| *name).collect();
-                            return Err(format!(
-                                "{what} reads the field {field:?} of step {step}, which has {}.",
-                                known.join(", ")
-                            ));
-                        };
-                        (format!("/{field}"), *holds)
+                    None if matches!(earlier.work, Work::Agent(_)) => {
+                        (String::new(), Holds::Answer)
                     }
+                    None => (String::new(), Holds::Other),
+                    Some(field) => earlier.field(field).map_err(|why| {
+                        format!("{what} cannot read the field {field:?} of step {step}: {why}.")
+                    })?,
                 };
                 let source = match optional {
                     true => Source::maybe(step, &pointer),
@@ -903,22 +979,37 @@ impl Compiler<'_> {
         }
     }
 
-    fn transition(&self, what: &str, work: &Work, next: Value) -> Result<Transition, String> {
+    fn transition(&self, what: &str, step: &Step, next: Value) -> Result<Transition, String> {
         if next.get("on").is_none() {
             return self.target(what, next).map(Transition::To);
         }
         let branch: BranchPart = part(what, next)?;
-        let field = work.fields().iter().find(|(name, _)| *name == branch.on);
-        if !field.is_some_and(|(_, holds)| *holds == Holds::Text) {
-            return Err(format!(
-                "{what} goes on by its field {:?}, which is no text it always has.",
+        let text = match step.field(&branch.on) {
+            Ok((on, Holds::Text)) => Ok(on),
+            Ok(_) => Err(String::new()),
+            Err(why) => Err(format!(": {why}")),
+        };
+        let on = text.map_err(|why| {
+            format!(
+                "{what} goes on by its field {:?}, which is no text it always has{why}.",
                 branch.on
+            )
+        })?;
+        if let Some(Ok(Shape::Text { one_of, .. })) = step.returned(&branch.on)
+            && let Some(other) = branch.cases.iter().find(|case| !one_of.contains(&case.is))
+            && !one_of.is_empty()
+        {
+            return Err(format!(
+                "{what} goes on by {:?} where it is {:?}, which it never is. It is {}.",
+                branch.on,
+                other.is,
+                one_of.join(" or ")
             ));
         }
         let cases = branch.cases.into_iter();
         let cases = cases.map(|case| Ok((json!(case.is), self.target(what, case.next)?)));
         Ok(Transition::Branch {
-            on: format!("/{}", branch.on),
+            on,
             cases: cases.collect::<Result<_, String>>()?,
             otherwise: self.target(what, branch.otherwise)?,
         })

@@ -13,6 +13,9 @@
 //! - An agent is told of an earlier step only what the plan gives it: its prompt can quote what
 //!   earlier agent steps answered ([`AgentStep::plan_quoting`]) or other words of the run's
 //!   ([`quoting`]), each an input of the step, so the step runs after them.
+//! - A step can declare what its agent returns beside its words ([`returning`]), which the prompt
+//!   then ends with asking for. An answer without it fails the step, so the steps after it read
+//!   only what was checked.
 //! - A step can go on in the thread of an earlier one ([`continuing`]), as the same agent with all
 //!   it did there. Once a person gave one of the two another agent, it starts a thread of its own
 //!   instead, in the same worktree ([`super::agents`]).
@@ -45,6 +48,7 @@ use tern_server_threads::turns::selection::selections_equal;
 use self::turn::{End, Turn};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{InputKind, PlanStep, Source};
+use super::returns::{RETURNS, Returns};
 use super::store::{StoreError, WorkflowStore, cut};
 use super::workspace::{Workspaces, Worktree};
 use super::{StepKind, StepThread, sentence};
@@ -63,6 +67,8 @@ const BASE_REF: &str = "baseRef";
 pub(super) const THREAD: &str = "threadId";
 /// What the name of an input the prompt quotes starts with; its tag follows.
 const QUOTED: &str = "quoted:";
+/// The same of an input that is quoted as the JSON it is, whatever fields it has.
+const QUOTED_DATA: &str = "quoted-data:";
 
 /// How much of an earlier step's answer a prompt quotes, in UTF-16 units. Two of them leave room
 /// for the rest of the prompt in the 120,000 units upstream lets a message have.
@@ -140,11 +146,26 @@ impl AgentStep {
 /// The agent `step`, whose prompt also ends with what `from` holds, quoted in `tag`: an agent
 /// step's output for what the agent answered, or text. It quotes nothing when that is `null`.
 pub fn quoting(step: PlanStep, tag: &str, from: Source) -> PlanStep {
+    quoting_as(QUOTED, step, tag, from)
+}
+
+/// The same, which quotes `from` as JSON.
+pub fn quoting_data(step: PlanStep, tag: &str, from: Source) -> PlanStep {
+    quoting_as(QUOTED_DATA, step, tag, from)
+}
+
+fn quoting_as(how: &str, step: PlanStep, tag: &str, from: Source) -> PlanStep {
     let step = match &from {
         Source::Output { step: of, .. } => step.after(of),
         _ => step,
     };
-    step.input(&format!("{QUOTED}{tag}"), InputKind::Any, from)
+    step.input(&format!("{how}{tag}"), InputKind::Any, from)
+}
+
+/// The agent `step`, whose output also has what its agent `returns`.
+pub fn returning(step: PlanStep, returns: &Returns) -> PlanStep {
+    let schema = Source::Value(returns.schema().clone());
+    step.input(RETURNS, InputKind::Object, schema)
 }
 
 /// The agent `step`, which goes on in the thread of the agent step `of`, or in a new one when that
@@ -175,6 +196,7 @@ struct Asked {
     base_ref: Option<String>,
     /// The earlier step's thread to go on in.
     thread: Option<String>,
+    returns: Option<Returns>,
 }
 
 impl Asked {
@@ -205,11 +227,22 @@ impl Asked {
                     format!("its input {TIMEOUT_MINUTES} is {minutes}, which is no length of time.")
                 })?,
         };
+        let returns = input.get(RETURNS).map(Returns::read).transpose();
+        let returns = returns.map_err(|why| format!("its input {why}."))?;
         let mut prompt = words(PROMPT)?;
         for (name, output) in input {
             if let Some(tag) = name.strip_prefix(QUOTED) {
                 prompt.push_str(&quoted(tag, output)?);
+            } else if let Some(tag) = name.strip_prefix(QUOTED_DATA)
+                && !output.is_null()
+            {
+                prompt.push_str(&quote(tag, &format!("{output:#}")));
             }
+        }
+        // Last, so nothing quoted comes after how the answer has to end.
+        if let Some(returns) = &returns {
+            prompt.push_str("\n\n");
+            prompt.push_str(&returns.asked());
         }
         Ok(Self {
             project_id: words(PROJECT)?,
@@ -220,6 +253,7 @@ impl Asked {
             timeout,
             base_ref: given(BASE_REF)?,
             thread: given(THREAD)?,
+            returns,
         })
     }
 
@@ -231,7 +265,7 @@ impl Asked {
 }
 
 /// What a prompt quotes in `tag`: `from` itself, or what an agent step answered when it is one's
-/// output. An agent that gets only part of it is told so.
+/// output.
 fn quoted(tag: &str, from: &Value) -> Result<String, String> {
     if from.is_null() {
         return Ok(String::new());
@@ -240,13 +274,7 @@ fn quoted(tag: &str, from: &Value) -> Result<String, String> {
         .as_str()
         .or_else(|| from["answer"].as_str())
         .ok_or_else(|| format!("its input {QUOTED}{tag} holds no answer."))?;
-    let start = cut(answer, QUOTED_LIMIT);
-    let mut quote = format!("\n\n<{tag}>\n{start}\n</{tag}>");
-    if start.len() < answer.len() {
-        quote.push_str(&format!(
-            "\n\nOnly the start of {tag} is quoted, because it is too long."
-        ));
-    }
+    let mut quote = quote(tag, answer);
     if let Some(notice) = from["notice"].as_str() {
         quote.push_str(&format!(
             "\n\nThe provider ended {tag} early, so it may stop short: {}",
@@ -254,6 +282,18 @@ fn quoted(tag: &str, from: &Value) -> Result<String, String> {
         ));
     }
     Ok(quote)
+}
+
+/// `text` in `tag`. An agent that gets only part of it is told so.
+fn quote(tag: &str, text: &str) -> String {
+    let start = cut(text, QUOTED_LIMIT);
+    let mut quote = format!("\n\n<{tag}>\n{start}\n</{tag}>");
+    if start.len() < text.len() {
+        quote.push_str(&format!(
+            "\n\nOnly the start of {tag} is quoted, because it is too long."
+        ));
+    }
+    quote
 }
 
 /// The turn an attempt asks for: its thread, and the id of the message that asks.
@@ -365,7 +405,7 @@ impl AgentSteps {
             Ok(asked) => asked,
             Err(reason) => return StepOutcome::Failed(reason),
         };
-        let timeout = asked.timeout;
+        let (timeout, returns) = (asked.timeout, asked.returns.clone());
         // The engine drops a step whose run is cancelled. Sending goes on, so it either finds the
         // run cancelled before it sends or stops the turn it got.
         let steps = self.clone();
@@ -380,7 +420,7 @@ impl AgentSteps {
                 );
             }
         };
-        match self.follow(&own, timeout).await {
+        match self.follow(&own, timeout, returns.as_ref()).await {
             Finished::Ended(outcome) => outcome,
             Finished::Unsent(reason) => StepOutcome::Failed(reason.to_owned()),
         }
@@ -402,7 +442,8 @@ impl AgentSteps {
             },
             _ => return Recovery::NotStarted,
         };
-        match self.follow(&own, asked.timeout).await {
+        let returns = asked.returns.as_ref();
+        match self.follow(&own, asked.timeout, returns).await {
             Finished::Ended(outcome) => Recovery::Ended(outcome),
             Finished::Unsent(_) => Recovery::NotStarted,
         }
@@ -687,12 +728,17 @@ impl AgentSteps {
     }
 
     /// Waits for the turn to end, for as long as it may take. One that takes longer is stopped.
-    async fn follow(&self, own: &OwnTurn, timeout: Duration) -> Finished {
-        let Ok(finished) = tokio::time::timeout(timeout, self.end(own)).await else {
+    async fn follow(
+        &self,
+        own: &OwnTurn,
+        timeout: Duration,
+        returns: Option<&Returns>,
+    ) -> Finished {
+        let Ok(finished) = tokio::time::timeout(timeout, self.end(own, returns)).await else {
             self.stop_soon(own.clone()).await;
             // It may have answered just in time.
             if let Ok(Turn::Ended(End::Answered(answer))) = self.read(own).await {
-                return Finished::Ended(done(own, &answer));
+                return Finished::Ended(done(own, &answer, returns));
             }
             let minutes = timeout.as_secs().div_ceil(60);
             let unit = if minutes == 1 { "minute" } else { "minutes" };
@@ -703,7 +749,7 @@ impl AgentSteps {
         finished
     }
 
-    async fn end(&self, own: &OwnTurn) -> Finished {
+    async fn end(&self, own: &OwnTurn, returns: Option<&Returns>) -> Finished {
         loop {
             let (thread_id, message_id) = (own.thread_id.clone(), own.message_id.clone());
             let turn = outcome::read_until(self.threads.db(), move |transaction| {
@@ -715,7 +761,7 @@ impl AgentSteps {
             .await;
             match turn {
                 Ok(Some(Turn::Ended(End::Answered(answer)))) => {
-                    return Finished::Ended(done(own, &answer));
+                    return Finished::Ended(done(own, &answer, returns));
                 }
                 Ok(Some(Turn::Ended(End::Unsent(reason)))) => return Finished::Unsent(reason),
                 Ok(Some(Turn::Ended(End::Cut))) => {
@@ -912,9 +958,24 @@ fn accepted(answer: Answer) -> Result<(), String> {
     }
 }
 
-fn done(own: &OwnTurn, answer: &turn::Answer) -> StepOutcome {
+/// The step's output from what its agent answered, once that holds what the step `returns`.
+fn done(own: &OwnTurn, answer: &turn::Answer, returns: Option<&Returns>) -> StepOutcome {
+    let mut output = answer.output(&own.thread_id);
+    if let Some(returns) = returns {
+        match returns.found(&answer.text) {
+            Ok(returned) => output[RETURNS] = returned,
+            Err(why) => {
+                let mut reason = format!("the agent did not return what the step asks for: {why}.");
+                if let Some(notice) = &answer.notice {
+                    reason.push_str(" The provider ended its answer early: ");
+                    reason.push_str(&sentence(notice));
+                }
+                return StepOutcome::Failed(reason);
+            }
+        }
+    }
     StepOutcome::Done {
-        output: answer.output(&own.thread_id),
+        output,
         said: Some(answer.text.clone()),
     }
 }
@@ -1009,6 +1070,90 @@ mod tests {
         assert_eq!(
             Asked::read(&asked).unwrap().prompt,
             "Review it.\n\n<review>\nName the lock.\n</review>"
+        );
+    }
+
+    fn own() -> OwnTurn {
+        OwnTurn {
+            thread_id: "t".to_owned(),
+            message_id: "m".to_owned(),
+        }
+    }
+
+    fn answer(text: &str, notice: Option<&str>) -> turn::Answer {
+        turn::Answer {
+            text: text.to_owned(),
+            run_id: "r".to_owned(),
+            instance_id: "codex".to_owned(),
+            model: "gpt-5.4".to_owned(),
+            notice: notice.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_step_is_done_only_once_its_agent_returned_what_it_declares() {
+        let schema = json!({
+            "type": "object", "required": ["count"],
+            "properties": { "count": { "type": "integer" } },
+        });
+        let returns = Returns::read(&schema).unwrap();
+        let step = PlanStep::new("count", StepKind::Agent, OPERATION);
+        let step = quoting(step, "files", Source::Value(json!("a, b")));
+        let step = returning(step, &returns);
+        let mut asked = input();
+        for input in &step.inputs {
+            let Source::Value(value) = &input.from else {
+                panic!("{input:?}");
+            };
+            asked.insert(input.name.clone(), value.clone());
+        }
+        // It is told last how to end, whatever is quoted before.
+        let asked = Asked::read(&asked).unwrap();
+        let (quoted, told) = asked.prompt.split_once("</files>\n\n").unwrap();
+        assert!(quoted.starts_with("Review it."), "{quoted}");
+        assert!(told.starts_with("End your last message with a ```json block"));
+        assert!(told.contains("\"count\""), "{told}");
+
+        let said = "Two.\n\n```json\n{ \"count\": 2 }\n```";
+        let StepOutcome::Done { output, said: kept } =
+            done(&own(), &answer(said, None), asked.returns.as_ref())
+        else {
+            panic!("the answer has what the step returns");
+        };
+        assert_eq!(output["returns"], json!({ "count": 2 }));
+        assert_eq!(
+            (output["answer"].as_str(), kept.as_deref()),
+            (Some(said), Some(said))
+        );
+
+        let failed = |text: &str, notice: Option<&str>| match done(
+            &own(),
+            &answer(text, notice),
+            asked.returns.as_ref(),
+        ) {
+            StepOutcome::Failed(why) => why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            failed("```json\n{ \"count\": \"two\" }\n```", None),
+            "the agent did not return what the step asks for: count is text, not a whole number."
+        );
+        assert_eq!(
+            failed("Two.", Some("It reached its output limit")),
+            "the agent did not return what the step asks for: its last message has no ```json \
+             block. The provider ended its answer early: It reached its output limit."
+        );
+    }
+
+    #[test]
+    fn a_prompt_quotes_data_as_it_is() {
+        let mut asked = input();
+        // A field of its own named as an agent's answer is no answer.
+        asked.insert("quoted-data:task".to_owned(), json!({ "answer": 1 }));
+        asked.insert("quoted-data:note".to_owned(), Value::Null);
+        assert_eq!(
+            Asked::read(&asked).unwrap().prompt,
+            "Review it.\n\n<task>\n{\n  \"answer\": 1\n}\n</task>"
         );
     }
 
