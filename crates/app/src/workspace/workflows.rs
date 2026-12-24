@@ -9,7 +9,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
-use tern_scheduled::workflows::{Command, server};
+use tern_scheduled::workflows::{Command, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 
 use super::*;
@@ -25,6 +25,13 @@ pub(crate) fn are_on(cx: &App) -> bool {
     let shown = cx.try_global::<ServerSettingsShown>();
     let settings = shown.and_then(|shown| shown.0.as_ref());
     settings.is_some_and(|settings| settings.workflows_enabled)
+}
+
+/// The title of `thread` in the language the window shows: a workflow's step
+/// goes by its name.
+pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
+    let title = names::thread_title(thread, tern_ui::text::locale(cx));
+    title.into_owned().into()
 }
 
 impl Workspace {

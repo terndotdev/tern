@@ -252,7 +252,12 @@ pub fn install_listings(cx: &mut App) {
         },
         projects: |cx| workspace(cx).map_or_else(Vec::new, |w| w.read(cx).list_projects()),
         threads: |cx| {
-            workspace(cx).map_or_else(Vec::new, |w| w.read(cx).threads_with_current_branches())
+            let threads = workspace(cx).map(|w| w.read(cx).threads_with_current_branches());
+            let mut threads = threads.unwrap_or_default();
+            for thread in &mut threads {
+                thread.title = workflows::shown_title(thread, cx).into();
+            }
+            threads
         },
         open_thread: |thread, window, cx| {
             if let Some(workspace) = workspace(cx) {

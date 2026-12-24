@@ -160,7 +160,7 @@ impl Workspace {
         let driver = self.tab_driver(&PanelTab::NewSubagent, cx);
         let parent = self
             .selected_thread()
-            .map(|thread| SharedString::from(thread.title.clone()));
+            .map(|thread| workflows::shown_title(thread, cx));
         tern_thread_panel_view::subagent_tab::new_tab(
             tern_panel_view::text::t(cx).surface_subagent,
             driver.as_deref(),

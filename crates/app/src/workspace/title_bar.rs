@@ -68,7 +68,7 @@ impl Workspace {
             }
             (None, Some(thread)) => Place {
                 project: project(&thread.project_id, cx),
-                title: Some(thread.title.clone().into()),
+                title: Some(workflows::shown_title(thread, cx)),
                 mark: self.render_pull_request_mark(cx),
                 controls: Some(
                     self.render_settings(Target::Thread(thread.id.clone()), cx)

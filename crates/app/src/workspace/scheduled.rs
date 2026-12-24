@@ -122,7 +122,7 @@ pub fn thread_title(thread: &ThreadId, cx: &App) -> Option<String> {
         .threads
         .iter()
         .find(|row| &row.id == thread)
-        .map(|row| row.title.trim().to_owned())
+        .map(|row| workflows::shown_title(row, cx).trim().to_owned())
         .filter(|title| !title.is_empty())
 }
 

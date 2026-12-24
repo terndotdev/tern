@@ -6,11 +6,23 @@
 use std::borrow::Cow;
 
 use tern_l10n::Locale;
+use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 
 use texts::{Choice, HELD, Sentence, TEXTS, Texts, Words};
 
 mod texts;
+
+/// The title of `thread` as tern shows it: one that works on a workflow's step
+/// says which by the step's name.
+pub fn thread_title(thread: &ThreadShell, locale: Locale) -> Cow<'_, str> {
+    match &thread.workflow_run {
+        Some(origin) => {
+            Names::of(&origin.workflow, locale).thread_title(&thread.title, &origin.step)
+        }
+        None => Cow::Borrowed(&thread.title),
+    }
+}
 
 /// What one workflow's parts are called in the user's language.
 #[derive(Clone, Copy)]
@@ -49,6 +61,22 @@ impl<'a> Names<'a> {
             self.workflow()
         } else {
             &run.title
+        }
+    }
+
+    /// The `title` of the thread that works on `step`. The server makes it of
+    /// the run's title and the step's id, which is put first here so that a
+    /// long title leaves it to see. One that the user gave the thread stays.
+    fn thread_title<'s>(&self, title: &'s str, step: &str) -> Cow<'s, str> {
+        let name = self.step(step);
+        let run = title
+            .strip_suffix(step)
+            .and_then(|title| title.strip_suffix(": "))
+            .filter(|_| name != step);
+        match run {
+            Some(run) if run == self.workflow => format!("{name}: {}", self.workflow()).into(),
+            Some(run) => format!("{name}: {run}").into(),
+            None => title.into(),
         }
     }
 

@@ -3,6 +3,7 @@ use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
+use tern_l10n::Locale;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
@@ -12,11 +13,12 @@ use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::Host as _;
 use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
+use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
 use crate::OpenWorkflows;
-use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
+use crate::workspace::{Links, Workspace, install_listings, thread_title};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -91,6 +93,35 @@ fn step_in_scratch(cx: &mut TestAppContext) {
             });
             assert!(this.render_workflows_section(cx).is_none());
         });
+    });
+}
+
+#[test]
+fn a_steps_thread_goes_by_its_name_in_the_windows_language() {
+    run("named_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn named_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let id = ThreadId("a".into());
+    workspace.update(cx, |this, _| {
+        let server = this.servers.active_mut().unwrap();
+        server.shell.threads[0].title = "Is it slow?: compare".into();
+    });
+    cx.update(|_, cx| {
+        cx.set_global(Links(workspace.downgrade()));
+        install_listings(cx);
+        let linked = cx.global::<tern_listings_view::host::Host>().threads;
+        for (locale, title) in [
+            (Locale::English, "Comparison: Is it slow?"),
+            (Locale::Korean, "답변 비교: Is it slow?"),
+        ] {
+            cx.set_global(ChosenLocale(Some(locale)));
+            assert_eq!(thread_title(&id, cx).as_deref(), Some(title));
+            assert_eq!(linked(cx)[0].title, title);
+        }
     });
 }
 

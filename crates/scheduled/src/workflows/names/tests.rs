@@ -1,6 +1,9 @@
 use serde_json::Value;
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::shell::WorkflowOrigin;
 
 use super::*;
+use crate::testing;
 use crate::workflows::launch::SECOND_OPINION;
 
 /// What the server's own templates say to a person. `tern-server-scheduled`'s
@@ -75,6 +78,41 @@ fn what_tern_does_not_know_shows_as_the_server_sent_it() {
     // What only says its name again adds nothing to it.
     assert_eq!(other.means(&choice("ship", Some(" ship "))), None);
     assert_eq!(other.means(&choice("ship", None)), None);
+}
+
+#[test]
+fn a_steps_thread_says_which_step_it_is_in_words() {
+    let title = |title: &str, step: &str, locale| {
+        let started = "2026-12-24T00:00:00Z";
+        let mut thread = tern_core::testing::thread("t", testing::PROJECT, title, started);
+        thread.workflow_run = Some(WorkflowOrigin {
+            environment_id: "here".into(),
+            run_id: WorkflowRunId("run-1".into()),
+            workflow: SECOND_OPINION.into(),
+            step: step.into(),
+        });
+        thread_title(&thread, locale).into_owned()
+    };
+    let asked = "Is the list slow: why?: second-answer";
+    assert_eq!(
+        title(asked, "second-answer", EN),
+        "Second answer: Is the list slow: why?"
+    );
+    assert_eq!(
+        title(asked, "second-answer", KO),
+        "두 번째 답변: Is the list slow: why?"
+    );
+    // A run without a title goes by its workflow.
+    assert_eq!(
+        title("second-opinion: compare", "compare", KO),
+        "답변 비교: 다른 의견 듣기"
+    );
+    // The user called it something else, or the step is a newer server's.
+    assert_eq!(title("The better one", "compare", KO), "The better one");
+    assert_eq!(
+        title("Is it slow?: measure", "measure", KO),
+        "Is it slow?: measure"
+    );
 }
 
 #[test]
