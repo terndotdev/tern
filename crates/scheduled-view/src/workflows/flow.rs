@@ -144,10 +144,17 @@ impl WorkflowsPage {
         let step = &node.step;
         let picked = shown.picked == Some(step.name);
         let border = match step.state {
-            _ if picked => theme.foreground,
             StepState::NeedsYou | StepState::Interrupted => theme.warning.opacity(0.6),
             StepState::Failed => theme.danger.opacity(0.6),
+            _ if picked => theme.ring,
             _ => theme.border,
+        };
+        // As strong as the sidebar's picked row, whose own fill is a card's
+        // white in light.
+        let fill = match (picked, theme.is_dark()) {
+            (false, _) => theme.popover,
+            (true, false) => theme.popover.blend(theme.accent),
+            (true, true) => theme.popover.blend(theme.sidebar_accent),
         };
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         let model = shown.model(step);
@@ -156,7 +163,7 @@ impl WorkflowsPage {
         let agent = agents::mark(shown.agent(step), shown);
         // The card may cut some of it, or be too small to read.
         let tooltip = SharedString::from(shown.said_of(step, cx).join("\n"));
-        // Outside the border, which tells the picked step.
+        // Outside the border, which tells the picked step and its state.
         let ring = BoxShadow {
             color: theme.ring.opacity(0.6),
             offset: Point::default(),
@@ -180,7 +187,7 @@ impl WorkflowsPage {
         self.step(card, step, shown, focus, cx)
             .border_1()
             .border_color(border)
-            .bg(theme.popover)
+            .bg(fill)
             .focus_visible(move |style| style.shadow(vec![ring]))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .child(

@@ -18,6 +18,8 @@ enum Mark {
 enum Tone {
     /// It asks for them.
     Attention,
+    /// Something works on it now.
+    Busy,
     Good,
     Bad,
     Plain,
@@ -29,6 +31,8 @@ impl Tone {
         let theme = cx.theme();
         match self {
             Self::Attention => theme.warning,
+            // As a thread at work in the sidebar.
+            Self::Busy => theme.info,
             Self::Good => theme.success,
             Self::Bad => theme.danger,
             Self::Plain => theme.foreground,
@@ -43,7 +47,7 @@ fn run(state: State) -> (Mark, Tone) {
             Mark::Icon(Lucide::MessageCircleQuestionMark),
             Tone::Attention,
         ),
-        State::Working => (Mark::Working, Tone::Plain),
+        State::Working => (Mark::Working, Tone::Busy),
         State::Queued | State::Waiting => (Mark::Icon(Lucide::Clock3), Tone::Quiet),
         // A step that failed paused it.
         State::Paused => (Mark::Icon(Lucide::CircleAlert), Tone::Attention),
@@ -60,7 +64,7 @@ fn step(state: StepState) -> (Mark, Tone) {
         StepState::Pending => (Mark::Icon(Lucide::CircleDashed), Tone::Quiet),
         StepState::Queued => (Mark::Icon(Lucide::Clock3), Tone::Quiet),
         StepState::Paused => (Mark::Icon(Lucide::CirclePause), Tone::Attention),
-        StepState::Working => (Mark::Working, Tone::Plain),
+        StepState::Working => (Mark::Working, Tone::Busy),
         StepState::Waiting => (Mark::Icon(Lucide::Hourglass), Tone::Plain),
         StepState::NeedsYou => (
             Mark::Icon(Lucide::MessageCircleQuestionMark),
