@@ -714,6 +714,11 @@ Clients start, follow and decide workflow runs over `/ws` (#1180). The types are
 | `workflows.saveTrigger` | unary | `orchestration:operate` | Saves a new schedule, or an edit of one |
 | `workflows.setTriggerEnabled` | unary | `orchestration:operate` | Turns a schedule on or off |
 | `workflows.deleteTrigger` | unary | `orchestration:operate` | Deletes a schedule and leaves its runs |
+| `workflows.subscribeDefinitions` | stream | `orchestration:read` | Every [definition](#workflow-definitions-in-own-mode), with whether it is approved |
+| `workflows.readDefinition` | unary | `orchestration:read` | One definition with its content, steps and hash, beside the version approved last |
+| `workflows.saveDraft` | unary | `orchestration:operate` | Saves a new draft, or a change of the one it was made from |
+| `workflows.approveDefinition` | unary | `orchestration:operate` | Approves the draft that has the hash it names |
+| `workflows.removeDefinition` | unary | `orchestration:operate` | Removes a definition with its approvals and leaves its runs |
 
 - **What a client may send.** A template's name and version, and the inputs that template declares (`Template::parameters`): a project, a model, or words up to a limit. The server refuses every other input by name, so a plan, a path or a command never reaches the engine. A project must exist, a model must be on a provider instance the server can run, and a refusal says what to change.
 - **What a client never gets.** A run's inputs (a schedule's are shown, see [below](#workflow-schedules-in-own-mode)) and start key, its checkpoints, the turns of its agent steps, the names of its pools, and the session that decided a question. A decision names the client instead, by its label or its browser and system. What failed inside the server goes to its log.
@@ -736,7 +741,16 @@ A template with its inputs saved can start runs by itself (#1189, `crates/server
 - **Saving one.** The inputs are checked as a start's are, and a model the project stands in for is filled in then and kept. The client picks the id, so a new schedule saved again, as after a lost connection, is the one the first save made. It can be saved while workflows are off, and starts nothing until they are on.
 - **Changing one.** An edit names the version it was made from and is refused as `stale` when someone changed the schedule since. The next occurrence stays unless the schedule or its switch changed. Turning one on checks its inputs again, so one whose project or provider is gone says so then. Turning one off or deleting it checks nothing, and deleting leaves its runs.
 - **What clients read.** The whole list again when one changed, with each schedule's inputs, which the form that edits it needs. They are readable with `orchestration:read`, as a scheduled task's prompt is. `retired` says that this tern lacks its version of the template.
-- **Publishing.** A plan with a step that sends something where others see it (`PlanStep::publishes`) cannot be scheduled, since a person confirms each start of one. No template tern has does so.
+- **Publishing.** A plan with a step that sends something where others see it (`PlanStep::publishes`) cannot be scheduled, since a person confirms each start of one. No template tern has does so, and a definition says it of each step.
+
+### Workflow definitions in own mode
+
+People and agents write workflows of their own as JSON files (#1421, `crates/server-scheduled/src/workflows/definitions.rs`). [Workflow definitions](workflow-definitions.md) has the format, how a person approves one, and what a run keeps of it. In short: a file is a draft, a person approves its hash, and a run keeps the content it started with.
+
+- **One path.** `definitions/format.rs` compiles a definition to a `Template`, which tern's own are too, so starts, schedules, plans and other agents work on both. `workflows.subscribe` lists the approved versions with tern's own, as `custom/<name>` with their `definitionHash`, and every template with its inputs and what may start it.
+- **What a person approves by.** `workflows.readDefinition` gives the draft's steps as a plan. Each agent's step says what it may do (`access`): its mode, its worktree, and whether it can publish without asking.
+- **What was edited by hand** has no name of who saved it, and the stream shows it with the next change made over a connection, since tern does not watch the folder.
+- **Support.** A server that answers these methods has the `workflowDefinitions` capability. tern's own client does not ask for them yet.
 
 ### Providers in own mode
 
