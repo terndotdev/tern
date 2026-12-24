@@ -615,7 +615,7 @@ impl Engine {
             configuration.title.clone_from(&configuration.workflow);
         }
         configuration.title = cut(&configuration.title, TITLE_KEPT).to_owned();
-        self.schedulable(&configuration)?;
+        self.schedulable(&configuration).await?;
         let id = id.to_owned();
         self.store()
             .blocking_with(move |store| store.trigger_saved(&id, version, configuration))
@@ -631,7 +631,7 @@ impl Engine {
                 .blocking(move |store| store.trigger(&named))
                 .await?
                 .ok_or_else(|| TriggerError::NoTrigger(id.to_owned()))?;
-            self.schedulable(&trigger.configuration)?;
+            self.schedulable(&trigger.configuration).await?;
         }
         let id = id.to_owned();
         self.store()
@@ -649,8 +649,10 @@ impl Engine {
 
     /// Whether a schedule may start it: this tern has the template, which takes the inputs and
     /// publishes nothing.
-    fn schedulable(&self, configuration: &Configuration) -> Result<(), TriggerError> {
-        let template = self.template(&configuration.workflow, configuration.template_version)?;
+    async fn schedulable(&self, configuration: &Configuration) -> Result<(), TriggerError> {
+        let template = self
+            .template(&configuration.workflow, configuration.template_version)
+            .await?;
         template.startable(Start::Schedule)?;
         let plan = template.plan(&configuration.input)?;
         if plan.publishes() {
@@ -692,6 +694,7 @@ impl Engine {
     async fn fire(&self, trigger: Trigger) -> Result<Option<String>, StoreError> {
         let refused = self
             .schedulable(&trigger.configuration)
+            .await
             .err()
             .map(|error| error.to_string());
         self.store()

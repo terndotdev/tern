@@ -25,12 +25,15 @@
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
 //!   pauses. Existing runs are kept as they are, and their questions can still be answered.
 //!
-//! Plans come only from the server's templates ([`Templates`]), and their steps name built-in
-//! operations the [`Executor`] performs: nothing a client sends is run as a command or a script.
+//! Plans come only from tern's own templates ([`Templates`]) and from the definitions a person
+//! approved ([`super::definitions`]), which a run keeps whole from its start. Their steps name
+//! built-in operations the [`Executor`] performs: nothing a client sends is run as a command or a
+//! script.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,7 +45,7 @@ use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
-use super::definitions::Defined;
+use super::definitions::{self, Defined, Folder};
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
 use super::pools::{self, Beginning, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
@@ -177,32 +180,48 @@ pub enum ParameterKind {
     Text { limit: usize },
 }
 
-/// The templates a server carries out, each workflow at every version it still has runs of.
-pub struct Templates(Vec<Template>);
+/// The templates a server carries out: tern's own, each workflow at every version it still has runs
+/// of, and the folder with the definitions people and agents write.
+pub struct Templates {
+    own: Vec<Template>,
+    pub(super) drafts: Option<Folder>,
+}
 
 impl Templates {
     pub fn new(templates: Vec<Template>) -> Self {
-        Self(templates)
+        Self {
+            own: templates,
+            drafts: None,
+        }
+    }
+
+    /// The same, with the definitions in `folder`, which is made once one is saved there.
+    pub fn with_definitions(self, folder: PathBuf) -> Self {
+        Self {
+            drafts: Some(Folder::new(folder)),
+            ..self
+        }
     }
 
     /// tern's own templates ([`templates`]).
     pub fn builtin() -> Self {
-        Self(templates::builtin())
+        Self::new(templates::builtin())
     }
 
+    /// tern's own, in the order clients list them.
     pub fn iter(&self) -> impl Iterator<Item = &Template> {
-        self.0.iter()
+        self.own.iter()
     }
 
-    fn find(&self, workflow: &str, version: u32) -> Option<&Template> {
-        self.0
+    pub(super) fn find(&self, workflow: &str, version: u32) -> Option<&Template> {
+        self.own
             .iter()
             .find(|template| template.workflow == workflow && template.version == version)
     }
 
     fn versions(&self, workflow: &str) -> Vec<u32> {
         let mut versions: Vec<u32> = self
-            .0
+            .own
             .iter()
             .filter(|template| template.workflow == workflow)
             .map(|template| template.version)
@@ -512,8 +531,21 @@ impl Engine {
         &self.templates
     }
 
-    /// The template of the workflow at that version, or which versions there are.
-    pub fn template(&self, workflow: &str, version: u32) -> Result<&Template, EngineError> {
+    /// The template of the workflow at that version: one of tern's own, or a definition's that a
+    /// person approved.
+    pub async fn template(&self, workflow: &str, version: u32) -> Result<Template, EngineError> {
+        let Some(name) = definitions::name_of(workflow) else {
+            return self.own_template(workflow, version).cloned();
+        };
+        let name = name.to_owned();
+        let approved = self.store.blocking(move |store| {
+            store.snapshot(|transaction| definitions::template(transaction, &name, version))
+        });
+        Ok(approved.await?)
+    }
+
+    /// One of tern's own templates, or which versions there are.
+    fn own_template(&self, workflow: &str, version: u32) -> Result<&Template, EngineError> {
         self.templates
             .find(workflow, version)
             .ok_or_else(|| EngineError::NotRegistered {
@@ -568,7 +600,7 @@ impl Engine {
         if !self.enabled() {
             return Err(EngineError::Off);
         }
-        let template = self.template(&run.workflow, run.version)?;
+        let template = self.template(&run.workflow, run.version).await?;
         template.startable(Start::Manual)?;
         template.plan(&run.input)?;
         let (run, started) = self.store.blocking(move |store| store.start(&run)).await?;
@@ -896,9 +928,14 @@ impl Engine {
         }
     }
 
-    /// The run's plan, built by the template version it started with and checked.
-    pub fn plan(&self, workflow: &str, version: u32, input: &Value) -> Result<Plan, EngineError> {
-        self.template(workflow, version)?.plan(input)
+    /// The run's plan, checked: built from the definition the run keeps, whatever became of that
+    /// since, or by the version of tern's own template it started with.
+    pub(super) fn plan(&self, run: &Run) -> Result<Plan, EngineError> {
+        let (workflow, version) = (&run.summary.workflow, run.summary.version);
+        match &run.definition {
+            Some(kept) => kept.template(workflow, version)?.plan(&run.input),
+            None => self.own_template(workflow, version)?.plan(&run.input),
+        }
     }
 
     /// Pauses the run, whose steps that have not started let others have their places. `false`
@@ -954,7 +991,7 @@ impl Engine {
             }
             return Ok(false);
         }
-        let plan = match self.plan(&run.summary.workflow, run.summary.version, &run.input) {
+        let plan = match self.plan(&run) {
             Ok(plan) => plan,
             Err(error) => {
                 let detail = match error {

@@ -190,8 +190,10 @@ async fn plan(
     threads: &Arc<Threads>,
     input: WorkflowPlanInput,
 ) -> Asked<WorkflowPlan> {
-    let (inputs, _) = checked(engine, threads, &input.workflow, input.version, input.input).await?;
-    let plan = engine.plan(&input.workflow, input.version, &inputs)?;
+    let Checked {
+        template, inputs, ..
+    } = checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    let plan = template.plan(&inputs)?;
     let agents = Agents {
         plan: &plan,
         input: &inputs,
@@ -213,12 +215,15 @@ async fn start(
              not start a second run."
         )));
     }
-    let (inputs, subject) =
-        checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    let Checked {
+        template,
+        inputs,
+        subject,
+    } = checked(engine, threads, &input.workflow, input.version, input.input).await?;
     let (run, started) = engine
         .start(NewRun {
             idempotency_key: key.to_owned(),
-            title: title(input.title.as_deref(), subject.as_ref(), &input.workflow),
+            title: title(input.title.as_deref(), subject.as_ref(), &template),
             workflow: input.workflow,
             version: input.version,
             input: inputs,
@@ -232,13 +237,16 @@ async fn start(
 }
 
 /// What a run is called: what its client named it, or what it is about, or its workflow.
-fn title(given: Option<&str>, subject: Option<&Subject>, workflow: &str) -> String {
-    [given, subject.map(|subject| subject.title.as_str())]
+fn title(given: Option<&str>, subject: Option<&Subject>, template: &Template) -> String {
+    let defined = template.defined.as_ref();
+    let about = subject.map(|subject| subject.title.as_str());
+    let defined = defined.and_then(|defined| defined.title.as_deref());
+    [given, about, defined]
         .into_iter()
         .flatten()
         .map(js_trim)
         .find(|title| !title.is_empty())
-        .unwrap_or(workflow)
+        .unwrap_or(&template.workflow)
         .to_owned()
 }
 
@@ -324,16 +332,24 @@ fn made(output: &Value) -> Asked<WorkflowDecision> {
     })
 }
 
-/// The inputs a run starts with, each as its template declares it and as the server reads it, and
-/// what the run is about: the project it works in.
+/// What a run can start with.
+struct Checked {
+    template: Template,
+    /// Each input as the template declares it and as the server reads it.
+    inputs: Value,
+    /// What the run is about: the project it works in.
+    subject: Option<Subject>,
+}
+
+/// Checks the inputs `given` for a run of the workflow.
 async fn checked(
     engine: &Arc<Engine>,
     threads: &Arc<Threads>,
     workflow: &str,
     version: u32,
     mut given: Map<String, Value>,
-) -> Asked<(Value, Option<Subject>)> {
-    let template = engine.template(workflow, version)?;
+) -> Asked<Checked> {
+    let template = engine.template(workflow, version).await?;
     if let Some(unknown) = given
         .keys()
         .find(|name| !template.parameters.iter().any(|known| known.name == **name))
@@ -341,7 +357,7 @@ async fn checked(
         return Err(invalid(format!(
             "The {workflow} workflow takes no input named {:?}. It takes {}.",
             cut(unknown, KEY_LIMIT),
-            takes(template),
+            takes(&template),
         )));
     }
     let mut inputs = Map::new();
@@ -380,7 +396,11 @@ async fn checked(
         };
         inputs.insert(parameter.name.clone().into_owned(), value);
     }
-    Ok((Value::Object(inputs), subject))
+    Ok(Checked {
+        template,
+        inputs: Value::Object(inputs),
+        subject,
+    })
 }
 
 fn takes(template: &Template) -> String {
@@ -549,7 +569,9 @@ fn failed(message: impl AsRef<str>) -> WorkflowRequestError {
 impl From<StoreError> for WorkflowRequestError {
     fn from(error: StoreError) -> Self {
         let reason = match &error {
-            StoreError::NoRun(_) | StoreError::NoStep { .. } => WorkflowErrorReason::NotFound,
+            StoreError::NoRun(_) | StoreError::NoStep { .. } | StoreError::NotApproved { .. } => {
+                WorkflowErrorReason::NotFound
+            }
             StoreError::Ended { .. } => WorkflowErrorReason::Ended,
             StoreError::Unfinished(_)
             | StoreError::StepCompleted { .. }
