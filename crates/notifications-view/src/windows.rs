@@ -18,6 +18,7 @@ use windows::UI::Notifications::{
     NotificationSetting, ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
     ToastNotifier,
 };
+use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::core::{HRESULT, HSTRING, Ref};
 
 use crate::notify::{Click, DesktopDelivery, record_delivery};
@@ -193,13 +194,8 @@ impl State {
             .toasts
             .as_mut()
             .ok_or_else(windows::core::Error::empty)?;
-        let setting = checked("read notifier setting", toasts.notifier.Setting())?;
-        if setting != NotificationSetting::Enabled {
-            let _ = writeln!(
-                stderr(),
-                "Windows notification: notifier disabled (setting {})",
-                setting.0
-            );
+        if !checked("read notifier setting", may_show(toasts.notifier.Setting()))? {
+            let _ = writeln!(stderr(), "Windows notification: notifier disabled");
             return Err(windows::core::Error::empty());
         }
 
@@ -252,6 +248,16 @@ impl State {
     }
 }
 
+fn may_show(setting: windows::core::Result<NotificationSetting>) -> windows::core::Result<bool> {
+    match setting {
+        Ok(setting) => Ok(setting == NotificationSetting::Enabled),
+        // An unpackaged app can have no settings entry until it posts
+        // its first toast. Show still enforces Windows notification policy.
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 fn toast_xml(title: &str, body: &str, open: &str) -> String {
     fn escape(text: &str) -> String {
         let mut escaped = String::with_capacity(text.len());
@@ -277,7 +283,16 @@ fn toast_xml(title: &str, body: &str, open: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::toast_xml;
+    use super::*;
+
+    #[test]
+    fn only_a_missing_settings_entry_allows_a_first_toast() {
+        let error = windows::core::Error::from_hresult;
+        assert!(may_show(Ok(NotificationSetting::Enabled)).unwrap());
+        assert!(!may_show(Ok(NotificationSetting::DisabledForUser)).unwrap());
+        assert!(may_show(Err(error(HRESULT::from_win32(ERROR_NOT_FOUND.0)))).unwrap());
+        assert!(may_show(Err(error(windows::Win32::Foundation::E_ACCESSDENIED))).is_err());
+    }
 
     #[test]
     fn toast_content_cannot_add_windows_actions() {

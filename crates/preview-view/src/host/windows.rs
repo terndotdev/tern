@@ -7,10 +7,10 @@ mod files;
 mod keyboard;
 mod scripts;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, Task, Window};
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
@@ -27,6 +27,7 @@ use webview2_com::{
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     ProcessFailedEventHandler, ScriptDialogOpeningEventHandler, SourceChangedEventHandler,
 };
+use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, WebViewExtWindows as _};
 
 const WEBVIEW2_NOT_FOUND: u32 = 0x8007_0002;
@@ -37,10 +38,21 @@ pub(super) enum OpenError {
 }
 
 pub(super) struct WindowsWebView {
-    native: gpui_webview::WebView,
+    native: Rc<OnceCell<gpui_webview::WebView>>,
+    _startup: Task<()>,
     state: Rc<State>,
     frame: Frame,
     visible: bool,
+}
+
+struct ParentWindow(RawWindowHandle);
+
+impl HasWindowHandle for ParentWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        // SAFETY: The HWND was obtained from GPUI's live window immediately
+        // before Wry creates its child, on the same UI thread.
+        Ok(unsafe { WindowHandle::borrow_raw(self.0) })
+    }
 }
 
 #[derive(Default)]
@@ -163,6 +175,50 @@ impl WindowsWebView {
             document: Rc::new(Cell::new(0)),
             dialog: PendingDialog::default(),
         });
+        let native = Rc::new(OnceCell::new());
+        let pending = Rc::downgrade(&native);
+        let ready = state.clone();
+        let mut window = window.to_async(cx);
+        let startup = cx.spawn(async move |_| {
+            let result = window
+                .update(|window, _| {
+                    HasWindowHandle::window_handle(window)
+                        .map(|handle| ParentWindow(handle.as_raw()))
+                })
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(OpenError::Unavailable)
+                // Wry pumps Windows messages while creating the controller.
+                // It must do that without a GPUI window or app borrow.
+                .and_then(|parent| Self::build(&parent, ready.clone()));
+            let Some(native) = pending.upgrade() else {
+                return;
+            };
+            let result = result.and_then(|view| {
+                window
+                    .update(|window, cx| Self::attach(view, window, cx, &ready))
+                    .map_err(|_| OpenError::Unavailable)?
+            });
+            let event = match result {
+                Ok(view) => {
+                    let _ = native.set(view);
+                    HostEvent::Ready
+                }
+                Err(OpenError::MissingRuntime) => HostEvent::WebView2Missing,
+                Err(OpenError::Unavailable) => HostEvent::Unavailable,
+            };
+            ready.send(event);
+        });
+        Ok(Self {
+            native,
+            _startup: startup,
+            state,
+            frame: Frame::default(),
+            visible: false,
+        })
+    }
+
+    fn build(parent: &ParentWindow, state: Rc<State>) -> Result<wry::WebView, OpenError> {
         let opening = state.clone();
         // WebView2 defaults to the executable's folder, which can be
         // read-only. Keep its profile under tern's Windows data directory.
@@ -197,7 +253,16 @@ impl WindowsWebView {
             .files
             .register(builder)
             .map_err(|_| OpenError::Unavailable)?;
-        let native = gpui_webview::WebView::build(builder, window, cx).map_err(open_error)?;
+        builder.build_as_child(parent).map_err(open_error)
+    }
+
+    fn attach(
+        view: wry::WebView,
+        window: &mut Window,
+        cx: &mut App,
+        state: &Rc<State>,
+    ) -> Result<gpui_webview::WebView, OpenError> {
+        let native = gpui_webview::WebView::new(view, window, cx);
         let page = native.raw().webview();
         // SAFETY: The controller was built for this window on this thread.
         unsafe {
@@ -230,18 +295,20 @@ impl WindowsWebView {
                 )
                 .map_err(|_| OpenError::Unavailable)?;
         }
-        state.send(HostEvent::Ready);
-        Ok(Self {
-            native,
-            state,
-            frame: Frame::default(),
-            visible: false,
-        })
+        Ok(native)
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "Session calls the view only after Ready"
+    )]
+    fn native(&self) -> &gpui_webview::WebView {
+        self.native.get().expect("WebView2 is ready")
     }
 
     fn place(&self) {
         let frame = self.frame;
-        let _ = self.native.set_bounds(wry::Rect {
+        let _ = self.native().set_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
             size: wry::dpi::LogicalSize::new(
                 f64::from(frame.width.max(0.)),
@@ -249,11 +316,11 @@ impl WindowsWebView {
             )
             .into(),
         });
-        let _ = self.native.set_visible(self.visible && !frame.is_empty());
+        let _ = self.native().set_visible(self.visible && !frame.is_empty());
     }
 
     fn page(&self) -> ICoreWebView2 {
-        self.native.raw().webview()
+        self.native().raw().webview()
     }
 
     fn script(
@@ -499,7 +566,7 @@ impl WebView for WindowsWebView {
             self.state.failed(&target.address(), Failure::FileMissing);
             return;
         };
-        if let Err(error) = self.native.raw().load_url(&uri) {
+        if let Err(error) = self.native().raw().load_url(&uri) {
             self.state.failed(&uri, Failure::Other(error.to_string()));
         }
     }
@@ -539,15 +606,15 @@ impl WebView for WindowsWebView {
     }
 
     fn focus(&mut self) {
-        let _ = self.native.raw().focus();
+        let _ = self.native().raw().focus();
     }
 
     fn blur(&mut self) {
-        let _ = self.native.raw().focus_parent();
+        let _ = self.native().raw().focus_parent();
     }
 
     fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
-        let _ = self.native.set_zoom(scale);
+        let _ = self.native().set_zoom(scale);
     }
 
     // The browser tab receives mouse input through its child HWND. Inline
@@ -563,7 +630,7 @@ impl WebView for WindowsWebView {
     }
 
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
-        scripts::picture(self.page(), detail, self.native.zoom(), answer);
+        scripts::picture(self.page(), detail, self.native().zoom(), answer);
     }
 
     fn still(&mut self, _: Frame, answer: Answer<Still>) {
@@ -586,7 +653,7 @@ impl WebView for WindowsWebView {
             Edit::SelectAll => "selectAll",
         };
         let _ = self
-            .native
+            .native()
             .raw()
             .evaluate_script(&format!("document.execCommand('{command}');"));
     }

@@ -407,6 +407,49 @@ mod tests {
         assert_eq!(exit_code, Some(7));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ctrl_c_interrupts_a_conpty_command() {
+        let env = tern_server_paths::programs::process_environment();
+        let ping = tern_server_paths::programs::find("ping", &env).unwrap();
+        let env: Vec<_> = env
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        let (pty, mut rx) = PtyHandle::spawn(
+            &ping,
+            &["-t".into(), "127.0.0.1".into()],
+            &std::env::current_dir().unwrap(),
+            &env,
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        let interrupted = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut output = String::new();
+            while let Some(PtyEvent::Output(chunk)) = rx.recv().await {
+                output.push_str(&chunk);
+                if output.contains("127.0.0.1") {
+                    pty.write_bytes(vec![3]).await.unwrap();
+                    while let Some(event) = rx.recv().await {
+                        if matches!(event, PtyEvent::Exit { .. }) {
+                            return true;
+                        }
+                    }
+                    break;
+                }
+            }
+            false
+        })
+        .await;
+        if !matches!(interrupted, Ok(true)) {
+            pty.end("fixture", "interrupt").await;
+        }
+        assert!(
+            matches!(interrupted, Ok(true)),
+            "ConPTY did not interrupt ping"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn shell_uses_the_requested_grid_and_environment() {

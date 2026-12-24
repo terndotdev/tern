@@ -196,7 +196,7 @@ impl Front {
             .stderr(Stdio::piped());
         // Its own group, so a Ctrl-C meant for tern in a terminal leaves it
         // to tern to stop.
-        platform::own_group(&mut command);
+        platform::prepare(&mut command);
         let mut child = spawn(&mut command).map_err(|error| error.to_string())?;
         let log = open_log(log);
         copy_output(child.stderr.take(), log.clone());
@@ -377,7 +377,7 @@ mod platform {
     pub(super) const FILE_BUSY: i32 = 26;
 
     /// A process group of its own.
-    pub(super) fn own_group(command: &mut Command) {
+    pub(super) fn prepare(command: &mut Command) {
         command.process_group(0);
     }
 
@@ -393,15 +393,15 @@ mod platform {
 mod platform {
     use std::os::windows::process::CommandExt as _;
     use std::process::Command;
-    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
     /// `ERROR_SHARING_VIOLATION`: the executable is open for writing.
     pub(super) const FILE_BUSY: i32 = 32;
 
-    /// Keeps the server in its own process group. The server uses pipes
-    /// and the desktop app can start it without a console.
-    pub(super) fn own_group(command: &mut Command) {
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    /// The server uses pipes. A new Windows process group would disable
+    /// Ctrl+C for the terminal processes it starts.
+    pub(super) fn prepare(command: &mut Command) {
+        command.creation_flags(CREATE_NO_WINDOW);
     }
 
     /// Ends the server at once, as `kill -KILL` does. The agents and commands
