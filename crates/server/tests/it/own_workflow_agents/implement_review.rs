@@ -261,6 +261,59 @@ async fn findings_go_back_once_by_themselves_and_then_only_when_a_person_asks() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_fix_given_another_model_gets_a_thread_of_its_own_in_the_same_worktree() -> TestResult {
+    let mut repository = Repository::new().await?;
+    let run = repository.implement().await?;
+    let (made, folder) = repository.working().await?;
+    let maker_thread = made.thread.clone();
+    std::fs::write(folder.join("greet.txt"), "Hello\n")?;
+    made.answer("Done.\n\nVerification: passed").await?;
+    let review = repository.reviewing().await?;
+
+    // Decided on before the review sends the work back.
+    let other = model("codex", "gpt-5.3");
+    let change = json!({ "runId": run, "changes": [
+        { "step": "fix-2", "expected": maker(), "modelSelection": other },
+    ] });
+    let changed = repository.server.asked("setStepAgents", change).await?;
+    assert_eq!(changed, Ok(Value::Null));
+    review
+        .answer("It names nobody.\n\nReview: findings")
+        .await?;
+
+    let (fix, again) = repository.turn().await?;
+    assert_eq!(fix.input["modelSelection"], other);
+    assert_ne!(fix.thread, maker_thread);
+    assert_eq!(again, folder);
+    let thread = repository.server.thread(&fix.thread)?.ok_or("no thread")?;
+    assert_eq!(thread["workflowRun"]["step"], "fix-2");
+    // It was not there for the work, and is told all it needs of it.
+    let told = prompt(&fix)?;
+    for part in [BRIEF, CHECK, "<review>\nIt names nobody."] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    std::fs::write(folder.join("greet.txt"), "Hello, you\n")?;
+    fix.answer("Named.\n\nVerification: passed").await?;
+    let review = repository.reviewing().await?;
+    assert!(prompt(&review)?.contains("+Hello, you"));
+    review.answer("Fine.\n\nReview: clean").await?;
+    repository.server.question(&run, "decide-2").await?;
+
+    // What has run goes on showing the model it ran on, and only that round has the other one.
+    let detail = repository.server.engine.detail(&run).await?;
+    let steps = detail.plan.ok_or("no plan")?.steps;
+    let shown = |name: &str| {
+        let step = steps.iter().find(|step| step.name == name);
+        step.and_then(|step| step.model_selection.as_ref())
+            .map(|model| &model.0)
+    };
+    assert_eq!(shown(IMPLEMENT), Some(&maker()));
+    assert_eq!(shown("fix-2"), Some(&other));
+    assert_eq!(shown("fix-3"), Some(&maker()));
+    repository.kept_to_itself(&run)
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_check_is_fixed_once_and_then_shown_to_the_person() -> TestResult {
     let mut repository = Repository::new().await?;
     let run = repository.implement().await?;

@@ -2,7 +2,9 @@
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
 //! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion`,
 //! `implement_review` and `compare_implementations` tern's templates of those names.
+//! `changed_agents` has the steps a person gives another agent.
 
+mod changed_agents;
 mod compare_implementations;
 mod implement_review;
 mod second_opinion;
@@ -47,7 +49,7 @@ fn plan(input: &Value) -> Result<Plan, String> {
         AgentStep {
             project_id: Source::Value(json!("p")),
             model_selection: Source::input(&format!("/{id}")),
-            runtime_mode: Source::Value(json!("full-access")),
+            runtime_mode: Source::Value(input.get("mode").cloned().unwrap_or(json!("full-access"))),
             interaction_mode: Source::Value(json!("default")),
             prompt,
             timeout_minutes: input

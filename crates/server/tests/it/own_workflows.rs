@@ -13,7 +13,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
-    WorkflowDecision, WorkflowErrorReason, WorkflowPlan, WorkflowRequestError, WorkflowRunDetail,
+    WorkflowAgentLock, WorkflowDecision, WorkflowErrorReason, WorkflowPauseResult, WorkflowPlan,
+    WorkflowPlanStep, WorkflowRequestError, WorkflowResumeResult, WorkflowRunDetail,
     WorkflowRunStatus, WorkflowRunsSnapshot, WorkflowStartResult, WorkflowStepKind, supersedes,
 };
 use tern_server::auth::access::{Client, Issue};
@@ -54,6 +55,29 @@ fn draft(_: &Value) -> Result<Plan, String> {
                 .plan("draft")
                 .then(Transition::To(Target::step("decide"))),
             decide("Ship the draft?").after("draft"),
+        ],
+    ))
+}
+
+/// One agent drafts, and another goes over the draft.
+fn relay(_: &Value) -> Result<Plan, String> {
+    let agent = |id: &str| {
+        AgentStep {
+            project_id: Source::input("/project"),
+            model_selection: Source::input("/model"),
+            runtime_mode: Source::Value(json!("full-access")),
+            interaction_mode: Source::Value(json!("default")),
+            prompt: Source::input("/request"),
+            timeout_minutes: None,
+            worktree: None,
+        }
+        .plan(id)
+    };
+    Ok(Plan::new(
+        Target::step("draft"),
+        vec![
+            agent("draft").then(Transition::To(Target::step("polish"))),
+            agent("polish").after("draft"),
         ],
     ))
 }
@@ -299,7 +323,10 @@ async fn a_run_is_planned_started_followed_and_decided_over_the_connection() -> 
     let reference = json!({ "runId": made.run_id });
     start_stream(&mut desk, 2, "workflows.subscribeRun", &reference).await?;
     let detail: WorkflowRunDetail = follow(&mut desk, 2, &mut run, |_| true).await?;
-    assert_eq!(detail.plan.as_ref(), Some(&plan));
+    // The run follows the plan it was shown, and its draft is done.
+    let mut followed = plan;
+    followed.steps[0].agent_lock = Some(WorkflowAgentLock::Completed);
+    assert_eq!(detail.plan, Some(followed));
     assert_eq!(detail.steps[0].result, Some(json!("Here is the draft.")));
     assert!(detail.steps[0].thread.is_some());
 
@@ -364,8 +391,11 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
     let (mut operator, _) = server.client("Operator", &[READ, OPERATE]).await?;
     let acts = [
         "start",
+        "pause",
         "resume",
         "cancel",
+        "setStepAgents",
+        "retryWithAgents",
         "answer",
         "withdraw",
         "saveTrigger",
@@ -397,7 +427,7 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
         );
         refused(method, &call(&mut other, id, &name, &input).await?, OPERATE);
     }
-    for (id, method) in (10..).zip(reads) {
+    for (id, method) in (20..).zip(reads) {
         let name = format!("workflows.{method}");
         refused(method, &call(&mut other, id, &name, &input).await?, READ);
     }
@@ -440,7 +470,17 @@ async fn a_start_the_server_cannot_stand_behind_makes_no_run() -> TestResult {
         ),
         ("withdraw", run.clone()),
         ("cancel", run.clone()),
+        ("pause", run.clone()),
         ("resume", run.clone()),
+        // Without the agent it was read with, or the one to have, a change says too little.
+        (
+            "setStepAgents",
+            json!({ "runId": "r", "changes": [{ "step": "s", "modelSelection": null }] }),
+        ),
+        (
+            "retryWithAgents",
+            json!({ "runId": "r", "changes": [{ "step": "s", "expected": null }] }),
+        ),
         ("removeWorktree", json!({ "runId": "r", "key": 1 })),
         ("subscribeRun", run),
     ]) {
@@ -557,6 +597,7 @@ async fn a_decision_on_what_is_no_longer_asked_changes_nothing() -> TestResult {
             NotFound,
         ),
         ("cancel", json!({ "runId": "gone" }), NotFound),
+        ("pause", json!({ "runId": "gone" }), NotFound),
         ("resume", json!({ "runId": "gone" }), NotFound),
         ("subscribeRun", json!({ "runId": "gone" }), NotFound),
     ];
@@ -618,6 +659,103 @@ async fn a_decision_on_what_is_no_longer_asked_changes_nothing() -> TestResult {
     success::<Value>(&exit)?;
     assert_eq!(details.len(), 1);
     assert_eq!(details[0]["run"]["status"], "cancelled");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_to_come_gets_another_agent_while_its_run_is_paused() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let relay = Template {
+        workflow: "relay",
+        version: 1,
+        parameters: DRAFT_INPUTS,
+        plan: relay,
+    };
+    let mut server = Server::start(root.path(), Templates::new(vec![relay]), true).await?;
+    let (mut desk, secrets) = server.client("Desk", &[READ, OPERATE]).await?;
+    let (mut phone, _) = server.client("Phone", &[READ, OPERATE]).await?;
+    let (mut tablet, _) = server.client("Tablet", &[READ, OPERATE]).await?;
+    let input = start("relay", "k", draft_input());
+    let made: WorkflowStartResult =
+        success(&call(&mut phone, 1, "workflows.start", &input).await?)?;
+    let draft = server.turn().await?;
+
+    let reference = json!({ "runId": made.run_id });
+    let mut run = Streamed::default();
+    start_stream(&mut desk, 1, "workflows.subscribeRun", &reference).await?;
+    let shows = |detail: &WorkflowRunDetail| -> Option<[WorkflowPlanStep; 2]> {
+        detail.plan.clone()?.steps.try_into().ok()
+    };
+    let detail: WorkflowRunDetail = follow(&mut desk, 1, &mut run, |_| true).await?;
+    let [drafting, polishing] = shows(&detail).ok_or("no plan")?;
+    assert_eq!(
+        (drafting.agent_editable, drafting.agent_lock),
+        (false, Some(WorkflowAgentLock::Running))
+    );
+    assert_eq!(
+        (polishing.agent_editable, polishing.agent_lock),
+        (true, None)
+    );
+
+    // The draft goes on, and nothing after it starts.
+    for (id, paused) in [(2, true), (3, false)] {
+        let exit = call(&mut phone, id, "workflows.pause", &reference).await?;
+        assert_eq!(success::<WorkflowPauseResult>(&exit)?.paused, paused);
+    }
+    let change = |step: &str| {
+        json!({ "runId": made.run_id, "changes": [{
+            "step": step, "expected": polishing.model_selection,
+            "modelSelection": { "instanceId": fake_provider::INSTANCE, "model": "gpt-5.5" },
+        }] })
+    };
+    success::<()>(&call(&mut phone, 4, "workflows.setStepAgents", &change("polish")).await?)?;
+    use WorkflowErrorReason::{Invalid, Stale, Started};
+    for (id, method, step, reason) in [
+        // The tablet still has the agent from before the phone changed it.
+        (1, "setStepAgents", "polish", Stale),
+        (2, "setStepAgents", "draft", Started),
+        (3, "retryWithAgents", "draft", Started),
+        (4, "retryWithAgents", "polish", Invalid),
+    ] {
+        let exit = call(
+            &mut tablet,
+            id,
+            &format!("workflows.{method}"),
+            &change(step),
+        )
+        .await?;
+        let error = failure(&exit)?;
+        assert_eq!(error.reason, reason, "{method} {step}: {error:?}");
+    }
+    let changed = |detail: &WorkflowRunDetail| {
+        shows(detail).is_some_and(|[_, polish]| {
+            let model = polish.model_selection.map(|model| model.0);
+            model.is_some_and(|model| model["model"] == "gpt-5.5")
+        })
+    };
+    let detail: WorkflowRunDetail = follow(&mut desk, 1, &mut run, changed).await?;
+    assert_eq!(detail.run.status, WorkflowRunStatus::Paused);
+
+    draft.answer("Here is the draft.").await?;
+    let drafted = |detail: &WorkflowRunDetail| {
+        shows(detail)
+            .is_some_and(|[draft, _]| draft.agent_lock == Some(WorkflowAgentLock::Completed))
+    };
+    follow(&mut desk, 1, &mut run, drafted).await?;
+    assert!(server.turns.try_recv().is_err());
+    let exit = call(&mut phone, 5, "workflows.resume", &reference).await?;
+    assert!(success::<WorkflowResumeResult>(&exit)?.resumed);
+    let polish = server.turn().await?;
+    assert_eq!(polish.input["modelSelection"]["model"], "gpt-5.5");
+    polish.answer("It reads well.").await?;
+    let ended = |detail: &WorkflowRunDetail| detail.run.status.has_ended();
+    follow(&mut desk, 1, &mut run, ended).await?;
+    // Who changed it stays on the server.
+    let seen = Value::Array(run.items).to_string();
+    for private in secrets {
+        assert!(!seen.contains(&private));
+    }
+    assert!(!seen.contains("sessionId"));
     Ok(())
 }
 

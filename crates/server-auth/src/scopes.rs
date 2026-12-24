@@ -56,8 +56,9 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
 /// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
-/// be reads as upstream's runs do, and starting one is acting on it, as is saving a schedule that
-/// starts them. Removing a worktree it made needs what upstream asks of one that removes any.
+/// be reads as upstream's runs do, and starting one is acting on it, as are pausing it, giving its
+/// steps other agents and saving a schedule that starts them. Removing a worktree it made needs
+/// what upstream asks of one that removes any.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
         "workBoard.issues"
@@ -73,6 +74,9 @@ fn own(tag: &str) -> Option<&'static str> {
         | "macApp.respond"
         | "macApp.control"
         | "workflows.start"
+        | "workflows.pause"
+        | "workflows.setStepAgents"
+        | "workflows.retryWithAgents"
         | "workflows.withdraw"
         | "workflows.saveTrigger"
         | "workflows.setTriggerEnabled"
@@ -393,7 +397,10 @@ mod tests {
         }
         for tag in [
             "start",
+            "pause",
             "resume",
+            "setStepAgents",
+            "retryWithAgents",
             "cancel",
             "answer",
             "withdraw",

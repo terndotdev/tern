@@ -903,7 +903,10 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         workflow::WORKFLOW_HISTORY
         | workflow::PLAN_WORKFLOW
         | workflow::START_WORKFLOW
+        | workflow::PAUSE_WORKFLOW_RUN
         | workflow::RESUME_WORKFLOW_RUN
+        | workflow::SET_WORKFLOW_STEP_AGENTS
+        | workflow::RETRY_WORKFLOW_STEPS
         | workflow::CANCEL_WORKFLOW_RUN
         | workflow::ANSWER_WORKFLOW_QUESTION
         | workflow::WITHDRAW_WORKFLOW_QUESTION
