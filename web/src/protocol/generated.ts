@@ -2340,6 +2340,12 @@ export type workflow$WorkflowDecision = {
 };
 export type workflow$WorkflowDecisionOutcome = "answered" | "withdrawn" | "expired" | "unknown";
 export type workflow$WorkflowErrorReason = "off" | "invalid" | "not_found" | "ended" | "stale" | "started" | "decided" | "kept" | "failed" | "unknown";
+export type workflow$WorkflowFanOut = {
+  "step": string;
+  "worker": number | null;
+  "most": number;
+  "atOnce": number | null;
+};
 export type workflow$WorkflowHistoryCursor = { "endedAt": string; "runId": ids$WorkflowRunId; };
 export type workflow$WorkflowHistoryInput = { "before"?: workflow$WorkflowHistoryCursor; };
 export type workflow$WorkflowHistoryPage = {
@@ -2375,6 +2381,7 @@ export type workflow$WorkflowPlanStep = {
   "agentEditable": boolean;
   "agentLock": workflow$agents$WorkflowAgentLock | null;
   "question": workflow$WorkflowPlanQuestion | null;
+  "fanOut": workflow$WorkflowFanOut | null;
   "next": Array<workflow$WorkflowPath>;
 };
 export type workflow$WorkflowQuestion = {

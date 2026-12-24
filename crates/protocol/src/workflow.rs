@@ -386,9 +386,34 @@ pub struct WorkflowPlanStep {
     /// What an ask step asks.
     #[serde(default)]
     pub question: Option<WorkflowPlanQuestion>,
+    /// Set when the step works through a list, with one agent for each item,
+    /// and on each of the steps that does one of them.
+    #[serde(default)]
+    pub fan_out: Option<WorkflowFanOut>,
     /// Where the run goes from here. One path, or one for each outcome the plan
     /// tells apart.
     pub next: Vec<WorkflowPath>,
+}
+
+/// A list a workflow has one agent work on each item of. How long it is is known
+/// once an earlier step has produced it: the plan has one step for all of it
+/// before that, and one for each of its workers from then on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowFanOut {
+    /// The step that works through the list, by its name in the workflow. Its
+    /// workers have it in common.
+    pub step: String,
+    /// Which of the workers this step is, from 1 in the order of the list.
+    /// `None` for the step that stands for all of them.
+    #[serde(default)]
+    pub worker: Option<u32>,
+    /// How many workers there can be.
+    pub most: u32,
+    /// How many of them work at once, where the workflow says so. The server
+    /// can let fewer.
+    #[serde(default)]
+    pub at_once: Option<u32>,
 }
 
 /// What a step may do, for a person to know before a run starts.
@@ -400,7 +425,9 @@ pub struct WorkflowStepAccess {
     #[serde(default)]
     pub runtime_mode: Option<String>,
     /// The run's own worktree its agent works in, by the plan's name for it.
-    /// `None` for the project's own folder.
+    /// `None` for the project's own folder. For a step that stands for several
+    /// workers ([`WorkflowFanOut`]), each of them has one to itself, named for
+    /// the step and the worker's number.
     #[serde(default)]
     pub worktree: Option<String>,
     /// Whether it may send something where others see it without a person

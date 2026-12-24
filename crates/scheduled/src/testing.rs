@@ -489,6 +489,7 @@ pub fn second_opinion_plan(asked: &WorkflowPlanInput) -> WorkflowPlan {
         access: None,
         agent_editable: false,
         agent_lock: None,
+        fan_out: None,
         question: None,
         next,
     };
@@ -549,6 +550,7 @@ fn plan() -> WorkflowPlan {
         access: None,
         agent_editable: false,
         agent_lock: None,
+        fan_out: None,
         question: None,
         next: vec![WorkflowPath {
             when: None,
@@ -569,6 +571,7 @@ fn plan() -> WorkflowPlan {
                 access: None,
                 agent_editable: false,
                 agent_lock: None,
+                fan_out: None,
                 question: Some(WorkflowPlanQuestion {
                     title: Some("Which answer do you go with?".into()),
                     choices: choices(),

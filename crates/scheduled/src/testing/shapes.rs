@@ -216,6 +216,7 @@ fn planned(name: &str, next: Vec<WorkflowPath>) -> WorkflowPlanStep {
         access: None,
         agent_editable: false,
         agent_lock: None,
+        fan_out: None,
         question: None,
         next,
     }

@@ -554,6 +554,7 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
             Lock::Ended => WorkflowAgentLock::Ended,
         }),
         question: step.ask.as_ref().map(|ask| plan_question(ask, agents)),
+        fan_out: None,
         next: match &step.next {
             Transition::To(target) => vec![path(None, target)],
             Transition::Branch {

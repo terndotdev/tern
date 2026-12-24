@@ -3700,6 +3700,14 @@ type workflow::WorkflowErrorReason (read and written) = one of {
   "failed"
   "unknown" and any other
 }
+type workflow::WorkflowFanOut (read and written) = {
+  step: string
+  worker?: u32 | null (as read)
+  worker: u32 | null (as written)
+  most: u32
+  atOnce?: u32 | null (as read)
+  atOnce: u32 | null (as written)
+}
 type workflow::WorkflowHistoryCursor (read and written) = {
   endedAt: string
   runId: ids::WorkflowRunId
@@ -3758,6 +3766,8 @@ type workflow::WorkflowPlanStep (read and written) = {
   agentLock: workflow::agents::WorkflowAgentLock | null (as written)
   question?: workflow::WorkflowPlanQuestion | null (as read)
   question: workflow::WorkflowPlanQuestion | null (as written)
+  fanOut?: workflow::WorkflowFanOut | null (as read)
+  fanOut: workflow::WorkflowFanOut | null (as written)
   next: array<workflow::WorkflowPath>
 }
 type workflow::WorkflowQuestion (read and written) = {
