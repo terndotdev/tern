@@ -1,6 +1,6 @@
 # Windows
 
-tern has no Windows release yet (#1167). This page is for trying a build of a branch on a Windows 11 x86_64 PC without developer tools: how to get the folder, what to install, what should appear, and what Windows says about a program without a signature.
+Use this page to test a branch on a Windows 11 x86_64 PC without developer tools. For a version that includes Windows on [GitHub Releases](https://github.com/terndotdev/tern/releases), [verify the installer](windows-installer.md#verify-a-release) before running it.
 
 ## Get the build
 
