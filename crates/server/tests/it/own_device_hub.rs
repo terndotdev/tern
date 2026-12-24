@@ -1,5 +1,6 @@
 //! A running fake hub behind the Rust device route, with scratch sessions and credentials.
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use tern_server_devices::{
     PlatformAvailability,
 };
 use tern_server_scheduled::workflows::engine::Templates;
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -905,6 +907,15 @@ async fn native_agent_screenshots_require_the_threads_live_device_claim() -> Tes
     Ok(())
 }
 
+/// Waits until nothing accepts connections on `address`. On Unix, a process that another test is
+/// starting holds a copy of this one's sockets until its exec, so a listener closed meanwhile
+/// takes connections a moment longer. Nobody answers those: they end when the last copy closes.
+async fn refused(address: SocketAddr) {
+    while let Ok(mut held) = TcpStream::connect(address).await {
+        let _ = held.read(&mut [0]).await;
+    }
+}
+
 #[tokio::test]
 async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> TestResult {
     let mut hub = FakeHub::start().await?;
@@ -925,15 +936,18 @@ async fn dropping_the_fake_hub_closes_its_listener_and_upgraded_socket() -> Test
 
     drop(hub);
 
-    let closed = tokio::time::timeout(Duration::from_secs(3), socket.next()).await?;
-    assert!(!matches!(
-        closed,
-        Some(Ok(Message::Text(_) | Message::Binary(_)))
-    ));
-    assert!(
-        tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(address))
-            .await?
-            .is_err()
+    let (socket_end, listener_end) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(3), socket.next()),
+        tokio::time::timeout(Duration::from_secs(3), refused(address)),
     );
+    assert_eq!(
+        (socket_end.is_ok(), listener_end.is_ok()),
+        (true, true),
+        "whether the upgraded socket and the listener closed within the deadline"
+    );
+    assert!(!matches!(
+        socket_end,
+        Ok(Some(Ok(Message::Text(_) | Message::Binary(_))))
+    ));
     Ok(())
 }
