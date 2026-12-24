@@ -9688,6 +9688,7 @@ dependencies = [
  "serde_json",
  "tern-l10n",
  "ureq",
+ "usvg",
 ]
 
 [[package]]

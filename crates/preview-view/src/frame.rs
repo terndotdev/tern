@@ -26,7 +26,7 @@ use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
 use tern_preview::page::{self, LIVE, Measured, News, ROOM, Room, Theme};
 use tern_preview::wheel::SharedWheel;
 use tern_ui::look::{self, Lucide};
-use tern_ui::textures::drop_image;
+use tern_ui::textures::while_drawn;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, PAGE_APPEARANCE, Storage};
@@ -110,8 +110,7 @@ impl Picture {
 
     /// How much memory it holds.
     pub fn bytes(&self) -> usize {
-        let size = self.image.size(0);
-        size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
+        bytes(&self.image)
     }
 
     /// Whether it shows the page as tern's theme draws it now.
@@ -132,20 +131,14 @@ impl Picture {
         let (place, image) = (self.place, self.image.clone());
         canvas(
             |_, _, _| {},
-            move |bounds, _, window, _| {
+            move |bounds, _, window, cx| {
                 if fits(place.size, bounds.size) {
-                    paint(place + bounds.origin, image, window);
+                    paint(place + bounds.origin, image, window, cx);
                 }
             },
         )
         .absolute()
         .inset_0()
-    }
-
-    /// Lets go of it in the window's memory too, in the window's own events
-    /// as anywhere else.
-    pub fn release(self, cx: &mut App) {
-        drop_image(self.image, cx);
     }
 }
 
@@ -234,7 +227,7 @@ impl PageFrame {
     }
 
     /// Shows `html` in the web view of `host`, which reports to `events`.
-    fn over(
+    pub(crate) fn over(
         host: Host,
         mut events: mpsc::UnboundedReceiver<HostEvent>,
         html: Rc<str>,
@@ -252,14 +245,6 @@ impl PageFrame {
                 }
             }
         });
-        // The picture a page moves under goes with it.
-        cx.on_release(|this, cx| {
-            this.cover.release(cx);
-            if let Some(picture) = this.stand_in.take() {
-                picture.release(cx);
-            }
-        })
-        .detach();
         let this = Self {
             view: Rc::new(RefCell::new(host.web_view)),
             page: host.page,
@@ -490,6 +475,12 @@ impl PageFrame {
         })
     }
 
+    /// How much memory the pictures it holds of its page take.
+    pub fn bytes(&self) -> usize {
+        let cover = (self.cover.last()).map_or(0, |(_, image)| bytes(&image));
+        cover + self.stand_in.as_ref().map_or(0, Picture::bytes)
+    }
+
     /// How tall the page is, in CSS pixels.
     pub fn page_height(&self) -> f32 {
         self.height
@@ -543,9 +534,7 @@ impl PageFrame {
             self.picturing = None;
             self.pictured(None, cx);
         }
-        if let Some(picture) = self.stand_in.take() {
-            picture.release(cx);
-        }
+        self.stand_in = None;
         self.state = State::Failed(why.into());
         cx.notify();
     }
@@ -664,9 +653,7 @@ impl PageFrame {
         }
         self.state = State::Shown;
         self.cover.wanted = true;
-        if let Some(picture) = self.stand_in.take() {
-            picture.release(cx);
-        }
+        self.stand_in = None;
         cx.notify();
     }
 
@@ -677,11 +664,9 @@ impl PageFrame {
         }
         self.theme = theme;
         // Pictures in the other theme no longer show the page.
-        self.cover.release(cx);
+        self.cover.forget();
         self.picturing = None;
-        if let Some(picture) = self.stand_in.take() {
-            picture.release(cx);
-        }
+        self.stand_in = None;
         self.paint_behind(cx);
         // One that paints pictures its page again in the new theme.
         if self.paints && matches!(self.state, State::Loading) {
@@ -821,9 +806,9 @@ impl Render for PageFrame {
                         // The frame outlives what it draws.
                         let _ = this.update(cx, |this, cx| this.placed(bounds, shows, window, cx));
                     },
-                    move |bounds, _, window, _| {
+                    move |bounds, _, window, cx| {
                         if let Some((place, image)) = cover {
-                            paint(place + bounds.origin, image, window);
+                            paint(place + bounds.origin, image, window, cx);
                         }
                         if pressed {
                             Self::follow_press(&frame_of, window);
@@ -924,7 +909,15 @@ fn holds(part: Frame, still: &Still, room: &Room, tall: f32) -> bool {
         && room.drawn
 }
 
-fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window) {
+/// How much memory `image` takes, in bytes.
+fn bytes(image: &RenderImage) -> usize {
+    let size = image.size(0);
+    size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
+}
+
+/// Draws `image`, which the GPU's memory holds only while it shows.
+fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window, cx: &mut App) {
+    while_drawn(&image, window, cx);
     // A picture that cannot be drawn leaves the page itself.
     let _ = window.paint_image(place, place, Corners::default(), image, 0, false);
 }

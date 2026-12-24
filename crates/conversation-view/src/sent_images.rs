@@ -10,6 +10,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tern_ui::look::{Lucide, Spinner};
+use tern_ui::pictures::cover;
 
 use crate::images::{self, ImageHost, SentImage, SentImageRef, SentImages};
 
@@ -46,13 +47,14 @@ fn round<E: Styled + FluentBuilder>(element: E, corners: Corners) -> E {
         .when_some(bottom_right, |this, radius| this.rounded_br(radius))
 }
 
-/// One sent image, filling its cell: the image, a spinner while it
-/// loads, or a mark when it could not. GPUI clips to a rectangle, so the
-/// cell and its image round the shape's corners themselves.
+/// One sent image, filling its cell, at most `most` big: the image, a spinner
+/// while it loads, or a mark when it could not. GPUI clips to a rectangle, so
+/// the cell and its image round the shape's corners themselves.
 fn sent_cell<V: ImageHost>(
     id: SharedString,
     image: &SentImageRef,
     state: SentImage,
+    most: gpui_kit::Size<Pixels>,
     corners: Corners,
     open: Option<(&images::Items, usize, &WeakEntity<V>)>,
     cx: &App,
@@ -72,7 +74,7 @@ fn sent_cell<V: ImageHost>(
         SentImage::Ready(preview, _) => {
             let tooltip = image.name.clone();
             let picture = round(
-                img(preview.clone())
+                img(cover(&preview, most))
                     .size_full()
                     .object_fit(ObjectFit::Cover),
                 corners,
@@ -117,7 +119,7 @@ pub fn sent_images<V: ImageHost>(
         .collect();
     let r = Some(px(SENT_RADIUS));
     let tight = Some(px(if above_text { 6. } else { SENT_RADIUS }));
-    let cell = |index: usize, corners: Corners| {
+    let cell = |index: usize, most: gpui_kit::Size<Pixels>, corners: Corners| {
         let image = &refs[index];
         let open = viewable
             .iter()
@@ -127,6 +129,7 @@ pub fn sent_images<V: ImageHost>(
             SharedString::from(format!("sent-image-{row}-{index}")),
             image,
             state(image),
+            most,
             corners,
             open,
             cx,
@@ -147,27 +150,30 @@ pub fn sent_images<V: ImageHost>(
             }
             _ => SENT_WIDE * 0.8,
         };
+        // Its shape's border takes a point off each side.
+        let most = size(px(width - 2.), px(SENT_TALL - 2.));
         return shape(div().w(px(width)).h(px(SENT_TALL)))
-            .child(cell(0, [r, r, r, tight]).size_full())
+            .child(cell(0, most, [r, r, r, tight]).size_full())
             .into_any_element();
     }
     // The hairlines are the collage's fill showing between its cells.
     let collage = shape(v_flex().w(px(SENT_WIDE)).gap_px().bg(theme.border));
     let half = SENT_TALL / 2.;
+    let most = size(px(SENT_WIDE), px(SENT_TALL));
     let collage = match refs.len() {
         2 => collage.child(
             h_flex()
                 .h(px(SENT_TALL))
                 .gap_px()
-                .child(cell(0, [r, None, r, None]).flex_1().h_full())
-                .child(cell(1, [None, r, None, tight]).flex_1().h_full()),
+                .child(cell(0, most, [r, None, r, None]).flex_1().h_full())
+                .child(cell(1, most, [None, r, None, tight]).flex_1().h_full()),
         ),
         3 => collage.child(
             h_flex()
                 .h(px(SENT_TALL))
                 .gap_px()
                 .child(
-                    cell(0, [r, None, r, None])
+                    cell(0, most, [r, None, r, None])
                         .flex_basis(px(0.))
                         .flex_grow(3.)
                         .h_full(),
@@ -178,8 +184,8 @@ pub fn sent_images<V: ImageHost>(
                         .flex_grow(2.)
                         .h_full()
                         .gap_px()
-                        .child(cell(1, [None, r, None, None]).flex_1().w_full())
-                        .child(cell(2, [None, None, None, tight]).flex_1().w_full()),
+                        .child(cell(1, most, [None, r, None, None]).flex_1().w_full())
+                        .child(cell(2, most, [None, None, None, tight]).flex_1().w_full()),
                 ),
         ),
         count => collage.children((0..count).step_by(2).map(|first| {
@@ -196,10 +202,10 @@ pub fn sent_images<V: ImageHost>(
             let row = h_flex()
                 .h(px(half))
                 .gap_px()
-                .child(cell(first, left).flex_1().h_full());
+                .child(cell(first, most, left).flex_1().h_full());
             if pair {
                 let right = [None, at(top, r), None, at(bottom, tight)];
-                row.child(cell(first + 1, right).flex_1().h_full())
+                row.child(cell(first + 1, most, right).flex_1().h_full())
             } else {
                 row
             }

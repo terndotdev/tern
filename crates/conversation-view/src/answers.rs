@@ -120,6 +120,8 @@ pub fn markdown<V: Host>(
     .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
         code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
     })
+    // A `data:` URL is all the text view draws itself. It names no file.
+    .image_source(|uri| images::markdown_image(uri, None, false))
     .plugin(images::InlineMedia::new(media.clone()))
     .markdown_block_parser(images::parse_media)
     .markdown_block_renderer(images::MEDIA, move |node, window, cx| {

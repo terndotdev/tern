@@ -12,10 +12,14 @@ layer = "foundation"
 
 [dependencies]
 gpui-kit.workspace = true
+# Decodes the images tern draws, no larger than it draws them.
+image.workspace = true
 serde_json.workspace = true
 tern-l10n.workspace = true
 # Reads people's pictures, as gpui's img() has no HTTP client in tern.
 ureq.workspace = true
+# Reads a vector's own size, which gpui's SVG renderer keeps to itself.
+usvg.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"
@@ -23,8 +27,6 @@ objc2-core-foundation = "0.3"
 [dev-dependencies]
 # The tests draw views in a test window.
 gpui-kit = { workspace = true, features = ["test-support"] }
-# What the stand-in for the GPU that reads the painted colors has to return.
-image.workspace = true
 
 [lints]
 workspace = true

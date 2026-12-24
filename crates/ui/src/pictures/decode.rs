@@ -5,7 +5,7 @@ use std::io::{BufRead, Cursor, Read as _, Seek};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{DevicePixels, Image, ImageFormat, RenderImage, SvgRenderer, SvgSize};
+use gpui_kit::{DevicePixels, Image, ImageFormat, RenderImage, Size, SvgRenderer, SvgSize, size};
 use image::codecs::gif::GifDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::{self, FilterType};
@@ -14,7 +14,6 @@ use image::{
     AnimationDecoder as _, Delay, DynamicImage, Frame, ImageDecoder as _, ImageReader, ImageResult,
     Rgba, RgbaImage,
 };
-use tern_conversation::image_viewer::Extent;
 
 #[cfg(test)]
 mod tests;
@@ -31,10 +30,10 @@ const ANIMATION: usize = 256 << 20;
 
 /// What an image is, as its header says.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Head {
+pub struct Head {
     pub format: ImageFormat,
     /// Its size as it is drawn, turned as a photo says it was taken.
-    pub natural: Extent,
+    pub natural: Size<f32>,
     /// Whether it is a vector, which draws sharp at any size.
     pub vector: bool,
 }
@@ -43,7 +42,7 @@ impl Head {
     /// A vector has no size of its own worth keeping; it fills the room.
     pub const VECTOR: Self = Self {
         format: ImageFormat::Svg,
-        natural: Extent {
+        natural: Size {
             width: 1.,
             height: 1.,
         },
@@ -52,7 +51,7 @@ impl Head {
 }
 
 /// Reads the header of `image`, and none of its pixels.
-pub(super) fn head(mut image: impl BufRead + Seek) -> Option<Head> {
+pub fn head(mut image: impl BufRead + Seek) -> Option<Head> {
     let mut start = Vec::new();
     image.by_ref().take(START).read_to_end(&mut start).ok()?;
     image.rewind().ok()?;
@@ -76,7 +75,7 @@ pub(super) fn head(mut image: impl BufRead + Seek) -> Option<Head> {
     };
     Some(Head {
         format: drawn,
-        natural: Extent::new(width as f32, height as f32),
+        natural: size(width as f32, height as f32),
         vector: false,
     })
 }
@@ -99,30 +98,55 @@ fn is_svg(start: &[u8]) -> bool {
         .contains("<svg")
 }
 
-/// The pixels an image `natural` big is decoded at to fit `most`: never more
-/// than it has, and at least one each way.
-pub(super) fn fitted(natural: Extent, most: Extent) -> (u32, u32) {
-    let scale = 1_f32
-        .min(most.width / natural.width)
-        .min(most.height / natural.height);
-    scaled(natural, scale)
+/// How many of its pixels an image is decoded with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fit {
+    /// All of them.
+    Whole,
+    /// As many as fit inside this many each way.
+    Inside(Size<f32>),
+    /// As many as cover this many each way, for a place that cuts off the
+    /// longer side.
+    Cover(Size<f32>),
 }
 
-fn scaled(size: Extent, scale: f32) -> (u32, u32) {
+impl Fit {
+    /// How much smaller or larger an image `natural` big gets, or `None` for
+    /// all it has.
+    fn scale(self, natural: Size<f32>) -> Option<f32> {
+        let ratios = |most: Size<f32>| (most.width / natural.width, most.height / natural.height);
+        match self {
+            Fit::Whole => None,
+            Fit::Inside(most) => Some(ratios(most)).map(|(across, down)| across.min(down)),
+            Fit::Cover(least) => Some(ratios(least)).map(|(across, down)| across.max(down)),
+        }
+    }
+}
+
+/// The pixels an image `natural` big is decoded at to fit `most`: never more
+/// than it has, and at least one each way.
+pub fn fitted(natural: Size<f32>, most: Size<f32>) -> (u32, u32) {
+    reduced(natural, Fit::Inside(most))
+}
+
+fn reduced(natural: Size<f32>, fit: Fit) -> (u32, u32) {
+    scaled(
+        natural,
+        fit.scale(natural).map_or(1., |scale| scale.min(1.)),
+    )
+}
+
+fn scaled(size: Size<f32>, scale: f32) -> (u32, u32) {
     let side = |length: f32| ((length * scale).round() as u32).max(1);
     (side(size.width), side(size.height))
 }
 
-/// The pixels of `image`, no more than fit `most`, or all of them. Of an
-/// animation, only the first frame: the conversation and the viewer do not
-/// play one, and its frames together take many times the memory.
-pub(super) fn pixels(
-    image: &Image,
-    most: Option<Extent>,
-    svg: &SvgRenderer,
-) -> Option<Arc<RenderImage>> {
+/// The pixels of `image`, as many as `fit` says. Of an animation, only the
+/// first frame: only a Markdown preview plays one ([`whole`]), and its frames
+/// together take many times the memory.
+pub fn pixels(image: &Image, fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
     if image.format == ImageFormat::Svg {
-        return vector(&image.bytes, most, svg);
+        return vector(&image.bytes, fit, svg);
     }
     let mut decoder = ImageReader::new(Cursor::new(&image.bytes))
         .with_guessed_format()
@@ -133,19 +157,15 @@ pub(super) fn pixels(
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
     let see_through = picture.color().has_alpha();
-    let whole = picture.into_rgba8();
-    let picture = match most {
-        Some(most) => shrunk(whole, most, see_through),
-        None => whole,
-    };
+    let picture = shrunk(picture.into_rgba8(), fit, see_through);
     Some(render_image(vec![Frame::new(picture)]))
 }
 
-/// `picture` with no more pixels than fit `most`. Smoothed as it shrinks, so
+/// `picture` with no more pixels than `fit` takes. Smoothed as it shrinks, so
 /// small text in a screenshot stays readable.
-fn shrunk(mut picture: RgbaImage, most: Extent, see_through: bool) -> RgbaImage {
-    let natural = Extent::new(picture.width() as f32, picture.height() as f32);
-    let (width, height) = fitted(natural, most);
+fn shrunk(mut picture: RgbaImage, fit: Fit, see_through: bool) -> RgbaImage {
+    let natural = size(picture.width() as f32, picture.height() as f32);
+    let (width, height) = reduced(natural, fit);
     if (width, height) == picture.dimensions() {
         return picture;
     }
@@ -169,22 +189,21 @@ fn shrunk(mut picture: RgbaImage, most: Extent, see_through: bool) -> RgbaImage 
     small
 }
 
-/// The vector `bytes` hold, drawn as large as fits `most`, or sharp enough
+/// The vector `bytes` hold, drawn as large as `fit` says, or sharp enough
 /// for a window.
-fn vector(bytes: &[u8], most: Option<Extent>, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+fn vector(bytes: &[u8], fit: Fit, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
     // GPUI's parsed SVG keeps its size to itself, so it is read here.
-    let size = usvg::Tree::from_data(bytes, &usvg::Options::default())
+    let own = usvg::Tree::from_data(bytes, &usvg::Options::default())
         .ok()?
         .size();
-    let natural = Extent::new(size.width(), size.height());
-    let most = most.unwrap_or_else(|| {
+    let natural = size(own.width(), own.height());
+    let scale = fit.scale(natural).unwrap_or_else(|| {
         // Twice its own size, as GPUI draws one, unless that is too few.
-        let side = (natural.width.max(natural.height) * 2.).clamp(VECTOR.0, VECTOR.1);
-        Extent::new(side, side)
+        let longer = natural.width.max(natural.height);
+        (longer * 2.).clamp(VECTOR.0, VECTOR.1) / longer
     });
-    let scale = (most.width / natural.width).min(most.height / natural.height);
     let (width, height) = scaled(natural, scale);
-    let pixels = gpui_kit::size(DevicePixels(width as i32), DevicePixels(height as i32));
+    let pixels = size(DevicePixels(width as i32), DevicePixels(height as i32));
     let parsed = svg.parse_svg(bytes).ok()?;
     svg.render_parsed(&parsed, SvgSize::ExactSize(pixels)).ok()
 }
@@ -192,7 +211,7 @@ fn vector(bytes: &[u8], most: Option<Extent>, svg: &SvgRenderer) -> Option<Arc<R
 /// `image` as a Markdown preview draws it: whole, since the text view lays
 /// it out by its pixels, and an animation with the frames it plays, as many
 /// as fit [`ANIMATION`].
-pub(super) fn whole(image: &Image, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
+pub fn whole(image: &Image, svg: &SvgRenderer) -> Option<Arc<RenderImage>> {
     let bytes = Cursor::new(&image.bytes);
     let frames = match image.format {
         ImageFormat::Gif => {
@@ -203,14 +222,14 @@ pub(super) fn whole(image: &Image, svg: &SvgRenderer) -> Option<Arc<RenderImage>
         ImageFormat::Webp => {
             let mut decoder = WebPDecoder::new(bytes).ok()?;
             if !decoder.has_animation() {
-                return pixels(image, None, svg);
+                return pixels(image, Fit::Whole, svg);
             }
             decoder.set_background_color(Rgba([0, 0, 0, 0])).ok()?;
             thinned(decoder.into_frames(), ANIMATION)
         }
         // The text view lays a vector out by the scale GPUI draws it at.
         ImageFormat::Svg => return svg.render_single_frame(&image.bytes, 1.).ok(),
-        _ => return pixels(image, None, svg),
+        _ => return pixels(image, Fit::Whole, svg),
     };
     (!frames.is_empty()).then(|| render_image(frames))
 }

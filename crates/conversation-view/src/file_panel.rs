@@ -2,7 +2,6 @@
 //! An SVG shows as the picture it draws, with its code a toggle away.
 
 use std::cell::RefCell;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +20,7 @@ use tern_core::label_text::composed;
 use tern_core::paths;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
+use tern_ui::pictures::{self, Decoded, Key, Picture};
 
 gpui_kit::actions!(
     file_panel,
@@ -428,9 +428,14 @@ impl FilePanel {
             .map(|open_in| open_in_control(open_in, focus, cx));
         // The picture as drawn, `None` while it is drawn, or why it cannot be.
         let drawn = match &self.picture {
-            Some(source) if self.showing_picture => window
-                .use_asset::<SvgPicture>(source, cx)
-                .map(|drawn| drawn.ok_or(Unavailable::Broken)),
+            Some(svg) if self.showing_picture => {
+                let bytes = svg.bytes.clone();
+                let picture = drawing(svg.key, window, cx, move || Some(bytes.to_vec()));
+                match picture.decoded() {
+                    None if picture.failed => Some(Err(Unavailable::Broken)),
+                    drawn => drawn.map(Ok),
+                }
+            }
             _ => None,
         };
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
@@ -519,7 +524,7 @@ impl FilePanel {
         .into_any_element();
         let size = match &drawn {
             Some(Ok(drawn)) if picture => {
-                let (width, height) = drawn.natural;
+                let (width, height) = (drawn.natural.width, drawn.natural.height);
                 Some(
                     div()
                         .flex_none()
@@ -826,8 +831,8 @@ pub struct FileParts {
 
 /// The picture centered in the panel, shrunk to fit and never grown, as
 /// upstream's image preview shows one, on the panel's own background.
-fn picture_view(drawn: Drawn) -> AnyElement {
-    let (width, height) = drawn.natural;
+fn picture_view(drawn: Decoded) -> AnyElement {
+    let (width, height) = (drawn.natural.width, drawn.natural.height);
     // Placed over the panel, a picture larger than the panel cannot widen it.
     div()
         .relative()
@@ -842,7 +847,7 @@ fn picture_view(drawn: Drawn) -> AnyElement {
                 .justify_center()
                 .p(px(file_preview::FIT_MARGIN))
                 .child(
-                    img(ImageSource::Render(drawn.image))
+                    img(ImageSource::Render(drawn.pixels))
                         .w(px(width))
                         .h(px(height))
                         .max_w_full()
@@ -853,69 +858,54 @@ fn picture_view(drawn: Drawn) -> AnyElement {
         .into_any_element()
 }
 
-/// An SVG's text, known by its hash so GPUI keeps one drawing of it.
+/// An SVG's text, and what its drawing is held by: a hash of the text, so
+/// there is one drawing of it.
 #[derive(Clone)]
 struct SvgSource {
-    id: u64,
+    key: Key,
     bytes: Arc<[u8]>,
 }
 
 impl SvgSource {
     fn new(text: &str) -> Self {
-        let mut hasher = DefaultHasher::new();
-        text.hash(&mut hasher);
         Self {
-            id: hasher.finish(),
+            key: Key::new("svg", text),
             bytes: text.as_bytes().into(),
         }
     }
 }
 
-impl Hash for SvgSource {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
-}
-
-/// An SVG drawn for the panel, and its size in points.
-#[derive(Clone)]
-pub(crate) struct Drawn {
-    pub(crate) image: Arc<RenderImage>,
-    pub(crate) natural: (f32, f32),
-}
-
-/// Draws an SVG off the UI thread, so a large or broken one never holds up
-/// the window. `None` when it cannot be drawn.
-struct SvgPicture;
-
-impl Asset for SvgPicture {
-    type Source = SvgSource;
-    type Output = Option<Drawn>;
-
-    fn load(
-        source: SvgSource,
-        cx: &mut App,
-    ) -> impl Future<Output = Option<Drawn>> + Send + 'static {
+/// The drawing of an SVG held by `key`, for the element being drawn. `svg`
+/// makes the SVG and it is drawn off the UI thread, so a large or broken one
+/// never holds up the window.
+pub(crate) fn drawing(
+    key: Key,
+    window: &mut Window,
+    cx: &mut App,
+    svg: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+) -> Picture {
+    pictures::draw(key, pictures::ALL, window, cx, |cx| {
         let renderer = cx.svg_renderer();
-        async move { draw(&renderer, &source.bytes) }
-    }
+        cx.background_spawn(async move { draw(&renderer, &svg()?) })
+    })
 }
 
 /// `bytes`, an SVG, drawn at the size it gives, or `None` when it cannot
 /// be.
-pub(crate) fn draw(renderer: &SvgRenderer, bytes: &[u8]) -> Option<Drawn> {
+fn draw(renderer: &SvgRenderer, bytes: &[u8]) -> Option<Decoded> {
     // GPUI's parsed SVG keeps its size to itself, so it is read here.
-    let size = usvg::Tree::from_data(bytes, &usvg::Options::default())
+    let own = usvg::Tree::from_data(bytes, &usvg::Options::default())
         .ok()?
         .size();
-    let natural = (size.width(), size.height());
-    let (width, height) = file_preview::raster_size(natural)?;
-    let pixels = gpui_kit::size(DevicePixels(width as i32), DevicePixels(height as i32));
+    let (width, height) = file_preview::raster_size((own.width(), own.height()))?;
+    let pixels = size(DevicePixels(width as i32), DevicePixels(height as i32));
     let parsed = renderer.parse_svg(bytes).ok()?;
-    let image = renderer
-        .render_parsed(&parsed, SvgSize::ExactSize(pixels))
-        .ok()?;
-    Some(Drawn { image, natural })
+    Some(Decoded {
+        pixels: renderer
+            .render_parsed(&parsed, SvgSize::ExactSize(pixels))
+            .ok()?,
+        natural: size(own.width(), own.height()),
+    })
 }
 
 fn file_menu_items(menu: NativeMenu, selected: bool, file: &FileMenu, cx: &App) -> NativeMenu {

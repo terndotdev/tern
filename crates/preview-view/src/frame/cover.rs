@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use tern_preview::host::{Frame, Still};
-use tern_ui::textures::drop_image;
 
 use super::PageFrame;
 
@@ -51,22 +50,9 @@ impl Cover {
             .map(|(place, image, _)| (*place, image.clone()))
     }
 
-    pub(super) fn release(&mut self, cx: &mut App) {
-        if let Some((_, image, _)) = self.picture.take() {
-            drop_image(image, cx);
-        }
-    }
-
-    fn replace(
-        &mut self,
-        picture: Option<(Bounds<Pixels>, Arc<RenderImage>, Instant)>,
-        window: &mut Window,
-    ) {
-        self.shown = picture.is_some();
-        if let Some((_, old, _)) = std::mem::replace(&mut self.picture, picture) {
-            // One the window never drew is not there to drop.
-            let _ = window.drop_image(old);
-        }
+    /// Lets go of the last picture, which no longer shows the page.
+    pub(super) fn forget(&mut self) {
+        self.picture = None;
     }
 }
 
@@ -86,7 +72,7 @@ impl PageFrame {
             // for it if it lets its web view go before it moves again.
             if self.cover.wanted && self.cover.taking.is_none() {
                 self.cover.wanted = false;
-                self.keep_picture(bounds, shows, window, cx);
+                self.keep_picture(bounds, shows, cx);
             }
             return;
         }
@@ -112,14 +98,14 @@ impl PageFrame {
             return;
         };
         let still = self.still(self.points(place));
-        self.cover.taking = Some(cx.spawn_in(window, async move |this, cx| {
+        self.cover.taking = Some(cx.spawn(async move |this, cx| {
             // Without a picture that holds its part, the page moves by itself.
             let still = still.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
-                    let picture = (place, still, Instant::now());
-                    this.cover.replace(Some(picture), window);
+                    this.cover.picture = Some((place, still, Instant::now()));
+                    this.cover.shown = true;
                     cx.notify();
                 }
             });
@@ -134,22 +120,19 @@ impl PageFrame {
         &mut self,
         bounds: Bounds<Pixels>,
         shows: Bounds<Pixels>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(place) = part(bounds, shows) else {
             return;
         };
         let still = self.still(self.points(place));
-        self.cover.taking = Some(cx.spawn_in(window, async move |this, cx| {
+        self.cover.taking = Some(cx.spawn(async move |this, cx| {
             let still = still.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
-                    let moving = this.cover.moving.is_some();
-                    this.cover
-                        .replace(Some((place, still, Instant::now())), window);
-                    this.cover.shown = moving;
+                    this.cover.picture = Some((place, still, Instant::now()));
+                    this.cover.shown = this.cover.moving.is_some();
                     cx.notify();
                 }
             });

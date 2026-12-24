@@ -21,6 +21,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_ui::look::Lucide;
+use tern_ui::pictures::cover;
 
 /// The name the chips parse under.
 const NAME: &str = "tern-message-chip";
@@ -157,7 +158,7 @@ fn chip(id: SharedString, look: &ChipLook, font: Pixels, line: Pixels, cx: &App)
         ChipLook::Image {
             preview: Some(preview),
             ..
-        } => img(preview.clone())
+        } => img(cover(preview, size(font, font)))
             .flex_none()
             .size(font)
             .rounded_sm()

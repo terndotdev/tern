@@ -694,6 +694,7 @@ fn render_step<V: Host>(
                         SharedString::from(format!("{}-detail", step.id)),
                         text.clone(),
                     )
+                    .image_source(|uri| crate::images::markdown_image(uri, None, false))
                     .selectable(true),
                 )
                 .into_any_element(),

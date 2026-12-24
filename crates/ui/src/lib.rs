@@ -5,7 +5,7 @@
 //! pane, where palettes and dialogs open, the language a window shows its text
 //! in, drawing a part of a view by the room there is for it, drawing a view
 //! again from what it measured, drawing a part of one smaller than the rest,
-//! and letting go of the pictures one drew.
+//! and the pictures views draw, held no larger and no longer than they show.
 
 pub mod assets;
 pub mod avatar;
@@ -16,6 +16,7 @@ pub mod github_label;
 pub mod hover_card;
 pub mod live_tooltip;
 pub mod look;
+pub mod pictures;
 pub mod redraw;
 pub mod resize;
 pub mod room;

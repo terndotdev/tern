@@ -11,6 +11,7 @@ use tern_devices::mac_app::apps;
 use tern_devices::mac_app::windows::{AppGroup, AppWindow};
 use tern_devices::mac_app::xcode_build::MacScheme;
 use tern_ui::look::{self, Lucide, SkeletonShape, Spinner};
+use tern_ui::pictures::cover;
 
 use super::build::{BuildState, Xcode, container_name};
 use super::{ICON, IconKey, MacAppPanel, is_launchable};
@@ -456,7 +457,10 @@ fn muted(text: SharedString, cx: &App) -> Div {
 /// An app's icon in a row, or a window's mark when it has none.
 fn app_icon(image: Option<std::sync::Arc<Image>>, cx: &App) -> AnyElement {
     match image {
-        Some(image) => img(image).flex_none().size(px(ICON)).into_any_element(),
+        Some(image) => img(cover(&image, size(px(ICON), px(ICON))))
+            .flex_none()
+            .size(px(ICON))
+            .into_any_element(),
         None => Icon::new(Lucide::AppWindowMac)
             .size(px(ICON))
             .text_color(cx.theme().muted_foreground)

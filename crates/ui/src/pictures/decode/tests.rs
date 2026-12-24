@@ -2,13 +2,12 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer};
+use gpui_kit::{Image, ImageFormat, RenderImage, SvgRenderer, size};
 use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::{Delay, ExtendedColorType, Frame, ImageEncoder as _, Rgba, RgbaImage};
-use tern_conversation::image_viewer::Extent;
 
-use super::{fitted, head, pixels, thinned, whole};
+use super::{Fit, fitted, head, pixels, thinned, whole};
 
 fn png(picture: &RgbaImage) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -29,7 +28,7 @@ fn renderer() -> SvgRenderer {
     SvgRenderer::new(Arc::new(()))
 }
 
-fn size(drawn: &RenderImage) -> (i32, i32) {
+fn drawn_size(drawn: &RenderImage) -> (i32, i32) {
     let size = drawn.size(0);
     (size.width.0, size.height.0)
 }
@@ -39,10 +38,10 @@ fn an_images_size_is_known_from_its_header_alone() {
     let bytes = png(&busy(300, 200));
     // Cut off where the pixels start.
     let read = head(Cursor::new(&bytes[..64])).unwrap();
-    assert_eq!(read.natural, Extent::new(300., 200.));
+    assert_eq!(read.natural, size(300., 200.));
     assert!(!read.vector);
     let cut = Image::from_bytes(ImageFormat::Png, bytes[..64].to_vec());
-    assert!(pixels(&cut, None, &renderer()).is_none());
+    assert!(pixels(&cut, Fit::Whole, &renderer()).is_none());
 
     assert!(
         head(Cursor::new(b"<?xml version='1.0'?><svg/>"))
@@ -64,27 +63,27 @@ fn a_photo_taken_sideways_is_as_large_as_it_is_drawn() {
         .unwrap();
 
     let natural = head(Cursor::new(&bytes)).unwrap().natural;
-    assert_eq!(natural, Extent::new(40., 80.));
+    assert_eq!(natural, size(40., 80.));
     let photo = Image::from_bytes(ImageFormat::Jpeg, bytes);
-    let drawn = pixels(&photo, None, &renderer()).unwrap();
-    assert_eq!(size(&drawn), (40, 80));
-    let small = pixels(&photo, Some(Extent::new(40., 40.)), &renderer()).unwrap();
-    assert_eq!(size(&small), (20, 40));
+    let drawn = pixels(&photo, Fit::Whole, &renderer()).unwrap();
+    assert_eq!(drawn_size(&drawn), (40, 80));
+    let small = pixels(&photo, Fit::Inside(size(40., 40.)), &renderer()).unwrap();
+    assert_eq!(drawn_size(&small), (20, 40));
 }
 
 #[test]
 fn an_image_is_decoded_to_fit_its_place_and_never_larger_than_it_is() {
-    let most = Extent::new(956., 596.);
-    assert_eq!(fitted(Extent::new(2880., 1800.), most), (954, 596));
-    assert_eq!(fitted(Extent::new(300., 200.), most), (300, 200));
+    let most = size(956., 596.);
+    assert_eq!(fitted(size(2880., 1800.), most), (954, 596));
+    assert_eq!(fitted(size(300., 200.), most), (300, 200));
     // Too long to have a whole pixel across.
-    assert_eq!(fitted(Extent::new(100., 90_000.), most), (1, 596));
+    assert_eq!(fitted(size(100., 90_000.), most), (1, 596));
 
     let screenshot = Image::from_bytes(ImageFormat::Png, png(&busy(300, 200)));
-    let within = |most| size(&pixels(&screenshot, most, &renderer()).unwrap());
-    assert_eq!(within(Some(Extent::new(60., 60.))), (60, 40));
-    assert_eq!(within(Some(Extent::new(900., 900.))), (300, 200));
-    assert_eq!(within(None), (300, 200));
+    let within = |fit| drawn_size(&pixels(&screenshot, fit, &renderer()).unwrap());
+    assert_eq!(within(Fit::Inside(size(60., 60.))), (60, 40));
+    assert_eq!(within(Fit::Inside(size(900., 900.))), (300, 200));
+    assert_eq!(within(Fit::Whole), (300, 200));
 }
 
 #[test]
@@ -98,7 +97,7 @@ fn what_nobody_sees_does_not_darken_the_edge_of_a_smaller_image() {
         },
     );
     let logo = Image::from_bytes(ImageFormat::Png, png(&logo));
-    let small = pixels(&logo, Some(Extent::new(30., 30.)), &renderer()).unwrap();
+    let small = pixels(&logo, Fit::Inside(size(30., 30.)), &renderer()).unwrap();
     let mut faint = 0;
     for pixel in small.as_bytes(0).unwrap().as_chunks::<4>().0 {
         let [blue, green, red, alpha] = *pixel;
@@ -114,11 +113,11 @@ fn what_nobody_sees_does_not_darken_the_edge_of_a_smaller_image() {
 fn a_vector_is_as_sharp_as_its_place() {
     let icon = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"/>"#;
     let icon = Image::from_bytes(ImageFormat::Svg, icon.to_vec());
-    let small = pixels(&icon, Some(Extent::new(476., 476.)), &renderer()).unwrap();
-    assert_eq!(size(&small), (476, 238));
+    let small = pixels(&icon, Fit::Inside(size(476., 476.)), &renderer()).unwrap();
+    assert_eq!(drawn_size(&small), (476, 238));
     // Across the whole window.
-    let large = pixels(&icon, None, &renderer()).unwrap();
-    assert_eq!(size(&large), (2560, 1280));
+    let large = pixels(&icon, Fit::Whole, &renderer()).unwrap();
+    assert_eq!(drawn_size(&large), (2560, 1280));
 }
 
 fn frames(count: u32) -> impl Iterator<Item = image::ImageResult<Frame>> {
@@ -154,9 +153,9 @@ fn only_a_markdown_preview_holds_every_frame_of_an_animation() {
         .try_encode_frames(frames(3))
         .unwrap();
     let animation = Image::from_bytes(ImageFormat::Gif, bytes);
-    let still = pixels(&animation, None, &renderer()).unwrap();
+    let still = pixels(&animation, Fit::Whole, &renderer()).unwrap();
     assert_eq!(still.frame_count(), 1);
     let playing = whole(&animation, &renderer()).unwrap();
     assert_eq!(playing.frame_count(), 3);
-    assert_eq!(size(&playing), (10, 10));
+    assert_eq!(drawn_size(&playing), (10, 10));
 }

@@ -24,7 +24,7 @@ use crate::text::t;
 use tern_core::label_text::composed;
 use tern_ui::look::{Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
-use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages};
+use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, Picture, SentImages, Source};
 
 #[cfg(test)]
 mod tests;
@@ -147,6 +147,14 @@ impl<V: ImageHost> ImageViewer<V> {
         self.focus.clone()
     }
 
+    /// The sent images it steps through, by attachment id.
+    pub fn sent_ids(&self) -> impl Iterator<Item = &SharedString> {
+        self.items.iter().filter_map(|item| match &item.source {
+            Source::Sent(id) => Some(id),
+            _ => None,
+        })
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         cx.emit(Close);
     }
@@ -181,26 +189,16 @@ impl<V: ImageHost> ImageViewer<V> {
 
     /// Lets go of the image at `index`, read or still being read.
     fn let_go(&mut self, index: usize, cx: &mut App) {
-        if let (Some(Load::Ready(loaded)), Some(item)) =
-            (self.loads.remove(&index), self.items.get(index))
-        {
-            images::release(item, loaded, cx);
+        if let Some(Load::Ready(loaded)) = self.loads.remove(&index) {
+            images::release(loaded, cx);
         }
     }
 
     /// Lets go of the images it stepped away from, each of which takes as
-    /// much memory as it has pixels. One the thread view holds is kept: it
-    /// has none of its own here.
+    /// much memory as it has pixels.
     fn let_go_of_others(&mut self, index: usize, cx: &mut App) {
         let others: Vec<_> = (self.loads.iter())
-            .filter(|(at, load)| {
-                **at != index
-                    && match load {
-                        Load::Reading(_) => true,
-                        Load::Ready(loaded) => loaded.pixels.is_some(),
-                        Load::Failed => false,
-                    }
-            })
+            .filter(|(at, load)| **at != index && !matches!(load, Load::Failed))
             .map(|(at, _)| *at)
             .collect();
         for index in others {
@@ -215,7 +213,9 @@ impl<V: ImageHost> ImageViewer<V> {
     fn picture(&self, index: usize, cx: &App) -> Option<Picture> {
         match self.loads.get(&index)? {
             Load::Ready(loaded) => Some(loaded.picture()),
-            Load::Reading(_) | Load::Failed => images::stand_in(self.items.get(index)?, cx),
+            Load::Reading(_) | Load::Failed => {
+                images::stand_in(self.items.get(index)?, &self.sent, cx)
+            }
         }
     }
 

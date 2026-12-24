@@ -607,6 +607,7 @@ impl ThreadView {
         self.dismissed_suggestion = None;
         self.mention_menu.reset();
         self.move_draft(cx);
+        self.leave_sent_images(cx);
         self.reset(cx);
         // Another thread opens at its newest row, wherever the reader was in
         // the one before.
@@ -622,6 +623,7 @@ impl ThreadView {
         self.responding.clear();
         self.stopping = false;
         self.answering = Answering::default();
+        self.retry_sent_images(cx);
         self.set_rows(cx);
         cx.notify();
     }

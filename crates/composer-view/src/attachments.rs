@@ -12,6 +12,7 @@ use tern_composer::composer_attachments::{Kind, Staged, State};
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::pictures::cover;
 
 use crate::intake::{self, Preview};
 use crate::text::t;
@@ -101,7 +102,7 @@ fn tile<V: Host>(
     };
     let content = match &staged.preview {
         // GPUI clips to a rectangle, so the image rounds its own corners.
-        Some(preview) => img(preview.clone())
+        Some(preview) => img(cover(preview, size(px(TILE), px(TILE))))
             .size_full()
             .rounded(theme.radius)
             .object_fit(ObjectFit::Cover)

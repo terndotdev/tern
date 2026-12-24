@@ -13,8 +13,8 @@ use super::*;
 /// What a message held in the composer, to give back if it is not sent.
 #[derive(Debug, Clone)]
 pub(super) struct Restore {
-    place: Place,
-    draft: drafts::Draft<Staged<attach::Preview>>,
+    pub(super) place: Place,
+    pub(super) draft: drafts::Draft<Staged<attach::Preview>>,
 }
 
 impl ThreadView {

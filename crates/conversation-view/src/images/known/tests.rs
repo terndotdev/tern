@@ -7,8 +7,8 @@ use gpui_kit::{
 };
 use tern_conversation::image_viewer::Extent;
 
-use super::{Small, Thumbnail, get};
-use crate::images::{ViewerItem, preload, thumbnail};
+use super::{Known, LOOKS, get, small};
+use crate::images::{ViewerItem, look_again, preload, thumbnail};
 
 /// A thread that shows `item` at most `most` big, once it has room.
 struct View {
@@ -61,15 +61,22 @@ fn show(view: &Entity<View>, most: Extent, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn small(view: &Entity<View>, cx: &mut VisualTestContext) -> Small {
+/// How large the image is known to be.
+fn natural(view: &Entity<View>, cx: &mut VisualTestContext) -> Extent {
     match view.read_with(cx, |view, cx| get(&view.item, cx)) {
-        Some(Thumbnail::Ready(small)) => small,
-        _ => panic!("the image is not measured"),
+        Some(Known::Sized { natural, .. }) => natural,
+        known => panic!("the image is {known:?}"),
     }
 }
 
+/// What the image is drawn from now.
+fn held(view: &Entity<View>, cx: &mut VisualTestContext) -> Option<Arc<RenderImage>> {
+    view.read_with(cx, |view, cx| small(&view.item, cx))
+        .and_then(|(_, small)| small.pixels)
+}
+
 fn pixels(view: &Entity<View>, cx: &mut VisualTestContext) -> Arc<RenderImage> {
-    small(view, cx).pixels.expect("the image is not decoded")
+    held(view, cx).expect("the image is not decoded")
 }
 
 fn dimensions(pixels: &RenderImage) -> (i32, i32) {
@@ -92,10 +99,8 @@ fn file(folder: &tempfile::TempDir, width: u32, height: u32) -> std::path::PathB
 fn an_image_no_row_draws_is_measured_and_not_decoded(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let (view, cx) = window(&file(&folder, 1200, 750), cx);
-    let small = small(&view, cx);
-    assert_eq!(small.natural, Extent::new(1200., 750.));
-    assert!(small.pixels.is_none());
-    assert_eq!(small.asked, (0, 0));
+    assert_eq!(natural(&view, cx), Extent::new(1200., 750.));
+    assert!(held(&view, cx).is_none());
 }
 
 #[gpui_kit::test]
@@ -109,7 +114,7 @@ fn an_image_is_decoded_for_the_pixels_of_its_place(cx: &mut TestAppContext) {
     });
     let place = cx.debug_bounds("image").unwrap();
     assert_eq!(place.size, size(px(480.), px(300.)));
-    assert!(small(&view, cx).pixels.is_none());
+    assert!(held(&view, cx).is_none());
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("image"), Some(place));
     // Two pixels a point within the border, as the test window has.
@@ -169,9 +174,114 @@ fn an_image_whose_pixels_are_broken_is_not_shown(cx: &mut TestAppContext) {
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[..64]).unwrap();
     let (view, cx) = window(&path, cx);
-    assert_eq!(small(&view, cx).natural, Extent::new(300., 200.));
+    assert_eq!(natural(&view, cx), Extent::new(300., 200.));
     show(&view, ANSWER, cx);
     let state = view.read_with(cx, |view, cx| get(&view.item, cx));
-    assert!(matches!(state, Some(Thumbnail::Failed)));
+    assert_eq!(state, Some(Known::Failed));
     assert!(cx.debug_bounds("image").is_none());
+}
+
+/// Lets the time between two looks at a file pass.
+fn wait(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(LOOKS);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn an_image_written_over_another_takes_its_place(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = file(&folder, 1200, 750);
+    let (view, cx) = window(&path, cx);
+    show(&view, ANSWER, cx);
+    let before = pixels(&view, cx);
+
+    // A look that finds the file as it was changes nothing.
+    cx.update(|_, cx| look_again(cx));
+    wait(cx);
+    assert!(Arc::ptr_eq(&pixels(&view, cx), &before));
+
+    // Half written, it still shows the one before.
+    let whole = {
+        file(&folder, 400, 600);
+        std::fs::read(&path).unwrap()
+    };
+    std::fs::write(&path, &whole[..64]).unwrap();
+    cx.update(|_, cx| look_again(cx));
+    wait(cx);
+    assert!(Arc::ptr_eq(&pixels(&view, cx), &before));
+    // Then whole, which no other change of the rows says.
+    std::fs::write(&path, &whole).unwrap();
+    wait(cx);
+    assert_eq!(natural(&view, cx), Extent::new(400., 600.));
+    assert_eq!(dimensions(&pixels(&view, cx)), (400, 600));
+    let place = cx.debug_bounds("image").unwrap();
+    assert_eq!(place.size, size(px(320.), px(480.)));
+    assert!(!holds(&before, cx));
+}
+
+#[gpui_kit::test]
+fn an_image_written_while_out_of_sight_shows_as_it_is_now(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = file(&folder, 300, 200);
+    let (view, cx) = window(&path, cx);
+    show(&view, ANSWER, cx);
+    view.update(cx, |view, cx| {
+        view.most = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    file(&folder, 200, 100);
+    show(&view, ANSWER, cx);
+    wait(cx);
+    assert_eq!(dimensions(&pixels(&view, cx)), (200, 100));
+}
+
+#[gpui_kit::test]
+fn an_image_that_was_not_there_yet_shows_once_it_is(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("image.png");
+    let (view, cx) = window(&path, cx);
+    let state = view.read_with(cx, |view, cx| get(&view.item, cx));
+    assert_eq!(state, Some(Known::Failed));
+    file(&folder, 300, 200);
+    cx.update(|_, cx| look_again(cx));
+    wait(cx);
+    show(&view, ANSWER, cx);
+    assert_eq!(dimensions(&pixels(&view, cx)), (300, 200));
+}
+
+#[gpui_kit::test]
+fn an_image_let_go_out_of_sight_keeps_its_place(cx: &mut TestAppContext) {
+    const LARGE: Extent = Extent {
+        width: 2_048.,
+        height: 2_048.,
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let (view, cx) = window(&file(&folder, 2_048, 1_024), cx);
+    show(&view, LARGE, cx);
+    let place = cx.debug_bounds("image").unwrap();
+    let first = view.read_with(cx, |view, _| view.item.clone());
+    // Others as large show in turn, until the first is let go.
+    for number in 0..9 {
+        let other = folder.path().join(format!("{number}.png"));
+        image::RgbaImage::new(2_048, 1_024).save(&other).unwrap();
+        view.update(cx, |view, cx| {
+            view.item = ViewerItem::file(other);
+            preload(&view.item, cx);
+        });
+        cx.run_until_parked();
+        show(&view, LARGE, cx);
+    }
+    view.update(cx, |view, _| view.item = first);
+    assert!(held(&view, cx).is_none());
+
+    // The frame it is back in, before its pixels are.
+    cx.update(|window, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        window.draw(cx).clear(cx);
+    });
+    assert_eq!(cx.debug_bounds("image"), Some(place));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("image"), Some(place));
+    assert!(held(&view, cx).is_some());
 }
