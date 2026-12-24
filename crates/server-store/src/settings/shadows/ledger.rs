@@ -120,3 +120,42 @@ pub(super) fn save(path: &Path, rows: &[Row], held: &Ledger) -> io::Result<()> {
     write(&dir, rows)?;
     held.sync()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    /// A program another thread is just starting has a copy of every open file until it execs, the
+    /// records' lock too. A change made right after the last one must not find them in use.
+    #[tokio::test]
+    async fn a_starting_program_keeps_no_retry_or_removal_out() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let copy = || lock(&path, false).unwrap()._lock.try_clone().unwrap();
+        let settings = Settings::open(&path);
+        let intent = Uuid::new_v4().to_string();
+        let id = settings.create_codex_shadow("Work", &intent).await.unwrap();
+
+        let _after_creation = copy();
+        let settings = Settings::open(&path);
+        let retried = settings.create_codex_shadow("Work", &intent).await;
+        assert_eq!(retried.as_ref(), Ok(&id));
+
+        let _after_retry = copy();
+        let removal = json!({"operation": "remove", "instanceId": id});
+        let removed = settings
+            .update(&json!({"providerInstanceMutation": removal}))
+            .await
+            .unwrap();
+        assert!(removed["providerInstances"].get(&id).is_none());
+
+        let _after_removal = copy();
+        // Refused since it was removed: the records are free for another one.
+        assert!(settings.create_codex_shadow("Work", &intent).await.is_err());
+        let other = Uuid::new_v4().to_string();
+        assert!(settings.create_codex_shadow("Work", &other).await.is_ok());
+    }
+}
