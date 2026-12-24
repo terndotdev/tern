@@ -113,6 +113,7 @@ impl Fixture {
 
     pub(super) async fn invoke(&self, name: &str, arguments: Value) -> Value {
         let tools = AgentTools {
+            projects: &self.own.projects,
             threads: &self.own.threads,
             shell: &self.own.shell,
             caller: Caller::Thread(self.caller.clone()),

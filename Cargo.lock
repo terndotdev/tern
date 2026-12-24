@@ -9707,6 +9707,7 @@ dependencies = [
  "tern-server-mcp",
  "tern-server-paths",
  "tern-server-projection",
+ "tern-server-projects",
  "tern-server-scheduled",
  "tern-server-threads",
  "tern-server-vcs",

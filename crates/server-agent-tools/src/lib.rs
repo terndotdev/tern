@@ -82,6 +82,7 @@ fn embedded_catalogs_decode() {
 pub use exposure::{Exposure, Mode};
 
 pub struct AgentTools<'a> {
+    pub projects: &'a Arc<tern_server_projects::Projects>,
     pub threads: &'a Arc<Threads>,
     pub shell: &'a Arc<Shell>,
     pub caller: Caller,

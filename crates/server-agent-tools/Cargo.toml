@@ -19,6 +19,7 @@ tern-server-devices.workspace = true
 tern-server-files.workspace = true
 base64.workspace = true
 tern-server-projection.workspace = true
+tern-server-projects.workspace = true
 tern-server-scheduled.workspace = true
 tern-server-threads.workspace = true
 tern-server-wire.workspace = true

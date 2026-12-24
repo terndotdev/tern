@@ -30,18 +30,23 @@ impl AgentTools<'_> {
         if input.get("outputSchema").is_some() && prompt.trim().is_empty() {
             return Err("outputSchema needs a message that asks for the result.".to_owned());
         }
-        if input["scratch"] == true {
-            return Err(if input.get("projectId").is_some() || input.get("workspaceStrategy").is_some() {
-                "scratch:true picks its own project and folder; omit projectId and workspaceStrategy."
-            } else {
-                "A thread without a project cannot be launched here yet. Pass the projectId of a project."
-            }.to_owned());
+        let scratch = input["scratch"] == true;
+        if scratch && (input.get("projectId").is_some() || input.get("workspaceStrategy").is_some())
+        {
+            return Err("scratch:true picks its own project and folder; omit projectId and workspaceStrategy.".to_owned());
         }
-        let id = input["projectId"]
-            .as_str()
+        let no_project = if scratch {
+            let ensured = self.projects.ensure_scratch().await;
+            Some(ensured.map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let id = no_project
+            .as_deref()
+            .or_else(|| input["projectId"].as_str())
             .or_else(|| caller["projectId"].as_str())
             .ok_or_else(|| {
-                "Pass projectId: this MCP client is not running inside a tern thread.".to_owned()
+                "Pass projectId, or scratch:true for a thread without a project: this MCP client is not running inside a tern thread.".to_owned()
             })?;
         let command = input["clientRequestId"]
             .as_str()
@@ -72,7 +77,9 @@ impl AgentTools<'_> {
         if strategy["type"] == "existing_worktree" {
             let path = text(&strategy, "worktreePath").to_owned();
             strategy["worktreePath"] = json!(registered_worktree(root.to_owned(), path).await?);
-        } else if input.get("workspaceStrategy").is_none() && !replaying {
+        } else if !scratch && input.get("workspaceStrategy").is_none() && !replaying {
+            // The launch gives a thread of the No project a folder of its own, whatever new
+            // threads of a project default to.
             let mode = project["defaultThreadEnvMode"]
                 .as_str()
                 .or_else(|| project_setting(self.settings, id, "defaultThreadEnvMode").as_str());
