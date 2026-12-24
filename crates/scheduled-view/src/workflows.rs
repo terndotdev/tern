@@ -18,6 +18,7 @@ use gpui_kit::*;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
@@ -43,6 +44,7 @@ mod said;
 pub mod setting;
 mod steps;
 mod stops;
+mod tabs;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -151,8 +153,6 @@ pub struct WorkflowsPage {
     result: Option<((WorkflowRunId, String), Said)>,
     /// The open run's buttons and fields.
     stops: Rc<Stops>,
-    /// The one of them that the run was scrolled to.
-    followed: Option<FocusHandle>,
     /// Draws the page again when a time on it changes.
     clock: Option<Task<()>>,
     /// Where what is under the header is drawn. Empty before the first frame.
@@ -187,7 +187,6 @@ impl WorkflowsPage {
             decisions,
             result: None,
             stops,
-            followed: None,
             clock: None,
             bounds: Bounds::default(),
             view: Bounds::default(),
@@ -229,7 +228,7 @@ impl WorkflowsPage {
         };
         if self.stops.focused(window, cx).is_some() {
             if let Some(to) = Move::of(&keystroke.key) {
-                self.scroll_run(to);
+                to.scroll(&self.steps.scroll);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -256,9 +255,10 @@ impl WorkflowsPage {
             self.focus.focus(window, cx);
         } else {
             let from = self.steps.focused_key(window).or(step.as_ref());
-            let Some(step) =
-                open.and_then(|open| flow::beside(open.detail()?, from?, &keystroke.key))
-            else {
+            let Some(step) = open.and_then(|open| {
+                let flow = Flow::new(open.detail()?, &flow::METRICS);
+                flow::beside(&flow, from?, &keystroke.key)
+            }) else {
                 return;
             };
             self.steps.focus(&step, window, cx);
@@ -429,7 +429,8 @@ impl Render for WorkflowsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
         self.stops.start_frame();
-        self.follow_focus(window, cx);
+        self.stops
+            .follow_focus(&self.steps.scroll, self.view, window, cx);
         if let Some(workflows) = app.workflows(cx) {
             if self.filter.is_none() && workflows.has_runs() {
                 self.filter = Some(workflows.opening_filter());

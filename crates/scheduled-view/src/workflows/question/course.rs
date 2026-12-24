@@ -18,6 +18,7 @@ use tern_ui::look::{self, Lucide};
 use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
+use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
 use crate::workflows::{Host, agents, names};
 
@@ -146,17 +147,10 @@ impl Decisions {
     }
 
     fn render_failure(&self, index: usize, sent: &Sent, cx: &Context<Self>) -> Option<AnyElement> {
-        let text = t(cx);
-        let theme = cx.theme();
-        let failure = sent.failure()?;
         // The server says it in English alone.
-        let refused = sent.command().agents().and(failure.refusal());
+        let refusal = sent.failure()?.refusal();
+        let refused = sent.command().agents().and(refusal);
         let refused = refused.and_then(|reason| agents::text::t(cx).refused(reason));
-        let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
-        let heading = match failure {
-            Failure::Unanswered => (text.unsure)(sent.command()),
-            _ => (text.failed)(sent.command()),
-        };
         // What was written is not lost with the question it was for.
         let answer = match sent.command() {
             Command::Answer(answer) => {
@@ -168,35 +162,55 @@ impl Decisions {
             }
             _ => None,
         };
-        let (app, command) = (self.app.clone(), sent.id());
-        let id = ("workflow-dismiss", index);
-        let dismiss = look::row_icon_button(id, IconName::Close, text.dismiss)
-            .accessibility_label(text.dismiss)
-            .on_click(move |_, _, cx| app.dismiss(command, cx));
-        let dismiss = self
-            .stops
-            .button(format!("workflow-dismiss-{index}"), dismiss, cx);
-        let card = tinted(theme.danger)
-            .id(("workflow-failure", index))
-            .role(Role::Alert)
-            .aria_label(format!("{heading}. {cause}"))
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .text_sm()
-                    .child(
-                        Icon::new(Lucide::CircleAlert)
-                            .size_3p5()
-                            .flex_none()
-                            .text_color(theme.danger),
-                    )
-                    .child(div().flex_1().min_w_0().font_medium().child(heading))
-                    .child(dismiss),
-            )
-            .child(aside(&cause, cx))
-            .children(answer.map(|answer| aside(&(text.your_answer)(&answer), cx)));
-        Some(card.into_any_element())
+        let card = failure_card(&self.app, &self.stops, index, sent, refused, cx)?;
+        let answer = answer.map(|answer| aside(&(t(cx).your_answer)(&answer), cx));
+        Some(card.children(answer).into_any_element())
     }
+}
+
+/// That the command `sent` came to nothing, or may have, and why: as `refused`
+/// says, or else as the server does. A button puts it away.
+pub(crate) fn failure_card(
+    app: &Rc<dyn Host>,
+    stops: &Stops,
+    index: usize,
+    sent: &Sent,
+    refused: Option<&str>,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let text = t(cx);
+    let theme = cx.theme();
+    let failure = sent.failure()?;
+    let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
+    let heading = match failure {
+        Failure::Unanswered => (text.unsure)(sent.command()),
+        _ => (text.failed)(sent.command()),
+    };
+    let (app, command) = (app.clone(), sent.id());
+    let id = ("workflow-dismiss", index);
+    let dismiss = look::row_icon_button(id, IconName::Close, text.dismiss)
+        .accessibility_label(text.dismiss)
+        .on_click(move |_, _, cx| app.dismiss(command, cx));
+    let dismiss = stops.button(format!("workflow-dismiss-{index}"), dismiss, cx);
+    let card = tinted(theme.danger)
+        .id(("workflow-failure", index))
+        .role(Role::Alert)
+        .aria_label(format!("{heading}. {cause}"))
+        .child(
+            h_flex()
+                .gap_1p5()
+                .text_sm()
+                .child(
+                    Icon::new(Lucide::CircleAlert)
+                        .size_3p5()
+                        .flex_none()
+                        .text_color(theme.danger),
+                )
+                .child(div().flex_1().min_w_0().font_medium().child(heading))
+                .child(dismiss),
+        )
+        .child(aside(&cause, cx));
+    Some(card)
 }
 
 /// The names of `steps` for a sentence. `None` when there are none.

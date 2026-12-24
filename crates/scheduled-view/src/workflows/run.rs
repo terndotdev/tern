@@ -15,7 +15,7 @@ use tern_ui::room::in_room_settled;
 
 use super::list::try_again;
 use super::question::{cancel_button, pause_button};
-use super::rows::{Move, Place};
+use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
 use super::{WorkflowsPage, activity, marks, names};
@@ -30,14 +30,8 @@ pub(super) const VIEW_PADDING: [f32; 2] = [3., 2.5];
 /// The narrowest the run's title goes with a button beside it.
 const TITLE_WIDTH: f32 = 140.;
 
-/// How far from the edge of the run the page scrolls what has focus.
-const REVEAL_MARGIN: Pixels = px(16.);
-
-/// How far an arrow key scrolls the run.
-const KEY_SCROLL: Pixels = px(48.);
-
 /// `child` as wide as the run's lines go.
-fn column(child: impl IntoElement) -> AnyElement {
+pub(super) fn column(child: impl IntoElement) -> AnyElement {
     div()
         .w_full()
         .max_w(px(WIDTH))
@@ -257,42 +251,6 @@ impl WorkflowsPage {
         }
     }
 
-    /// Scrolls the open run to the button or the field that focus came to.
-    pub(super) fn follow_focus(&mut self, window: &Window, cx: &App) {
-        let Some((focus, at)) = self.stops.focused(window, cx) else {
-            self.followed = None;
-            return;
-        };
-        // A new one has its place once it was drawn.
-        if at.is_empty() || self.followed.as_ref() == Some(&focus) {
-            return;
-        }
-        self.followed = Some(focus);
-        let view = self.view;
-        let above = view.top() + REVEAL_MARGIN - at.top();
-        let below = at.bottom() + REVEAL_MARGIN - view.bottom();
-        let scroll = &self.steps.scroll;
-        let offset = scroll.offset();
-        if above > px(0.) {
-            scroll.set_offset(point(offset.x, (offset.y + above).min(px(0.))));
-        } else if below > px(0.) {
-            scroll.set_offset(point(offset.x, offset.y - below));
-        }
-    }
-
-    /// Scrolls the open run by a key.
-    pub(super) fn scroll_run(&mut self, to: Move) {
-        let scroll = &self.steps.scroll;
-        let (offset, last) = (scroll.offset(), -scroll.max_offset().y);
-        let y = match to {
-            Move::Up => offset.y + KEY_SCROLL,
-            Move::Down => offset.y - KEY_SCROLL,
-            Move::First => px(0.),
-            Move::Last => last,
-        };
-        scroll.set_offset(point(offset.x, y.max(last).min(px(0.))));
-    }
-
     /// Focuses the step that the page scrolled to, unless the user went
     /// elsewhere in the meantime.
     fn end_reveal(&mut self, step: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -441,8 +399,8 @@ pub(super) fn section(title: &'static str, cx: &App) -> Div {
     )
 }
 
-/// A line about the run in a box of `color`.
-fn note(color: Hsla, line: String) -> Div {
+/// A line about a run or a workflow in a box of `color`.
+pub(super) fn note(color: Hsla, line: String) -> Div {
     v_flex()
         .w_full()
         .items_start()
@@ -457,7 +415,8 @@ fn note(color: Hsla, line: String) -> Div {
         .child(line)
 }
 
-fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+/// Stands for a run or a workflow while it loads.
+pub(super) fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
     v_flex()
         .id("workflow-run-loading")
         .role(Role::ProgressIndicator)

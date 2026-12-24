@@ -71,14 +71,7 @@ impl Shown<'_> {
     /// The provider and model of `selection`. A model that is not among those
     /// the server can run now goes by its id alone.
     pub(super) fn model_name(&self, selection: &ModelSelection) -> Option<String> {
-        let name = pickers::model_name(&self.models, selection);
-        let choice = self.models.iter().find(|choice| choice.is(selection));
-        let provider = choice.map(|choice| choice.provider.as_str());
-        match provider {
-            // "Claude Opus 5.5" names Claude already.
-            Some(provider) if !name.starts_with(provider) => Some(format!("{provider} {name}")),
-            _ => Some(name).filter(|name| !name.is_empty()),
-        }
+        pickers::agent_name(&self.models, selection)
     }
 
     /// Why `step` failed, or what is off about it. One that ended with the run

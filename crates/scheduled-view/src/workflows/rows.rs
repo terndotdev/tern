@@ -22,6 +22,9 @@ pub(super) enum Place {
     In(usize),
 }
 
+/// How far an arrow key scrolls.
+const KEY_SCROLL: Pixels = px(48.);
+
 /// Where a key moves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Move {
@@ -40,6 +43,18 @@ impl Move {
             "end" => Self::Last,
             _ => return None,
         })
+    }
+
+    /// Scrolls by a key, where there are no rows for it to move among.
+    pub(super) fn scroll(self, scroll: &ScrollHandle) {
+        let (offset, last) = (scroll.offset(), -scroll.max_offset().y);
+        let y = match self {
+            Self::Up => offset.y + KEY_SCROLL,
+            Self::Down => offset.y - KEY_SCROLL,
+            Self::First => px(0.),
+            Self::Last => last,
+        };
+        scroll.set_offset(point(offset.x, y.max(last).min(px(0.))));
     }
 
     /// The row to go to among `count`, from the row at `from`, or from
