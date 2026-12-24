@@ -11,7 +11,7 @@
 use serde_json::{Map, Value, json};
 use tern_protocol::workflow::{WorkflowDefinitionContent, WorkflowPlan, WorkflowRun};
 use tern_server_scheduled::workflows::coordinators::{CONTROL_RUN, Coordinator, READ_RUN, Refused};
-use tern_server_scheduled::workflows::definitions::{self, DEFINED, EXAMPLE, GUIDE};
+use tern_server_scheduled::workflows::definitions::{self, DEFINED, EXAMPLE, GUIDE, SPLIT};
 use tern_server_scheduled::workflows::engine::EngineError;
 use tern_server_scheduled::workflows::questions::{Question, Respondent};
 use tern_server_scheduled::workflows::requests::coordinator::{self, Asked, Refusal};
@@ -90,6 +90,7 @@ fn steps(plan: &WorkflowPlan) -> Value {
             "modelSelection": step.model_selection,
             "access": step.access,
             "question": step.question,
+            "fanOut": step.fan_out,
             "next": step.next,
         }))
     });
@@ -143,10 +144,11 @@ impl AgentTools<'_> {
         }
         match name {
             LIST => self.list_workflows().await,
-            HOW_TO => Ok(json!({
-                "guide": GUIDE,
-                "example": serde_json::from_str::<Value>(EXAMPLE).unwrap_or_default(),
-            })),
+            HOW_TO => {
+                let examples = [EXAMPLE, SPLIT]
+                    .map(|example| serde_json::from_str::<Value>(example).unwrap_or_default());
+                Ok(json!({ "guide": GUIDE, "examples": examples }))
+            }
             READ => self.read_definition(text(input, "name")).await,
             SAVE => self.save_draft(input).await,
             START => self.start_run(input).await,

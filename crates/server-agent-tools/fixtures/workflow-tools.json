@@ -18,7 +18,7 @@
   {
     "name": "workflow_guide",
     "title": "Read how to write a workflow",
-    "description": "How to write a workflow definition: the steps from draft to run, every field of the JSON, and a whole example. Read it before your first `save_workflow_draft`.",
+    "description": "How to write a workflow definition: the steps from draft to run, every field of the JSON, and two whole examples. Read it before your first `save_workflow_draft`.",
     "inputSchema": {
       "type": "object",
       "properties": {}

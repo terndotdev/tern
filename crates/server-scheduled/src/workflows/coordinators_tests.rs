@@ -3,7 +3,7 @@
 use super::question_tests::{asking, person, pick};
 use super::*;
 use crate::workflows::coordinators::{self, Coordinator, Notice, Refused, What, owed, told};
-use crate::workflows::definitions::{compiled, format};
+use crate::workflows::definitions::{SPLIT, compiled, format};
 use tern_server_threads::turns::intake::Limit;
 
 const THREAD: &str = "thread-1";
@@ -237,6 +237,16 @@ fn an_agent_starts_no_run_that_goes_past_its_own_thread() {
     );
     let above = within("auto-accept-edits", false, "approval-required", "default");
     assert!(matches!(&above, Err(Refused::Above { step, mode: "runtime", .. }) if step == "make"));
+    // The step that stands for the agents of a list is held to it, before any of them is known.
+    let split = format::read(serde_json::from_str(SPLIT).unwrap()).unwrap();
+    let agent = json!({ "instanceId": "codex", "model": "m" });
+    let parts = json!({ "project": "p", "brief": "Tea", "lead": agent, "worker": agent });
+    let reads = Limit {
+        runtime_mode: "approval-required".to_owned(),
+        interaction_mode: "default".to_owned(),
+    };
+    let above = coordinators::within(&split.plan, "custom/split", &parts, &reads);
+    assert!(matches!(&above, Err(Refused::Above { step, .. }) if step == "worker"));
     // One that only plans starts no agent that does more.
     let above = within("approval-required", false, "full-access", "plan");
     assert!(matches!(

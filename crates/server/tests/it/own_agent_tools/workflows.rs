@@ -217,15 +217,25 @@ async fn an_agent_drafts_a_definition_that_starts_nothing_until_a_person_approve
     let mut server = Server::start(base.path()).await?;
     let (mut agent, _turn) = server.working(COORDINATOR).await?;
     let guide = agent.invoke("workflow_guide", json!({}), &[]).await?;
-    let example = success(&guide)["example"].clone();
+    let guide = success(&guide);
+    assert!(text(&guide["guide"]).contains("forEach"));
+    let mut whole = guide["examples"].as_array().ok_or("no examples")?.clone();
+    assert_eq!(whole.len(), 2);
+    whole.push(note("note", "approval-required"));
     let save = "save_workflow_draft";
     let only_check = |definition: Value| json!({ "definition": definition, "validateOnly": true });
 
     // Checked alone it is not kept, and what is wrong with one is said.
-    for definition in [example, note("note", "approval-required")] {
+    let mut lists = Vec::new();
+    for definition in whole {
         let checked = agent.invoke(save, only_check(definition), &[]).await?;
         assert_eq!(success(&checked)["valid"], true, "{checked}");
+        let steps = success(&checked)["steps"].as_array().ok_or("no steps")?;
+        lists.extend(steps.iter().map(|step| step["fanOut"]["most"].clone()));
     }
+    // How many agents one that works through a list can start is said before anyone approves it.
+    lists.retain(|most| !most.is_null());
+    assert_eq!(lists, [6]);
     let list = agent.invoke("list_workflows", json!({}), &[]).await?;
     assert_eq!(success(&list)["definitions"], json!([]));
     let mut round = note("note", "approval-required");
