@@ -2,6 +2,9 @@
 //! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
 //! open. The workspace shows it and puts its functions in a [`Host`].
 //!
+//! The workflows there are to start runs from are in [`library`], on a server
+//! that keeps definitions.
+//!
 //! What the open run asks of the user is in [`question`]: its questions, why it
 //! is paused, and the button that ends it.
 //!
@@ -21,10 +24,12 @@ use tern_scheduled::workflows::Filter;
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
+use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
+use library::LibraryPane;
 use question::Decisions;
 use rows::{Move, Rows};
 use said::Said;
@@ -35,6 +40,7 @@ mod activity;
 mod agents;
 mod flow;
 pub mod launcher;
+mod library;
 mod list;
 pub(crate) mod marks;
 mod question;
@@ -126,6 +132,22 @@ pub trait Host {
     fn open_agent_picker(&self, open: bool, window: &mut Window, cx: &mut App);
     /// Puts a command that failed away.
     fn dismiss(&self, command: CommandId, cx: &mut App);
+    /// Takes in what the user does in the library (`Workflows::browse`).
+    fn browse(&self, browsing: Browsing, cx: &mut App);
+    /// Asks for the definitions again.
+    fn follow_definitions(&self, cx: &mut App);
+    /// Approves the open definition, whose `hash` is on screen
+    /// (`Workflows::approve`).
+    fn approve(&self, hash: &str, cx: &mut App);
+    /// Deletes the definition `name` (`Workflows::remove_definition`).
+    fn remove_definition(&self, name: &str, cx: &mut App);
+}
+
+/// What the page shows under its header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Runs,
+    Library,
 }
 
 /// The workflows page, which shows in place of the conversation.
@@ -133,6 +155,10 @@ pub struct WorkflowsPage {
     app: Rc<dyn Host>,
     /// Holds focus on the page, so Esc and the arrows reach it.
     focus: FocusHandle,
+    section: Section,
+    library: Entity<LibraryPane>,
+    /// Whether the app opened something since the page was last drawn.
+    arrived: bool,
     /// Which runs the list shows. `None` until the runs came, when the list
     /// opens with what matters most.
     filter: Option<Filter>,
@@ -174,9 +200,14 @@ impl WorkflowsPage {
         });
         let stops = Stops::new(cx.entity_id());
         let decisions = cx.new(|_| Decisions::new(app.clone(), stops.clone()));
+        let focus = cx.focus_handle();
+        let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), cx));
         Self {
             app,
-            focus: cx.focus_handle(),
+            focus,
+            section: Section::Runs,
+            library,
+            arrived: false,
             filter: None,
             reveal: true,
             reveal_picked: false,
@@ -200,7 +231,17 @@ impl WorkflowsPage {
     pub fn arrive(&mut self, cx: &mut Context<Self>) {
         self.filter = None;
         self.reveal = true;
+        self.arrived = true;
         cx.notify();
+    }
+
+    /// What shows of `workflows`: no library on a server that keeps no
+    /// definitions.
+    fn section(&self, workflows: Option<&Workflows>) -> Section {
+        match workflows.and_then(Workflows::library) {
+            Some(_) => self.section,
+            None => Section::Runs,
+        }
     }
 
     fn is_narrow(&self) -> bool {
@@ -226,6 +267,12 @@ impl WorkflowsPage {
         let Some(workflows) = app.workflows(cx) else {
             return;
         };
+        if self.section(Some(workflows)) == Section::Library {
+            self.library.update(cx, |library, cx| {
+                library.key_down(&keystroke.key, window, cx)
+            });
+            return;
+        }
         if self.stops.focused(window, cx).is_some() {
             if let Some(to) = Move::of(&keystroke.key) {
                 to.scroll(&self.steps.scroll);
@@ -268,19 +315,30 @@ impl WorkflowsPage {
     }
 
     /// Puts away the agent the user is picking, if they are. Else goes from the
-    /// open run back to the list where only one of them shows, else leaves the
-    /// page.
+    /// open run or workflow back to the list where only one of them shows, else
+    /// leaves the page.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         if self.is_picking_agent(cx) {
             cx.defer(move |cx| app.edit_agent(AgentEditing::Leave, cx));
             return;
         }
+        let focus = self.focus.clone();
+        if self.section(app.workflows(cx)) == Section::Library {
+            let covers_list = self.library.read(cx).covers_list(cx);
+            window.defer(cx, move |window, cx| match covers_list {
+                true => {
+                    focus.focus(window, cx);
+                    app.browse(Browsing::Leave, cx);
+                }
+                false => app.close(window, cx),
+            });
+            return;
+        }
         let open = app
             .workflows(cx)
             .and_then(Workflows::open_run)
             .map(|open| open.id().clone());
-        let focus = self.focus.clone();
         let narrow = self.is_narrow();
         // The app reaches the page, which is busy with the key.
         window.defer(cx, move |window, cx| match open {
@@ -292,7 +350,7 @@ impl WorkflowsPage {
         });
     }
 
-    fn render_header(&self, cx: &App) -> Div {
+    fn render_header(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let servers = self.app.servers(cx);
         let active = servers.iter().find(|server| server.active);
@@ -323,8 +381,47 @@ impl WorkflowsPage {
             .justify_between()
             .border_b_1()
             .border_color(theme.border)
-            .child(div().text_sm().font_medium().child(t(cx).title))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_3()
+                    .child(div().text_sm().font_medium().child(t(cx).title))
+                    .children(self.render_sections(cx)),
+            )
             .children(menu)
+    }
+
+    /// The runs and the library, on a server that has both.
+    fn render_sections(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let workflows = self.app.workflows(cx);
+        workflows.and_then(Workflows::library)?;
+        let text = t(cx);
+        let (app, page) = (self.app.clone(), cx.entity());
+        Some(tabs::tabs(
+            "workflow-sections",
+            text.sections,
+            [
+                (Section::Runs, text.runs, "workflow-section-runs".into()),
+                (
+                    Section::Library,
+                    text.library,
+                    "workflow-section-library".into(),
+                ),
+            ],
+            self.section(workflows),
+            false,
+            move |section, _, cx| {
+                page.update(cx, |page, cx| {
+                    page.section = section;
+                    cx.notify();
+                });
+                if section == Section::Library {
+                    // A file edited by hand shows no other way.
+                    app.follow_definitions(cx);
+                }
+            },
+            cx,
+        ))
     }
 
     /// What the page shows under its header, in the `room` there.
@@ -337,6 +434,9 @@ impl WorkflowsPage {
         self.bounds = room;
         let app = self.app.clone();
         let content = match app.workflows(cx) {
+            Some(workflows) if self.section(Some(workflows)) == Section::Library => {
+                self.library.clone().into_any_element()
+            }
             Some(workflows) => self.render_workflows(workflows, window, cx),
             None => {
                 look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
@@ -432,6 +532,10 @@ impl Render for WorkflowsPage {
         self.stops
             .follow_focus(&self.steps.scroll, self.view, window, cx);
         if let Some(workflows) = app.workflows(cx) {
+            // A run from elsewhere shows also where the library did.
+            if std::mem::take(&mut self.arrived) && workflows.open_run().is_some() {
+                self.section = Section::Runs;
+            }
             if self.filter.is_none() && workflows.has_runs() {
                 self.filter = Some(workflows.opening_filter());
             }

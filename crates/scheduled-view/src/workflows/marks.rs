@@ -1,10 +1,12 @@
-//! How a run's or a step's state looks: an icon and the color of its word.
+//! How the state of a run, a step or a definition looks: an icon and the color
+//! of its word.
 //! The word always stands beside them, so a state reads without its color.
 
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::workflow::WorkflowStepKind;
 use tern_scheduled::workflows::State;
+use tern_scheduled::workflows::state::library::DefinitionState;
 use tern_scheduled::workflows::steps::StepState;
 use tern_ui::look::{Lucide, Spinner};
 
@@ -77,6 +79,25 @@ fn step(state: StepState) -> (Mark, Tone) {
         StepState::NeverRan => (Mark::Icon(Lucide::CircleSlash), Tone::Quiet),
         StepState::Unknown => (Mark::Icon(Lucide::CircleDot), Tone::Quiet),
     }
+}
+
+fn definition(state: DefinitionState) -> (Mark, Tone) {
+    match state {
+        DefinitionState::Draft => (Mark::Icon(Lucide::CircleDashed), Tone::Attention),
+        DefinitionState::Approved => (Mark::Icon(Lucide::CircleCheck), Tone::Good),
+        DefinitionState::Changed => (Mark::Icon(Lucide::CircleAlert), Tone::Attention),
+        DefinitionState::Invalid => (Mark::Icon(Lucide::CircleX), Tone::Bad),
+        DefinitionState::Missing => (Mark::Icon(Lucide::CircleSlash), Tone::Quiet),
+        DefinitionState::Unknown => (Mark::Icon(Lucide::CircleDot), Tone::Quiet),
+    }
+}
+
+pub(super) fn definition_color(state: DefinitionState, cx: &App) -> Hsla {
+    definition(state).1.color(cx)
+}
+
+pub(super) fn definition_icon(state: DefinitionState, cx: &App) -> AnyElement {
+    icon(definition(state), cx)
 }
 
 pub(crate) fn run_color(state: State, cx: &App) -> Hsla {

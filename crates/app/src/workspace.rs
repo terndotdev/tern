@@ -1153,7 +1153,7 @@ impl Workspace {
         self.focus_before_listing = None;
         // The Workflows page goes on to the next server's runs, and tern does
         // not remember which was open on each.
-        self.follow_workflow_run(None);
+        self.leave_workflows();
         self.error = None;
         self.message_search = None;
         self._search_wait = None;

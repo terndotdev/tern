@@ -1,7 +1,8 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
-//! conversation, over the active server's workflow runs. It opens from the
-//! sidebar's footer, the Go menu, the command palette, from the thread panel
-//! of a run's step, and from an alert about a run.
+//! conversation, over the active server's workflow runs and the library of
+//! workflows it has to start. It opens from the sidebar's footer, the Go menu,
+//! the command palette, from the thread panel of a run's step, and from an alert
+//! about a run.
 
 use std::rc::Rc;
 
@@ -9,6 +10,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::state::agents::AgentEditing;
+use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
@@ -74,7 +76,7 @@ impl Workspace {
         if self.workflows.take().is_none() {
             return;
         }
-        self.follow_workflow_run(None);
+        self.leave_workflows();
         match self.focus_before_workflows.take() {
             Some(before) => before.focus(window, cx),
             None => self.focus_handle.focus(window, cx),
@@ -122,6 +124,78 @@ impl Workspace {
         {
             server::open(&mut server.workflows, &server.backend, run);
         }
+    }
+
+    /// Lets go of what was open on the page.
+    pub(super) fn leave_workflows(&mut self) {
+        self.follow_workflow_run(None);
+        if let Some(server) = self.servers.active_mut() {
+            // Nothing that is left is read.
+            drop(server::browse(
+                &mut server.workflows,
+                &server.backend,
+                Browsing::Leave,
+                None,
+            ));
+        }
+    }
+
+    /// Takes in what the user does in the active server's library.
+    fn browse_workflows(&mut self, browsing: Browsing, cx: &mut Context<Self>) {
+        let sample = self.workflow_sample();
+        let Some(server) = self.servers.active_mut() else {
+            return;
+        };
+        let (workflows, backend) = (&mut server.workflows, &server.backend);
+        let reading = server::browse(workflows, backend, browsing, sample.as_ref());
+        self.take_reading(reading, cx);
+        self.draw_workflows(cx);
+    }
+
+    /// Reads the workflow that is open in the active server's library, unless
+    /// it was read. What to ask can depend on anything that the server sent.
+    pub(super) fn read_workflow(&mut self, cx: &mut Context<Self>) {
+        if self.workflows.is_none() {
+            return;
+        }
+        let sample = self.workflow_sample();
+        if let Some(server) = self.servers.active_mut() {
+            let (workflows, backend) = (&mut server.workflows, &server.backend);
+            let reading = server::read(workflows, backend, sample.as_ref());
+            self.take_reading(reading, cx);
+        }
+    }
+
+    fn take_reading(
+        &mut self,
+        reading: Option<impl Future<Output = Reading> + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(reading), Some(key)) = (reading, self.servers.active_key().cloned()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let reading = reading.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(server) = this.servers.get_mut(&key) {
+                    server.workflows.take_read(reading);
+                    this.draw_workflows(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A project of the active server with the model a new thread there starts
+    /// with, which the plans of tern's own workflows are asked with.
+    fn workflow_sample(&self) -> Option<Sample> {
+        let mut projects = self.shell().projects.iter();
+        let project = projects.find(|project| project.archived_at.is_none())?;
+        let (model, _, _) = self.draft_settings(&project.id, &new_thread::Overrides::default())?;
+        Some(Sample {
+            project: project.id.clone(),
+            model,
+        })
     }
 
     /// Asks the active server for the next page of the runs that ended.
@@ -364,5 +438,27 @@ impl Host for WorkspaceHost {
 
     fn dismiss(&self, command: CommandId, cx: &mut App) {
         self.change(cx, |server| server.workflows.dismiss(command));
+    }
+
+    fn browse(&self, browsing: Browsing, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.browse_workflows(browsing, cx));
+    }
+
+    fn follow_definitions(&self, cx: &mut App) {
+        self.change(cx, |server| {
+            server::follow_definitions(&mut server.workflows, &server.backend)
+        });
+    }
+
+    fn approve(&self, hash: &str, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.approve(hash), cx)
+        });
+    }
+
+    fn remove_definition(&self, name: &str, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.remove_definition(name), cx)
+        });
     }
 }

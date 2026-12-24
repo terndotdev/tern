@@ -21,6 +21,15 @@ use crate::pickers;
 /// after it.
 pub(super) const INDENT: f32 = 22.;
 
+/// How many agents `step` of `plan` stands for while the list that they work
+/// through is not there yet.
+pub(super) fn stands_for(step: &Step, plan: &WorkflowPlan, cx: &App) -> Option<String> {
+    match step.workers(plan)? {
+        (Workers::UpTo(most), _) => Some((t(cx).up_to)(most)),
+        (Workers::InAll(_), _) => None,
+    }
+}
+
 /// What the steps of a run are drawn from besides themselves.
 pub(super) struct Shown<'a> {
     pub(super) run: &'a WorkflowRun,
@@ -49,13 +58,9 @@ impl Shown<'_> {
         Some(Elapsed::between(since, until))
     }
 
-    /// How many agents `step` stands for while the list that they work through
-    /// is not there yet.
+    /// How many agents `step` stands for.
     pub(super) fn stands_for(&self, step: &Step, cx: &App) -> Option<String> {
-        match step.workers(self.plan?)? {
-            (Workers::UpTo(most), _) => Some((t(cx).up_to)(most)),
-            (Workers::InAll(_), _) => None,
-        }
+        stands_for(step, self.plan?, cx)
     }
 
     /// The provider and model `step` runs on, once that is decided.

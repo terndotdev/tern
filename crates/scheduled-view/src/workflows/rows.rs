@@ -20,6 +20,13 @@ pub(super) enum Place {
     After(usize),
     /// All of the rows are in this one, which shows as a whole.
     In(usize),
+    /// Each is one of its own, in two groups: after `before` others come the
+    /// `first` rows, and after `between` more the rest.
+    Groups {
+        before: usize,
+        first: usize,
+        between: usize,
+    },
 }
 
 /// How far an arrow key scrolls.
@@ -173,6 +180,11 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.scroll.scroll_to_item(match self.place {
             Place::After(before) => before + index,
             Place::In(child) => child,
+            Place::Groups {
+                before,
+                first,
+                between,
+            } => before + index + if index < first { 0 } else { between },
         });
     }
 }
