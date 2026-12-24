@@ -13,7 +13,7 @@ use tern_sidebar::SidebarSettings;
 use tern_sidebar::badge;
 use tern_sidebar::row_layout::Item;
 use tern_sidebar::status::{self, Status};
-use tern_ui::look::{self, Spinner};
+use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::text;
 
 /// The badge colors upstream picks from, in its order, as Tailwind's 600
@@ -45,13 +45,44 @@ const LINE_HEIGHT: f32 = 20.;
 const LINE_GAP: f32 = 2.;
 const CARD_PADDING: f32 = 8.;
 
-/// A project's badge: its monogram on its color.
-pub fn project_badge(name: &str, cx: &App) -> Div {
-    project_badge_sized(name, 16., cx)
+/// What marks a project beside its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge<'a> {
+    /// The monogram of the project of this name, on its color.
+    Project(&'a str),
+    /// The icon of the No project (`tern_sidebar::no_project`), which has no
+    /// name to take a monogram from.
+    NoProject,
+}
+
+impl<'a> Badge<'a> {
+    pub fn of(project: &'a ProjectShell, no_project: bool) -> Self {
+        if no_project {
+            Self::NoProject
+        } else {
+            Self::Project(&project.title)
+        }
+    }
+}
+
+/// A project's badge.
+pub fn project_badge(badge: Badge<'_>, cx: &App) -> Div {
+    project_badge_sized(badge, 16., cx)
 }
 
 /// A project's badge `size` pixels square.
-pub fn project_badge_sized(name: &str, size: f32, cx: &App) -> Div {
+pub fn project_badge_sized(badge: Badge<'_>, size: f32, cx: &App) -> Div {
+    let name = match badge {
+        Badge::Project(name) => name,
+        Badge::NoProject => {
+            return div().flex_none().size(px(size)).child(
+                // Fills the badge, which the title bar draws smaller.
+                Icon::new(Lucide::MessageSquareDashed)
+                    .size_full()
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
+    };
     let (light, dark) = BADGE_COLORS[badge::color(name)];
     let color: Hsla = rgb(if cx.theme().mode.is_dark() {
         dark
@@ -127,6 +158,8 @@ pub struct Card<'a> {
     pub branch: Option<SharedString>,
     /// The thread's project, whose badge and name it shows.
     pub project: Option<&'a ProjectShell>,
+    /// Whether that is the No project.
+    pub no_project: bool,
     /// The name of the machine the thread runs on.
     pub machine: String,
     /// The mark of the agent that runs the thread.
@@ -158,6 +191,7 @@ pub fn card_with_pressure(
         thread,
         branch,
         project,
+        no_project,
         machine,
         agent,
         settings,
@@ -191,7 +225,7 @@ pub fn card_with_pressure(
                 .flex_none()
                 .gap_1()
                 .child(project_badge(
-                    project.map_or("", |project| &project.title),
+                    project.map_or(Badge::Project(""), |project| Badge::of(project, no_project)),
                     cx,
                 ))
                 .when(pinned, |this| {

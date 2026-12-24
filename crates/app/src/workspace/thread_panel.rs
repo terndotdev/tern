@@ -159,9 +159,10 @@ impl Workspace {
             .filter(|name| !name.is_empty());
         let (folder, worktree) = match self.selected_thread() {
             Some(thread) if self.draft.is_none() => match &thread.worktree_path {
-                Some(path) => (Some(path.clone()), true),
+                Some(path) => (Some(path.clone()), !self.is_without_project(thread)),
                 None => (self.thread_folder(), false),
             },
+            _ if self.draft.is_some() => (self.draft_root(), false),
             _ => (
                 self.project_here()
                     .map(|project| project.workspace_root.clone()),

@@ -3,6 +3,7 @@
 
 use tern_panel_view::placement::Dock;
 use tern_panel_view::top_bar::{self, Panel, Place, Project, Terminal, Tools, TopBar};
+use tern_sidebar_view::card::{Badge, project_badge};
 
 use super::*;
 
@@ -50,7 +51,7 @@ impl Workspace {
             let project = projects.iter().find(|project| &project.id == id)?;
             Some(Project {
                 name: project.title.clone().into(),
-                badge: tern_sidebar_view::card::project_badge(&project.title, cx),
+                badge: project_badge(Badge::of(project, self.is_no_project_here(project)), cx),
             })
         };
         match (self.draft.as_ref(), self.selected_thread()) {

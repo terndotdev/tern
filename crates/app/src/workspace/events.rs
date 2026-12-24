@@ -99,6 +99,9 @@ impl Workspace {
                         | ShellStreamItem::ProjectRemoved { .. }
                 );
                 let changed = server.shell.apply(item);
+                if project_change {
+                    server.name_no_project(self.locale);
+                }
                 if server.shell.synchronized {
                     static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
                     crate::perf::mark_once(&SYNCED, "sidebar filled");
@@ -138,6 +141,7 @@ impl Workspace {
                     self.prune_picked();
                     self.sync_shell_thread(cx);
                     self.open_launched(cx);
+                    self.open_no_project(cx);
                     self.sync_started_subagents(cx);
                     self.sync_side_chats(cx);
                     self.settle_regenerations();
@@ -174,6 +178,7 @@ impl Workspace {
                 server.check_limits_prompt(&config.providers);
                 server.workflows.config(&config);
                 server.config = Some(config);
+                server.name_no_project(self.locale);
                 self.tell_of_workflows(from, cx);
                 self.sync_model_options(from);
                 self.limits_arrived(from, cx);

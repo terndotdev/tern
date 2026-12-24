@@ -173,7 +173,8 @@ impl Workspace {
     }
 
     /// Opens a new thread in the project on screen: the new thread's, the
-    /// selected thread's, or else the first.
+    /// selected thread's, or else the first. A server without projects may
+    /// start one without.
     pub(super) fn new_thread_here(&mut self, cx: &mut Context<Self>) {
         let project = self
             .draft
@@ -182,27 +183,34 @@ impl Workspace {
                 self.selected_thread()
                     .map(|thread| thread.project_id.clone())
             })
-            .or_else(|| {
-                self.shell()
-                    .projects
-                    .first()
-                    .map(|project| project.id.clone())
-            });
+            .or_else(|| self.first_project().map(|project| project.id.clone()));
         if let Some(project) = project {
             self.new_thread(project, cx);
+        } else if self.offers_no_project() {
+            self.new_thread_without_project(false, cx);
         }
     }
 
     /// Shows an empty thread in `project` that its first message starts.
     pub(super) fn new_thread(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        let Some(title) = self
-            .shell()
-            .projects
-            .iter()
+        self.open_draft(project, false, cx);
+    }
+
+    /// Shows an empty thread in `project`. When it `carries`, it takes the
+    /// place of the new thread on screen, with what was typed and chosen for
+    /// that one.
+    pub(super) fn open_draft(&mut self, project: ProjectId, carries: bool, cx: &mut Context<Self>) {
+        let mut projects = self.shell().projects.iter();
+        let Some((title, without_project)) = projects
             .find(|candidate| candidate.id == project)
-            .map(|project| project.title.clone())
+            .map(|project| (project.title.clone(), self.is_no_project_here(project)))
         else {
             return;
+        };
+        let carried = if carries {
+            self.thread_view.update(cx, |view, cx| view.take_draft(cx))
+        } else {
+            None
         };
         self.select(None, cx);
         self.leave_page();
@@ -210,14 +218,18 @@ impl Workspace {
         self.show_own_panel(cx);
         // A draft has no terminals of its own.
         self.sync_panel_terminals();
-        self.draft_overrides = new_thread::Overrides::default();
+        if !carries {
+            self.draft_overrides = new_thread::Overrides::default();
+        }
         self.git.reset();
         self.apply_draft_workspace_default();
         self.list_draft_refs(cx);
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
-        self.thread_view
-            .update(cx, |view, cx| view.start_draft(title.into(), cx));
+        self.thread_view.update(cx, |view, cx| {
+            let project = (!without_project).then(|| title.into());
+            view.start_draft(project, carried, cx)
+        });
         cx.notify();
     }
 

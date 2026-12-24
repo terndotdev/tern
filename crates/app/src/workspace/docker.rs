@@ -67,6 +67,8 @@ impl Workspace {
                 .projects
                 .iter()
                 .find(|project| project.id == id)
+                // Its folder holds those of its other threads.
+                .filter(|project| !self.is_no_project_here(project))
                 .map(|project| project.workspace_root.clone())
         }) && !folders.contains(&root)
         {

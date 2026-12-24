@@ -64,6 +64,11 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             Box::new(OpenUsage),
         ),
     ];
+    if workspace.offers_no_project() {
+        let label = t.menu_new_thread_without_project;
+        let without = command(label, t.menu_file, Box::new(NewThreadWithoutProject));
+        commands.insert(1, without);
+    }
     if workflows::are_on(cx) {
         commands.push(PaletteCommand {
             keyword: workflows_text(cx).palette_keywords,
@@ -392,6 +397,14 @@ impl Host for Workspace {
             .collect()
     }
 
+    /// All but the No project, which a command of its own opens one in.
+    fn palette_projects(&self) -> Vec<&tern_protocol::shell::ProjectShell> {
+        let projects = self.shell().projects.iter();
+        projects
+            .filter(|project| !self.is_no_project_here(project))
+            .collect()
+    }
+
     fn palette_branch<'a>(&'a self, thread: &'a ThreadShell) -> Option<&'a str> {
         self.checkout_for(thread, true).matching_branch(thread)
     }
@@ -472,9 +485,6 @@ impl Workspace {
     /// The folder the thread on screen works in, or the project's folder of
     /// the new thread, where the composer finds files to mention.
     pub(super) fn composer_folder(&self) -> Option<String> {
-        self.thread_folder().or_else(|| {
-            self.screen_project()
-                .map(|project| project.workspace_root.clone())
-        })
+        self.thread_folder().or_else(|| self.draft_root())
     }
 }

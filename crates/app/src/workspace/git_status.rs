@@ -82,6 +82,11 @@ impl Workspace {
         if !active_server || self.status() != Some(&ConnectionStatus::Connected) {
             return Checkout::RecordedOnly;
         }
+        // A thread without a project works in a plain folder, whose missing
+        // branch is nothing to tell of.
+        if self.is_without_project(thread) {
+            return Checkout::RecordedOnly;
+        }
         tern_core::menus::thread_folder(thread, &self.shell().projects)
             .map_or(Checkout::RecordedOnly, |cwd| self.folder_checkout(cwd))
     }

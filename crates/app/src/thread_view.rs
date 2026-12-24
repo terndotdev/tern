@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
-use tern_composer::drafts;
+use tern_composer::drafts::{self, Draft};
 use tern_composer::queued_edit::QueuedEdit;
 use tern_composer_view::held::Held;
 use tern_composer_view::{intake, menu, text as composer_text};
@@ -117,6 +118,8 @@ pub struct ThreadView {
     placeholder: SharedString,
     /// Whether the thread's provider can rewind a conversation.
     rewind_supported: bool,
+    /// Whether the server starts threads without a project.
+    offers_no_project: bool,
     /// Approvals answered and not yet resolved. Their buttons stay disabled,
     /// so a second click does not send a second answer.
     responding: HashSet<RuntimeRequestId>,
@@ -188,7 +191,14 @@ pub struct ComposerParts {
 enum Place {
     Thread(ThreadId),
     New(SharedString),
+    NewWithoutProject,
     NewSubagent(ThreadId),
+}
+
+/// What the composer held for one new thread, on its way to another.
+pub struct Carried {
+    from: Place,
+    draft: Draft<Staged<attach::Preview>>,
 }
 
 /// The new thread an empty conversation's first message starts.
@@ -196,6 +206,7 @@ enum Place {
 enum NewThread {
     /// A thread in the project of this title.
     InProject(SharedString),
+    WithoutProject,
     /// A subagent of `parent`, titled `title`, which the user starts.
     Subagent {
         parent: ThreadId,
@@ -244,6 +255,8 @@ pub enum ThreadViewEvent {
         ThreadId,
         tern_protocol::ids::MessageId,
     ),
+    /// The new thread on screen, without its project.
+    StartWithoutProject,
     /// Answers to questions, with the files attached to each answer by
     /// question id, stored first.
     Answer(Command, Vec<(String, Vec<Outgoing>)>),
@@ -390,6 +403,7 @@ impl ThreadView {
             dismissed_suggestion: None,
             placeholder: composer_text::text(locale).composer_placeholder.into(),
             rewind_supported: true,
+            offers_no_project: false,
             conversation,
             clock: None,
             held: Held::new(composer),
@@ -466,14 +480,32 @@ impl ThreadView {
     }
 
     /// Shows an empty conversation whose first message starts a thread in
-    /// `project`.
-    pub fn start_draft(&mut self, project: SharedString, cx: &mut Context<Self>) {
+    /// the project titled `project`, or without one. It takes in what was
+    /// `carried` to it.
+    pub fn start_draft(
+        &mut self,
+        project: Option<SharedString>,
+        carried: Option<Carried>,
+        cx: &mut Context<Self>,
+    ) {
         self.open(None, cx);
         self.mention_menu.reset();
         self.launching = None;
-        self.draft = Some(NewThread::InProject(project));
+        self.draft = Some(project.map_or(NewThread::WithoutProject, NewThread::InProject));
         self.move_draft(cx);
+        if let Some(carried) = carried {
+            self.take_in(carried, cx);
+        }
         cx.notify();
+    }
+
+    /// Offers to start the new thread on screen without its project, on a
+    /// server that can.
+    pub fn set_offers_no_project(&mut self, offers: bool, cx: &mut Context<Self>) {
+        if self.offers_no_project != offers {
+            self.offers_no_project = offers;
+            cx.notify();
+        }
     }
 
     /// Shows an empty conversation whose first message starts a subagent
@@ -692,6 +724,23 @@ impl ThreadView {
     }
 }
 
+/// The way to start a new thread without the project it is for.
+fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
+    let t = crate::l10n::t(cx);
+    Button::new("or-start-without-project")
+        .ghost()
+        .xsmall()
+        .label(t.or_start_without_project)
+        .text_color(cx.theme().muted_foreground)
+        .tooltip_with_action(
+            t.menu_new_thread_without_project,
+            &crate::NewThreadWithoutProject,
+            None,
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(ThreadViewEvent::StartWithoutProject)))
+        .into_any_element()
+}
+
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.held.history.is_open() && self.active_question().is_some() {
@@ -707,11 +756,16 @@ impl Render for ThreadView {
         let blank = match (&self.open, &self.draft) {
             _ if self.sending_here() => None,
             (None, Some(NewThread::InProject(project))) => Some(Blank::NewThread(project)),
+            (None, Some(NewThread::WithoutProject)) => Some(Blank::NewThreadWithoutProject),
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
             _ => self.conversation.blank(),
         };
         let body = match blank {
-            Some(blank) => blank::blank(blank, cx),
+            Some(blank) => {
+                let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
+                    .then(|| start_without_project(cx));
+                blank::blank(blank, offer, cx)
+            }
             None => {
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);

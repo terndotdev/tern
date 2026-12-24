@@ -2,6 +2,7 @@
 //! the workspace's servers here, and what its rows ask is done here, as with
 //! its footer (`tern_sidebar_view::footer`).
 
+use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
 use tern_sidebar::hover_card::{self as hover_facts, Checkout};
 use tern_sidebar::rows::{self, Listed};
@@ -305,6 +306,12 @@ impl list::Host for Workspace {
             .into_iter()
             .find(|(key, _)| key == server)
             .map(|(_, name)| name)
+    }
+
+    fn is_no_project(&self, server: &ServerKey, project: &ProjectShell) -> bool {
+        self.servers
+            .get(server)
+            .is_some_and(|server| server.is_no_project(project))
     }
 
     fn status_of(&self, server: &ServerKey, cx: &App) -> Option<SharedString> {

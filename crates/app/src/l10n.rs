@@ -27,6 +27,7 @@ pub struct Strings {
     pub menu_quit: &'static str,
     pub menu_file: &'static str,
     pub menu_new_thread: &'static str,
+    pub menu_new_thread_without_project: &'static str,
     pub menu_add_server: &'static str,
     pub menu_edit: &'static str,
     pub menu_view: &'static str,
@@ -66,7 +67,16 @@ pub struct Strings {
     pub no_machine_to_reference: &'static str,
 
     // The main area.
+    pub what_to_work_on: &'static str,
+    /// Under it, on a server without projects: with and without the way to
+    /// start without one.
     pub add_a_project: &'static str,
+    pub add_a_project_or_not: &'static str,
+    pub start_without_project: &'static str,
+    /// The same, under a new thread's project.
+    pub or_start_without_project: &'static str,
+    pub could_not_start_without_project: fn(&str) -> String,
+    pub server_needs_projects: &'static str,
     pub no_threads_yet: &'static str,
     pub select_a_thread: &'static str,
 
@@ -120,6 +130,7 @@ pub static EN: Strings = Strings {
     menu_quit: "Quit tern",
     menu_file: "File",
     menu_new_thread: "New Thread",
+    menu_new_thread_without_project: "New Thread Without a Project",
     menu_add_server: "Add Server…",
     menu_edit: "Edit",
     menu_view: "View",
@@ -161,7 +172,15 @@ pub static EN: Strings = Strings {
     no_model_to_start_with: "no thread on this server names a model to start with yet",
     no_machine_to_reference: "This server did not say which machine it is, so the thread cannot be referenced from another project.",
 
-    add_a_project: "Add a project to start a thread in it.",
+    what_to_work_on: "What should we work on?",
+    add_a_project: "Add a project to start your first thread.",
+    add_a_project_or_not: "Add a project, or start without one.",
+    start_without_project: "Start without a project",
+    or_start_without_project: "or start without a project",
+    could_not_start_without_project: |reason| {
+        format!("Could not start without a project: {reason}")
+    },
+    server_needs_projects: "This server's tern is too old to start threads without a project. Update tern there and try again.",
     no_threads_yet: "This server has no threads yet. Press + beside a project to start one.",
     select_a_thread: "Select a thread.",
 
@@ -219,6 +238,7 @@ pub static KO: Strings = Strings {
     menu_quit: "tern 종료",
     menu_file: "파일",
     menu_new_thread: "새 스레드",
+    menu_new_thread_without_project: "프로젝트 없는 새 스레드",
     menu_add_server: "서버 추가…",
     menu_edit: "편집",
     menu_view: "보기",
@@ -260,7 +280,13 @@ pub static KO: Strings = Strings {
     no_model_to_start_with: "이 서버에 모델이 정해진 스레드가 아직 없어서 새 스레드를 시작할 수 없어요",
     no_machine_to_reference: "이 서버가 어떤 컴퓨터인지 알 수 없어서 다른 프로젝트에서 이 스레드를 참조할 수 없어요.",
 
-    add_a_project: "프로젝트를 추가하면 스레드를 시작할 수 있어요.",
+    what_to_work_on: "무슨 작업을 할까요?",
+    add_a_project: "프로젝트를 추가하면 첫 스레드를 시작할 수 있어요.",
+    add_a_project_or_not: "프로젝트를 추가하거나 프로젝트 없이 시작하세요.",
+    start_without_project: "프로젝트 없이 시작",
+    or_start_without_project: "또는 프로젝트 없이 시작",
+    could_not_start_without_project: |reason| format!("프로젝트 없이 시작하지 못했어요: {reason}"),
+    server_needs_projects: "이 서버의 tern은 오래되어 프로젝트 없이 시작할 수 없어요. 서버의 tern을 업데이트하고 다시 시도하세요.",
     no_threads_yet: "이 서버에는 아직 스레드가 없어요. 프로젝트 옆의 +를 눌러 시작하세요.",
     select_a_thread: "스레드를 선택하세요.",
 

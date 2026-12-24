@@ -78,6 +78,7 @@ gpui_kit::assets::icon_assets!(
         Menu,
         MessageCircle,
         MessageCircleQuestionMark,
+        MessageSquareDashed,
         MessageSquarePlus,
         MessagesSquare,
         Minimize2,

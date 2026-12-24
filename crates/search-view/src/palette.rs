@@ -22,7 +22,7 @@ use tern_core::Shell;
 use tern_core::file_picker::{self, FileMatch};
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{ProjectEntry, SearchEntriesResult};
-use tern_protocol::shell::ThreadShell;
+use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_search::palette::{self, Candidate, Listed, Section, Subject, ThreadSubject};
 use tern_sidebar_interface::jump_action;
 
@@ -39,6 +39,10 @@ pub trait Host: Sized + 'static {
     fn palette_commands(&self, cx: &App) -> Vec<PaletteCommand>;
     /// The shell of the server on screen.
     fn palette_shell(&self) -> &Shell;
+    /// The projects it can open a new thread in.
+    fn palette_projects(&self) -> Vec<&ProjectShell> {
+        self.palette_shell().projects.iter().collect()
+    }
     /// Every thread, in the sidebar's order with every shelf and group open.
     fn palette_threads(&self, cx: &App) -> Vec<&ThreadShell>;
 
@@ -284,9 +288,9 @@ impl<H: Host> CommandPalette<H> {
                     )
                 })
                 .collect(),
-            shell
-                .projects
-                .iter()
+            workspace
+                .palette_projects()
+                .into_iter()
                 .map(|project| {
                     let terms = vec![project.title.as_str(), project.workspace_root.as_str()];
                     candidate(
