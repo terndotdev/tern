@@ -71,7 +71,7 @@ def validate_bundle(bundle):
             raise ValueError(f"{name} must be an x86_64 Windows {expected} executable")
 
 
-def package(compiler, bundle, output):
+def package(compiler, bundle, output, *, test_baseline=False):
     if os.path.lexists(output):
         raise FileExistsError(f"output folder already exists: {output}")
     validate_bundle(bundle)
@@ -89,7 +89,7 @@ def package(compiler, bundle, output):
         env = {
             **os.environ,
             "TERN_INSTALLER_BUNDLE": str(payload),
-            "TERN_INSTALLER_VERSION": version,
+            "TERN_INSTALLER_VERSION": "0.0.0" if test_baseline else version,
         }
         subprocess.run(
             [str(compiler), f"/O{staging}", str(ROOT / "scripts" / "windows-installer.iss")],
@@ -115,9 +115,12 @@ def main():
     parser.add_argument("bundle", type=Path, help="folder made by bundle-windows.sh")
     parser.add_argument("output", type=Path, help="new folder for the installer")
     parser.add_argument("--iscc", type=Path, required=True, help="path to Inno Setup's ISCC.exe")
+    parser.add_argument("--test-baseline", action="store_true",
+                        help="label the installer 0.0.0 for an upgrade test with the same binaries")
     args = parser.parse_args()
     try:
-        print(package(args.iscc.resolve(strict=True), args.bundle.absolute(), args.output.absolute()))
+        print(package(args.iscc.resolve(strict=True), args.bundle.absolute(), args.output.absolute(),
+                      test_baseline=args.test_baseline))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"package-windows: {error}")
 

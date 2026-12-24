@@ -55,6 +55,17 @@ def install(exe, log, *options, succeeds=True):
         raise RuntimeError(f"{exe.name} exited {result.returncode}. See {log}")
 
 
+def check_install_script(exe, installed):
+    script = exe.with_name("install-windows.ps1")
+    command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script), "-Silent", "-Sha256"]
+    with exe.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    result = subprocess.run([*command, "0" * 64], timeout=TIMEOUT, capture_output=True)
+    if not result.returncode or b"does not match" not in result.stderr or installed.exists():
+        raise RuntimeError("the PowerShell installer did not reject a mismatched checksum")
+    subprocess.run([*command, digest], timeout=TIMEOUT, check=True)
+
+
 def uninstall(installed, log):
     uninstaller, = installed.glob("unins[0-9][0-9][0-9].exe")
     subprocess.run([str(uninstaller), *SILENT, f"/LOG={log}"], check=True, timeout=TIMEOUT)
@@ -229,6 +240,9 @@ def run(args):
         profile = scratch / "app smoke"
         check_launch(installed, profile)
 
+        # The CI baseline and current packages contain the same binaries. Prove
+        # replacement independently of the version in the uninstall registry.
+        (installed / "licenses" / "LICENSE.txt").write_bytes(b"old package contents")
         install(args.installer, args.logs / "upgrade.log")
         if check_registration(installed, shortcut) <= old_version:
             raise RuntimeError("the upgrade did not register a newer version")
@@ -250,7 +264,11 @@ def run(args):
 
         unrelated.unlink()
         installed.rmdir()
-        install(args.old_installer, args.logs / "replacement-install.log")
+        if args.check_script:
+            check_install_script(args.old_installer, installed)
+            check_registration(installed, shortcut)
+        else:
+            install(args.old_installer, args.logs / "replacement-install.log")
         # Replace the owned shortcut and leave the replacement in place across both operations.
         shortcut.write_bytes(foreign)
         install(args.installer, args.logs / "replacement-upgrade.log")
@@ -266,6 +284,8 @@ def main():
     for name in ("old-installer", "old-bundle", "installer", "bundle", "logs"):
         parser.add_argument(f"--{name}", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--disposable-profile", action="store_true", required=True)
+    parser.add_argument("--check-script", action="store_true",
+                        help="also test install-windows.ps1 beside the old installer using pwsh")
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("a disposable Windows 11 x86_64 environment is required")

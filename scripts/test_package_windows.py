@@ -160,6 +160,17 @@ class PackageWindows(unittest.TestCase):
                 package("ISCC.exe", self.bundle, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_upgrade_baseline_changes_only_the_installer_version(self):
+        def compile_installer(command, *, env, **_):
+            self.assertEqual(env["TERN_INSTALLER_VERSION"], "0.0.0")
+            staged = Path(env["TERN_INSTALLER_BUNDLE"])
+            for name in ("tern.exe", "tern-server.exe"):
+                self.assertEqual((staged / name).read_bytes(), (self.bundle / name).read_bytes())
+            (Path(command[1][2:]) / PACKAGER["ASSET"]).write_bytes(fake_pe(2))
+
+        with patch.object(subprocess, "run", side_effect=compile_installer):
+            package("ISCC.exe", self.bundle, self.output, test_baseline=True)
+
     def test_existing_output_is_rejected_before_compilation(self):
         self.output.mkdir()
         with patch.object(subprocess, "run") as compiler:
