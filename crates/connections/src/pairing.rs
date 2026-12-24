@@ -9,6 +9,7 @@ use serde::Deserialize;
 use url::Url;
 
 use tern_core::Endpoint;
+use tern_core::transport::{self, ReachError};
 
 /// The query or hash parameter that carries a pairing code.
 const TOKEN_PARAM: &str = "token";
@@ -20,7 +21,7 @@ const FORMER_BOOTSTRAP_TOKEN_TYPE: &str = "urn:t3:params:oauth:token-type:enviro
 /// What to exchange, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingTarget {
-    /// Such as `http://127.0.0.1:3773`, with no path.
+    /// Such as `https://server.example`, with no path.
     pub http_origin: String,
     pub code: String,
 }
@@ -39,11 +40,39 @@ pub enum PairingError {
     Refused(String),
     #[error("could not reach the server: {0}")]
     Unreachable(String),
+    /// The address or the server's TLS does not let tern send it a code.
+    #[error(transparent)]
+    Reach(ReachError),
+}
+
+impl From<ReachError> for PairingError {
+    fn from(error: ReachError) -> Self {
+        match error {
+            ReachError::Invalid(server) => Self::BadServer(server),
+            error => Self::Reach(error),
+        }
+    }
+}
+
+impl From<ureq::Error> for PairingError {
+    fn from(error: ureq::Error) -> Self {
+        match transport::request_failure(&error) {
+            Some(failure) => failure.into(),
+            None => Self::Unreachable(error.to_string()),
+        }
+    }
 }
 
 /// Reads what the user typed: a whole pairing link in either field, or a
-/// server address and a code.
+/// server address and a code. An address tern must not send a code to is an
+/// error.
 pub fn parse(server: &str, code: &str) -> Result<PairingTarget, PairingError> {
+    let target = read(server, code)?;
+    transport::check(&target.http_origin)?;
+    Ok(target)
+}
+
+fn read(server: &str, code: &str) -> Result<PairingTarget, PairingError> {
     for input in [code, server] {
         if let Some(target) = from_link(input) {
             return Ok(target);
@@ -62,7 +91,7 @@ pub fn parse(server: &str, code: &str) -> Result<PairingTarget, PairingError> {
     })
 }
 
-/// A pairing link such as `http://host:3773/pair#token=CODE`.
+/// A pairing link such as `https://host/pair#token=CODE`.
 fn from_link(input: &str) -> Option<PairingTarget> {
     let url = parse_url(input).ok()?;
     let code = token(&url)?;
@@ -97,15 +126,11 @@ fn parse_url(input: &str) -> Result<Url, PairingError> {
     if input.contains("://") {
         return Url::parse(input).map_err(|_| bad());
     }
-    let host = input
-        .split(['/', '#', '?'])
-        .next()
-        .unwrap_or_default()
-        .rsplit_once(':')
-        .map_or(input, |(host, _)| host);
-    let local = matches!(host, "localhost" | "[::1]") || host.starts_with("127.");
-    let scheme = if local { "http" } else { "https" };
-    Url::parse(&format!("{scheme}://{input}")).map_err(|_| bad())
+    let plain = Url::parse(&format!("http://{input}")).map_err(|_| bad())?;
+    if transport::is_loopback(&origin(&plain)) {
+        return Ok(plain);
+    }
+    Url::parse(&format!("https://{input}")).map_err(|_| bad())
 }
 
 /// The scheme, host and port of `url`, as HTTP.
@@ -169,26 +194,15 @@ pub fn pair(target: &PairingTarget, label: &str) -> Result<Endpoint, PairingErro
             ("client_os", "macOS"),
         ]
     };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let send = |token_type| {
-        agent
-            .post(&url)
-            .send_form(form(token_type))
-            .map_err(|error| PairingError::Unreachable(error.to_string()))
-    };
+    let agent: ureq::Agent = transport::agent(&url)?.build().into();
+    let send = |token_type| agent.post(&url).send_form(form(token_type));
     let mut response = send(BOOTSTRAP_TOKEN_TYPE)?;
     // A server from before #910 refuses the name without spending the code.
     if response.status().as_u16() == 400 {
         response = send(FORMER_BOOTSTRAP_TOKEN_TYPE)?;
     }
     let status = response.status();
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|error| PairingError::Unreachable(error.to_string()))?;
+    let body = response.body_mut().read_to_string()?;
     if status.as_u16() == 401 {
         return Err(PairingError::Expired);
     }
@@ -216,9 +230,15 @@ mod tests {
 
     #[test]
     fn reads_a_pairing_link_in_either_field() {
-        let link = "http://192.168.0.2:3773/pair#token=ABC123";
-        assert_eq!(parse("", link), target("http://192.168.0.2:3773", "ABC123"));
-        assert_eq!(parse(link, ""), target("http://192.168.0.2:3773", "ABC123"));
+        let link = "https://192.168.0.2:3773/pair#token=ABC123";
+        assert_eq!(
+            parse("", link),
+            target("https://192.168.0.2:3773", "ABC123")
+        );
+        assert_eq!(
+            parse(link, ""),
+            target("https://192.168.0.2:3773", "ABC123")
+        );
         // The query form is read too.
         assert_eq!(
             parse("", "https://box.example/pair?token=XYZ"),
@@ -236,14 +256,40 @@ mod tests {
             parse("localhost:4317/", "CODE"),
             target("http://localhost:4317", "CODE")
         );
-        // A remote server without a scheme is reached over HTTPS, as on the web.
         assert_eq!(
-            parse("box.example", "CODE"),
-            target("https://box.example", "CODE")
+            parse("[::1]:4317", "CODE"),
+            target("http://[::1]:4317", "CODE")
         );
         assert_eq!(
             parse("ws://127.0.0.1:3773", "CODE"),
             target("http://127.0.0.1:3773", "CODE")
+        );
+        // A remote server without a scheme is reached over HTTPS, as on the web.
+        for server in ["box.example", "192.168.0.2:3773", "127.0.0.1.box.example"] {
+            assert_eq!(
+                parse(server, "CODE"),
+                target(&format!("https://{server}"), "CODE")
+            );
+        }
+        assert_eq!(
+            parse("wss://box.example", "CODE"),
+            target("https://box.example", "CODE")
+        );
+    }
+
+    #[test]
+    fn a_code_is_not_sent_unencrypted_past_this_computer() {
+        let refused = Err(PairingError::Reach(ReachError::Unencrypted(
+            "http://192.168.0.2:3773".into(),
+        )));
+        let link = "http://192.168.0.2:3773/pair#token=ABC123";
+        assert_eq!(parse("", link), refused);
+        assert_eq!(parse(link, ""), refused);
+        assert_eq!(parse("http://192.168.0.2:3773", "CODE"), refused);
+        assert_eq!(parse("ws://192.168.0.2:3773", "CODE"), refused);
+        assert_eq!(
+            parse("", "ftp://box.example/pair#token=ABC123"),
+            Err(PairingError::BadServer("ftp://box.example".into()))
         );
     }
 

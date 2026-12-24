@@ -28,18 +28,9 @@ pub fn home_origin(home_port: u16) -> String {
     format!("ws://127.0.0.1:{home_port}")
 }
 
-/// Whether `origin` is a server on this Mac.
-pub fn is_loopback(origin: &str) -> bool {
-    let Ok(url) = url::Url::parse(origin) else {
-        return false;
-    };
-    match url.host() {
-        Some(url::Host::Domain(domain)) => domain == "localhost",
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
-}
+/// Whether an origin is a server on this Mac: the rule that lets tern reach
+/// one without encryption.
+pub use tern_core::transport::is_loopback;
 
 /// How long a server that ran this long counts as having run well, so its
 /// next crash starts the count again.
@@ -71,16 +62,6 @@ impl Restarts {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_server_on_this_mac_is_one_on_loopback() {
-        assert!(is_loopback("http://127.0.0.1:3773"));
-        assert!(is_loopback("http://localhost:3773"));
-        assert!(is_loopback("http://[::1]:3773"));
-        assert!(!is_loopback("http://192.168.0.2:3773"));
-        assert!(!is_loopback("https://box.example"));
-        assert!(!is_loopback("not a url"));
-    }
 
     #[test]
     fn a_crashing_server_is_restarted_less_often_then_left() {
