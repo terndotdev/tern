@@ -204,10 +204,10 @@ def keep_timings(cargo, target, folder, env):
 # --- The workspace ----------------------------------------------------------
 
 
-def answer(command):
+def answer(command, folder=ROOT):
     pipe = subprocess.PIPE
     code, output, errors = seed_target.finish(
-        command, COMMAND_SECONDS, cwd=ROOT, stdout=pipe, stderr=pipe, text=True
+        command, COMMAND_SECONDS, cwd=folder, stdout=pipe, stderr=pipe, text=True
     )
     if code != 0:
         raise Problem(f"{' '.join(command)} failed:\n{errors.strip()}")

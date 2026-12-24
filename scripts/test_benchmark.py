@@ -1,6 +1,6 @@
 """Tests for scripts/benchmark.py: which results count, what a failed benchmark
-leaves, what a benchmark can reach, and the table. The benchmarks are stand-ins
-that Python runs, so nothing is built.
+leaves, what a benchmark can reach, the turns two checkouts take, and the table.
+The benchmarks are stand-ins that Python runs, so nothing is built.
 
 usage: python3 scripts/test_benchmark.py
 """
@@ -172,34 +172,47 @@ class Environment(unittest.TestCase):
             self.assertEqual(env["CARGO_HOME"], os.path.join(private["HOME"], ".cargo"))
 
 
-class Runs(unittest.TestCase):
+class Script(unittest.TestCase):
     """The whole script, with each benchmark's program a line of Python."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.output = self.folder / "kept" / "result.json"
+        self.output = self.folder / "kept" / "result"
 
-    def run_script(self, programs, *arguments):
-        """Runs the script on `programs`, the code of each benchmark by its name."""
-        found = {name: tuple(name.split("/")) for name in programs}
+    def main(self, checkouts, *arguments):
+        """Runs the script where each folder in `checkouts` holds a checkout, given
+        as the code of its benchmarks by their names, or None for one that does not
+        build. `built` then lists each build's checkout and target folder."""
+        self.built = []
 
-        def build(package, target, _env):
-            return programs[f"{package}/{target}"], {"name": "bench"}
+        def metadata(root, _cargo):
+            return {"root": root, "target_directory": str(self.folder / "target")}
+
+        def targets(metadata):
+            return {name: tuple(name.split("/")) for name in checkouts[metadata["root"]]}
+
+        def build(package, target, env, root):
+            self.built.append((root, env.get("CARGO_TARGET_DIR")))
+            program = checkouts[root][f"{package}/{target}"]
+            if program is None:
+                raise benchmark.Invalid("it did not build")
+            return program, {"name": "bench"}
 
         finish = benchmark.seed_target.finish
 
         def start(command, *rest, **options):
             if command[1:] == ["--bench"]:
                 command = [sys.executable, "-c", command[0]]
+                options["cwd"] = self.folder
             return finish(command, *rest, **options)
 
         printed, errors = io.StringIO(), io.StringIO()
         with contextlib.ExitStack() as patches:
             for holder, name, value in (
-                (benchmark.workspace_crates, "metadata", lambda *_: {"target_directory": self.folder}),
-                (benchmark, "targets", lambda _: found),
+                (benchmark.workspace_crates, "metadata", metadata),
+                (benchmark, "targets", targets),
                 (benchmark, "build", build),
                 (benchmark, "describe", self.describe),
                 (benchmark.seed_target, "finish", start),
@@ -212,12 +225,12 @@ class Runs(unittest.TestCase):
             patches.enter_context(contextlib.redirect_stdout(printed))
             patches.enter_context(contextlib.redirect_stderr(errors))
             code = benchmark.main()
-        return code, printed.getvalue(), json.loads(self.output.read_text(encoding="utf-8"))
+        return code, printed.getvalue()
 
     @staticmethod
-    def describe():
+    def describe(root):
         return {
-            "commit": "abc123",
+            "commit": "abc123" if root == benchmark.ROOT else os.path.basename(root),
             "uncommitted_changes": False,
             "rustc": "rustc 1.99.0",
             "os": "Linux 6.8",
@@ -229,6 +242,13 @@ class Runs(unittest.TestCase):
     @staticmethod
     def printing(document):
         return f"print({json.dumps(document)!r})"
+
+
+class OneCheckout(Script):
+    def run_script(self, programs, *arguments):
+        """Runs the script on `programs`, the code of each benchmark by its name."""
+        code, printed = self.main({benchmark.ROOT: programs}, *arguments)
+        return code, printed, json.loads(self.output.read_text(encoding="utf-8"))
 
     def test_a_result_is_kept_with_its_samples_and_shown_per_frame_and_byte(self):
         code, printed, kept = self.run_script({NAME: self.printing(result())})
@@ -287,6 +307,64 @@ class Runs(unittest.TestCase):
             self.run_script({NAME: self.printing(result())}, "tern-protocol/decoding")
         self.assertIn("No benchmark is named tern-protocol/decoding", str(stopped.exception))
         self.assertIn(NAME, str(stopped.exception))
+
+
+class TwoCheckouts(Script):
+    """--ab, on two folders that stand in for the checkouts."""
+
+    def run_ab(self, reference, candidate, *arguments):
+        """Runs both and returns the exit code and each turn's result by its file."""
+        self.folders = [str(self.folder / name) for name in ("reference", "candidate")]
+        for folder in self.folders:
+            fixture = Path(folder, FIXTURE)
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text(folder, encoding="utf-8")
+        checkouts = dict(zip(self.folders, (reference, candidate)))
+        code, printed = self.main(checkouts, "--ab", *self.folders, *arguments)
+        self.assertEqual(printed, "")
+        return code, {
+            path.name: json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(self.output.iterdir())
+        }
+
+    def test_both_are_built_once_and_then_run_by_turns(self):
+        programs = {NAME: self.printing(result())}
+        code, kept = self.run_ab(programs, programs)
+        self.assertEqual(code, 0)
+        sides = ["reference", "candidate", "candidate", "reference"] * 2
+        self.assertEqual(list(kept), [f"{turn}-{side}.json" for turn, side in enumerate(sides, 1)])
+        self.assertEqual([turn["metadata"]["commit"] for turn in kept.values()], sides)
+        # Not one target folder, where each build would replace the other's.
+        self.assertEqual([root for root, _ in self.built], self.folders)
+        self.assertEqual(len({target for _, target in self.built}), 2)
+
+    def test_each_side_runs_in_its_own_checkout(self):
+        programs = {NAME: self.printing(result())}
+        _, kept = self.run_ab(programs, programs)
+        digests = [
+            turn["benchmarks"][0]["workloads"][0]["fixture_sha256"] for turn in kept.values()
+        ]
+        self.assertEqual(digests[0], digests[3])
+        self.assertNotEqual(digests[0], digests[1])
+
+    def test_a_benchmark_one_side_lacks_or_cannot_build_does_not_stop_the_others(self):
+        working = {NAME: self.printing(result())}
+        code, kept = self.run_ab(working, {**working, "tern-core/new": None})
+        self.assertEqual(code, 1)
+        for name, turn in kept.items():
+            self.assertEqual([found["benchmark"] for found in turn["benchmarks"]], [NAME])
+            lacking = [{"benchmark": "tern-core/new", "reason": "it did not build"}]
+            self.assertEqual(turn["invalid"], lacking if "candidate" in name else [])
+
+    def test_results_that_are_there_already_are_not_mixed_with_new_ones(self):
+        self.output.mkdir(parents=True)
+        old = self.output / "1-reference.json"
+        old.write_text("{}", encoding="utf-8")
+        programs = {NAME: self.printing(result())}
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_ab(programs, programs)
+        self.assertIn("already holds files", str(stopped.exception))
+        self.assertEqual((self.built, old.read_text(encoding="utf-8")), ([], "{}"))
 
 
 class Table(unittest.TestCase):
