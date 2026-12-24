@@ -196,10 +196,15 @@ impl Server {
     }
 
     async fn turn(&mut self) -> TestResult<Turn> {
-        tokio::time::timeout(PATIENCE, self.turns.recv())
-            .await
-            .map_err(|_| "no turn started")?
-            .ok_or_else(|| "the fake provider is gone".into())
+        if let Ok(turn) = tokio::time::timeout(PATIENCE, self.turns.recv()).await {
+            return turn.ok_or_else(|| "the fake provider is gone".into());
+        }
+        // A run that paused starts no turn, and says why.
+        let runs = self.engine.store().unfinished()?.into_iter();
+        let runs: Vec<_> = runs
+            .map(|run| (run.summary.status, run.summary.detail))
+            .collect();
+        Err(format!("no turn started: {runs:?}").into())
     }
 
     /// Waits until the database holds what `read` looks for.
