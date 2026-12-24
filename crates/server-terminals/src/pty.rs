@@ -410,6 +410,8 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn ctrl_c_interrupts_a_conpty_command() {
+        use anyhow::Context as _;
+
         let env = tern_server_paths::programs::process_environment();
         let ping = tern_server_paths::programs::find("ping", &env).unwrap();
         let env: Vec<_> = env
@@ -424,30 +426,37 @@ mod tests {
             Grid { cols: 80, rows: 24 },
         )
         .unwrap();
+        let mut output = String::new();
+        let mut stage = "waiting for the first ping reply";
         let interrupted = tokio::time::timeout(Duration::from_secs(30), async {
-            let mut output = String::new();
-            while let Some(PtyEvent::Output(chunk)) = rx.recv().await {
-                output.push_str(&chunk);
-                if output.contains("127.0.0.1") {
-                    pty.write_bytes(vec![3]).await.unwrap();
-                    while let Some(event) = rx.recv().await {
-                        if matches!(event, PtyEvent::Exit { .. }) {
-                            return true;
-                        }
-                    }
+            loop {
+                match rx.recv().await {
+                    Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
+                    event => anyhow::bail!("ping stopped before its first reply: {event:?}"),
+                }
+                // The address also appears in the header. Wait until ping is
+                // actually receiving replies before sending the interrupt.
+                if output.contains("TTL=") {
                     break;
                 }
             }
-            false
+            stage = "writing Ctrl+C to ConPTY";
+            pty.write_bytes(vec![3]).await.context("write Ctrl+C")?;
+            stage = "waiting for the Exit event after Ctrl+C";
+            loop {
+                match rx.recv().await {
+                    Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
+                    Some(PtyEvent::Exit { .. }) => return Ok(()),
+                    None => anyhow::bail!("the event stream closed without an Exit event"),
+                }
+            }
         })
         .await;
-        if !matches!(interrupted, Ok(true)) {
+        if !matches!(interrupted, Ok(Ok(()))) {
+            let exited = *pty.exited_receiver().borrow();
             pty.end("fixture", "interrupt").await;
+            panic!("{stage}: {interrupted:?}; child exited: {exited}; output: {output:?}");
         }
-        assert!(
-            matches!(interrupted, Ok(true)),
-            "ConPTY did not interrupt ping"
-        );
     }
 
     #[cfg(unix)]
