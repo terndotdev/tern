@@ -290,8 +290,8 @@ fn limited_life<T>(
         agent_limit,
     );
     let result = runtime.block_on(async {
-        engine.set_enabled(true);
-        // As the runner does when the server starts.
+        // Enable directly so the startup sweep below is the only one running.
+        engine.enabled.send_replace(true);
         engine.sweep().await.unwrap();
         body(engine).await
     });
