@@ -12,6 +12,11 @@ layer = "feature"
 feature = "preview"
 part = "view"
 
+# AppKit's views live on the main thread, where the test harness runs no test.
+[[test]]
+name = "mac_title_bar"
+harness = false
+
 [dependencies]
 base64.workspace = true
 gpui-kit.workspace = true
@@ -43,6 +48,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "objc2"] }
 objc2-foundation = { version = "0.3", features = ["NSBundle", "NSError", "NSGeometry", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSString", "NSURL", "NSURLRequest", "NSValue", "NSDictionary"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKSnapshotConfiguration", "WKUIDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSGraphics"] }
+objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }

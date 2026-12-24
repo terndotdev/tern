@@ -360,7 +360,23 @@ impl PageView {
     fn new(configuration: &WKWebViewConfiguration, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Placement::default());
         // SAFETY: WKWebView's designated initializer, with a new configuration.
-        unsafe { msg_send![super(this), initWithFrame: UNPLACED, configuration: configuration] }
+        let this: Retained<Self> = unsafe {
+            msg_send![super(this), initWithFrame: UNPLACED, configuration: configuration]
+        };
+        // WebKit pushes a page down by as much as its view reaches under an
+        // opaque title bar, which the window has in full screen. A page in the
+        // conversation scrolls up under it, and stood still on screen while
+        // its frame moved (#1416). tern lays its pages out clear of the title
+        // bar itself. The setter is not in WebKit's public headers, so the
+        // web view is asked for it first.
+        let adjusts = objc2::sel!(_setAutomaticallyAdjustsContentInsets:);
+        if this.respondsToSelector(adjusts) {
+            // SAFETY: the web view answers the setter, which takes a BOOL.
+            unsafe {
+                let _: () = msg_send![&*this, _setAutomaticallyAdjustsContentInsets: false];
+            }
+        }
+        this
     }
 
     fn set_size(&self, size: Option<(u32, u32)>) {
@@ -462,6 +478,13 @@ impl Delegate {
         };
         let _ = self.ivars().events.send(HostEvent::Failed { url, failure });
     }
+}
+
+/// A page's web view, in no window yet.
+pub fn page_view(mtm: MainThreadMarker) -> Retained<WKWebView> {
+    // SAFETY: a new configuration, on the main thread.
+    let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
+    PageView::new(&configuration, mtm).into_super()
 }
 
 impl MacWebView {
