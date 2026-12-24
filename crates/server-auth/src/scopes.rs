@@ -61,8 +61,8 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// which runs then start, and saving a draft of one. Removing a worktree it made needs
 /// what upstream asks of one that removes any. A provider's global skills are files of the user's
 /// own, and changing one changes what its agent is told to do, and may run by itself, in every
-/// session: that asks what a hook does. An export takes every thread along, and the server lets
-/// only its own app at it.
+/// session: that asks what a hook does. Exports and imports act on every thread, an import
+/// brings hooks and global skills too, and the server lets only its own app at them.
 fn own(tag: &str) -> Option<&'static [&'static str]> {
     Some(match tag {
         "workBoard.issues"
@@ -91,7 +91,11 @@ fn own(tag: &str) -> Option<&'static [&'static str]> {
         | "workflows.approveDefinition"
         | "workflows.removeDefinition"
         | "tern.backup.survey"
-        | "tern.backup.export" => &[ORCHESTRATION_OPERATE],
+        | "tern.backup.export"
+        | "tern.backup.inspect"
+        | "tern.backup.discard"
+        | "tern.backup.lastImport" => &[ORCHESTRATION_OPERATE],
+        "tern.backup.import" => &[ORCHESTRATION_OPERATE, PROVIDERS_MANAGE],
         "workflows.removeWorktree" => &[SOURCE_CONTROL_WRITE],
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
@@ -428,12 +432,25 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_takes_every_thread() {
+    fn a_backup_acts_on_every_thread() {
         let read = held(&[ORCHESTRATION_READ]);
-        for tag in ["survey", "export"] {
+        for tag in [
+            "survey",
+            "export",
+            "inspect",
+            "import",
+            "discard",
+            "lastImport",
+        ] {
             let refused = missing(&format!("tern.backup.{tag}"), None, &read);
             assert_eq!(refused, Some(ORCHESTRATION_OPERATE.into()), "{tag}");
         }
+        // It replaces the agents' hooks and skills as well.
+        let operate = held(&[ORCHESTRATION_OPERATE]);
+        assert_eq!(
+            missing("tern.backup.import", None, &operate),
+            Some(PROVIDERS_MANAGE.into())
+        );
     }
 
     #[test]

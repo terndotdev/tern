@@ -1,6 +1,6 @@
 //! A provider that runs in the test process, so own mode's turns run without Node or a model:
 //! each turn completes as soon as it starts, with no items of its own, and a session opened
-//! again resumes the thread it had. It takes the `codex`
+//! again resumes the thread it had, unless it is told the thread may be gone. It takes the `codex`
 //! driver's instances, so a thread on the default `codex` instance runs on it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -296,13 +296,27 @@ impl SessionRuntime for FakeSession {
                 Operation::EnsureThread => {
                     let mut thread = input["existingProviderThread"].clone();
                     thread["providerSessionId"] = json!(session_id);
+                    // One that broke is replaced by another conversation.
+                    let fresh = if thread["status"] == "error" {
+                        "fresh-"
+                    } else {
+                        ""
+                    };
+                    let of = thread["id"].as_str().unwrap_or_default();
                     thread["nativeThreadRef"] = json!({
                         "driver": driver,
-                        "nativeId": format!("fake-thread-{}", thread["id"].as_str().unwrap_or_default()),
+                        "nativeId": format!("fake-thread-{fresh}{of}"),
                         "strength": "strong",
                     });
                     thread["status"] = json!("idle");
                     Ok(thread)
+                }
+                // As Claude does, whose conversation is on another computer or lost.
+                Operation::ResumeThread if input["importedNativeSession"] == true => {
+                    Err(AdapterError::Failed(RpcError::new(
+                        RpcError::FAILED,
+                        "fake provider has no conversation to resume",
+                    )))
                 }
                 // A session opened again picks up the thread it had.
                 Operation::ResumeThread => {

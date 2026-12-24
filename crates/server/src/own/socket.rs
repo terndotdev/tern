@@ -17,7 +17,9 @@ use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use tern_protocol::backup::{EXPORT_BACKUP, SURVEY_BACKUP};
+use tern_protocol::backup::{
+    DISCARD_BACKUP, EXPORT_BACKUP, IMPORT_BACKUP, INSPECT_BACKUP, LAST_BACKUP_IMPORT, SURVEY_BACKUP,
+};
 use tern_protocol::workflow;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, broadcast, mpsc};
@@ -809,7 +811,8 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
-        SURVEY_BACKUP | EXPORT_BACKUP => {
+        SURVEY_BACKUP | EXPORT_BACKUP | INSPECT_BACKUP | IMPORT_BACKUP | DISCARD_BACKUP
+        | LAST_BACKUP_IMPORT => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();
