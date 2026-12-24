@@ -5,6 +5,9 @@
 mod text;
 mod toml;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde_json::{Map, Value, json};
 use tern_server_store::settings_secrets::{self, Mapped};
 
@@ -34,7 +37,7 @@ const NAMED: [&str; 16] = [
 
 /// How a name ends that has one of [`NAMED`] in it for something else: a count, a file, a
 /// variable's name or a program that gives one.
-const NOT: [&str; 28] = [
+const NOT: [&str; 29] = [
     "age",
     "budget",
     "command",
@@ -46,6 +49,7 @@ const NOT: [&str; 28] = [
     "expiry",
     "export",
     "file",
+    "format",
     "helper",
     "jar",
     "length",
@@ -109,20 +113,28 @@ fn is_credential(name: &str, value: &str) -> bool {
         && !(value.trim().parse::<f64>().is_ok() && counts())
 }
 
+/// What stands for a credential, whole: `${KEY}` and `$(…)` anywhere, else `$KEY`, `$env:KEY`,
+/// `$self.key`, `$1`, `%KEY%`, `%s`, `<key>` or `{key}`. A password may start with any of these
+/// marks.
+#[expect(
+    clippy::expect_used,
+    reason = "a constant pattern that the tests below compile"
+)]
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\$\{[^}]*\}|\$\([^)]*\)|\A(?:\$[A-Za-z_]\w*(?:[.:/]\w+)*[.:/-]?|\$[0-9$@*#?!]?",
+        r"|%\w+%|(?:%(?:\(\w+\))?[a-z0-9@]?[.:/]?)+|<[^<>]+>.*|\{.*\})\z",
+    ))
+    .expect("a constant pattern")
+});
+
 /// Whether a value could be a credential: not a switch, nor the name of the variable or the
 /// placeholder that stands for one.
 fn is_literal(value: &str) -> bool {
     let value = value.trim();
-    let mut start = value.chars();
-    let stands_for_one = match (start.next(), start.next()) {
-        // `$1`, but not `$2b$10$…`.
-        (Some('$'), Some(next)) => !next.is_ascii_digit() || value.len() == 2,
-        (Some('$' | '<' | '{' | '%'), _) => true,
-        _ => value.contains("${"),
-    };
     let nothing = ["true", "false", "none", "null", "nil"];
     let nothing = nothing.iter().any(|word| value.eq_ignore_ascii_case(word));
-    !(value.is_empty() || nothing || stands_for_one)
+    !(value.is_empty() || nothing || PLACEHOLDER.is_match(value))
 }
 
 /// Whether a list of packages has one of this name at this version: `"js-tokens": "^4.0.0"`.
@@ -305,6 +317,8 @@ mod tests {
                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000",
                 "DB_PASSWORD": "123456",
                 "PIN_SECRET": "1.2.3",
+                "SYMBOL_PASSWORD": "%Summer2026!",
+                "NPM_TOKEN": "%NPM_TOKEN%",
                 "LANG": "ko",
             },
             "db": { "password": 123456, "hash": "$2b$10$fake", "secret": "$2b$10$fake" },
@@ -330,6 +344,7 @@ mod tests {
             json!({
                 "env": {
                     "GITHUB_TOKEN": "${GITHUB_TOKEN}",
+                    "NPM_TOKEN": "%NPM_TOKEN%",
                     "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000",
                     "LANG": "ko",
                 },
@@ -364,6 +379,7 @@ mod tests {
                 "env.ANTHROPIC_API_KEY",
                 "env.DB_PASSWORD",
                 "env.PIN_SECRET",
+                "env.SYMBOL_PASSWORD",
                 "headers.Authorization",
                 "hooks.command",
                 "pairs",
@@ -375,6 +391,39 @@ mod tests {
                 "variables.value",
             ]
         );
+    }
+
+    #[test]
+    fn only_a_whole_placeholder_stands_for_a_credential() {
+        for password in [
+            "$ummer!26",
+            "$2b$10$x",
+            "%Summer2026!",
+            "<abc",
+            "{ab}c1",
+            "a$b",
+            "$a-1",
+        ] {
+            assert!(is_literal(password), "{password}");
+        }
+        for placeholder in [
+            "$KEY",
+            "$env:KEY",
+            "$self.key",
+            "$1",
+            "$",
+            "pre-${KEY}",
+            "$(cat key)",
+            "%KEY%",
+            "%s",
+            "%(key)s",
+            "<your key>",
+            "{key}",
+            "{{ key }}",
+            "${{ secrets.KEY }}",
+        ] {
+            assert!(!is_literal(placeholder), "{placeholder}");
+        }
     }
 
     #[test]

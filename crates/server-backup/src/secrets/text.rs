@@ -41,7 +41,7 @@ enum Sure {
 /// `value` in it is the credential when there is more to take out. In a pattern, `NAME` is a
 /// field's name, `UPPER` a variable's, `WORD` a value, `LINE` some of a command and `Q` a
 /// quotation mark.
-const RULES: [(Sure, &str); 22] = [
+const RULES: [(Sure, &str); 23] = [
     // `https://user:password@host`
     (Sure::Yes, r"://(?P<out>[^/\s:@Q]*:(?P<value>[^/\s?#Q]+)@)"),
     // `https://host/?token=…`
@@ -86,6 +86,11 @@ const RULES: [(Sure, &str); 22] = [
     (
         Sure::Yes,
         r"(?m)^\s*(?:-\s+)?(?P<name>NAME)[ \t]*[:=][ \t]*(?P<out>WORD)\s*$",
+    ),
+    // The same with a mark that ends a word elsewhere: `password: a&b{1`.
+    (
+        Sure::Opaque,
+        r"(?m)^\s*(?:-\s+)?(?P<name>NAME)[ \t]*[:=][ \t]*(?P<out>[^\sQ]+[;&|<>,()\[\]{}\\][^\sQ;,]+)\s*$",
     ),
     // `--api-key …`, `--password=…`
     (
@@ -235,6 +240,14 @@ fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
             let after = &text[value.end()..];
             let goes_on = after.starts_with(['(', '[', '{', '<']) && !after.starts_with("</");
             let value = value.as_str();
+            // `parts[1]`, `hash(salt)` and `<your key>`.
+            let computed = !in_setting
+                && (value
+                    .trim_end_matches([',', ';'])
+                    .ends_with([')', ']', '}', '>'])
+                    && value.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    || value.starts_with('<')
+                        && after.lines().next().is_some_and(|line| line.contains('>')));
             // The next option, or the rest of a path: `secrets::read`.
             let is_next = value.starts_with('-') && before.is_some_and(char::is_whitespace)
                 || value.starts_with([':', '/']) && before == Some(':');
@@ -253,7 +266,11 @@ fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
                         && value.contains(|c: char| c.is_ascii_alphabetic())
                 }
             };
-            if secret && enough && !goes_on && !is_next && (in_use || !stands_in(value, in_setting))
+            if secret
+                && enough
+                && !(goes_on || computed)
+                && !is_next
+                && (in_use || !stands_in(value, in_setting))
             {
                 found.push(out.range());
             }
@@ -266,6 +283,8 @@ fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
 /// Whether instructions or code write `value` where a credential goes: `YOUR_API_KEY`,
 /// `self.token`, `string`. An `example` in a setting may be the one in use.
 fn stands_in(value: &str, in_setting: bool) -> bool {
+    // A real one may have such a part between its digits.
+    let few_digits = value.chars().filter(char::is_ascii_digit).count() < 4;
     const PARTS: [&str; 9] = [
         "...",
         "…",
@@ -325,7 +344,8 @@ fn stands_in(value: &str, in_setting: bool) -> bool {
     ];
     let lower = value.to_lowercase();
     let explains = |value: &str| {
-        !value.contains(char::is_alphanumeric) || PARTS.iter().any(|part| value.contains(part))
+        !value.contains(char::is_alphanumeric)
+            || few_digits && PARTS.iter().any(|part| value.contains(part))
     };
     !in_setting && explains(&lower)
         || WORDS.contains(&lower.trim_end_matches(['.', ':', '!', '?']))
@@ -385,6 +405,9 @@ mod tests {
             "export DB_PASSWORD=12345",
             "PIN_PASSWORD=1",
             "DB_PASSWORD=1.2.3",
+            "export DB_PASSWORD='$ummer2026!'",
+            "db:\n  password: Sum{mer&2026\n",
+            "API_KEY=yourcompany-8412-9930",
             "password: admin",
             "curl -u al:admin https://host",
             "curl -sS \\\n  -u al:pw \\\n  https://x",
@@ -435,6 +458,8 @@ mod tests {
             r#"run(["docker", "-u", "1000:1000", "--token", "--url", "-u", "https://x"])"#,
             "mysql -u root -p shop\nmysql -P3306",
             "secrets:\n  - GITHUB_TOKEN\ntokens: []",
+            "token = parts[10]\npassword: Option<[u8; 32]>,\nsecret = hash(&salt1, 2)",
+            "API_KEY=\"<your api key>\"\ntoken_text = \"%s:%s\"\n$token = $this->token;\nset API_KEY=%1\nprintf 'token=%s'",
         ] {
             assert_eq!(
                 credentials(text, false)
