@@ -57,8 +57,11 @@ pub enum Problem {
     NameEmpty,
     /// Not 1 to 64 lowercase letters, digits and single hyphens with none at either end.
     NameInvalid,
-    /// Another skill written in tern has the name.
+    /// Another skill where this one goes has the name: one written in tern, or a global one of
+    /// the agent.
     NameTaken,
+    /// A skill written in tern, which the agent gets too, has the name.
+    NameInTern,
     /// The agent of this name already has a skill of its own by the name, which would hide
     /// one of the two.
     NameUsedBy(String),
@@ -95,13 +98,7 @@ impl Draft {
         saved: &BTreeMap<String, CustomSkill>,
         providers: &[ServerProvider],
     ) -> Result<BTreeMap<String, Option<CustomSkill>>, Problem> {
-        let name = self.name.trim();
-        if name.is_empty() {
-            return Err(Problem::NameEmpty);
-        }
-        if !valid_name(name) {
-            return Err(Problem::NameInvalid);
-        }
+        let name = self.checked_name()?;
         let renamed = editing != Some(name);
         if renamed {
             if saved.contains_key(name) {
@@ -119,6 +116,27 @@ impl Draft {
                 return Err(Problem::NameUsedBy(agent));
             }
         }
+        let mut patch = BTreeMap::from([(name.to_owned(), Some(self.checked_text()?))]);
+        if let Some(old) = editing.filter(|_| renamed) {
+            patch.insert(old.to_owned(), None);
+        }
+        Ok(patch)
+    }
+
+    /// The name, when it is one a skill can have.
+    pub(crate) fn checked_name(&self) -> Result<&str, Problem> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(Problem::NameEmpty);
+        }
+        if !valid_name(name) {
+            return Err(Problem::NameInvalid);
+        }
+        Ok(name)
+    }
+
+    /// The description and the instructions, when a skill can have them.
+    pub(crate) fn checked_text(&self) -> Result<CustomSkill, Problem> {
         let description = self.description.trim();
         if description.is_empty() {
             return Err(Problem::DescriptionEmpty);
@@ -133,15 +151,10 @@ impl Draft {
         if instructions.chars().count() > INSTRUCTIONS_MAX {
             return Err(Problem::InstructionsTooLong);
         }
-        let skill = CustomSkill {
+        Ok(CustomSkill {
             description: description.to_owned(),
             instructions: instructions.to_owned(),
-        };
-        let mut patch = BTreeMap::from([(name.to_owned(), Some(skill))]);
-        if let Some(old) = editing.filter(|_| renamed) {
-            patch.insert(old.to_owned(), None);
-        }
-        Ok(patch)
+        })
     }
 }
 

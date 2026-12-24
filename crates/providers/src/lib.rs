@@ -4,8 +4,8 @@
 //! the Claude Code CLI's install and sign-in, the Claude accounts tern keeps,
 //! adding an account to an agent, which Claude account tern switches to and
 //! when, which picks change a thread's Google account or Codex home, the
-//! skills and hooks the user writes in tern, and how a command is typed in a
-//! server's terminal.
+//! skills and hooks the user writes in tern, the global skills each agent keeps
+//! of its own, and how a command is typed in a server's terminal.
 
 pub mod account_setup;
 pub mod account_switch;
@@ -27,6 +27,7 @@ pub mod custom_hooks;
 pub mod custom_skills;
 #[cfg(debug_assertions)]
 pub mod debug_limits;
+pub mod global_skills;
 pub mod google_accounts;
 pub mod model_options;
 pub mod model_picker;
