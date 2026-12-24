@@ -763,7 +763,7 @@ People and agents write workflows of their own as JSON files (#1421, `crates/ser
 - **One path.** `definitions/format.rs` compiles a definition to a `Template`, which tern's own are too, so starts, schedules, plans and other agents work on both. `workflows.subscribe` lists the approved versions with tern's own, as `custom/<name>` with their `definitionHash`, and every template with its inputs and what may start it.
 - **What a person approves by.** `workflows.readDefinition` gives the draft's steps as a plan. Each agent's step says what it may do (`access`): its mode, its worktree, and whether it can publish without asking.
 - **What was edited by hand** has no name of who saved it, and the stream shows it with the next change made over a connection, since tern does not watch the folder.
-- **Support.** A server that answers these methods has the `workflowDefinitions` capability. tern's own client does not ask for them yet.
+- **Support.** A server that answers these methods has the `workflowDefinitions` capability. tern's own client asks for them there alone, for the library on its [Workflows page](ui.md#workflow-library).
 
 ### Providers in own mode
 
