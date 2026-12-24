@@ -2,6 +2,11 @@
 
 use std::path::Path;
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::with_console_interrupts;
+
 /// What names the user's folders, for shells whose startup files and history are to be in the
 /// scratch `home` and not the developer's.
 pub(crate) fn scratch_home(home: &Path) -> Vec<(String, Option<String>)> {

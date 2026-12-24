@@ -119,6 +119,14 @@ async fn powershell_starts_by_itself_and_its_commands_end_with_the_terminal() {
 
 #[tokio::test]
 async fn ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping() {
+    crate::testing::with_console_interrupts(
+        "manager::tests::windows::ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping",
+        check_powershell_interrupt(),
+    )
+    .await;
+}
+
+async fn check_powershell_interrupt() {
     let dir = tempfile::tempdir().unwrap();
     let manager = manager_with_shell(dir.path(), None);
     let mut sub = manager.subscribe();

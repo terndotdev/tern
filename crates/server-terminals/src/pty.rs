@@ -410,65 +410,15 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn ctrl_c_interrupts_a_conpty_command() {
-        const PROBE: &str = "TERN_TEST_CONPTY_CTRL_C_PROBE";
-        if let Ok(mode) = std::env::var(PROBE) {
-            if mode == "enable" {
-                windows::enable_interrupts_in_probe().unwrap();
-            } else {
-                assert_eq!(mode, "inherit");
-            }
-            let result = ping_interrupt(Duration::from_secs(6)).await;
-            println!("CI_CONPTY_RESULT={mode}: {result:?}");
-            return;
-        }
-
-        let Err(failure) = ping_interrupt(Duration::from_secs(30)).await else {
-            return;
-        };
-        // Report whether an explicit opt-in in another process changes the
-        // result. Neither probe can make the original assertion pass.
-        let inherited = interrupt_probe(PROBE, "inherit").await;
-        let enabled = interrupt_probe(PROBE, "enable").await;
-        panic!(
-            "{failure}\nProbe with inherited setting: {inherited}\nProbe with Ctrl+C enabled: {enabled}"
-        );
+        crate::testing::with_console_interrupts(
+            "pty::tests::ctrl_c_interrupts_a_conpty_command",
+            check_ping_interrupt(),
+        )
+        .await;
     }
 
     #[cfg(windows)]
-    async fn interrupt_probe(variable: &str, mode: &str) -> String {
-        let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
-        command
-            .args([
-                "--exact",
-                "pty::tests::ctrl_c_interrupts_a_conpty_command",
-                "--nocapture",
-            ])
-            .env(variable, mode)
-            .kill_on_drop(true);
-        match tokio::time::timeout(Duration::from_secs(15), command.output()).await {
-            Ok(Ok(output)) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if output.status.success()
-                    && let Some(result) = stdout.lines().find_map(|line| {
-                        line.split_once("CI_CONPTY_RESULT=")
-                            .map(|(_, result)| result)
-                    })
-                {
-                    return result.to_owned();
-                }
-                format!(
-                    "probe exited with {}: {stdout}{}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                )
-            }
-            Ok(Err(error)) => format!("could not start probe: {error}"),
-            Err(_) => "probe timed out".to_owned(),
-        }
-    }
-
-    #[cfg(windows)]
-    async fn ping_interrupt(timeout: Duration) -> Result<(), String> {
+    async fn check_ping_interrupt() {
         use anyhow::Context as _;
 
         let env = tern_server_paths::programs::process_environment();
@@ -487,7 +437,7 @@ mod tests {
         .unwrap();
         let mut output = String::new();
         let mut stage = "waiting for the first ping reply";
-        let interrupted = tokio::time::timeout(timeout, async {
+        let interrupted = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 match rx.recv().await {
                     Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
@@ -514,11 +464,8 @@ mod tests {
         if !matches!(interrupted, Ok(Ok(()))) {
             let exited = *pty.exited_receiver().borrow();
             pty.end("fixture", "interrupt").await;
-            return Err(format!(
-                "{stage}: {interrupted:?}; child exited: {exited}; output: {output:?}"
-            ));
+            panic!("{stage}: {interrupted:?}; child exited: {exited}; output: {output:?}");
         }
-        Ok(())
     }
 
     #[cfg(unix)]
