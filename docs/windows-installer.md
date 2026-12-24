@@ -2,14 +2,42 @@
 
 The unsigned setup program targets Windows 11 x86_64. It packages the folder
 from [the Windows ZIP build](windows.md), including the two executables, the
-Claude adapter and licenses. Node remains a prerequisite. The installer does
-not download Node or start tern.
+Claude adapter and licenses. Setup and removal work without Node. Install
+Node 18.14 or later separately for the desktop app to start the local server.
+Setup does not download Node or start tern.
 
 Inno Setup provides a non-elevated install mode, a Start menu shortcut, an
 Installed apps entry, an uninstall log and silent operation. Using these
 features keeps Windows registration and removal in the installer tool and adds
 no Rust dependency. The stable application identifier lets the same installer
 upgrade an existing installation in place.
+
+## Verify a release
+
+Windows is still in rehearsal. These steps apply when a release includes
+Windows files. For a test build, follow [Windows](windows.md) instead.
+
+Download `tern-windows-x86_64.exe`, `SHA256SUMS-windows`,
+`SHA256SUMS-windows.sig` and `tern-release.asc` from the same release.
+For the optional PowerShell installer, download `install-windows.ps1` too.
+Use GnuPG in a new directory for keys. In PowerShell, run each command
+separately and stop on any error.
+
+```powershell
+$keys = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+gpg --homedir $keys.FullName --import .\tern-release.asc
+gpg --homedir $keys.FullName --no-auto-key-retrieve --verify .\SHA256SUMS-windows.sig .\SHA256SUMS-windows
+Get-Content .\SHA256SUMS-windows
+Get-FileHash .\tern-windows-x86_64.exe -Algorithm SHA256
+```
+
+Require a good signature and compare the signer's full primary fingerprint
+with the [release key pin](release.md#platform-contract) from a trusted
+checkout. Check the installer hash against its line in the signed file.
+Verify the script the same way with `Get-FileHash .\install-windows.ps1`
+before using it. The script runs the installer beside it and checks the
+installer hash again. Pass the 64 hex digits from the installer's line as
+`-Sha256`. Use `-Silent` for unattended installation.
 
 ## Build the setup program
 
