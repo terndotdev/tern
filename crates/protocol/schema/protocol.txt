@@ -3814,6 +3814,8 @@ type workflow::WorkflowRun (read and written) = {
   title: string
   subject?: workflow::WorkflowRunSubject | null (as read)
   subject: workflow::WorkflowRunSubject | null (as written)
+  coordinator?: workflow::WorkflowThread | null (as read)
+  coordinator: workflow::WorkflowThread | null (as written)
   status: workflow::WorkflowRunStatus
   detail?: string | null (as read)
   detail: string | null (as written)

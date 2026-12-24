@@ -74,7 +74,7 @@ fn fitting(threads: &Threads, step: &str, agent: &Value, needs: &Needs) -> Asked
 
 /// Checks that `agent`, of `provider` as clients see it, works in the runtime `mode` of `step`. A
 /// provider that says nothing of its modes takes any. `Err` says what does not fit.
-fn holds_to(
+pub(super) fn holds_to(
     mode: &str,
     step: &str,
     agent: &Value,

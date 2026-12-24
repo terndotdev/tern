@@ -33,6 +33,7 @@ use super::command::{Command, Kind};
 use super::thread::iso;
 use super::watches::LinkSync;
 use super::{Answer, Threads};
+use crate::turns::intake::Message;
 use tern_server_vcs::pull_requests::{Key, shell};
 use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 
@@ -530,6 +531,22 @@ impl Threads {
             Answer::Exit(Err(error)) => Err(error.to_string()),
             Answer::Defect(defect) => Err(defect),
         }
+    }
+
+    /// Tells the thread's agent the `notice` ([`super::watches::notice`]), once however often the
+    /// same `command_id` is sent. `Err` holds the refusal.
+    pub async fn tell(
+        self: &Arc<Self>,
+        command_id: String,
+        thread_id: &str,
+        notice: Message,
+    ) -> Result<(), String> {
+        self.dispatch_server(Command {
+            command_id,
+            thread_id: thread_id.to_owned(),
+            kind: Kind::Message(Box::new(notice)),
+        })
+        .await
     }
 }
 

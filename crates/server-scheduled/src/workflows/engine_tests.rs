@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::tz::TimeZone;
 use serde_json::json;
@@ -863,6 +863,8 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
 
 #[path = "agents_tests.rs"]
 mod agents_tests;
+#[path = "coordinators_tests.rs"]
+mod coordinators_tests;
 #[path = "definitions_tests.rs"]
 mod definitions_tests;
 #[path = "fan_out_tests.rs"]

@@ -251,6 +251,10 @@ pub struct WorkflowRun {
     pub title: String,
     #[serde(default)]
     pub subject: Option<WorkflowRunSubject>,
+    /// The thread whose agent started it, and is told when it ends or needs a
+    /// person. `None` when a person or a schedule started it.
+    #[serde(default)]
+    pub coordinator: Option<WorkflowThread>,
     pub status: WorkflowRunStatus,
     /// Why it is paused or how it ended, for a person.
     #[serde(default)]
@@ -524,7 +528,7 @@ pub struct WorkflowStep {
     pub ended_at: Option<String>,
 }
 
-/// The thread an agent step works in.
+/// A thread of a run: one an agent step works in, or its coordinator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowThread {

@@ -35,16 +35,16 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
+use super::coordinators::Refused;
 use super::definitions::{self, Defined, Folder};
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool, kind_of};
 use super::pools::{self, Beginning, Begun};
@@ -64,9 +64,9 @@ pub const RESUME_AFTER: [Duration; 3] = [
 /// How often the runner looks for runs to resume (`SWEEP_EVERY`).
 const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
-const PAUSED_BY_YOU: &str = "Paused by you. Resume the run to go on.";
+pub(super) const PAUSED_BY_YOU: &str = "Paused by you. Resume the run to go on.";
 const CANCELLED_BY_YOU: &str = "Cancelled by you.";
-const TURNED_OFF: &str = "Workflows were turned off, so the run paused after the step it was \
+pub(super) const TURNED_OFF: &str = "Workflows were turned off, so the run paused after the step it was \
      running. Turn workflows on and resume the run to go on.";
 
 pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -330,6 +330,8 @@ pub enum EngineError {
         version: u32,
         error: PlanError,
     },
+    /// An agent asked for what its thread may not do.
+    Refused(Refused),
     Store(StoreError),
 }
 
@@ -394,12 +396,19 @@ impl std::fmt::Display for EngineError {
                 "Version {version} of the {workflow} workflow cannot run, because {error}. \
                  This is a problem in tern: update it, or report the problem."
             ),
+            Self::Refused(refused) => refused.fmt(f),
             Self::Store(error) => error.fmt(f),
         }
     }
 }
 
 impl std::error::Error for EngineError {}
+
+impl From<rusqlite::Error> for EngineError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Store(error.into())
+    }
+}
 
 impl From<StoreError> for EngineError {
     fn from(error: StoreError) -> Self {
@@ -488,7 +497,7 @@ pub struct Engine {
     executor: Arc<dyn Executor>,
     /// How many agent steps work at once.
     agent_limit: u32,
-    enabled: AtomicBool,
+    enabled: watch::Sender<bool>,
     drives: Mutex<HashMap<String, Drive>>,
     /// Told whenever a drive ends.
     settled: Notify,
@@ -517,7 +526,7 @@ impl Engine {
             templates,
             executor,
             agent_limit,
-            enabled: AtomicBool::new(false),
+            enabled: watch::Sender::new(false),
             drives: Mutex::default(),
             settled: Notify::new(),
         })
@@ -556,13 +565,18 @@ impl Engine {
     }
 
     pub fn enabled(&self) -> bool {
-        self.enabled.load(Ordering::SeqCst)
+        *self.enabled.borrow()
+    }
+
+    /// Wakes when workflows are turned on or off.
+    pub(super) fn switched(&self) -> watch::Receiver<bool> {
+        self.enabled.subscribe()
     }
 
     /// Turns workflows on or off. Turned on, the runs a restart or an earlier switch left
     /// unfinished go on; turned off, each run pauses once the step it is running finishes.
     pub fn set_enabled(self: &Arc<Self>, enabled: bool) {
-        let was = self.enabled.swap(enabled, Ordering::SeqCst);
+        let was = self.enabled.send_replace(enabled);
         if enabled && !was {
             let engine = self.clone();
             tokio::spawn(async move { engine.sweep_logged().await });
@@ -653,7 +667,7 @@ impl Engine {
 
     /// Stops what a cancelled run was doing in its steps' `threads`, and gives its places to the
     /// next in line.
-    async fn stopped(self: &Arc<Self>, run_id: &str, threads: Vec<StepThread>) {
+    pub(super) async fn stopped(self: &Arc<Self>, run_id: &str, threads: Vec<StepThread>) {
         if let Some(drive) = self.lock_drives().get(run_id) {
             drive.wake.notify_one();
         }
@@ -824,7 +838,7 @@ impl Engine {
     /// Gives the places in pools that are free to the next in line, and goes on with their runs.
     /// Nothing of the `idle` runs is under way. While workflows are off, the places wait for the
     /// sweep that follows turning them on.
-    async fn hand_out(self: &Arc<Self>, idle: Vec<String>) {
+    pub(super) async fn hand_out(self: &Arc<Self>, idle: Vec<String>) {
         if !self.enabled() {
             return;
         }

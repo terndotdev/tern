@@ -1,0 +1,232 @@
+[
+  {
+    "name": "list_workflows",
+    "title": "List workflows",
+    "description": "The workflows of this server: runs of several agents' turns and a person's decisions, which tern carries out. `workflows` has every one a run can start from, with its inputs (`kind`, `required`, `maxLength`, and `defaultModel`, the agent a role has when a start names no other) and what may start it. `definitions` has the ones people and agents wrote, with `status`: `draft` and `invalid` ones start nothing until a person approves them, and `approved.version` is the version in use. Look here before you write one.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "title": "List workflows",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "workflow_guide",
+    "title": "Read how to write a workflow",
+    "description": "How to write a workflow definition: the steps from draft to run, every field of the JSON, and two whole examples. Read it before your first `save_workflow_draft`.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    },
+    "annotations": {
+      "title": "Read how to write a workflow",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_workflow_definition",
+    "title": "Read a workflow definition",
+    "description": "One definition whole: its `content`, its `hash`, and its steps with what each agent may do. When the draft differs from the version in use, `inUse` has that one too. Pass the `hash` as `madeFrom` to save a change of it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The definition's `name` from `list_workflows`, without `custom/`."
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "annotations": {
+      "title": "Read a workflow definition",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "save_workflow_draft",
+    "title": "Save a workflow draft",
+    "description": "Checks a workflow definition and saves it as a draft. No run starts from a draft: a person reads and approves it in tern, and no tool approves or removes one. So after saving, tell the user what it does and what its agents may do, and ask them to approve it. Try `validateOnly` first. A refusal names the step and what is wrong with it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "object",
+          "description": "The whole definition, as `workflow_guide` describes it. Its `name` names the draft.",
+          "additionalProperties": true
+        },
+        "madeFrom": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "To change a definition that is there: the `hash` it had when you read it. Leave it out for a new one."
+        },
+        "validateOnly": {
+          "type": "boolean",
+          "description": "Only check it, and save nothing. Default false."
+        }
+      },
+      "required": [
+        "definition"
+      ]
+    },
+    "annotations": {
+      "title": "Save a workflow draft",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "start_workflow",
+    "title": "Start a workflow run",
+    "description": "Starts a run of one of tern's workflows or of an approved definition, when the user asked for one. This thread is the run's coordinator: tern tells it here, by itself, when the run ends, needs a person's decision, or is paused by a failure. So go on with other work or end your turn, and never poll or wait for it. A run whose agents would work in a mode above this thread's, or that can publish something, is refused: a person starts it on the Workflows page.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workflow": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Its `workflow` from `list_workflows`, such as `second-opinion` or `custom/my-review`."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295,
+          "description": "Default: the newest one a run can start from."
+        },
+        "input": {
+          "type": "object",
+          "description": "Its inputs by name. A `project` is a project's id and defaults to this thread's. A `model` is `{instanceId, model, options?}`; leave it out for the default.",
+          "additionalProperties": true
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "What the run is called, for the user."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Reuse it to retry the same start: this thread gets the run it started first."
+        }
+      },
+      "required": [
+        "workflow"
+      ]
+    },
+    "annotations": {
+      "title": "Start a workflow run",
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "list_workflow_runs",
+    "title": "List workflow runs",
+    "description": "Workflow runs: the ones that have not ended, then the last that have. By default only those this thread started.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "allThreads": {
+          "type": "boolean",
+          "description": "Also the runs that people, schedules and other threads started. Default false."
+        }
+      }
+    },
+    "annotations": {
+      "title": "List workflow runs",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "read_workflow_run",
+    "title": "Read a workflow run",
+    "description": "How one run stands: its status, each step with its state, what it produced and the thread its agent works in, what may still follow, its worktrees, and the `questions` that wait for a person. Only a person answers those, on the Workflows page. Results are cut short; pass `step` for one step's.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The run, as `start_workflow` or `list_workflow_runs` gave it."
+        },
+        "step": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Only this step, with its longer result."
+        }
+      },
+      "required": [
+        "runId"
+      ]
+    },
+    "annotations": {
+      "title": "Read a workflow run",
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "control_workflow_run",
+    "title": "Pause, resume or cancel a workflow run",
+    "description": "Acts on a run this thread started. `pause`: the step under way finishes and the next waits. `resume`: goes on, and runs a failed or interrupted step again; check what that did first. `cancel`: ends it for good and stops its agents. Runs a person or another thread started, and ones a person paused, are refused.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "The run, as `start_workflow` or `list_workflow_runs` gave it."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "pause",
+            "resume",
+            "cancel"
+          ]
+        }
+      },
+      "required": [
+        "runId",
+        "action"
+      ]
+    },
+    "annotations": {
+      "title": "Pause, resume or cancel a workflow run",
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  }
+]

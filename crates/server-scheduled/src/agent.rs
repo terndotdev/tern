@@ -25,24 +25,46 @@ pub(super) struct SaveGuard {
     pub previous: Option<Task>,
 }
 
+/// Why a caller may change nothing here.
+pub(crate) enum Barred {
+    /// Its thread has no run of its provider under way any more.
+    Gone,
+    /// An agent of another server started its thread, through a link.
+    Linked,
+    Unread(TaskError),
+}
+
 impl Access {
     fn fresh_limit(&self, transaction: &Transaction<'_>, id: &str) -> Result<Limit, TaskError> {
+        self.live_limit(transaction, Some(id))
+            .map_err(|barred| match barred {
+                Barred::Gone => TaskError::new(
+                    "The calling provider no longer owns an active thread run.",
+                    Some(id),
+                ),
+                Barred::Linked => TaskError::new(
+                    "A linked caller cannot change this environment's scheduled tasks.",
+                    Some(id),
+                ),
+                Barred::Unread(error) => error,
+            })
+    }
+
+    /// The modes the caller has now, for the scheduled `task` its call is about if it is about one.
+    pub(crate) fn live_limit(
+        &self,
+        transaction: &Transaction<'_>,
+        task: Option<&str>,
+    ) -> Result<Limit, Barred> {
         let Some(caller) = &self.caller else {
             return Ok(self.limit.clone());
         };
-        let caller_shell = read_shell(transaction, &caller.thread_id, id)?
+        let caller_shell = read_shell(transaction, &caller.thread_id, task)
+            .map_err(Barred::Unread)?
             .filter(|shell| caller.owns_shell(shell))
-            .ok_or_else(|| {
-                TaskError::new(
-                    "The calling provider no longer owns an active thread run.",
-                    Some(id),
-                )
-            })?;
+            .ok_or(Barred::Gone)?;
         if !caller_shell["linkOrigin"].is_null() {
-            return Err(TaskError::new(
-                "A linked caller cannot change this environment's scheduled tasks.",
-                Some(id),
-            ));
+            return Err(Barred::Linked);
         }
         let runtime = caller_shell["runtimeMode"].as_str().unwrap_or_default();
         let interaction = caller_shell["interactionMode"].as_str().unwrap_or_default();
@@ -95,7 +117,7 @@ pub(super) fn check_bound_modes(
     thread: &str,
     id: &str,
 ) -> Result<(), TaskError> {
-    if let Some(shell) = read_shell(transaction, thread, id)? {
+    if let Some(shell) = read_shell(transaction, thread, Some(id))? {
         check_modes(
             limit,
             shell["runtimeMode"].as_str().unwrap_or_default(),
@@ -124,7 +146,7 @@ pub(super) fn check_modes(
 fn read_shell(
     transaction: &Transaction<'_>,
     thread_id: &str,
-    task_id: &str,
+    task_id: Option<&str>,
 ) -> Result<Option<Value>, TaskError> {
     let filter = Filter {
         thread_id: Some(thread_id),
@@ -133,7 +155,7 @@ fn read_shell(
         include_deleted: false,
     };
     shell::threads(&Snapshot::owned(transaction), &filter)
-        .map_err(store("Could not read the thread.", Some(task_id)))?
+        .map_err(store("Could not read the thread.", task_id))?
         .map(|shells| {
             shells
                 .threads
@@ -141,7 +163,7 @@ fn read_shell(
                 .chain(shells.archived_threads)
                 .next()
         })
-        .map_err(|_| TaskError::new("Could not read the thread.", Some(task_id)))
+        .map_err(|_| TaskError::new("Could not read the thread.", task_id))
 }
 
 impl ScheduledTasks {

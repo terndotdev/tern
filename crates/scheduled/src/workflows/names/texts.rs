@@ -356,4 +356,12 @@ pub(super) static HELD: &[Sentence] = &[
         "직접 일시 중지했어요. 다시 진행하면 이어서 해요.",
     ),
     as_said("Cancelled by you.", "직접 끝낸 실행이에요."),
+    as_said(
+        "Paused by the thread that started it. Resume the run to go on.",
+        "이 실행을 시작한 스레드가 일시 중지했어요. 다시 진행하면 이어서 해요.",
+    ),
+    as_said(
+        "Cancelled by the thread that started it.",
+        "이 실행을 시작한 스레드가 끝냈어요.",
+    ),
 ];

@@ -21,6 +21,7 @@ mod thread_metadata;
 mod thread_settings;
 mod timeline;
 mod workflow_step;
+mod workflows;
 
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
@@ -44,10 +45,11 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         include_str!("../fixtures/panel-tools.json"),
         include_str!("../fixtures/mac-app-tools.json"),
         include_str!("../fixtures/preview-tools.json"),
+        include_str!("../fixtures/workflow-tools.json"),
     ] {
         #[expect(
             clippy::expect_used,
-            reason = "embedded_catalogs_decode checks both immutable tool arrays as Vec<Value>"
+            reason = "embedded_catalogs_decode checks each immutable tool array as Vec<Value>"
         )]
         tools.extend(
             serde_json::from_str::<Vec<Value>>(own).expect("tern's own tools are a JSON array"),
@@ -63,6 +65,7 @@ fn embedded_catalogs_decode() {
         include_str!("../fixtures/panel-tools.json"),
         include_str!("../fixtures/mac-app-tools.json"),
         include_str!("../fixtures/preview-tools.json"),
+        include_str!("../fixtures/workflow-tools.json"),
     ] {
         let tools: Vec<Value> = serde_json::from_str(catalog).unwrap();
         assert!(!tools.is_empty());
@@ -97,6 +100,7 @@ pub struct AgentTools<'a> {
     /// Where a snapshot's picture is saved.
     pub browser_artifacts: &'a std::path::Path,
     pub scheduled_tasks: &'a Arc<tern_server_scheduled::ScheduledTasks>,
+    pub workflows: &'a Arc<tern_server_scheduled::workflows::engine::Engine>,
     pub exposure: &'a Exposure,
     pub exposure_mode: Option<exposure::Mode>,
 }
@@ -205,13 +209,19 @@ impl AgentTools<'_> {
             .iter()
             .filter(|tool| {
                 let name = text(tool, "name");
-                self.available(name)
+                self.offered(name)
                     && self
                         .exposure
                         .listed(self.caller.namespace(), name, self.exposure_mode)
             })
             .collect::<Vec<_>>();
         json!({"tools": tools})
+    }
+
+    /// Whether the caller is told of the tool. One that workflows being off keeps back can still be
+    /// called, and says so.
+    pub(crate) fn offered(&self, name: &str) -> bool {
+        self.available(name) && (!workflows::is_tool(name) || self.workflows.enabled())
     }
 
     pub(crate) fn available(&self, name: &str) -> bool {
@@ -222,7 +232,11 @@ impl AgentTools<'_> {
             return self.mac_app_available();
         }
         // `hiddenFromOutsideClients`: these act as the calling thread.
-        if preview::is_tool(name) || html::is_tool(name) || name == panel::TOOL {
+        if preview::is_tool(name)
+            || html::is_tool(name)
+            || name == panel::TOOL
+            || workflows::is_tool(name)
+        {
             return self.caller.thread_id().is_some();
         }
         if matches!(
@@ -304,6 +318,9 @@ impl AgentTools<'_> {
                 Some(scheduled::normalize(input_object.clone()).map_err(invalid)?)
             }
             name if issues::is_tool(name) => Some(issues::normalize(input_object.clone())),
+            name if workflows::is_tool(name) => {
+                Some(workflows::normalize(input_object.clone()).map_err(invalid)?)
+            }
             _ => None,
         };
         let input = normalized.as_ref().unwrap_or(input);
@@ -353,6 +370,9 @@ impl AgentTools<'_> {
         }
         if issues::is_tool(name) {
             return Ok(tool_result(self.issue_tool(name, input).await));
+        }
+        if workflows::is_tool(name) {
+            return Ok(tool_result(self.workflow(name, input).await));
         }
         if name.starts_with("device_") {
             let result = self.device(name, input).await;

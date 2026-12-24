@@ -48,7 +48,9 @@ const REVISION_KEY: &str = "tern/revision";
 
 pub(super) const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
      subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at, \
-     json_extract(tern_definition_json, '$.hash')";
+     json_extract(tern_definition_json, '$.hash'), \
+     (SELECT c.key FROM workflow_run_references c \
+      WHERE c.run_id = workflow_runs.run_id AND c.origin = 'coordinator')";
 
 /// Why an operation changed nothing.
 #[derive(Debug)]
@@ -260,6 +262,7 @@ pub(super) fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
         updated_at: row.get(13)?,
         ended_at: row.get(14)?,
         definition_hash: row.get(15)?,
+        coordinator: row.get(16)?,
     })
 }
 
@@ -268,10 +271,10 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<Run> {
         summary: read_summary(row)?,
         // A run started before inputs were kept has none to recover.
         input: row
-            .get::<_, Option<Json>>(16)?
+            .get::<_, Option<Json>>(17)?
             .map_or(Value::Null, |Json(value)| value),
         definition: row
-            .get::<_, Option<Json>>(17)?
+            .get::<_, Option<Json>>(18)?
             .map(|Json(kept)| Kept::read(kept)),
     })
 }
@@ -411,6 +414,34 @@ pub(super) fn say_doing(
             at
         ])?;
     Ok(())
+}
+
+/// Pauses the run in `transaction`; see [`WorkflowStore::run_paused`].
+pub(super) fn pause(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    detail: &str,
+    held: bool,
+    at: &str,
+) -> Result<bool, StoreError> {
+    if live(transaction, run_id)? == RunStatus::Paused {
+        if held {
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_runs SET detail = ?2, held = 1, updated_at = ?3 \
+                     WHERE run_id = ?1 AND held = 0",
+                )?
+                .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
+        }
+        return Ok(false);
+    }
+    transaction
+        .prepare_cached(
+            "UPDATE workflow_runs SET status = 'paused', detail = ?2, held = ?3, \
+             pauses = pauses + 1, updated_at = ?4 WHERE run_id = ?1",
+        )?
+        .execute(params![run_id, cut(detail, DETAIL_KEPT), held, at])?;
+    Ok(true)
 }
 
 /// Goes on with a paused run, and with `since`, only from the pause that began then and rests.
@@ -1032,26 +1063,7 @@ impl WorkflowStore {
     /// needs that.
     pub fn run_paused(&self, run_id: &str, detail: &str, held: bool) -> Result<bool, StoreError> {
         let at = self.stamp();
-        self.write(|transaction| {
-            if live(transaction, run_id)? == RunStatus::Paused {
-                if held {
-                    transaction
-                        .prepare_cached(
-                            "UPDATE workflow_runs SET detail = ?2, held = 1, updated_at = ?3 \
-                             WHERE run_id = ?1 AND held = 0",
-                        )?
-                        .execute(params![run_id, cut(detail, DETAIL_KEPT), at])?;
-                }
-                return Ok(false);
-            }
-            transaction
-                .prepare_cached(
-                    "UPDATE workflow_runs SET status = 'paused', detail = ?2, held = ?3, \
-                     pauses = pauses + 1, updated_at = ?4 WHERE run_id = ?1",
-                )?
-                .execute(params![run_id, cut(detail, DETAIL_KEPT), held, at])?;
-            Ok(true)
-        })
+        self.write(|transaction| pause(transaction, run_id, detail, held, &at))
     }
 
     /// A paused run goes on again. `false` when it was not paused.

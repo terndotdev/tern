@@ -446,7 +446,8 @@ impl Own {
     }
 
     /// Starts the workflow runner, on while `workflowsEnabled` is: it goes on with the runs a
-    /// restart left unfinished, and turned off it lets each run finish its step and pause.
+    /// restart left unfinished, and turned off it lets each run finish its step and pause. The
+    /// threads whose agents started runs are told how those go.
     fn run_workflows(&self) {
         fn enabled(settings: &serde_json::Value) -> bool {
             settings["workflowsEnabled"].as_bool().unwrap_or(false)
@@ -456,6 +457,7 @@ impl Own {
         self.workflows
             .set_enabled(enabled(&self.settings.current()));
         self.workflows.run();
+        self.workflows.tell_coordinators(self.threads.clone());
         let settings = Arc::downgrade(&self.settings);
         let workflows = Arc::downgrade(&self.workflows);
         spawn_boxed(Box::pin(async move {

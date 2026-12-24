@@ -387,7 +387,7 @@ fn first_line(value: &str) -> Option<&str> {
         .find(|line| !line.is_empty())
 }
 
-fn truncate_utf16(value: &str, max: usize) -> &str {
+pub(super) fn truncate_utf16(value: &str, max: usize) -> &str {
     let mut remaining = max;
     for (index, character) in value.char_indices() {
         let Some(next) = remaining.checked_sub(character.len_utf16()) else {

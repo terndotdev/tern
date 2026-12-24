@@ -51,9 +51,15 @@ pub struct WakeDraft {
 /// from the server, queued behind a running turn, with a monitor notice stamped with each watch.
 pub fn wake_message(entries: &[WatchEntry], draft: WakeDraft) -> Message {
     let notification = wake_notification(entries, &draft.notification, draft.sections.as_deref());
+    notice(draft.message_id, draft.text, notification)
+}
+
+/// What the server tells a thread's agent by itself: `text`, which the conversation shows as the
+/// `notification` and which waits for the turn under way.
+pub fn notice(message_id: String, text: String, notification: Value) -> Message {
     Message {
-        message_id: draft.message_id,
-        text: draft.text,
+        message_id,
+        text,
         attachments: Vec::new(),
         context: None,
         created_by: "agent".to_owned(),

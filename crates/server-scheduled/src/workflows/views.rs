@@ -285,6 +285,10 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
         version: summary.version,
         title: summary.title,
         subject: summary.subject.map(subject),
+        coordinator: summary.coordinator.map(|thread_id| WorkflowThread {
+            thread_id: ThreadId(thread_id),
+            environment_id: None,
+        }),
         status: status(summary.status),
         detail,
         waits_on,

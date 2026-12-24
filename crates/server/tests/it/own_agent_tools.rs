@@ -20,6 +20,7 @@ mod stale_queue;
 mod steering;
 mod wait_hint;
 mod workflow_steps;
+mod workflows;
 
 use std::time::Duration;
 

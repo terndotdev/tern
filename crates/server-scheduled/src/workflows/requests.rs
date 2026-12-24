@@ -8,6 +8,7 @@
 //!   in here, so the run keeps the one it started with.
 //! - `agents` has what they ask of the agents of a run's steps, each checked against what its step
 //!   needs of one.
+//! - [`coordinator`] has what the agent of a thread asks of the runs it starts, with the same checks.
 //! - `definitions` has what they ask of the workflows people and agents define: to read one, save a
 //!   draft, approve it by its hash and remove it.
 //! - `triggers` has what they ask of the schedules that start workflows, whose inputs are checked
@@ -18,6 +19,7 @@
 //!   inside the server goes to its log, not to the client.
 
 mod agents;
+pub mod coordinator;
 mod definitions;
 mod triggers;
 
@@ -193,15 +195,16 @@ fn exit<T: Serialize>(answer: Asked<T>) -> Answer {
 }
 
 /// Runs `work` to its end, also when whoever waits for it goes away.
-async fn carried<T: Send + 'static>(
-    work: impl Future<Output = Asked<T>> + Send + 'static,
-) -> Asked<T> {
+async fn carried<T: Send + 'static, E: From<WorkflowRequestError> + Send + 'static>(
+    work: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E> {
     tokio::spawn(work).await.unwrap_or_else(|error| {
         tracing::error!(%error, "a workflow request ended early");
-        Err(failed(
+        let failed = failed(
             "tern had an internal error while it did this. Reload the workflows to see how they \
              stand.",
-        ))
+        );
+        Err(failed.into())
     })
 }
 
@@ -622,9 +625,9 @@ impl From<EngineError> for WorkflowRequestError {
         let reason = match error {
             EngineError::Off => WorkflowErrorReason::Off,
             EngineError::NotRegistered { .. } => WorkflowErrorReason::NotFound,
-            EngineError::Input { .. } | EngineError::NotStartedSo { .. } => {
-                WorkflowErrorReason::Invalid
-            }
+            EngineError::Input { .. }
+            | EngineError::NotStartedSo { .. }
+            | EngineError::Refused(_) => WorkflowErrorReason::Invalid,
             EngineError::Plan { .. } => WorkflowErrorReason::Failed,
             EngineError::Store(error) => return error.into(),
         };

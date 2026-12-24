@@ -1173,9 +1173,8 @@ pub fn queue(
         let sender = message.sender_thread_id.map(|sender| json!(sender));
         message_with_sender(&mut stored.payload, sender.as_ref());
         composer_context::insert(&mut stored.payload, message.context);
-        // The queue needs the watch identity to discard a wake after that watch ends.
         if let Some(notification) = message.notification
-            && notification["source"]["kind"] == "monitor"
+            && kept_queued(&notification["source"])
         {
             stored
                 .payload
@@ -1194,6 +1193,13 @@ pub fn queue(
         effects,
         ..Plan::default()
     })
+}
+
+/// Whether a queued message keeps its notice, whose `source` this is. The queue needs a watch's
+/// identity to discard a wake after that watch ends, and tern's own news of a workflow's run is
+/// shown as a notice also when it waited for a turn.
+fn kept_queued(source: &Value) -> bool {
+    source["kind"] == "monitor" || source["workflowRunId"].is_string()
 }
 
 /// Whether an effect worker's retry of a steer the provider declined is dropped: its thread was

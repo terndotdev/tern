@@ -27,6 +27,8 @@
 //!   operations ([`builtin`]).
 //! - A template's saved inputs can start a run by themselves, every so often or at a time of day
 //!   ([`triggers`]).
+//! - The agent of a thread can start a run too, within what its thread may do. It is told when the
+//!   run ends or needs a person, and may pause, resume and cancel it ([`coordinators`]).
 //! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
 //!   they ask, and the engine reads the records as they see them ([`engine::Engine::overview`],
 //!   [`detail`](engine::Engine::detail) and [`history`](engine::Engine::history)).
@@ -37,6 +39,7 @@
 pub mod agent;
 pub mod agents;
 pub mod builtin;
+pub mod coordinators;
 pub mod definitions;
 pub mod engine;
 pub mod pools;
@@ -128,6 +131,8 @@ pub struct RunSummary {
     pub ended_at: Option<String>,
     /// Names the content of the definition it follows; `None` for one of tern's own templates.
     pub definition_hash: Option<String>,
+    /// The thread whose agent started it ([`coordinators`]); `None` when no agent did.
+    pub coordinator: Option<String>,
 }
 
 /// A run with what it was started with.

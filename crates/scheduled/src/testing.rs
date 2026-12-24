@@ -618,6 +618,7 @@ fn run(id: &str, title: &str, started_at: String, updated_at: String) -> Workflo
             title: "Sample project".into(),
             url: None,
         }),
+        coordinator: None,
         status: WorkflowRunStatus::Running,
         detail: None,
         waits_on: None,

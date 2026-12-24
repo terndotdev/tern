@@ -40,8 +40,14 @@ fn drawn(draw: &mut Draw) -> Drawn {
         behind_status: draw.pick(&["preparing", "starting", "running", "waiting"]),
         scheduled: *draw.pick(&[None, Some("task-1")]),
         notification: draw
-            .pick(&[None, Some("monitor"), Some("background")])
-            .map(|kind| json!({ "source": { "kind": kind }, "summary": "done" })),
+            .pick(&[
+                None,
+                Some(json!({ "kind": "monitor" })),
+                Some(json!({ "kind": "background" })),
+                Some(json!({ "kind": "background", "workflowRunId": "w1" })),
+            ])
+            .clone()
+            .map(|source| json!({ "source": source, "summary": "done" })),
         completion: (draw.below(4) == 0).then(|| json!({ "parentRunId": "r0", "generation": 1 })),
         sender: *draw.pick(&[None, Some("t2")]),
         instance: draw.pick(&["codex", "codex", "claude"]),
@@ -187,12 +193,11 @@ fn invariant_a_queued_message_waits_with_its_run_and_shows_no_turn_until_it_star
             stored.contains_key("delegatedCompletion"),
             d.completion.is_some()
         );
-        let monitor = d
-            .notification
-            .as_ref()
-            .is_some_and(|n| n["source"]["kind"] == "monitor");
-        assert_eq!(stored.contains_key("notification"), monitor);
-        if monitor {
+        let kept = d.notification.as_ref().is_some_and(|n| {
+            n["source"]["kind"] == "monitor" || n["source"]["workflowRunId"] == "w1"
+        });
+        assert_eq!(stored.contains_key("notification"), kept);
+        if kept {
             assert_eq!(
                 stored.keys().next().map(String::as_str),
                 Some("notification")

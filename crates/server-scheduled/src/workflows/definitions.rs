@@ -1,5 +1,6 @@
 //! Workflows that people and agents define, beside the ones tern comes with
-//! ([`super::templates`]). `docs/workflow-definitions.md` says how to write one.
+//! ([`super::templates`]). [`GUIDE`] says how to write one, and `docs/workflow-definitions.md` how
+//! they are kept.
 //!
 //! - A definition is a JSON file in the server's folder ([`files`]), checked and compiled to the
 //!   same kind of [`Template`] as tern's own ([`format`]), so one engine carries both out.
@@ -31,9 +32,17 @@ use self::files::Draft;
 pub use self::files::Folder;
 use self::format::Definition;
 use self::records::{Approved, Record, Saved};
+pub use self::views::validated;
 use super::engine::{Engine, Start, Template};
 use super::questions::{Respondent, by};
 use super::store::{StoreError, cut};
+
+/// How to write a definition, for the agents that do.
+pub const GUIDE: &str = include_str!("definitions/guide.md");
+/// A whole one.
+pub const EXAMPLE: &str = include_str!("definitions/example.json");
+/// Another, in which one agent splits the work and one makes each part.
+pub const SPLIT: &str = include_str!("definitions/split.json");
 
 /// What the name of a defined workflow starts with.
 pub const DEFINED: &str = "custom/";

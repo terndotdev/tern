@@ -2410,6 +2410,7 @@ export type workflow$WorkflowRun = {
   "version": number;
   "title": string;
   "subject": workflow$WorkflowRunSubject | null;
+  "coordinator": workflow$WorkflowThread | null;
   "status": workflow$WorkflowRunStatus;
   "detail": string | null;
   "waitsOn": workflow$WorkflowWait | null;
