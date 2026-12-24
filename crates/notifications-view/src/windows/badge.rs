@@ -68,7 +68,7 @@ pub(super) fn update(count: usize) {
         current.ready.then_some(current)
     });
     if let Some(current) = current {
-        let _ = paint(current);
+        let _ = super::checked("set taskbar overlay", paint(current));
     }
 }
 
@@ -92,7 +92,7 @@ unsafe extern "system" fn on_message(
         None
     });
     if let Some(current) = current {
-        let _ = paint(current);
+        let _ = super::checked("set taskbar overlay", paint(current));
     }
     // SAFETY: The window calls the subclass on its own thread; forward the
     // original values after revoking the subclass if the HWND is dying.

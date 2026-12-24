@@ -11,10 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PVCHF_DEFAULT, PropVariantChangeType,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ,
 };
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::System::WinRT::{RO_INIT_SINGLETHREADED, RoInitialize, RoUninitialize};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
@@ -23,6 +26,8 @@ use windows::Win32::UI::Shell::{
     ShellLink,
 };
 use windows::core::{BSTR, Interface as _, PCWSTR, w};
+
+use super::checked;
 
 pub(super) const APP_ID: &str = "dev.tern.tern";
 
@@ -53,9 +58,11 @@ pub(super) struct Registration {
 impl Registration {
     pub(super) fn new() -> windows::core::Result<Self> {
         // SAFETY: GPUI's thread is STA and owns this registration.
-        unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
+        checked("initialize WinRT apartment", unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED)
+        })?;
         let apartment = Apartment;
-        let folder = programs()?;
+        let folder = checked("locate Start menu Programs", programs())?;
         let portable = if is_installed(&folder.join("tern.lnk")) {
             None
         } else {
@@ -95,12 +102,38 @@ fn is_installed(path: &Path) -> bool {
     existing_id(path).is_ok_and(|id| id == APP_ID)
 }
 
+fn app_id_property() -> windows::core::Result<PROPVARIANT> {
+    let mut id = PROPVARIANT::default();
+    // SAFETY: The destination is empty and owns the string allocated by
+    // PropVariantChangeType. The call only borrows the BSTR source.
+    unsafe {
+        PropVariantChangeType(
+            &mut id,
+            &PROPVARIANT::from(APP_ID),
+            PVCHF_DEFAULT,
+            VT_LPWSTR,
+        )?
+    };
+    Ok(id)
+}
+
+#[cfg(test)]
+#[test]
+fn shortcut_app_id_is_a_shell_string() {
+    let id = app_id_property().unwrap();
+    assert_eq!(id.vt(), VT_LPWSTR);
+    assert_eq!(BSTR::try_from(&id).unwrap(), APP_ID);
+}
+
 struct Portable(PathBuf);
 
 impl Portable {
     fn register(folder: &Path) -> windows::core::Result<Self> {
         static SERIAL: AtomicU32 = AtomicU32::new(0);
-        let exe = std::env::current_exe().map_err(windows::core::Error::from)?;
+        let exe = checked(
+            "locate portable executable",
+            std::env::current_exe().map_err(Into::into),
+        )?;
         let pid = std::process::id();
         // Reserving with create_new prevents clobbering another shortcut,
         // including when Windows reuses a PID after a crash.
@@ -110,7 +143,7 @@ impl Portable {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(_) => break Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => return checked("reserve portable shortcut", Err(error.into())),
             }
         };
         let exe = wide(&exe);
@@ -118,14 +151,27 @@ impl Portable {
         // SAFETY: All COM objects stay on the GPUI thread. The only target
         // is current_exe(), and the link has no arguments or external data.
         unsafe {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            link.SetPath(PCWSTR(exe.as_ptr()))?;
-            link.SetDescription(w!("tern"))?;
-            let properties = link.cast::<IPropertyStore>()?;
-            properties.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(APP_ID))?;
-            properties.Commit()?;
-            link.cast::<IPersistFile>()?
-                .Save(PCWSTR(path.as_ptr()), false)?;
+            let link: IShellLinkW = checked(
+                "create ShellLink",
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER),
+            )?;
+            checked("set shortcut target", link.SetPath(PCWSTR(exe.as_ptr())))?;
+            checked("set shortcut description", link.SetDescription(w!("tern")))?;
+            let properties = checked(
+                "open shortcut property store",
+                link.cast::<IPropertyStore>(),
+            )?;
+            let id = checked("convert AppUserModelID", app_id_property())?;
+            checked(
+                "set shortcut AppUserModelID",
+                properties.SetValue(&PKEY_AppUserModel_ID, &id),
+            )?;
+            checked("commit shortcut properties", properties.Commit())?;
+            let persist = checked("open shortcut persistence", link.cast::<IPersistFile>())?;
+            checked(
+                "save portable shortcut",
+                persist.Save(PCWSTR(path.as_ptr()), false),
+            )?;
             SHChangeNotify(
                 SHCNE_CREATE,
                 SHCNF_PATHW | SHCNF_FLUSH,

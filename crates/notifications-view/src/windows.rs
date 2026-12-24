@@ -6,6 +6,7 @@ mod identity;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::{Write as _, stderr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,9 +15,10 @@ use tokio::sync::mpsc;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
-    NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
+    NotificationSetting, ToastFailedEventArgs, ToastNotification, ToastNotificationManager,
+    ToastNotifier,
 };
-use windows::core::HSTRING;
+use windows::core::{HRESULT, HSTRING, Ref};
 
 use crate::notify::{Click, DesktopDelivery, record_delivery};
 
@@ -82,9 +84,22 @@ struct WindowsNotifications(RefCell<State>);
 
 impl Global for WindowsNotifications {}
 
+// Windows error text can contain paths or notification content.
+fn report(stage: &str, code: HRESULT) {
+    let _ = writeln!(
+        stderr(),
+        "Windows notification: {stage} failed (HRESULT 0x{:08X})",
+        code.0 as u32
+    );
+}
+
+fn checked<T>(stage: &str, result: windows::core::Result<T>) -> windows::core::Result<T> {
+    result.inspect_err(|error| report(stage, error.code()))
+}
+
 pub(super) fn start(cx: &mut App) -> Option<mpsc::UnboundedReceiver<Click>> {
     // The app calls this before creating its main HWND.
-    if identity::set_process_id().is_err() {
+    if checked("set process AppUserModelID", identity::set_process_id()).is_err() {
         record_delivery(DesktopDelivery::Unavailable, cx);
         return None;
     }
@@ -163,9 +178,12 @@ impl State {
     ) -> windows::core::Result<usize> {
         if self.toasts.is_none() {
             let identity = identity::Registration::new()?;
-            let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
-                identity::APP_ID,
-            ))?;
+            let notifier = checked(
+                "create toast notifier",
+                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
+                    identity::APP_ID,
+                )),
+            )?;
             self.toasts = Some(Toasts {
                 notifier,
                 shown: HashMap::new(),
@@ -176,35 +194,59 @@ impl State {
             .toasts
             .as_mut()
             .ok_or_else(windows::core::Error::empty)?;
-        if toasts.notifier.Setting()? != NotificationSetting::Enabled {
-            return Err(windows::core::Error::from_thread());
+        let setting = checked("read notifier setting", toasts.notifier.Setting())?;
+        if setting != NotificationSetting::Enabled {
+            let _ = writeln!(
+                stderr(),
+                "Windows notification: notifier disabled (setting {})",
+                setting.0
+            );
+            return Err(windows::core::Error::empty());
         }
 
         self.serial = self.serial.wrapping_add(1);
         let tag = HSTRING::from(format!("{:x}{:x}", std::process::id(), self.serial));
-        let content = XmlDocument::new()?;
-        content.LoadXml(&HSTRING::from(toast_xml(title, body, open)))?;
-        let native = ToastNotification::CreateToastNotification(&content)?;
-        native.SetGroup(&HSTRING::from(GROUP))?;
-        native.SetTag(&tag)?;
+        let content = checked("create toast XML document", XmlDocument::new())?;
+        checked(
+            "load toast XML",
+            content.LoadXml(&HSTRING::from(toast_xml(title, body, open))),
+        )?;
+        let native = checked(
+            "create toast",
+            ToastNotification::CreateToastNotification(&content),
+        )?;
+        checked("set toast group", native.SetGroup(&HSTRING::from(GROUP)))?;
+        checked("set toast tag", native.SetTag(&tag))?;
         let activation = Activation(Arc::new(AtomicBool::new(true)));
         let clicks = self.clicks.clone();
         let (target, live) = (key.clone(), activation.clone());
-        let clicked = native.Activated(&TypedEventHandler::new(move |_, _| {
-            if live.is_current() {
-                let _ = clicks.send(Click {
-                    key: target.clone(),
-                    windows: live.clone(),
-                });
-            }
-            Ok(())
-        }))?;
+        let clicked = checked(
+            "register toast activation",
+            native.Activated(&TypedEventHandler::new(move |_, _| {
+                if live.is_current() {
+                    let _ = clicks.send(Click {
+                        key: target.clone(),
+                        windows: live.clone(),
+                    });
+                }
+                Ok(())
+            })),
+        )?;
         let failures = self.failures.clone();
         let (target, live) = (key.clone(), activation.clone());
-        let failed = native.Failed(&TypedEventHandler::new(move |_, _| {
-            let _ = failures.send((target.clone(), live.clone()));
-            Ok(())
-        }))?;
+        let failed = checked(
+            "register toast failure",
+            native.Failed(&TypedEventHandler::new(
+                move |_, args: Ref<ToastFailedEventArgs>| {
+                    match args.ok().and_then(|args| args.ErrorCode()) {
+                        Ok(code) => report("deliver toast", code),
+                        Err(error) => report("read toast failure", error.code()),
+                    }
+                    let _ = failures.send((target.clone(), live.clone()));
+                    Ok(())
+                },
+            )),
+        )?;
         let toast = Toast {
             native,
             tag,
@@ -212,7 +254,7 @@ impl State {
             clicked,
             failed,
         };
-        if let Err(error) = toasts.notifier.Show(&toast.native) {
+        if let Err(error) = checked("show toast", toasts.notifier.Show(&toast.native)) {
             toast.dismiss(&toasts.notifier);
             return Err(error);
         }
