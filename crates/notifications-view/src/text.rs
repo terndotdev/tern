@@ -82,11 +82,7 @@ static EN: Text = Text {
     mode_sound: "Sound only",
     mode_notifications_and_sound: "Notifications with sound",
     sound_unavailable: |mode| format!("{mode} (sound unavailable)"),
-    desktop_delivery_unavailable: if cfg!(windows) {
-        "tern couldn’t send a desktop notification. Check Windows Settings > System > Notifications. tern will try again on the next alert."
-    } else {
-        "tern couldn’t send a desktop notification. Make sure your desktop notification service is running. tern will try again on the next alert."
-    },
+    desktop_delivery_unavailable: "tern couldn’t send a desktop notification. Make sure your desktop notification service is running. tern will try again on the next alert.",
     notifications_denied: "Notifications for tern are off. Turn them on in System Settings to receive them. Sound only is still available.",
     open_system_settings: "Open System Settings",
 };
@@ -118,11 +114,7 @@ static KO: Text = Text {
     mode_sound: "소리만",
     mode_notifications_and_sound: "알림과 소리",
     sound_unavailable: |mode| format!("{mode} (소리 지원 안 함)"),
-    desktop_delivery_unavailable: if cfg!(windows) {
-        "데스크톱 알림을 보내지 못했어요. Windows 설정의 시스템 > 알림을 확인하세요. 다음 알림이 오면 다시 시도해요."
-    } else {
-        "데스크톱 알림을 보내지 못했어요. 데스크톱 알림 서비스가 실행 중인지 확인하세요. 다음 알림이 오면 다시 시도해요."
-    },
+    desktop_delivery_unavailable: "데스크톱 알림을 보내지 못했어요. 데스크톱 알림 서비스가 실행 중인지 확인하세요. 다음 알림이 오면 다시 시도해요.",
     notifications_denied: "tern의 알림이 꺼져 있어요. 알림을 받으려면 시스템 설정에서 켜세요. 소리만은 계속 쓸 수 있어요.",
     open_system_settings: "시스템 설정 열기",
 };

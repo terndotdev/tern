@@ -58,7 +58,7 @@ pub fn desktop_delivery(cx: &App) -> Option<DesktopDelivery> {
     cx.try_global::<DesktopDelivery>().copied()
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 pub(crate) fn record_delivery(delivery: DesktopDelivery, cx: &mut App) {
     if desktop_delivery(cx) != Some(delivery) {
         cx.set_global(delivery);
@@ -82,8 +82,6 @@ pub struct Click {
     pub key: String,
     #[cfg(target_os = "linux")]
     pub(crate) linux: crate::linux::Activation,
-    #[cfg(windows)]
-    pub(crate) windows: crate::windows::Activation,
 }
 
 impl Click {
@@ -91,9 +89,7 @@ impl Click {
     pub fn is_current(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.linux.is_current();
-        #[cfg(windows)]
-        return self.windows.is_current();
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(target_os = "linux"))]
         true
     }
 
@@ -204,12 +200,7 @@ fn deliver(key: String, title: &'static str, body: &str, open: &'static str, cx:
     crate::linux::show(key, title, body, open, cx);
 }
 
-#[cfg(windows)]
-fn deliver(key: String, title: &str, body: &str, open: &str, cx: &mut App) {
-    crate::windows::show(key, title, body, open, cx);
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn deliver(_key: String, _title: &str, _body: &str, _open: &str, _cx: &mut App) {}
 
 /// Asks whether tern may show notifications, as picking a mode that shows
@@ -280,9 +271,7 @@ pub fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
     }
     #[cfg(target_os = "linux")]
     crate::linux::forget(gone, cx);
-    #[cfg(windows)]
-    crate::windows::forget(gone, cx);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (gone, cx);
 }
 
@@ -295,18 +284,8 @@ pub fn seen(cx: &mut App) {
     }
     #[cfg(target_os = "linux")]
     crate::linux::forget(|_| true, cx);
-    #[cfg(windows)]
-    crate::windows::forget(|_| true, cx);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = cx;
-}
-
-/// Attaches the main window's native notification badge.
-pub fn attach_main_window(window: &Window) {
-    #[cfg(windows)]
-    crate::windows::badge::attach(window);
-    #[cfg(not(windows))]
-    let _ = window;
 }
 
 #[cfg(target_os = "macos")]
@@ -329,11 +308,7 @@ pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>
     {
         crate::linux::start(cx)
     }
-    #[cfg(windows)]
-    {
-        crate::windows::start(cx)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = cx;
         None

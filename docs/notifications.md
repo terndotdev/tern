@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound on macOS and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS or Linux, a sound on macOS and a count on the macOS Dock or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -58,8 +58,6 @@ The alert of a workflow run is a toast of the same kind, which stays until it is
 - Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. If the launcher restarts, the next successful banner for an unseen thread restores the count, even for a thread already counted. Banners work independently of launcher support.
 
 ## Permission
-
-On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut creates a temporary Start menu shortcut for itself when it first needs to send a toast and removes it when tern quits normally. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. Returning to tern clears its toasts and the taskbar overlay count.
 
 - tern asks macOS for leave to show notifications and badge its Dock icon the first time it needs to: when the user picks a mode that shows notifications, or when the first notification is due. macOS asks the user only once; after that it answers with what the user chose then or since in System Settings.
 - A mode that shows notifications applies only once macOS allows them, as upstream's settings ask the browser first.
