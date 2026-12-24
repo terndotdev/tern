@@ -150,24 +150,20 @@ mod tests {
 
     #[test]
     fn a_page_never_reaches_a_file_outside_its_folder() {
-        let root = Path::new("/tmp/tern-site");
-        assert_eq!(decide("file:///etc/passwd", None, true), Decision::Block);
-        assert_eq!(
-            decide("file:///etc/passwd", Some(root), true),
-            Decision::Block
-        );
-        assert_eq!(
-            decide(
-                "file:///tmp/tern-site/../tern-other/a.html",
-                Some(root),
-                true
-            ),
-            Decision::Block
-        );
-        assert_eq!(
-            decide("file:///tmp/tern-site/sub/page.html", Some(root), true),
-            Decision::Allow
-        );
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("tern-site");
+        std::fs::create_dir(&root).unwrap();
+        let sibling =
+            Url::from_file_path(scratch.path().join("tern-other").join("a.html")).unwrap();
+        let nested = Url::from_file_path(root.join("sub").join("page.html")).unwrap();
+        let escape = nested
+            .as_str()
+            .replace("sub/page.html", "../tern-other/a.html");
+
+        assert_eq!(decide(sibling.as_str(), None, true), Decision::Block);
+        assert_eq!(decide(sibling.as_str(), Some(&root), true), Decision::Block);
+        assert_eq!(decide(&escape, Some(&root), true), Decision::Block);
+        assert_eq!(decide(nested.as_str(), Some(&root), true), Decision::Allow);
     }
 
     #[test]

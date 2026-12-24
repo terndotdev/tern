@@ -34,6 +34,7 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 - Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
 - `%LOCALAPPDATA%\tern` holds `settings.json`, `server.json`, `tern-server.log` and `server`. No `Library` folder appears in the user's folder.
 - After a restart, the window opens where it was, and the settings are kept.
+- The Preview panel opens a page in WebView2. Test its address bar, reload and find actions, and ordinary editing in a page field. The default tern shortcuts use Ctrl.
 
 If the server does not start, the notice in the window says why, and `%LOCALAPPDATA%\tern\tern-server.log` holds what it printed. To start over, quit tern and delete `%LOCALAPPDATA%\tern`. To remove tern, delete that folder and the extracted one.
 
@@ -41,7 +42,6 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| The browser preview, notifications, saved tokens in Credential Manager (they are kept in `%LOCALAPPDATA%\tern` instead), shortcuts with Ctrl | #1220 |
 | An installer and a Start menu entry | #1221 |
 
 `scripts/windows-test-skips.txt` lists the tests that wait for these.

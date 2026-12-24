@@ -185,9 +185,10 @@ fn the_tab_is_named_by_title_then_host_then_file() {
     assert_eq!(session.title(), None);
     session.load(web("http://localhost:5173/app"));
     assert_eq!(session.title().as_deref(), Some("localhost:5173"));
+    let root = std::env::temp_dir();
     session.load(Target::File {
-        path: "/tmp/my report.html".into(),
-        root: "/tmp".into(),
+        path: root.join("my report.html"),
+        root,
     });
     assert_eq!(session.title().as_deref(), Some("my report.html"));
     session.apply(

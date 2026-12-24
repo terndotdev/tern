@@ -5,9 +5,3 @@
 # a whole module where every test in it fails, the tests by name otherwise.
 # Add a line only for a test whose feature Windows lacks yet, never to hide
 # a failure in something Windows already does.
-
-# The preview reads file addresses as POSIX paths, so a Windows file is
-# refused, blocked or left unnamed. (#1220)
-binary_id(tern-preview) & test(=address::tests::files_open_only_on_this_mac)
-binary_id(tern-preview) & test(=navigation::tests::a_page_never_reaches_a_file_outside_its_folder)
-binary_id(tern-preview) & test(=session::tests::the_tab_is_named_by_title_then_host_then_file)

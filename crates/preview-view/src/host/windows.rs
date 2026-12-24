@@ -16,9 +16,10 @@ use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, Still, WebView,
+    Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, Pointer, Still, WebView,
 };
 use tern_preview::navigation::{self, Decision};
+use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
@@ -552,7 +553,11 @@ impl WebView for WindowsWebView {
         let _ = self.native.set_zoom(scale);
     }
 
-    fn share_wheel(&mut self, _: bool) {}
+    // The browser tab receives mouse input through its child HWND. Inline
+    // pages use the fallback host and never call these hooks on WebView2.
+    fn share_wheel(&mut self, _: Option<SharedWheel>) {}
+
+    fn point(&mut self, _: Pointer) {}
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
         self.script(script, world, move |result| {

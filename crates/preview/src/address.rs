@@ -466,9 +466,10 @@ mod tests {
     }
 
     #[test]
-    fn files_open_only_on_this_mac() {
-        let dir = std::env::temp_dir().join(format!("tern-preview-{}", std::process::id()));
-        let page = dir.join("site/index.html");
+    fn files_open_only_on_this_computer() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let page = dir.join("site").join("index.html");
         std::fs::create_dir_all(page.parent().unwrap()).unwrap();
         std::fs::write(&page, "<p>hi</p>").unwrap();
         let input = page.to_string_lossy().into_owned();
@@ -497,7 +498,7 @@ mod tests {
         );
 
         // Inside the thread's folder, the page may read the whole folder.
-        let folder = std::fs::canonicalize(&dir).unwrap();
+        let folder = std::fs::canonicalize(dir).unwrap();
         let in_folder = Place {
             folder: Some(&folder),
             this_mac: true,
@@ -520,7 +521,6 @@ mod tests {
             resolve(&missing.to_string_lossy(), here),
             Err(AddressError::Missing(missing))
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 #[cfg(windows)]
