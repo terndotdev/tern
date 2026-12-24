@@ -309,6 +309,8 @@ pub struct Workspace {
     model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// The model picker of the conversation beside the thread.
     side_model_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
+    /// The model picker of the step picked on the Workflows page.
+    step_agent_picker: Entity<tern_providers_view::model_picker::ModelPicker>,
     /// What the controls of the conversation beside the thread change: the
     /// subagent it shows, or the new one it starts.
     beside_target: Option<Target>,
@@ -493,6 +495,7 @@ impl Workspace {
         let git = git::DraftGit::new(window, cx);
         let model_picker = model_picker::new(Pane::Main, window, cx);
         let side_model_picker = model_picker::new(Pane::Beside, window, cx);
+        let step_agent_picker = workflows::agent_picker::new(window, cx);
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let saved_panels = prefs::get(cx).panels;
@@ -627,6 +630,7 @@ impl Workspace {
             _undo_expiry: None,
             model_picker,
             side_model_picker,
+            step_agent_picker,
             beside_target: None,
             subagent_overrides: std::collections::HashMap::new(),
             starting_subagents: Vec::new(),
@@ -968,7 +972,11 @@ impl Workspace {
             window,
             cx,
         );
-        for picker in [&self.model_picker, &self.side_model_picker] {
+        for picker in [
+            &self.model_picker,
+            &self.side_model_picker,
+            &self.step_agent_picker,
+        ] {
             picker.update(cx, |picker, cx| picker.relocalize(locale, window, cx));
         }
         // The one beside the thread shows its side chat, a subagent of it or

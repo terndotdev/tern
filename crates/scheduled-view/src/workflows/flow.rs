@@ -18,7 +18,7 @@ use super::rows::Place;
 use super::run::{VIEW_PADDING, WIDTH};
 use super::steps::{INDENT, Shown, render_state};
 use super::text::t;
-use super::{WorkflowsPage, marks};
+use super::{WorkflowsPage, agents, marks};
 
 /// A flow at its full size, with 16px text. Three columns fit in the width of
 /// the run's lines.
@@ -130,7 +130,8 @@ impl WorkflowsPage {
     }
 
     /// A step: its name and the thread it works in, then how far it is and
-    /// since when, then what it is and on which attempt.
+    /// since when, then what it is, on which attempt, and whether it takes
+    /// another agent.
     fn render_card(
         &self,
         node: &Node,
@@ -151,6 +152,8 @@ impl WorkflowsPage {
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         let model = shown.model(step);
         let kind = model.unwrap_or_else(|| (text.step_kind)(step.kind).to_owned());
+        // Its tooltip says why it takes no other agent, or that it does.
+        let agent = agents::mark(shown.agent(step), shown);
         // The card may cut some of it, or be too small to read.
         let tooltip = SharedString::from(shown.said_of(step, cx).join("\n"));
         // Outside the border, which tells the picked step.
@@ -215,7 +218,8 @@ impl WorkflowsPage {
                     .child(div().flex_1().min_w_0().truncate().child(kind))
                     .children(
                         (attempts > 1).then(|| div().flex_none().child((text.attempt)(attempts))),
-                    ),
+                    )
+                    .children(agent),
             )
     }
 }

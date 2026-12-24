@@ -82,7 +82,7 @@ pub(super) fn new(
 
 impl Workspace {
     /// The models the user starred on the active server.
-    fn favorites(&self) -> &[ModelFavorite] {
+    pub(super) fn favorites(&self) -> &[ModelFavorite] {
         self.servers
             .active()
             .and_then(|server| server.config.as_ref())
@@ -174,7 +174,7 @@ impl Workspace {
 
     /// Stars or unstars `choice`. The star shows at once; the server keeps it,
     /// and its settings replace this guess when they come.
-    fn set_favorite_choice(
+    pub(super) fn set_favorite_choice(
         &mut self,
         choice: &ModelChoice,
         favorite: bool,

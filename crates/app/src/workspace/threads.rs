@@ -110,6 +110,9 @@ impl Workspace {
             self.picker_jump(index + 1, cx);
             return;
         }
+        if self.step_agent_jump(index + 1, cx) {
+            return;
+        }
         let thread = self.listing(cx).threads().nth(index).cloned();
         if thread.is_some() {
             self.select(thread, cx);

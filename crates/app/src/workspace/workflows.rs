@@ -8,12 +8,14 @@ use std::rc::Rc;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 
 use super::*;
 
+pub(super) mod agent_picker;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +50,8 @@ impl Workspace {
         }
         self.error = None;
         self.focus_before_workflows = self.replace_page(window, cx);
+        // The last page can have gone with it open.
+        self.set_step_agent_picker_open(false, window, cx);
         let host = Rc::new(WorkspaceHost(cx.weak_entity()));
         let page = cx.new(|cx| WorkflowsPage::new(host, window, cx));
         page.focus_handle(cx).focus(window, cx);
@@ -326,9 +330,35 @@ impl Host for WorkspaceHost {
         });
     }
 
+    fn pause(&self, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.pause(), cx)
+        });
+    }
+
     fn cancel(&self, cx: &mut App) {
         self.update(cx, |workspace, cx| {
             workspace.send_workflow_command(|workflows| workflows.cancel(), cx)
+        });
+    }
+
+    fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.edit_step_agent(editing, cx));
+    }
+
+    fn change_agents(&self, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.change_agents(), cx)
+        });
+    }
+
+    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
+        self.0.upgrade()?.read(cx).render_step_agent_picker(cx)
+    }
+
+    fn open_agent_picker(&self, open: bool, window: &mut Window, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.set_step_agent_picker_open(open, window, cx)
         });
     }
 

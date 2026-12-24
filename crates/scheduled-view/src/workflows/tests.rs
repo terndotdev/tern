@@ -4,21 +4,25 @@ use std::rc::Rc;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
-use gpui_kit::component::Root;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
-    App, AppContext as _, Entity, KeyBinding, KeyUpEvent, Keystroke, Modifiers, TestAppContext,
-    VisualTestContext, Window, px, size,
+    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement as _,
+    KeyBinding, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window, px,
+    size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
 use tern_scheduled::testing;
+use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
-use tern_scheduled::workflows::{Command, Filter};
+use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
+mod agents;
 mod first_frame;
 mod flow;
 mod question;
@@ -29,6 +33,8 @@ struct Fake {
     on: bool,
     /// What the page asked of the app beside its runs.
     asked: Vec<String>,
+    /// Whether the app's model picker is open.
+    picker_open: bool,
     /// What went to the server, oldest first.
     sent: Vec<(CommandId, Command)>,
 }
@@ -118,8 +124,43 @@ impl Host for FakeHost {
         self.update(cx, |fake| fake.send(|workflows| workflows.resume()));
     }
 
+    fn pause(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.pause()));
+    }
+
     fn cancel(&self, cx: &mut App) {
         self.update(cx, |fake| fake.send(|workflows| workflows.cancel()));
+    }
+
+    fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
+        self.change(cx, |workflows| workflows.edit_agent(editing));
+    }
+
+    fn change_agents(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.change_agents()));
+    }
+
+    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
+        let fake = self.0.clone();
+        let button = Button::new("agent-picker")
+            .debug_selector(|| "agent-picker".into())
+            .label("Picker")
+            .disabled(!self.workflows(cx)?.can_pick_agent())
+            .on_click(move |_, window, cx| {
+                FakeHost(fake.clone()).open_agent_picker(true, window, cx);
+            });
+        Some(button.into_any_element())
+    }
+
+    fn open_agent_picker(&self, open: bool, _: &mut Window, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.picker_open = open;
+            let editing = match open {
+                true => AgentEditing::Start,
+                false => AgentEditing::Stop,
+            };
+            fake.workflows.as_mut().unwrap().edit_agent(editing);
+        });
     }
 
     fn dismiss(&self, command: CommandId, cx: &mut App) {
@@ -144,6 +185,7 @@ impl<'a> Shown<'a> {
                 workflows,
                 on: true,
                 asked: Vec::new(),
+                picker_open: false,
                 sent: Vec::new(),
             })
         });
@@ -163,6 +205,15 @@ impl<'a> Shown<'a> {
         cx.simulate_resize(size(px(width), px(500.)));
         let mut shown = Self { fake, page, cx };
         shown.draw();
+        shown
+    }
+
+    /// The page `width` wide, where `run` was opened, a run of some shape.
+    fn at(width: f32, run: &str, cx: &'a mut TestAppContext) -> Self {
+        let now = Timestamp::now();
+        let mut shown = Self::new(width, Some(testing::shaped_workflows(now)), cx);
+        let run = Some(WorkflowRunId(run.into()));
+        shown.change(|workflows| testing::open_workflow_run(workflows, run, now));
         shown
     }
 
@@ -231,6 +282,24 @@ impl<'a> Shown<'a> {
             let open = fake.workflows.as_ref()?.open_run()?;
             open.step().map(str::to_owned)
         })
+    }
+
+    fn sent(&mut self) -> Vec<Command> {
+        self.fake.read_with(self.cx, |fake, _| {
+            let sent = fake.sent.iter();
+            sent.map(|(_, command)| command.clone()).collect()
+        })
+    }
+
+    /// How the server answers the last command.
+    fn answered(&mut self, result: Result<Done, Failure>) {
+        let command = self.fake.read_with(self.cx, |fake, _| {
+            let (command, _) = fake.sent.last().expect("nothing was sent");
+            *command
+        });
+        self.change(|workflows| {
+            testing::answer_workflow_command(workflows, command, result);
+        });
     }
 
     fn asked(&mut self) -> Vec<String> {

@@ -18,6 +18,8 @@ pub(super) struct Stops {
 
 struct Stop {
     focus: FocusHandle,
+    /// Whether what is in it has its focus, as a control of another crate.
+    group: bool,
     /// Where it was last drawn. Empty before that, and always for a card.
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the frame that is being drawn has it.
@@ -58,8 +60,21 @@ impl Stops {
     pub(super) fn card(&self, id: impl Into<SharedString>, cx: &App) -> FocusHandle {
         let id = id.into();
         let focus = self.focus(&id, cx);
-        self.hold(id, focus.clone());
+        self.hold(id, focus.clone(), false);
         focus
+    }
+
+    /// `child`, which has the focus itself or in one of its parts.
+    pub(super) fn group(
+        &self,
+        id: impl Into<SharedString>,
+        child: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        let id = id.into();
+        let focus = self.focus(&id, cx);
+        let bounds = self.hold(id.clone(), focus.clone(), true);
+        self.placed(id, bounds, child).track_focus(&focus)
     }
 
     /// `child`, which tracks the `focus` and has the `id`.
@@ -70,7 +85,18 @@ impl Stops {
         child: impl IntoElement,
     ) -> Div {
         let id = id.into();
-        let (bounds, page) = (self.hold(id.clone(), focus), self.page);
+        let bounds = self.hold(id.clone(), focus, false);
+        self.placed(id, bounds, child)
+    }
+
+    /// `child`, whose place goes to `bounds` as it is drawn.
+    fn placed(
+        &self,
+        id: SharedString,
+        bounds: Rc<Cell<Bounds<Pixels>>>,
+        child: impl IntoElement,
+    ) -> Div {
+        let page = self.page;
         // Not `redraw::measure`, which would draw each step of a scroll twice.
         let place = canvas(
             move |area, _, cx| {
@@ -87,11 +113,12 @@ impl Stops {
             .child(place.absolute().top_0().left_0().size_full())
     }
 
-    fn hold(&self, id: SharedString, focus: FocusHandle) -> Rc<Cell<Bounds<Pixels>>> {
+    fn hold(&self, id: SharedString, focus: FocusHandle, group: bool) -> Rc<Cell<Bounds<Pixels>>> {
         let mut held = self.held.borrow_mut();
         let bounds = held.remove(&id).map(|stop| stop.bounds).unwrap_or_default();
         let stop = Stop {
             focus,
+            group,
             bounds: bounds.clone(),
             drawn: true,
         };
@@ -100,9 +127,16 @@ impl Stops {
     }
 
     /// The one that has focus, and where the last frame drew it.
-    pub(super) fn focused(&self, window: &Window) -> Option<(FocusHandle, Bounds<Pixels>)> {
+    pub(super) fn focused(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(FocusHandle, Bounds<Pixels>)> {
         let held = self.held.borrow();
-        let stop = held.values().find(|stop| stop.focus.is_focused(window))?;
+        let stop = held.values().find(|stop| match stop.group {
+            true => stop.focus.contains_focused(window, cx),
+            false => stop.focus.is_focused(window),
+        })?;
         Some((stop.focus.clone(), stop.bounds.get()))
     }
 }

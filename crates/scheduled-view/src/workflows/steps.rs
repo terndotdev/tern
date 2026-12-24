@@ -5,15 +5,16 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Elapsed};
+use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowRun, WorkflowStepKind};
 use tern_providers_interface::ModelChoice;
-use tern_scheduled::workflows::steps::{self, Produced, Step, StepState};
+use tern_scheduled::workflows::steps::{self, Produced, Step, StepAgent, StepState};
 use tern_ui::look::{self, Lucide};
 
-use super::run::{fact, facts};
+use super::run::{fact, facts, known};
 use super::said::Said;
 use super::text::t;
-use super::{WorkflowsPage, marks, names};
+use super::{WorkflowsPage, agents, marks, names};
 use crate::pickers;
 
 /// How far what stands under a step's name starts in: its icon and the gap
@@ -47,10 +48,19 @@ impl Shown<'_> {
         Some(Elapsed::between(since, until))
     }
 
-    /// The provider and model `step` runs on, once that is decided. A model
-    /// that is not among those the server can run now goes by its id alone.
+    /// The provider and model `step` runs on, once that is decided.
     pub(super) fn model(&self, step: &Step) -> Option<String> {
-        let selection = step.planned?.model_selection.as_ref()?;
+        self.model_name(step.planned?.model_selection.as_ref()?)
+    }
+
+    /// Whether `step` takes another agent, on a server that can change it.
+    pub(super) fn agent(&self, step: &Step) -> Option<StepAgent> {
+        step.agent(self.run)
+    }
+
+    /// The provider and model of `selection`. A model that is not among those
+    /// the server can run now goes by its id alone.
+    pub(super) fn model_name(&self, selection: &ModelSelection) -> Option<String> {
         let name = pickers::model_name(&self.models, selection);
         let choice = self.models.iter().find(|choice| choice.is(selection));
         let provider = choice.map(|choice| choice.provider.as_str());
@@ -78,6 +88,10 @@ impl Shown<'_> {
             Some((text.step_state)(step.state).to_owned()),
             Some((text.step_kind)(step.kind).to_owned()),
             self.model(step),
+            // Without a connection the user cannot change it now.
+            self.agent(step)
+                .filter(|agent| *agent != StepAgent::Open || !self.stale)
+                .map(|agent| (agents::text::t(cx).takes)(agent).to_owned()),
             self.elapsed(step).map(text.elapsed),
             (attempts > 1).then(|| (text.attempt)(attempts)),
         ]
@@ -189,7 +203,8 @@ impl WorkflowsPage {
                     .gap_2()
                     .children(render_why(step, shown, cx))
                     .child(
-                        render_facts(step, shown, cx).children(self.render_result(step, shown, cx)),
+                        self.render_facts(step, shown, cx)
+                            .children(self.render_result(step, shown, cx)),
                     ),
             )
             .into_any_element()
@@ -250,42 +265,23 @@ impl WorkflowsPage {
         };
         Some(fact(t(cx).result, result, cx))
     }
-}
 
-/// The word for how far `step` is, in its color.
-pub(super) fn render_state(step: &Step, cx: &App) -> Div {
-    div()
-        .flex_none()
-        .text_xs()
-        .text_color(marks::step_color(step.state, cx))
-        .child((t(cx).step_state)(step.state))
-}
-
-fn render_why(step: &Step, shown: &Shown, cx: &App) -> Option<Div> {
-    let why = shown.why(step)?;
-    Some(
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(why.to_owned()),
-    )
-}
-
-fn render_facts(step: &Step, shown: &Shown, cx: &App) -> Div {
-    let text = t(cx);
-    let taken = step.taken;
-    let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
-    let decision = |decision: &WorkflowDecision| {
-        let line = text.decision_line(decision, names(&shown.run.workflow, cx));
-        match &decision.reason {
-            Some(reason) => format!("{line}\n{reason}"),
-            None => line,
-        }
-    };
-    facts(
-        [
-            (text.kind, Some((text.step_kind)(step.kind).to_owned())),
-            (text.model, shown.model(step)),
+    fn render_facts(&self, step: &Step, shown: &Shown, cx: &Context<Self>) -> Div {
+        let text = t(cx);
+        let taken = step.taken;
+        let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
+        let decision = |decision: &WorkflowDecision| {
+            let line = text.decision_line(decision, names(&shown.run.workflow, cx));
+            match &decision.reason {
+                Some(reason) => format!("{line}\n{reason}"),
+                None => line,
+            }
+        };
+        let kind = facts(
+            [(text.kind, Some((text.step_kind)(step.kind).to_owned()))],
+            cx,
+        );
+        let rest = [
             (
                 text.started,
                 taken.and_then(|taken| when(&taken.started_at)),
@@ -314,7 +310,27 @@ fn render_facts(step: &Step, shown: &Shown, cx: &App) -> Div {
                     .and_then(|taken| taken.decision.as_ref())
                     .map(decision),
             ),
-        ],
-        cx,
+        ];
+        kind.children(self.render_agent(step, shown, cx))
+            .children(known(rest, cx))
+    }
+}
+
+/// The word for how far `step` is, in its color.
+pub(super) fn render_state(step: &Step, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .text_xs()
+        .text_color(marks::step_color(step.state, cx))
+        .child((t(cx).step_state)(step.state))
+}
+
+fn render_why(step: &Step, shown: &Shown, cx: &App) -> Option<Div> {
+    let why = shown.why(step)?;
+    Some(
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(why.to_owned()),
     )
 }

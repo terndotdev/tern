@@ -9,7 +9,9 @@ use gpui_kit::*;
 use tern_core::timestamps;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowStep};
 use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{OpenRun, Sent, Standing, Workflows};
+use tern_scheduled::workflows::steps::{self, StepAgent};
 use tern_scheduled::workflows::{Command, Failure};
 use tern_ui::look::{self, Lucide};
 
@@ -17,7 +19,7 @@ use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
 use crate::workflows::text::t as page;
-use crate::workflows::{Host, names};
+use crate::workflows::{Host, agents, names};
 
 impl Decisions {
     /// Why the run stopped, what going on does, and the button for it.
@@ -45,10 +47,11 @@ impl Decisions {
             None => text.waits_for_you.to_owned(),
         };
         let resume = workflows.resume().map(|_| {
-            let steps = open.steps_to_rerun();
-            let steps = steps.as_deref().and_then(|steps| listed(steps, names));
-            let effect = match steps {
-                Some(steps) => (text.reruns)(&steps),
+            let effect = match open.steps_to_rerun() {
+                Some(steps) => listed(&steps, names).map_or_else(
+                    || text.resumes_next.to_owned(),
+                    |steps| (text.reruns)(&steps),
+                ),
                 None => text.reruns_failed.to_owned(),
             };
             let sent = is_sent(workflows, open, |command| {
@@ -64,10 +67,14 @@ impl Decisions {
                 .loading(sent)
                 .disabled(busy || !workflows.can_decide())
                 .on_click(move |_, _, cx| app.resume(cx));
-            v_flex()
-                .gap_2()
-                .child(aside(&effect, cx))
-                .child(h_flex().child(self.stops.button("workflow-resume", button, cx)))
+            let ready = !busy && workflows.can_decide() && !open.is_stale();
+            v_flex().gap_2().child(aside(&effect, cx)).child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(self.stops.button("workflow-resume", button, cx))
+                    .children(self.render_retry(open, ready, cx)),
+            )
         });
         let offline = (*workflows.standing() != Standing::Loaded && resume.is_some())
             .then(|| aside(text.offline_course, cx));
@@ -100,8 +107,32 @@ impl Decisions {
         Some(card.into_any_element())
     }
 
-    /// The commands that came to nothing, but for the answers that the
-    /// questions tell of.
+    /// The button that has the user pick another agent for the first step that
+    /// can only be tried again. The page goes on with it where it shows that
+    /// step.
+    fn render_retry(&self, open: &OpenRun, ready: bool, cx: &Context<Self>) -> Option<Div> {
+        let detail = open.detail()?;
+        let mut steps = steps::steps(detail).into_iter();
+        let step = steps.find(|step| step.agent(&detail.run) == Some(StepAgent::OnRetry))?;
+        // It is there already once the user picks one.
+        if open.agent_edit().is_some_and(|edit| edit.is_retry()) {
+            return None;
+        }
+        let (app, step) = (self.app.clone(), step.name.to_owned());
+        let button = Button::new("workflow-retry")
+            .outline()
+            .small()
+            .label(agents::text::t(cx).retry)
+            .disabled(!ready)
+            .on_click(move |_, _, cx| {
+                app.pick_step(Some(step.clone()), cx);
+                app.edit_agent(AgentEditing::Start, cx);
+            });
+        Some(self.stops.button("workflow-retry", button, cx))
+    }
+
+    /// The commands that came to nothing, but for those that what they were
+    /// about tells of.
     pub(super) fn render_failures(
         &self,
         workflows: &Workflows,
@@ -118,7 +149,10 @@ impl Decisions {
         let text = t(cx);
         let theme = cx.theme();
         let failure = sent.failure()?;
-        let cause = text.cause(failure);
+        // The server says it in English alone.
+        let refused = sent.command().agents().and(failure.refusal());
+        let refused = refused.and_then(|reason| agents::text::t(cx).refused(reason));
+        let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
         let heading = match failure {
             Failure::Unanswered => (text.unsure)(sent.command()),
             _ => (text.failed)(sent.command()),
@@ -177,6 +211,32 @@ fn is_sent(workflows: &Workflows, open: &OpenRun, which: impl Fn(&Command) -> bo
     workflows
         .commands_on(open.id())
         .any(|sent| sent.failure().is_none() && which(sent.command()))
+}
+
+/// The button that has the open run start no further step. `None` unless a run
+/// that goes on is open, on a server that can pause it.
+pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
+    let workflows = app.workflows(cx)?;
+    let open = workflows.open_run()?;
+    workflows.pause()?;
+    let text = t(cx);
+    let sent = is_sent(workflows, open, |command| {
+        matches!(command, Command::Pause(_))
+    });
+    let busy = is_sent(workflows, open, |command| {
+        matches!(command, Command::Pause(_) | Command::Cancel(_))
+    });
+    let button = Button::new("workflow-pause")
+        .outline()
+        .small()
+        .icon(Lucide::CirclePause)
+        .label(text.pause_run)
+        .tooltip(text.pause_means)
+        .accessibility_label(format!("{}. {}", text.pause_run, text.pause_means))
+        .loading(sent)
+        .disabled(busy || !workflows.can_decide())
+        .on_click(move |_, _, cx| app.pause(cx));
+    Some(button)
 }
 
 /// The button that ends the open run, once the user confirmed which work

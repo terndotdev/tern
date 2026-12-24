@@ -22,7 +22,7 @@ use crate::workflows::said::words;
 const RESULT_LINES: usize = 4;
 
 /// A box of the run's page, tinted with `color`.
-pub(super) fn tinted(color: Hsla) -> Div {
+pub(in crate::workflows) fn tinted(color: Hsla) -> Div {
     v_flex()
         .w_full()
         .px_3()
@@ -35,7 +35,7 @@ pub(super) fn tinted(color: Hsla) -> Div {
 }
 
 /// `line` in secondary text, its names in ‘ ’ as the screen shows them.
-pub(super) fn aside(line: &str, cx: &App) -> Div {
+pub(in crate::workflows) fn aside(line: &str, cx: &App) -> Div {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -43,7 +43,7 @@ pub(super) fn aside(line: &str, cx: &App) -> Div {
 }
 
 /// `line` about something that went wrong.
-pub(super) fn complaint(line: String, cx: &App) -> Stateful<Div> {
+pub(in crate::workflows) fn complaint(line: String, cx: &App) -> Stateful<Div> {
     h_flex()
         .id("complaint")
         .role(Role::Alert)
