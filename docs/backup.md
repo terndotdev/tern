@@ -30,6 +30,6 @@ Usage caches, logs, worktrees and the folders of threads without a project stay 
 
 ## The file
 
-A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it. It goes nowhere in tern's own folders, also not through a link to one, where it could take the place of the settings or the database.
+A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it, also in a folder others reach. A drive that keeps no owners, such as a USB stick in exFAT, takes it all the same, and there whoever has the drive can read it. It goes nowhere in tern's own folders, also not through a link to one, where it could take the place of the settings or the database.
 
 The database is copied with SQLite's online backup, so the server goes on meanwhile. An export of the chats waits for agents to finish (`running`): a turn cut in the middle could not go on elsewhere.

@@ -28,5 +28,8 @@ tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tern-server-paths = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

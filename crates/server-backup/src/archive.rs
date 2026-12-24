@@ -10,6 +10,7 @@ use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tern_protocol::backup::{BackupAgent, BackupLeftOut, BackupSection};
+use tern_server_paths::access;
 
 use crate::places::{self, MANIFEST};
 use crate::{Failure, disk};
@@ -136,8 +137,8 @@ fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write) -> io::Result<(u64, Stri
     ))
 }
 
-/// Writes `items` to `to`, which appears whole or not at all and which only the user can read.
-/// Gives its size.
+/// Writes `items` to `to`, which appears whole or not at all and which only the user can read, if
+/// the drive can keep it from others. Gives its size.
 pub fn write(to: &Path, mut manifest: Manifest, items: &[Item]) -> Result<u64, Failure> {
     for item in items {
         debug_assert!(places::part(&item.path).is_some(), "{}", item.path);
@@ -149,6 +150,14 @@ pub fn write(to: &Path, mut manifest: Manifest, items: &[Item]) -> Result<u64, F
         .prefix(".tern-backup-")
         .tempfile_in(folder)
         .map_err(failed)?;
+    // On Windows, whoever reaches the folder reaches a new file in it.
+    match access::keep_file_private(file.path()) {
+        // Such as a USB stick in exFAT, which many take a backup along on.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            tracing::warn!(%error, "others may be able to read the backup file");
+        }
+        kept => kept.map_err(failed)?,
+    }
     let gzip = GzEncoder::new(BufWriter::new(file.as_file_mut()), Compression::default());
     let mut tar = tar::Builder::new(gzip);
     let listed = serde_json::to_vec_pretty(&manifest).map_err(|error| failed(error.into()))?;
@@ -205,6 +214,8 @@ fn append(
 
 #[cfg(test)]
 mod tests {
+    use tern_server_paths::testing::let_others_in;
+
     use super::*;
     use crate::places::{ATTACHMENTS, SETTINGS};
 
@@ -239,13 +250,10 @@ mod tests {
         let items = [script, Item::bytes(long.as_str(), vec![7; 100_000])];
         let to = dir.path().join("a.tern-backup");
         std::fs::write(&to, "old").unwrap();
+        let_others_in(dir.path(), false).unwrap();
         let size = write(&to, listing(Vec::new()), &items).unwrap();
         assert_eq!(size, to.metadata().unwrap().len());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(to.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        }
+        assert!(access::is_private(&access::open(&to).unwrap()).unwrap());
 
         let file = flate2::read::GzDecoder::new(File::open(&to).unwrap());
         let mut archive = tar::Archive::new(file);

@@ -82,3 +82,22 @@ pub fn make_private(folder: &Path) -> io::Result<()> {
 pub fn keep_private(folder: &Path) -> io::Result<()> {
     std::fs::set_permissions(folder, Permissions::from_mode(0o700))
 }
+
+/// Lets only the user reach a file of theirs. It is [`io::ErrorKind::Unsupported`] on a drive that
+/// keeps no modes, such as one in FAT.
+pub fn keep_file_private(file: &Path) -> io::Result<()> {
+    if is_private(&open(file)?)? {
+        return Ok(());
+    }
+    let kept = std::fs::set_permissions(file, Permissions::from_mode(0o600));
+    if kept.is_ok() && is_private(&open(file)?)? {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "The drive cannot keep {} from other users of this computer.",
+            file.display()
+        ),
+    ))
+}

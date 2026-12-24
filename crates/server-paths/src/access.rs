@@ -21,8 +21,8 @@ use std::path::Path;
 #[cfg(windows)]
 pub use platform::{PipeAccess, is_users_pipe};
 pub use platform::{
-    identity, identity_at, is_owned, is_private, is_users_own, keep_private, make_private,
-    may_change, names, open, touch,
+    identity, identity_at, is_owned, is_private, is_users_own, keep_file_private, keep_private,
+    make_private, may_change, names, open, touch,
 };
 
 /// Which file one is, on this computer and while it is not deleted: the
@@ -141,6 +141,28 @@ mod tests {
         assert_eq!(seen(Some(true)), (false, false));
         keep_private(&folder).unwrap();
         assert_eq!(seen(None), (true, true));
+    }
+
+    #[test]
+    fn a_file_is_kept_private_where_others_reach_its_folder() {
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        crate::testing::let_others_in(&folder, false).unwrap();
+        let file = folder.join("file");
+        std::fs::write(&file, "secret").unwrap();
+        #[cfg(unix)]
+        crate::testing::let_others_in(&file, false).unwrap();
+        let private = || is_private(&open(&file).unwrap()).unwrap();
+        assert!(!private());
+        // Also while it is open to write, as a new file is.
+        let mut writing = std::fs::File::options().append(true).open(&file).unwrap();
+        keep_file_private(&file).unwrap();
+        assert!(private());
+        std::io::Write::write_all(&mut writing, b"s").unwrap();
+        keep_file_private(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "secrets");
+        assert!(!is_private(&open(&folder).unwrap()).unwrap());
     }
 
     /// On Unix a mode says it for each file by itself.
