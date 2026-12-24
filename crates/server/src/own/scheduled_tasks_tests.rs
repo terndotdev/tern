@@ -401,12 +401,12 @@ fn approval(_: &Value) -> Result<Plan, String> {
 
 #[tokio::test]
 async fn a_workflow_schedule_starts_its_run_and_leaves_the_tasks_alone() {
-    let fixture = fixture_with(Templates::new(vec![Template {
-        workflow: "approval",
-        version: 1,
-        parameters: &[],
-        plan: approval,
-    }]))
+    let fixture = fixture_with(Templates::new(vec![Template::new(
+        "approval",
+        1,
+        &[],
+        approval,
+    )]))
     .await;
     let own = &fixture.own;
     save(own, json!({})).await.unwrap();

@@ -106,20 +106,11 @@ const PARAMETERS: &[Parameter] = &[
 ];
 
 const fn parameter(name: &'static str, kind: ParameterKind, required: bool) -> Parameter {
-    Parameter {
-        name,
-        kind,
-        required,
-    }
+    Parameter::new(name, kind, required)
 }
 
 pub(super) fn template() -> Template {
-    Template {
-        workflow: WORKFLOW,
-        version: 1,
-        parameters: PARAMETERS,
-        plan,
-    }
+    Template::new(WORKFLOW, 1, PARAMETERS, plan)
 }
 
 /// The name of the step `base` in `round`, counted from 1.
@@ -191,18 +182,7 @@ impl Task<'_> {
         let patch = Source::output(&changes, &format!("/{PATCH}"));
         let reviewing = quoting(reviewing, "changes", patch);
 
-        let summed = [(WORK, &work), (CHANGED, &changes), (REVIEWED, &review)];
-        let summing = summed
-            .into_iter()
-            .fold(builtin::summarize(&summary), |step, (name, of)| {
-                step.after(of)
-                    .input(name, InputKind::Object, Source::output(of, ""))
-            })
-            .input(
-                LAST,
-                InputKind::Boolean,
-                Source::Value(next.is_none().into()),
-            );
+        let summing = summing(&summary, [&work, &changes, &review], next.is_none());
         let judged = match &next {
             Some(next) if round <= AUTOMATIC => Transition::Branch {
                 on: format!("/{RESULT}"),
@@ -387,6 +367,17 @@ const CHANGED: &str = "changes";
 const REVIEWED: &str = "review";
 /// Whether no round can follow.
 const LAST: &str = "last";
+
+/// The step `id` that says how a round went ([`summary`]), from the steps that worked, read the
+/// changes and reviewed them. No round follows the `last`.
+pub(in crate::workflows) fn summing(id: &str, of: [&str; 3], last: bool) -> PlanStep {
+    let read = [WORK, CHANGED, REVIEWED].into_iter().zip(of);
+    read.fold(builtin::summarize(id), |step, (name, of)| {
+        step.after(of)
+            .input(name, InputKind::Object, Source::output(of, ""))
+    })
+    .input(LAST, InputKind::Boolean, Source::Value(last.into()))
+}
 
 /// How the round went ([`RESULT`]) and what the person deciding reads, from what the
 /// implementation agent and the reviewer said and what was changed.

@@ -60,12 +60,8 @@ fn beside(_: &Value) -> Result<Plan, String> {
 }
 
 pub(super) fn templates() -> Vec<Template> {
-    let template = |workflow, plan| Template {
-        workflow,
-        version: 1,
-        parameters: &[],
-        plan,
-    };
+    let template =
+        |workflow, plan: fn(&Value) -> Result<Plan, String>| Template::new(workflow, 1, &[], plan);
     vec![
         template("solo", solo),
         template("locked", locked),

@@ -239,44 +239,14 @@ fn broken(_: &Value) -> Result<Plan, String> {
 
 fn templates(versions: &[u32]) -> Templates {
     let mut all = vec![
-        Template {
-            workflow: "review",
-            version: 1,
-            parameters: &[],
-            plan: review,
-        },
-        Template {
-            workflow: "review",
-            version: 2,
-            parameters: &[],
-            plan: review_v2,
-        },
+        Template::new("review", 1, &[], review),
+        Template::new("review", 2, &[], review_v2),
     ];
     all.retain(|template| versions.contains(&template.version));
-    all.push(Template {
-        workflow: "broken",
-        version: 1,
-        parameters: &[],
-        plan: broken,
-    });
-    all.push(Template {
-        workflow: "approval",
-        version: 1,
-        parameters: &[],
-        plan: question_tests::approval,
-    });
-    all.push(Template {
-        workflow: "opinions",
-        version: 1,
-        parameters: &[],
-        plan: parallel_tests::opinions,
-    });
-    all.push(Template {
-        workflow: "relay",
-        version: 1,
-        parameters: &[],
-        plan: agents_tests::relay,
-    });
+    all.push(Template::new("broken", 1, &[], broken));
+    all.push(Template::new("approval", 1, &[], question_tests::approval));
+    all.push(Template::new("opinions", 1, &[], parallel_tests::opinions));
+    all.push(Template::new("relay", 1, &[], agents_tests::relay));
     all.extend(pools_tests::templates());
     all.extend(triggers_tests::templates());
     Templates::new(all)

@@ -102,11 +102,8 @@ impl Server {
             environment,
             Arc::new(BuiltinSteps::new(worktrees.clone())),
         );
-        let template = |workflow, plan| Template {
-            workflow,
-            version: 1,
-            parameters: &[],
-            plan,
+        let template = |workflow, plan: fn(&Value) -> Result<Plan, String>| {
+            Template::new(workflow, 1, &[], plan)
         };
         let mut templates = templates::builtin();
         templates.push(template(WORKFLOW, plan));

@@ -73,20 +73,11 @@ const PARAMETERS: &[Parameter] = &[
 ];
 
 const fn needs(name: &'static str, kind: ParameterKind) -> Parameter {
-    Parameter {
-        name,
-        kind,
-        required: true,
-    }
+    Parameter::new(name, kind, true)
 }
 
 pub(super) fn template() -> Template {
-    Template {
-        workflow: WORKFLOW,
-        version: 1,
-        parameters: PARAMETERS,
-        plan,
-    }
+    Template::new(WORKFLOW, 1, PARAMETERS, plan)
 }
 
 fn plan(input: &Value) -> Result<Plan, String> {

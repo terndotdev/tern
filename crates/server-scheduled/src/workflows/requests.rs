@@ -346,9 +346,9 @@ async fn checked(
     }
     let mut inputs = Map::new();
     let mut subject = None;
-    for parameter in template.parameters {
+    for parameter in &template.parameters {
         let mut value = given
-            .shift_remove(parameter.name)
+            .shift_remove(&*parameter.name)
             .filter(|value| !value.is_null());
         if value.is_none()
             && parameter.kind == ParameterKind::ProjectModel
@@ -377,17 +377,17 @@ async fn checked(
                 id
             }
         };
-        inputs.insert(parameter.name.to_owned(), value);
+        inputs.insert(parameter.name.clone().into_owned(), value);
     }
     Ok((Value::Object(inputs), subject))
 }
 
 fn takes(template: &Template) -> String {
-    match template.parameters {
+    match template.parameters.as_slice() {
         [] => "none".to_owned(),
         parameters => parameters
             .iter()
-            .map(|parameter| parameter.name)
+            .map(|parameter| &*parameter.name)
             .collect::<Vec<_>>()
             .join(", "),
     }
@@ -395,7 +395,7 @@ fn takes(template: &Template) -> String {
 
 /// Text that says something, of at most `limit` UTF-16 units.
 fn words(parameter: &Parameter, value: Value, limit: usize) -> Asked<String> {
-    let name = parameter.name;
+    let name = &parameter.name;
     match value {
         Value::String(text) if js_trim(&text).is_empty() => {
             Err(invalid(format!("The input {name} is empty.")))
@@ -410,7 +410,7 @@ fn words(parameter: &Parameter, value: Value, limit: usize) -> Asked<String> {
 
 /// A provider instance this server can run, with its model.
 fn model(threads: &Threads, parameter: &Parameter, value: &Value) -> Asked<Value> {
-    let name = parameter.name;
+    let name = &parameter.name;
     selection(threads, value).map_err(|unusable| match unusable {
         Unusable::Unreadable => invalid(format!(
             "The input {name} names no provider and model that tern can read. Pick a model again."

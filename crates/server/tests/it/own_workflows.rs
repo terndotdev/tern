@@ -106,11 +106,7 @@ fn decide(title: &str) -> PlanStep {
 }
 
 const fn needs(name: &'static str, kind: ParameterKind) -> Parameter {
-    Parameter {
-        name,
-        kind,
-        required: true,
-    }
+    Parameter::new(name, kind, true)
 }
 
 const DRAFT_INPUTS: &[Parameter] = &[
@@ -125,18 +121,8 @@ fn templates() -> Templates {
 
 fn offered() -> Vec<Template> {
     vec![
-        Template {
-            workflow: "draft",
-            version: 1,
-            parameters: DRAFT_INPUTS,
-            plan: draft,
-        },
-        Template {
-            workflow: "approval",
-            version: 1,
-            parameters: &[],
-            plan: approval,
-        },
+        Template::new("draft", 1, DRAFT_INPUTS, draft),
+        Template::new("approval", 1, &[], approval),
     ]
 }
 
@@ -665,12 +651,7 @@ async fn a_decision_on_what_is_no_longer_asked_changes_nothing() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_to_come_gets_another_agent_while_its_run_is_paused() -> TestResult {
     let root = tempfile::tempdir()?;
-    let relay = Template {
-        workflow: "relay",
-        version: 1,
-        parameters: DRAFT_INPUTS,
-        plan: relay,
-    };
+    let relay = Template::new("relay", 1, DRAFT_INPUTS, relay);
     let mut server = Server::start(root.path(), Templates::new(vec![relay]), true).await?;
     let (mut desk, secrets) = server.client("Desk", &[READ, OPERATE]).await?;
     let (mut phone, _) = server.client("Phone", &[READ, OPERATE]).await?;
