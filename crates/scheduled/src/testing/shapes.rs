@@ -5,9 +5,9 @@ use jiff::{Timestamp, ToSpan as _};
 use serde_json::json;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    WorkflowChoice, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep,
-    WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowStep, WorkflowStepKind,
-    WorkflowStepStatus, WorkflowWait,
+    WorkflowChoice, WorkflowFanOut, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
+    WorkflowPlanStep, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowStep,
+    WorkflowStepKind, WorkflowStepStatus, WorkflowWait,
 };
 
 use super::{run, step, thread};
@@ -205,6 +205,105 @@ pub fn rounds_run(now: Timestamp) -> WorkflowRunDetail {
             },
         ],
     )
+}
+
+/// The step of [`splitting_run`] that works through the list of parts.
+pub const WORKER: &str = "worker";
+
+/// A run of a workflow that somebody wrote: an agent splits the work into at
+/// most six parts, one more works on each, two at once, and another merges what
+/// they made. It is still splitting, so one step stands for all the workers.
+pub fn splitting_run(now: Timestamp) -> WorkflowRunDetail {
+    let iso = |minutes: i64| (now + minutes.minutes()).to_string();
+    let unclear = WorkflowPath {
+        when: Some("unclear".into()),
+        ..end(WorkflowRunStatus::Stopped)
+    };
+    detail(
+        WorkflowRun {
+            workflow: "custom/split".into(),
+            status: WorkflowRunStatus::Waiting,
+            waits_on: Some(WorkflowWait::Agent),
+            current_steps: vec!["split".into()],
+            ..run("run-12", "Search all threads", iso(-5), iso(-3))
+        },
+        WorkflowPlan {
+            start: vec!["split".into()],
+            steps: vec![
+                planned_agent("split", "gpt-5", vec![unclear, to(&[WORKER])]),
+                WorkflowPlanStep {
+                    fan_out: Some(WorkflowFanOut {
+                        step: WORKER.into(),
+                        worker: None,
+                        most: 6,
+                        at_once: Some(2),
+                    }),
+                    ..planned_agent(WORKER, "gpt-5-mini", vec![to(&["changes"])])
+                },
+                planned("changes", vec![to(&["merge"])]),
+                planned_agent("merge", "gpt-5", vec![end(WorkflowRunStatus::Completed)]),
+            ],
+        },
+        vec![WorkflowStep {
+            thread: Some(thread("split")),
+            ..step("split", WorkflowStepKind::Agent, iso(-5))
+        }],
+    )
+}
+
+/// The run of [`splitting_run`] once the work is split into five parts: the
+/// first is made, two agents work on the next ones, and the rest wait for them.
+pub fn split_run(now: Timestamp) -> WorkflowRunDetail {
+    let iso = |minutes: i64| (now + minutes.minutes()).to_string();
+    let mut detail = splitting_run(now);
+    split(&mut detail, 5);
+    detail.run = WorkflowRun {
+        workflow: detail.run.workflow,
+        status: detail.run.status,
+        waits_on: detail.run.waits_on,
+        current_steps: vec!["worker-2".into(), "worker-3".into()],
+        ..run("run-13", "Export a thread", iso(-24), iso(-6))
+    };
+    let working = |name: &str, since: i64| WorkflowStep {
+        thread: Some(thread(name)),
+        ..step(name, WorkflowStepKind::Agent, iso(since))
+    };
+    detail.steps = vec![
+        answered("split", "Five parts.", iso(-24), iso(-20)),
+        answered("worker-1", "The menu is made.", iso(-20), iso(-6)),
+        working("worker-2", -20),
+        working("worker-3", -6),
+    ];
+    detail
+}
+
+/// Has the agent of [`splitting_run`] return `count` parts: a worker for each
+/// takes the place of the step that stood for them, as in the server's plan.
+pub fn split(detail: &mut WorkflowRunDetail, count: u32) {
+    let workers: Vec<String> = (1..=count).map(|nth| format!("{WORKER}-{nth}")).collect();
+    let Some(plan) = &mut detail.plan else { return };
+    let Some(at) = plan.steps.iter().position(|step| step.name == WORKER) else {
+        return;
+    };
+    let stood = plan.steps.remove(at);
+    let steps = (1..).zip(&workers).map(|(number, name)| WorkflowPlanStep {
+        name: name.clone(),
+        fan_out: stood.fan_out.clone().map(|list| WorkflowFanOut {
+            worker: Some(number),
+            ..list
+        }),
+        ..stood.clone()
+    });
+    plan.steps.splice(at..at, steps);
+    for path in plan.steps.iter_mut().flat_map(|step| &mut step.next) {
+        if path.steps == [WORKER] {
+            path.steps.clone_from(&workers);
+        }
+    }
+    for step in detail.steps.iter_mut().filter(|step| step.name == "split") {
+        step.status = WorkflowStepStatus::Completed;
+        step.ended_at = Some(detail.run.updated_at.clone());
+    }
 }
 
 /// A step of a plan that the server does itself, with the ways on from it.

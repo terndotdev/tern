@@ -4,7 +4,9 @@ use tern_protocol::workflow::{
 };
 
 use super::*;
-use crate::testing::{branching_run, joined_run, sequential_run, workflow_run};
+use crate::testing::{
+    branching_run, joined_run, sequential_run, split, split_run, splitting_run, workflow_run,
+};
 
 const METRICS: Metrics = Metrics {
     step_width: 200.,
@@ -20,8 +22,16 @@ fn now() -> Timestamp {
 }
 
 /// A run of each shape.
-fn runs() -> [WorkflowRunDetail; 4] {
-    [sequential_run, branching_run, joined_run, workflow_run].map(|run| run(now()))
+fn runs() -> [WorkflowRunDetail; 6] {
+    [
+        sequential_run,
+        branching_run,
+        joined_run,
+        workflow_run,
+        splitting_run,
+        split_run,
+    ]
+    .map(|run| run(now()))
 }
 
 /// The run of a plan that starts with the first of `steps`, each with the
@@ -368,6 +378,55 @@ fn nothing_moves_while_a_run_goes_on() {
         run.plan = serde_json::from_str(&text).unwrap();
         assert_eq!(shape(&Flow::new(&run, &METRICS)), shape(&before));
     }
+}
+
+#[test]
+fn workers_take_the_place_of_the_step_that_stood_for_them() {
+    let mut run = splitting_run(now());
+    let before = run.clone();
+    let flow = Flow::new(&before, &METRICS);
+    assert_eq!(
+        places(&flow),
+        [
+            ("split", 0., 30.),
+            ("worker", 1., 30.),
+            ("changes", 2., 30.),
+            ("merge", 3., 30.),
+        ]
+    );
+    let width = flow.width;
+
+    // They sit above each other in its column, in the order of their numbers,
+    // and what comes before and after them stays in its own.
+    split(&mut run, 3);
+    let flow = Flow::new(&run, &METRICS);
+    assert_eq!(
+        places(&flow),
+        [
+            ("split", 0., 130.),
+            ("worker-1", 1., 30.),
+            ("worker-2", 1., 130.),
+            ("worker-3", 1., 230.),
+            ("changes", 2., 130.),
+            ("merge", 3., 130.),
+        ]
+    );
+    assert_eq!((flow.width, flow.height), (width, 260.));
+    assert_eq!(flow.edges.len(), 7);
+    assert_eq!(flow.right_of(2), Some(4));
+    check(&flow, &METRICS);
+
+    // As many as there can be still fit.
+    let mut run = splitting_run(now());
+    split(&mut run, 20);
+    check(&Flow::new(&run, &METRICS), &METRICS);
+
+    // With nothing in the list, the steps before and after it stand alone.
+    let mut run = splitting_run(now());
+    split(&mut run, 0);
+    let flow = Flow::new(&run, &METRICS);
+    assert!(flow.nodes.iter().all(|node| node.step.name != "worker"));
+    check(&flow, &METRICS);
 }
 
 #[test]

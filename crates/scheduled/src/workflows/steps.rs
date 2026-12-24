@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 use serde_json::Value;
 use tern_protocol::workflow::{
-    WorkflowAgentLock, WorkflowPath, WorkflowPlan, WorkflowPlanStep, WorkflowRun,
+    WorkflowAgentLock, WorkflowFanOut, WorkflowPath, WorkflowPlan, WorkflowPlanStep, WorkflowRun,
     WorkflowRunDetail, WorkflowRunStatus, WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
 };
 
@@ -68,6 +68,15 @@ pub enum StepAgent {
     Locked(WorkflowAgentLock),
 }
 
+/// The agents that work through a list, one on each of its items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workers {
+    /// The list is not there yet, and can have so many items.
+    UpTo(u32),
+    /// Each has a step of its own.
+    InAll(u32),
+}
+
 /// What a step produced, for a person to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Produced<'a> {
@@ -104,6 +113,28 @@ impl<'a> Step<'a> {
             None => (planned.agent_editable && self.state != StepState::NeverRan)
                 .then_some(StepAgent::Open),
         }
+    }
+
+    /// The list it works through, or is one of the workers for.
+    fn fan_out(&self) -> Option<&'a WorkflowFanOut> {
+        self.planned?.fan_out.as_ref()
+    }
+
+    /// How many work through that list, by the `plan` the step is of, and how
+    /// many of them at once where that is fewer. The server can let fewer still.
+    pub fn workers(&self, plan: &WorkflowPlan) -> Option<(Workers, Option<u32>)> {
+        let list = self.fan_out()?;
+        let steps = plan.steps.iter();
+        let steps = steps.filter_map(|step| step.fan_out.as_ref());
+        let known = steps.filter(|other| other.step == list.step && other.worker.is_some());
+        let (workers, count) = match list.worker {
+            None => (Workers::UpTo(list.most), list.most),
+            Some(_) => {
+                let count = u32::try_from(known.count()).unwrap_or(u32::MAX);
+                (Workers::InAll(count), count)
+            }
+        };
+        Some((workers, list.at_once.filter(|at_once| *at_once < count)))
     }
 
     /// From when to when its latest attempt went on, which is `now` while it
@@ -191,9 +222,29 @@ pub fn steps(detail: &WorkflowRunDetail) -> Vec<Step<'_>> {
     steps
 }
 
+/// The step to go to for one named `gone` that worked through a list, once its
+/// workers have taken its place: the first that has not started, else the first
+/// of them. `None` for any other step.
+pub fn in_place_of<'a>(detail: &'a WorkflowRunDetail, gone: &str) -> Option<Step<'a>> {
+    let steps = steps(detail);
+    if steps.iter().any(|step| step.name == gone) {
+        return None;
+    }
+    let is_worker = |step: &&Step| step.fan_out().is_some_and(|list| list.step == gone);
+    let mut workers = steps.iter().filter(is_worker);
+    let waits = workers.clone().find(|worker| worker.taken.is_none());
+    waits.or_else(|| workers.next()).copied()
+}
+
 /// What `step` does in a run of `workflow` that follows `plan`, whichever round
-/// it is of: the name of the step that does it first.
-pub(super) fn role<'s>(workflow: &str, plan: &WorkflowPlan, step: &'s str) -> &'s str {
+/// it is of: the name of the step that does it first. The workers of one list
+/// all do the same.
+pub(super) fn role<'s>(workflow: &str, plan: &'s WorkflowPlan, step: &'s str) -> &'s str {
+    let mut planned = plan.steps.iter();
+    let planned = planned.find(|planned| planned.name == step);
+    if let Some(list) = planned.and_then(|planned| planned.fan_out.as_ref()) {
+        return &list.step;
+    }
     let Some((base, _)) = number(step).filter(|(_, round)| *round > 1) else {
         return step;
     };

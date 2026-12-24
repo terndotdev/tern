@@ -7,17 +7,20 @@
 //!   one that would undo what someone else changed meanwhile.
 //! - A step can start while the user is still picking. There is nothing left to
 //!   pick for then, and [`OpenRun::missed`] says why.
+//! - A step that works through a list takes an agent for all of its workers.
+//!   Once the list is there they take its place, also as the picked step, and
+//!   each takes its own.
 //! - Without a connection, or while the run may have changed since it was read,
 //!   nothing can be picked.
 
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    WorkflowAgentLock, WorkflowErrorReason, WorkflowRunDetail, WorkflowRunRef, WorkflowRunStatus,
-    WorkflowStepAgentChange, WorkflowStepAgentsInput,
+    WorkflowAgentLock, WorkflowErrorReason, WorkflowPlanStep, WorkflowRunDetail, WorkflowRunRef,
+    WorkflowRunStatus, WorkflowStepAgentChange, WorkflowStepAgentsInput,
 };
 
 use super::{OpenRun, Sent, Workflows};
-use crate::workflows::steps::{Step, StepAgent, role, steps};
+use crate::workflows::steps::{Step, StepAgent, in_place_of, role, steps};
 use crate::workflows::{Command, Failure, has_ended};
 
 /// What the user picked for a step.
@@ -88,6 +91,8 @@ pub enum Missed {
     OneStarted,
     /// The run went on already, so the step is tried again as it was.
     GoesOn,
+    /// The step has become one for each item of its list, each with an agent.
+    Divided,
     /// The run ended, or went on without the step.
     NeverRuns,
 }
@@ -118,10 +123,15 @@ impl OpenRun {
         input.run_id == self.id
             && plan.is_some_and(|plan| {
                 input.changes.iter().all(|change| {
-                    let mut steps = plan.steps.iter();
-                    let step = steps.find(|step| step.name == change.step);
+                    // Workers take the agent of the step whose place they took.
+                    let is_changed = |step: &&WorkflowPlanStep| {
+                        let list = step.fan_out.as_ref().map(|list| &list.step);
+                        step.name == change.step || list == Some(&change.step)
+                    };
+                    let mut steps = plan.steps.iter().filter(is_changed).peekable();
                     change.model_selection.is_some()
-                        && step.is_some_and(|step| step.model_selection == change.model_selection)
+                        && steps.peek().is_some()
+                        && steps.all(|step| step.model_selection == change.model_selection)
                 })
             })
     }
@@ -368,6 +378,22 @@ impl Workflows {
         })
     }
 
+    /// Goes to a worker when they took the place of the picked step.
+    pub(super) fn follow_workers(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let picked = open.detail.as_ref().zip(open.step.as_deref());
+        let worker = picked.and_then(|(detail, step)| in_place_of(detail, step));
+        if let Some(worker) = worker.map(|worker| worker.name.to_owned()) {
+            open.step = Some(worker);
+        }
+    }
+
+    /// Whether workers took the place of the step `name`.
+    fn is_divided(&self, name: &str) -> bool {
+        let detail = self.open.as_ref().and_then(OpenRun::detail);
+        detail.is_some_and(|detail| in_place_of(detail, name).is_some())
+    }
+
     /// Lets go of what the user is picking once its step does not take it any
     /// more, and of a change nobody knew the end of once the run has it.
     pub(super) fn follow_agents(&mut self) {
@@ -396,6 +422,7 @@ impl Workflows {
         let missed = match agent {
             Some(StepAgent::Open) if !edit.again => return,
             Some(StepAgent::OnRetry) if edit.again => return,
+            None if self.is_divided(&edit.step) => Missed::Divided,
             None | Some(StepAgent::Locked(WorkflowAgentLock::Ended)) => Missed::NeverRuns,
             Some(_) if edit.again => Missed::GoesOn,
             Some(_) => Missed::Started,
@@ -434,6 +461,7 @@ impl Workflows {
             Some(WorkflowErrorReason::Started) if edit.reach == Reach::Role => Missed::OneStarted,
             Some(WorkflowErrorReason::Started) => Missed::Started,
             Some(WorkflowErrorReason::Ended) => Missed::NeverRuns,
+            Some(WorkflowErrorReason::Stale) if self.is_divided(&edit.step) => Missed::Divided,
             _ => return false,
         };
         self.commands.remove(index);

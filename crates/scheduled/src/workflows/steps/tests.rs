@@ -5,8 +5,8 @@ use tern_protocol::ids::WorkflowRunId;
 
 use super::*;
 use crate::testing::{
-    branching_run, joined_run, rounds_run, sequential_run, workflow_run, workflow_run_detail,
-    workflow_runs,
+    WORKER, branching_run, joined_run, rounds_run, sequential_run, split, split_run, splitting_run,
+    workflow_run, workflow_run_detail, workflow_runs,
 };
 use crate::workflows::state::Workflows;
 
@@ -31,6 +31,7 @@ fn runs() -> Vec<WorkflowRunDetail> {
     listed
         .filter_map(|run| workflow_run_detail(&run.run_id, now))
         .chain([sequential_run, branching_run, joined_run, rounds_run].map(|shape| shape(now)))
+        .chain([splitting_run, split_run].map(|shape| shape(now)))
         .collect()
 }
 
@@ -285,4 +286,60 @@ fn a_step_does_what_the_first_round_of_it_did() {
         step.name = format!("answer-{}", index + 1);
     }
     assert_eq!(role("compare-answers", &sides, "answer-2"), "answer-2");
+    // The workers of a list do the same as each other, whatever they are named.
+    let split = split_run(Timestamp::UNIX_EPOCH).plan.unwrap();
+    for worker in ["worker-1", "worker-5"] {
+        assert_eq!(role("custom/split", &split, worker), WORKER);
+    }
+}
+
+#[test]
+fn a_step_that_works_through_a_list_says_how_many_do() {
+    let workers = |detail: &WorkflowRunDetail, name: &str| {
+        let steps = steps(detail);
+        let step = steps.iter().find(|step| step.name == name).unwrap();
+        step.workers(detail.plan.as_ref().unwrap())
+    };
+    let mut detail = splitting_run(Timestamp::UNIX_EPOCH);
+    assert_eq!(workers(&detail, WORKER), Some((Workers::UpTo(6), Some(2))));
+    assert_eq!(workers(&detail, "merge"), None);
+    split(&mut detail, 3);
+    assert_eq!(
+        workers(&detail, "worker-3"),
+        Some((Workers::InAll(3), Some(2)))
+    );
+    // None waits for another when all of them work at once.
+    let mut detail = splitting_run(Timestamp::UNIX_EPOCH);
+    split(&mut detail, 2);
+    assert_eq!(
+        workers(&detail, "worker-1"),
+        Some((Workers::InAll(2), None))
+    );
+}
+
+#[test]
+fn the_workers_of_a_step_are_found_in_its_place() {
+    let place = |detail: &WorkflowRunDetail| {
+        let step = in_place_of(detail, WORKER);
+        step.map(|step| step.name.to_owned())
+    };
+    let mut detail = splitting_run(Timestamp::UNIX_EPOCH);
+    assert_eq!(place(&detail), None);
+    split(&mut detail, 2);
+    assert_eq!(place(&detail).as_deref(), Some("worker-1"));
+    assert_eq!(in_place_of(&detail, "gone"), None);
+    // Past those at work, and back at the first once there is none to come.
+    let mut detail = split_run(Timestamp::UNIX_EPOCH);
+    assert_eq!(place(&detail).as_deref(), Some("worker-4"));
+    let ended = detail.steps[1].clone();
+    detail
+        .steps
+        .extend(["worker-4", "worker-5"].map(|name| WorkflowStep {
+            name: name.into(),
+            ..ended.clone()
+        }));
+    assert_eq!(place(&detail).as_deref(), Some("worker-1"));
+    let mut detail = splitting_run(Timestamp::UNIX_EPOCH);
+    split(&mut detail, 0);
+    assert_eq!(place(&detail), None);
 }
