@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
-use tern_server_files::git::{CONFIG_RETRIES, CONFIG_RETRY_GAP, is_config_being_replaced};
+use tern_server_files::git::{RETRIES, RETRY_GAP, met_another_git};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
@@ -347,11 +347,11 @@ impl VcsProcess {
 
     async fn run_unbounded(&self, mut input: GitInput<'_>) -> Result<VcsOutput, VcsError> {
         let mut result = self.spawn_once(&mut input).await?;
-        for _ in 0..CONFIG_RETRIES {
-            if result.exit_code == 0 || !is_config_being_replaced(&result.stderr) {
+        for _ in 0..RETRIES {
+            if result.exit_code == 0 || !met_another_git(&result.stderr) {
                 break;
             }
-            tokio::time::sleep(CONFIG_RETRY_GAP).await;
+            tokio::time::sleep(RETRY_GAP).await;
             result = self.spawn_once(&mut input).await?;
         }
 
@@ -412,7 +412,8 @@ impl VcsProcess {
     }
 
     async fn spawn_once(&self, input: &mut GitInput<'_>) -> Result<VcsOutput, VcsError> {
-        let mut env_map: HashMap<String, String> = std::env::vars().collect();
+        let inherited: HashMap<String, String> = std::env::vars().collect();
+        let mut env_map = inherited.clone();
         for selector in REPOSITORY_SELECTORS {
             env_map.remove(*selector);
         }
@@ -432,8 +433,6 @@ impl VcsProcess {
         let mut command = Command::new("git");
         command
             .args(&input.args)
-            .env_clear()
-            .envs(&env_map)
             .stdin(if input.stdin.is_some() {
                 Stdio::piped()
             } else {
@@ -442,6 +441,18 @@ impl VcsProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Only what differs: given a whole environment or a `PATH`, the standard library forks and
+        // blocks this thread on a pipe until the program starts. On macOS a Git started at the same
+        // moment can inherit the pipe and hold it open until it ends, which it never does while it
+        // waits for input this thread was to write.
+        for name in inherited.keys().filter(|name| !env_map.contains_key(*name)) {
+            command.env_remove(name);
+        }
+        command.envs(
+            env_map
+                .iter()
+                .filter(|(name, value)| inherited.get(*name) != Some(*value)),
+        );
 
         let mut child = command.spawn().map_err(|error| VcsError::Spawn {
             operation: input.operation.to_owned(),
