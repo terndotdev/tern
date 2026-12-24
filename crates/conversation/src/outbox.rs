@@ -156,6 +156,14 @@ impl<R> Outbox<R> {
         self.of(thread).filter(|sent| sent.intent == Intent::Queue)
     }
 
+    /// The images the messages carry, by their local ids.
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        (self.sent.iter())
+            .flat_map(|sent| &sent.attachments)
+            .filter(|attachment| attachment.image)
+            .map(|attachment| attachment.id.as_str())
+    }
+
     /// Whether a message sent to `thread` starts or joins a run the server
     /// has not shown yet, so the thread shows as working.
     pub fn busy(&self, thread: Option<&ThreadId>) -> bool {
