@@ -145,9 +145,10 @@ fn cleaned(names: &[String], content: Vec<u8>, removed: &mut Vec<String>) -> Res
         }
         [name] if name.ends_with(".toml") => {
             let text = String::from_utf8(content).map_err(|_| Why::Unreadable)?;
-            secrets::toml(&text, removed).into_bytes()
+            let clean = secrets::toml(&text, removed).ok_or(Why::Unreadable)?;
+            clean.into_bytes()
         }
-        _ if secrets::holds_credential(&content) => return Err(Why::Credential),
+        [.., name] if secrets::holds_credential(name, &content) => return Err(Why::Credential),
         _ => return Ok(content),
     };
     if secrets::holds_token(&clean) {

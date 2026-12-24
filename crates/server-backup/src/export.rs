@@ -161,7 +161,7 @@ impl Backup {
                 continue;
             }
             match fs::read(&from) {
-                Ok(text) if holds_credential(&text) => {
+                Ok(text) if secrets::holds_credential(&name, &text) => {
                     found.leave(from.display().to_string(), Why::Credential);
                 }
                 Ok(text) => found.items.push(Item::bytes(path, text)),
@@ -190,15 +190,6 @@ impl Backup {
             }
         }
     }
-}
-
-/// Whether a workflow's definition holds a credential, in a command or in a field of its own.
-fn holds_credential(definition: &[u8]) -> bool {
-    let mut removed = Vec::new();
-    if let Ok(mut value) = serde_json::from_slice(definition) {
-        secrets::json(&mut value, "", &mut removed);
-    }
-    !removed.is_empty() || secrets::holds_credential(definition)
 }
 
 /// Where `to` really is, its folder's links followed, unless that is in one of tern's `own`

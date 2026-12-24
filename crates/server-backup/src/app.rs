@@ -59,7 +59,12 @@ pub fn clean(path: &str, text: &[u8], removed: &mut Vec<String>) -> Option<Value
             .then_some(value),
         APP_ACCOUNTS => accounts(&value),
         _ => {
+            // The command `usage.tokens` has a shortcut, not a credential.
+            let shortcuts = value.get_mut("keybindings").map(Value::take);
             secrets::json(&mut value, "", removed);
+            if let (Some(kept), Some(shortcuts)) = (value.get_mut("keybindings"), shortcuts) {
+                *kept = shortcuts;
+            }
             value.is_object().then_some(value)
         }
     }
@@ -144,5 +149,7 @@ mod tests {
             })
         );
         assert_eq!(clean(APP_MUTED, json!([1])), None);
+        let settings = json!({ "keybindings": { "usage.tokens": "cmd-t" }, "locale": "ko" });
+        assert_eq!(clean(APP_SETTINGS, settings.clone()).unwrap(), settings);
     }
 }

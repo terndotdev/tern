@@ -155,12 +155,23 @@ fn als() -> Computer {
         ".claude/hooks/lint.sh",
         "curl -H \"X-Api-Key: $KEY\" https://x\n",
     );
+    al.write(
+        ".claude/hooks/login.sh",
+        "export DB_PASSWORD=12345\ncurl -u al:admin https://host\n",
+    );
+    al.write(
+        ".claude/skills/pdf/db.json",
+        r#"{ "db": { "password": 12345 } }"#,
+    );
     al.write(".claude/.credentials.json", SECRET);
     al.write(".claude/projects/x/session.jsonl", SECRET);
     al.write(".claude.json", SECRET);
     al.write(
         ".codex/config.toml",
-        format!("model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.\"{home}/work\"]\n"),
+        format!(
+            "model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.\"{home}/work\"]\n\
+             [mcp_servers.db]\nargs = [\"--api-key\", \"{SECRET}\"]\n"
+        ),
     );
     al.write(".codex/auth.json", SECRET);
     al.write(".gemini/GEMINI.md", "Be brief.");
@@ -259,7 +270,9 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
     for expected in ["Look in ", "X-Api-Key: $KEY", r#"{"name":"ship"}"#] {
         assert!(holds(&content, expected), "{expected}");
     }
-    assert!(!holds(&content, SECRET) && !holds(&content, KEY));
+    for credential in [SECRET, KEY, "al:admin", r#""password""#] {
+        assert!(!holds(&content, credential), "{credential}");
+    }
     let left: Vec<&str> = exported
         .left_out
         .iter()
@@ -267,9 +280,12 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
         .collect();
     for expected in [
         "settings.json: mcpServers.linear.transport.headers.Authorization",
+        "~/.claude/hooks/login.sh",
         "~/.claude/hooks/notify.sh",
         "~/.claude/settings.json: env.ANTHROPIC_API_KEY",
+        "~/.claude/skills/pdf/db.json",
         "~/.claude/skills/pdf/key.md",
+        "~/.codex/config.toml: mcp_servers.db.args",
         "~/.codex/config.toml: notify_token",
     ] {
         assert!(left.contains(&expected), "{expected} in {left:?}");

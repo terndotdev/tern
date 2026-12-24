@@ -39,8 +39,9 @@ enum Sure {
 
 /// What a credential is written next to. `name` has to name one, `out` is what to take out, and
 /// `value` in it is the credential when there is more to take out. In a pattern, `NAME` is a
-/// field's name, `UPPER` a variable's, `WORD` a value and `Q` a quotation mark.
-const RULES: [(Sure, &str); 16] = [
+/// field's name, `UPPER` a variable's, `WORD` a value, `LINE` some of a command and `Q` a
+/// quotation mark.
+const RULES: [(Sure, &str); 22] = [
     // `https://user:password@host`
     (Sure::Yes, r"://(?P<out>[^/\s:@Q]*:(?P<value>[^/\s?#Q]+)@)"),
     // `https://host/?token=…`
@@ -48,18 +49,25 @@ const RULES: [(Sure, &str); 16] = [
     // `Authorization: Bearer …`, `headers["Authorization"] = "Bearer …"`
     (
         Sure::Yes,
-        r"authorization[Q\])\\]{0,3}\s*[:=,]\s*\\?[Q]?(?:bearer|basic|token)\s+(?P<out>WORD)",
+        r"authorization[Q\])\\]{0,3}\s*[:=,]\s*\\?[Q]?(?:bearer|basic|bot|[\w-]*key|token)\s+(?P<out>WORD)",
     ),
-    (Sure::Yes, r"(?m)(?:^|[:=,Q]\s*)bearer\s+(?P<out>WORD)"),
+    (
+        Sure::Yes,
+        r"(?m)(?:(?:^|[=Q]\s*)bearer|[:,]\s*(?-i:Bearer))\s+(?P<out>WORD)",
+    ),
     (Sure::Opaque, r"\b(?:bearer|basic)\s+(?P<out>WORD)"),
     // `-H 'X-Api-Key: …'`, `"Cookie: a=…; b=…"`
     (Sure::Yes, r"[Q](?P<name>NAME):\s*(?P<out>WORD)"),
     (Sure::Yes, r"[Q](?:set-)?cookie:\s*(?P<out>[^Q\n]+)"),
-    // `apiKey: "…"`, `const token: string = '…'`, `"secret" => "…"`, but not a word in
+    (
+        Sure::Yes,
+        r"(?m)^\s*(?:set-)?cookie:\s*(?P<out>[^\s=]+=[^Q\n]+)",
+    ),
+    // `apiKey: "…"`, `const token: string = '…'`, `"secrets" => ["…"]`, but not a word in
     // backticks after a colon.
     (
         Sure::Yes,
-        r"(?P<name>NAME)[Q\])\\]{0,3}(?:\s*:\s*\w+)?\s*(?::=|=>|[:=])\s*\\?[\x22'](?P<out>[^\sQ\\]+)",
+        r"(?P<name>NAME)[Q\])\\]{0,3}(?:\s*:\s*\w+)?\s*(?::=|=>|[:=])\s*\[?\s*\\?[\x22'](?P<out>[^\sQ\\]+)",
     ),
     // `export API_KEY=…`, `PASSPHRASE="… … …"`
     (Sure::Yes, r"(?P<name>UPPER)=(?P<out>WORD)"),
@@ -77,17 +85,40 @@ const RULES: [(Sure, &str); 16] = [
     // `password: …` on a line of its own, as YAML and INI files have it.
     (
         Sure::Yes,
-        r"(?m)^\s*(?:-\s+)?(?P<name>NAME)\s*[:=]\s*(?P<out>WORD)\s*$",
+        r"(?m)^\s*(?:-\s+)?(?P<name>NAME)[ \t]*[:=][ \t]*(?P<out>WORD)\s*$",
     ),
     // `--api-key …`, `--password=…`
     (
         Sure::Yes,
-        r"(?m)(?:^|[\sQ])--?(?P<name>NAME)(?:=|\s+)[Q]?(?P<out>WORD)",
+        r"(?m)(?:^|[\sQ])--?(?P<name>NAME)(?:=|[ \t]+)[Q]?(?P<out>WORD)",
+    ),
+    // `["--api-key", "…"]`, `["-u", "user:…"]`
+    (
+        Sure::Yes,
+        r"[Q]--?(?P<name>NAME)[Q]\s*,\s*[\x22'](?P<out>[^Q\n-][^Q\n]*)",
+    ),
+    (
+        Sure::Yes,
+        r"[Q](?:-u|--(?:proxy-)?user)[Q]\s*,\s*[\x22'](?:[^\s:Q\d][^\s:Q]*)?:(?P<out>WORD)",
+    ),
+    // The same as a list in YAML, and `api_keys:` with a list of them.
+    (
+        Sure::Yes,
+        r"(?m)^\s*(?P<name>NAME):[ \t]*\n\s*-\s+[Q]?(?P<out>WORD)[Q]?\s*$",
+    ),
+    (
+        Sure::Yes,
+        r"(?m)^\s*-\s+[Q]?--?(?P<name>NAME)[Q]?\s*\n\s*-\s+[Q]?(?P<out>WORD)",
     ),
     // `curl -u user:…`, `curl -b session=…`
     (
         Sure::Yes,
-        r"\bcurl\b[^\n]*?\s(?:(?:-\w*u|--user)[\s=]*[Q]?[^\s:Q]+:|-b\s*[Q]?[^\s=Q]+=)(?P<out>WORD)",
+        r"\bcurl\bLINE\s(?:(?:-\w*u|--(?:proxy-)?user)[\s=]*[Q]?[^\s:Q]*:|-b\s*[Q]?[^\s=Q]+=)(?P<out>WORD)",
+    ),
+    // `sshpass -p…`, `mysql -p…`, `redis-cli -a …`
+    (
+        Sure::Yes,
+        r"\b(?:sshpass\s+-p\s*|(?:mysql\w*|mariadb)\bLINE\s(?-i:-p)|redis-cli\bLINE\s-a\s+)[Q]?(?P<out>WORD)",
     ),
     // `<password>…</password>`
     (Sure::Yes, r"<(?P<name>NAME)>\s*(?P<out>WORD)\s*</"),
@@ -106,6 +137,7 @@ fn spelled(rule: &str) -> String {
         .replace("NAME", &format!(r"[\w-]*{NAMES}[\w-]*"))
         .replace("UPPER", &format!("(?-i:[A-Z0-9_]*{upper}[A-Z0-9_]*)"))
         .replace("WORD", r"[^\sQ;&|<>,()\[\]{}\\]+")
+        .replace("LINE", r"(?:\\\r?\n|[^\n])*?")
         .replace('Q', "\"'`");
     format!("(?i){rule}")
 }
@@ -135,24 +167,22 @@ pub fn holds_token(content: &[u8]) -> bool {
 
 /// Whether a file holds a credential, by its form or by what it is written next to.
 pub fn holds_credential(content: &[u8]) -> bool {
-    // Short values are examples, or words in a sentence.
-    const LEAST: usize = 6;
     if let [0xff, 0xfe, rest @ ..] = content {
         // As Windows PowerShell writes a file.
         let (units, _) = rest.as_chunks();
         let units: Vec<u16> = units.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
-        return !credentials(&String::from_utf16_lossy(&units), LEAST).is_empty();
+        return !credentials(&String::from_utf16_lossy(&units), false).is_empty();
     }
     // What is not text has nothing written next to anything.
     holds_token(content)
         || !content.contains(&0)
-            && !credentials(&String::from_utf8_lossy(content), LEAST).is_empty()
+            && !credentials(&String::from_utf8_lossy(content), false).is_empty()
 }
 
 /// `text` without the credentials in it, `None` when it holds none. [`REMOVED`] is where each
 /// was, so nothing else ends up in its place.
 pub fn scrubbed(text: &str) -> Option<String> {
-    let found = credentials(text, 1);
+    let found = credentials(text, true);
     if found.is_empty() {
         return None;
     }
@@ -188,8 +218,9 @@ fn whole(text: &str, out: &Range<usize>) -> usize {
     out.end + end.unwrap_or(after.len())
 }
 
-/// Where the credentials in `text` are, in order. One next to a name is at least `least` long.
-fn credentials(text: &str, least: usize) -> Vec<Range<usize>> {
+/// Where the credentials in `text` are, in order. Outside of a setting, `text` may explain or
+/// compute one.
+fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
     let mut found: Vec<_> = TOKEN.find_iter(text).map(|token| token.range()).collect();
     for (sure, rule) in WRITTEN.iter() {
         for written in rule.captures_iter(text) {
@@ -198,7 +229,6 @@ fn credentials(text: &str, least: usize) -> Vec<Range<usize>> {
             };
             let value = written.name("value").unwrap_or(out);
             // Instructions write `user:password@host`; an address in a setting is in use.
-            let in_setting = least == 1;
             let in_use = in_setting && written.name("value").is_some();
             let before = text[..value.start()].chars().next_back();
             // `token=get_token()`, `secret=prefix-${NAME}`.
@@ -207,26 +237,23 @@ fn credentials(text: &str, least: usize) -> Vec<Range<usize>> {
             let value = value.as_str();
             // The next option, or the rest of a path: `secrets::read`.
             let is_next = value.starts_with('-') && before.is_some_and(char::is_whitespace)
-                || value.starts_with(':') && before == Some(':');
+                || value.starts_with([':', '/']) && before == Some(':');
             let secret = match written.name("name") {
                 Some(name) => is_credential(name.as_str(), value),
                 None => is_literal(value),
             };
             let enough = match sure {
                 Sure::Yes => true,
-                Sure::Coded => value.contains(|c: char| c.is_ascii_digit() || c == '-'),
+                Sure::Coded => {
+                    in_setting || value.contains(|c: char| c.is_ascii_digit() || c == '-')
+                }
                 Sure::Opaque => {
                     value.len() >= 8
                         && value.contains(|c: char| c.is_ascii_digit())
                         && value.contains(|c: char| c.is_ascii_alphabetic())
                 }
             };
-            if secret
-                && enough
-                && !goes_on
-                && value.len() >= least
-                && !is_next
-                && (in_use || !stands_in(value, in_setting))
+            if secret && enough && !goes_on && !is_next && (in_use || !stands_in(value, in_setting))
             {
                 found.push(out.range());
             }
@@ -250,28 +277,57 @@ fn stands_in(value: &str, in_setting: bool) -> bool {
         "xxx",
         "your",
     ];
-    const WORDS: [&str; 18] = [
+    const WORDS: [&str; 44] = [
+        "and",
+        "any",
         "argument",
+        "auth",
         "authentication",
         "authorization",
         "basic",
         "bearer",
+        "bool",
         "boolean",
         "buffer",
+        "bytes",
+        "flag",
+        "flags",
+        "for",
+        "from",
         "header",
+        "if",
+        "in",
+        "include",
+        "int",
+        "is",
         "number",
         "object",
+        "omit",
+        "on",
         "option",
         "optional",
+        "or",
         "parameter",
         "required",
+        "requires",
+        "same-origin",
+        "self",
+        "str",
         "string",
+        "text",
+        "the",
+        "to",
         "undefined",
         "value",
         "variable",
+        "when",
+        "with",
     ];
     let lower = value.to_lowercase();
-    !in_setting && PARTS.iter().any(|part| lower.contains(part))
+    let explains = |value: &str| {
+        !value.contains(char::is_alphanumeric) || PARTS.iter().any(|part| value.contains(part))
+    };
+    !in_setting && explains(&lower)
         || WORDS.contains(&lower.trim_end_matches(['.', ':', '!', '?']))
         || names_credential(value)
             && value
@@ -325,8 +381,25 @@ mod tests {
             "DB_PASS=opaquevalue",
             "password: opaquevalue",
             "password: 12345678",
-            "export DB_PASSWORD=12345678",
-            "curl -u al:12345678 https://x",
+            // A password may be short.
+            "export DB_PASSWORD=12345",
+            "PIN_PASSWORD=1",
+            "password: admin",
+            "curl -u al:admin https://host",
+            "curl -sS \\\n  -u al:pw \\\n  https://x",
+            "curl -u :pat https://x",
+            "curl --proxy-user al:pw https://x",
+            "sshpass -p pw ssh x",
+            "mysql -u root -ppw db",
+            "redis-cli -h x -a pw",
+            "curl -H 'Authorization: ApiKey abc' https://x",
+            "Cookie: sid=abc; a=b",
+            // A flag and its value may be apart.
+            r#"run(["tool", "--api-key", "opaque-value"])"#,
+            "spawn('curl', ['-u', 'al:pw'])",
+            "args:\n  - --api-key\n  - opaque\n",
+            "api_keys:\n  - opaque\nb: 1",
+            "keys = { tokens: ['opaque'] }",
         ] {
             assert!(holds_credential(text.as_bytes()), "{text}");
         }
@@ -355,9 +428,15 @@ mod tests {
             "docker run --user 1000:1000 -e API_KEY image",
             "max_tokens: 128000\nTOKEN_BUDGET=128000\ncd $PWD && git diff --bypass=everything",
             "https://host/callback?token={token}&secret=..., as `secrets::persist_all` does",
+            "token = None\nSECRET=null\nfetch(url, { credentials: 'include' })",
+            "Leave out --password on a new server. `--token`, `--url` and -u, --user",
+            "ask('password: ')\nsecrets:\n  group:\n    a: 1\nIt took a bearer 5.3 ms.",
+            r#"run(["docker", "-u", "1000:1000", "--token", "--url", "-u", "https://x"])"#,
+            "mysql -u root -p shop\nmysql -P3306",
+            "secrets:\n  - GITHUB_TOKEN\ntokens: []",
         ] {
             assert_eq!(
-                credentials(text, 6)
+                credentials(text, false)
                     .into_iter()
                     .map(|found| &text[found])
                     .collect::<Vec<_>>(),
