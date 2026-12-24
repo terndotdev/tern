@@ -435,16 +435,17 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
             .update(cx, |workspace, cx| workspace.open_notified(&click.key, cx))
             .unwrap_or(false)
     };
-    // On Linux a dismissed banner or a thread or run that is gone must
-    // not bring the app to the front.
-    if cfg!(target_os = "linux") && (!click.is_current() || !open(cx)) {
+    // Linux and Windows invalidate dismissed banners. Resolve the click
+    // before focusing the window, since focusing also clears its banners.
+    let open_before_focus = cfg!(any(target_os = "linux", windows));
+    if open_before_focus && (!click.is_current() || !open(cx)) {
         return;
     }
     cx.activate(true);
     if let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() {
         let _ = window.update(cx, |_, window, _| click.activate(window));
     }
-    if !cfg!(target_os = "linux") {
+    if !open_before_focus {
         open(cx);
     }
 }

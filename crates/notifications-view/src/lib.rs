@@ -21,3 +21,5 @@ pub mod text;
 pub mod toast;
 #[cfg(target_os = "macos")]
 mod user_notifications;
+#[cfg(windows)]
+mod windows;

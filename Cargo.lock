@@ -9369,6 +9369,7 @@ dependencies = [
  "tracing",
  "wayland-client",
  "wayland-protocols",
+ "windows 0.62.2",
  "zbus 5.19.0",
 ]
 
