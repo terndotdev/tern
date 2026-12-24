@@ -10,6 +10,10 @@
 //! base's `scratch` and the thread or project points at the copy; then the No project's own
 //! folder does. Nothing under the other base is moved, deleted or written: its files are only
 //! read. A deleted thread is left as it is, since nothing runs in it again.
+//!
+//! `ensure` makes this base's own No project when a client or an agent first asks for one.
+
+pub mod ensure;
 
 use std::collections::HashMap;
 use std::io;
