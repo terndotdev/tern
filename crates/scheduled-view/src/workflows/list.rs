@@ -73,7 +73,7 @@ pub(super) fn state(
 }
 
 /// A button to the switch that turns workflows on.
-pub(super) fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
+fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
     let app = app.clone();
     Button::new("workflows-setting")
         .debug_selector(|| "workflows-setting".into())
@@ -92,6 +92,7 @@ pub(super) fn try_again(
 ) -> Button {
     let app = app.clone();
     Button::new(id)
+        .debug_selector(move || id.into())
         .outline()
         .small()
         .label(t(cx).try_again)
@@ -138,6 +139,70 @@ pub(super) fn notice_line(cx: &App) -> Div {
         .text_xs()
 }
 
+/// What a list that the server sends whole says when it did not.
+pub(super) struct Words {
+    pub loading: &'static str,
+    pub offline_hint: &'static str,
+    pub unread: &'static str,
+    /// Over those from before.
+    pub stale: &'static str,
+    pub updating: &'static str,
+    pub stale_unread: fn(&str) -> String,
+}
+
+impl Words {
+    /// What stands in the place of a list that never came, with the button that
+    /// asks `again`.
+    pub(super) fn missing(
+        &self,
+        standing: &Standing,
+        icon: Lucide,
+        again: Button,
+        cx: &App,
+    ) -> AnyElement {
+        let page = t(cx);
+        let (title, hint, next) = match standing {
+            Standing::Disconnected => (page.offline, self.offline_hint.to_owned(), None),
+            Standing::Failed(failure) => (self.unread, page.failure(failure), Some(again)),
+            _ => return skeleton(self.loading, cx).into_any_element(),
+        };
+        look::empty_state(icon, title, Some(hint.into()), cx)
+            .debug_selector(|| "workflows-list-state".into())
+            .children(next)
+            .into_any_element()
+    }
+
+    /// The line over a list that may have changed since, which says why it is
+    /// not up to date.
+    pub(super) fn outdated(&self, standing: &Standing, again: Button, cx: &App) -> Div {
+        let theme = cx.theme();
+        let line = notice_line(cx);
+        let warning = |line: Div, message: String| {
+            line.bg(theme.warning.opacity(0.08))
+                .child(div().min_w_0().child(message))
+        };
+        match standing {
+            Standing::Failed(failure) => {
+                let reason = t(cx).failure(failure);
+                warning(line, (self.stale_unread)(&reason)).child(again)
+            }
+            Standing::Disconnected => warning(line, self.stale.into()),
+            _ => line
+                .text_color(theme.muted_foreground)
+                .child(look::Spinner::new().small())
+                .child(self.updating),
+        }
+    }
+}
+
+/// The line over what does not start while workflows are off, as `why` says,
+/// with the way to their switch.
+pub(super) fn off(why: &'static str, app: &Rc<dyn Host>, cx: &App) -> Div {
+    notice_line(cx)
+        .child(div().min_w_0().child(why))
+        .child(open_setting(app, cx).xsmall())
+}
+
 /// A line over runs that may have changed since, which says why they are not
 /// up to date, or over runs that wait for the server's switch.
 pub(super) fn notice(
@@ -171,10 +236,7 @@ pub(super) fn notice(
             .child(look::Spinner::new().small())
             .child(text.updating)
             .into_any_element(),
-        _ => line
-            .child(div().min_w_0().child(text.off_runs))
-            .child(open_setting(app, cx).xsmall())
-            .into_any_element(),
+        _ => off(text.off_runs, app, cx).into_any_element(),
     })
 }
 

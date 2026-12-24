@@ -1,5 +1,5 @@
-//! How the state of a run, a step or a definition looks: an icon and the color
-//! of its word.
+//! How the state of a run, a step, a definition or a schedule looks: an icon and
+//! the color of its word.
 //! The word always stands beside them, so a state reads without its color.
 
 use gpui_kit::component::*;
@@ -7,6 +7,7 @@ use gpui_kit::*;
 use tern_protocol::workflow::WorkflowStepKind;
 use tern_scheduled::workflows::State;
 use tern_scheduled::workflows::state::library::DefinitionState;
+use tern_scheduled::workflows::state::schedules::ScheduleState;
 use tern_scheduled::workflows::steps::StepState;
 use tern_ui::look::{Lucide, Spinner};
 
@@ -90,6 +91,23 @@ fn definition(state: DefinitionState) -> (Mark, Tone) {
         DefinitionState::Missing => (Mark::Icon(Lucide::CircleSlash), Tone::Quiet),
         DefinitionState::Unknown => (Mark::Icon(Lucide::CircleDot), Tone::Quiet),
     }
+}
+
+fn schedule(state: ScheduleState) -> (Mark, Tone) {
+    match state {
+        ScheduleState::On => (Mark::Icon(Lucide::CalendarClock), Tone::Good),
+        ScheduleState::Skipped => (Mark::Icon(Lucide::CalendarClock), Tone::Attention),
+        ScheduleState::Off => (Mark::Icon(Lucide::CirclePause), Tone::Quiet),
+        ScheduleState::Retired => (Mark::Icon(Lucide::CircleAlert), Tone::Attention),
+    }
+}
+
+pub(super) fn schedule_color(state: ScheduleState, cx: &App) -> Hsla {
+    schedule(state).1.color(cx)
+}
+
+pub(super) fn schedule_icon(state: ScheduleState, cx: &App) -> AnyElement {
+    icon(schedule(state), cx)
 }
 
 pub(super) fn definition_color(state: DefinitionState, cx: &App) -> Hsla {

@@ -22,7 +22,7 @@ use tern_ui::room::in_room;
 
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
-use super::{Go, Host, LIST_WIDTH, NARROW, flow, list, marks, names};
+use super::{Go, Host, NARROW, flow, list, marks, names, side_by_side};
 use text::t;
 
 mod detail;
@@ -124,78 +124,38 @@ impl LibraryPane {
     ) -> Div {
         self.bounds = room;
         let app = self.app.clone();
-        let panes = h_flex().size_full().items_stretch();
         let Some((workflows, library)) = app
             .workflows(cx)
             .and_then(|workflows| Some((workflows, workflows.library()?)))
         else {
-            return panes;
+            return div();
         };
         let narrow = self.is_narrow();
-        let open = library.open();
-        let panes = if narrow && open.is_some() {
-            panes.child(self.render_open(true, cx))
-        } else {
-            let list = self.render_list(workflows, library, narrow, window, cx);
-            let border = cx.theme().border;
-            panes
-                .child(
-                    v_flex()
-                        .h_full()
-                        .min_w_0()
-                        .map(|pane| match narrow {
-                            true => pane.flex_1(),
-                            false => pane
-                                .flex_none()
-                                .w(px(LIST_WIDTH))
-                                .border_r_1()
-                                .border_color(border),
-                        })
-                        .child(list),
-                )
-                .children((!narrow).then(|| {
-                    match open {
-                        Some(_) => self.render_open(false, cx),
-                        None => look::empty_state(Lucide::Workflow, t(cx).pick, None, cx)
-                            .flex_1()
-                            .into_any_element(),
-                    }
-                }))
-        };
+        let covered = narrow && library.open().is_some();
+        let list = (!covered).then(|| self.render_list(workflows, library, narrow, window, cx));
+        let open = library.open().map(|_| self.render_open(narrow, cx));
         v_flex()
             .size_full()
             .children(self.render_notice(library, cx))
-            .child(div().flex_1().min_h_0().w_full().child(panes))
+            .child(side_by_side(
+                list,
+                open,
+                (Lucide::Workflow, t(cx).pick),
+                narrow,
+                cx,
+            ))
     }
 
-    /// A line over workflows that may have changed since, which says why they
-    /// are not up to date, or over some that wait for the server's switch.
+    /// A line over workflows that may have changed since, or over some that wait
+    /// for the server's switch.
     fn render_notice(&self, library: &Library, cx: &App) -> Option<Div> {
         let text = t(cx);
-        let theme = cx.theme();
-        let line = list::notice_line(cx);
-        if !library.is_stale() {
-            let off = library.has_definitions() && !self.app.is_on(cx);
-            return off.then(|| {
-                line.child(div().min_w_0().child(text.off))
-                    .child(list::open_setting(&self.app, cx).xsmall())
-            });
+        if library.is_stale() {
+            let again = self.reload_button(cx);
+            return Some(text.list.outdated(library.standing(), again, cx));
         }
-        let warning = |message: String| {
-            line.bg(theme.warning.opacity(0.08))
-                .child(div().min_w_0().child(message))
-        };
-        Some(match library.standing() {
-            Standing::Failed(failure) => {
-                let reason = super::text::t(cx).failure(failure);
-                warning((text.stale_unread)(&reason)).child(self.reload_button(cx))
-            }
-            Standing::Disconnected => warning(text.stale.into()),
-            _ => list::notice_line(cx)
-                .text_color(theme.muted_foreground)
-                .child(look::Spinner::new().small())
-                .child(text.updating),
-        })
+        let off = library.has_definitions() && !self.app.is_on(cx);
+        off.then(|| list::off(text.off, &self.app, cx))
     }
 
     fn reload_button(&self, cx: &App) -> Button {
@@ -213,27 +173,10 @@ impl LibraryPane {
     ) -> AnyElement {
         let text = t(cx);
         let entries = workflows.entries();
-        // The definitions and the built-in workflows come apart, and either
-        // shows without the other.
-        let missing = match library.standing() {
-            _ if library.has_definitions() => None,
-            Standing::Disconnected => Some((
-                super::text::t(cx).offline,
-                text.offline_hint.to_owned(),
-                None,
-            )),
-            Standing::Failed(failure) => Some((
-                text.unread,
-                super::text::t(cx).failure(failure),
-                Some(self.reload_button(cx)),
-            )),
-            _ => return list::skeleton(text.loading, cx).into_any_element(),
-        };
-        if let Some((title, hint, next)) = missing {
-            return look::empty_state(Lucide::Workflow, title, Some(hint.into()), cx)
-                .debug_selector(|| "workflow-library-state".into())
-                .children(next)
-                .into_any_element();
+        if !library.has_definitions() {
+            let again = self.reload_button(cx);
+            let words = &text.list;
+            return words.missing(library.standing(), Lucide::Workflow, again, cx);
         }
         let open = library.open().map(|open| open.workflow().to_owned());
         let keys = entries.iter().map(|entry| entry.workflow().to_owned());
@@ -407,7 +350,7 @@ impl LibraryPane {
 
 /// What a workflow is called: as its definition says, or in the user's
 /// language when it is tern's own.
-fn title(entry: &Entry, cx: &App) -> String {
+pub(super) fn title(entry: &Entry, cx: &App) -> String {
     match entry {
         Entry::Definition(definition) => definition_title(definition).to_owned(),
         Entry::BuiltIn(template) => names(&template.name, cx).workflow().to_owned(),

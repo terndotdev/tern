@@ -1,12 +1,14 @@
-//! The dialog that has a workflow run: what its template asks for, in the
-//! template's own order, then the agents that do its steps.
+//! The dialog that has a workflow run, now or on a schedule: what its template
+//! asks for, in the template's own order, then the agents that do its steps.
+//! For a schedule, its name and when it starts runs stand around that.
 //!
 //! - What it takes is read from the server as the dialog opens
 //!   (`tern_scheduled::workflows::launch`), so a definition starts as it was
 //!   approved last.
 //! - What the user has not picked follows the project: its own model works
 //!   first.
-//! - The dialog stays open until the server answered, and then the run opens.
+//! - The dialog stays open until the server answered, and then the run or the
+//!   schedule opens.
 
 use std::rc::Rc;
 
@@ -15,21 +17,27 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::ids::{ProjectId, WorkflowRunId};
+use tern_protocol::ids::ProjectId;
+use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
-use tern_protocol::workflow::{WorkflowInputKind, WorkflowTemplate, WorkflowTemplateInput};
-use tern_scheduled::workflows::launch::{
-    self, Filled, Missing, Offered, Startable, Starts, Unready, Why,
+use tern_protocol::workflow::{
+    MAX_WORKFLOW_INTERVAL_MS, WorkflowInputKind, WorkflowTemplate, WorkflowTemplateInput,
+    WorkflowTrigger,
 };
-use tern_scheduled::workflows::state::Standing;
+use tern_scheduled::schedule::Kind;
+use tern_scheduled::workflows::launch::{
+    self, Filled, Missing, Offered, Scheduling, Startable, Starts, Unready, Why,
+};
+use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_ui::surfaces;
 
 use super::question::aside;
 use super::run::{note, skeleton};
-use super::{Host, names};
+use super::{Go, Host, names};
 use crate::host::{self, TaskChoices};
 use crate::pickers;
+use crate::schedule_editor::{Changed, ScheduleEditor};
 use text::t;
 
 mod text;
@@ -37,29 +45,50 @@ mod text;
 /// The longest text that a field of one line takes, in UTF-16 units.
 const ONE_LINE: u32 = 200;
 
-/// What happens with the run that started, once the dialog closed.
-type Started = Rc<dyn Fn(WorkflowRunId, &mut Window, &mut App)>;
+/// The kinds of schedule that start a workflow.
+const KINDS: &[Kind] = &[Kind::Fixed, Kind::Interval];
 
-/// Opens the dialog that starts `workflow`, which goes by `title`.
-pub(super) fn open(
+/// What the dialog is there for.
+#[derive(Clone)]
+pub(super) enum Purpose {
+    Start,
+    /// A new schedule.
+    Schedule,
+    Edit(Box<WorkflowTrigger>),
+}
+
+/// Leads to what the server made of the form, once the dialog closed.
+type Finish = Box<dyn Fn(Done, &mut App)>;
+
+/// Opens the dialog that has `workflow` run, which goes by `title`. The page
+/// then goes from `pane` to the run that started or the schedule it saved.
+pub(super) fn open<P: EventEmitter<Go>>(
     app: Rc<dyn Host>,
     workflow: String,
     title: SharedString,
-    started: impl Fn(WorkflowRunId, &mut Window, &mut App) + 'static,
+    purpose: Purpose,
+    pane: WeakEntity<P>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let started: Started = Rc::new(started);
+    let finish: Finish = Box::new(move |done, cx| {
+        if let Some(go) = Go::to(done) {
+            // The page can have gone with the dialog open.
+            let _ = pane.update(cx, |_, cx| cx.emit(go));
+        }
+    });
     let launcher = cx.new(|cx| {
         let mut launcher = Launcher {
             app,
             workflow,
+            title,
+            purpose,
             form: None,
             arrives: true,
             starts: Starts::default(),
             sending: false,
             error: None,
-            started,
+            finish,
         };
         launcher.read(window, cx);
         launcher
@@ -68,24 +97,32 @@ pub(super) fn open(
         launcher.update(cx, |launcher, cx| launcher.focus_first(window, cx));
         let text = t(cx);
         let state = launcher.read(cx);
-        let start = launcher.clone();
-        let confirm = Button::new("start-workflow")
-            .debug_selector(|| "launcher-start".into())
+        let send = launcher.clone();
+        let (title, confirm) = match &state.purpose {
+            Purpose::Start => (state.title.clone(), text.start),
+            Purpose::Schedule => (text.new_schedule.into(), text.create),
+            Purpose::Edit(_) => (text.edit_schedule.into(), text.save),
+        };
+        let confirm = Button::new("launcher-send")
+            .debug_selector(|| "launcher-send".into())
             .primary()
-            .label(text.start)
+            .label(confirm)
             .loading(state.sending)
             .disabled(state.sending || !state.is_ready(cx))
             .on_click(move |_, window, cx| {
-                start.update(cx, |launcher, cx| launcher.start(window, cx))
+                send.update(cx, |launcher, cx| launcher.send(window, cx))
             });
         let footer = surfaces::form_footer(state.problem(cx), text.cancel, confirm, cx);
-        surfaces::dialog(dialog, title.clone(), launcher.clone(), cx).footer(footer)
+        surfaces::dialog(dialog, title, launcher.clone(), cx).footer(footer)
     });
 }
 
 struct Launcher {
     app: Rc<dyn Host>,
     workflow: String,
+    /// What the workflow is called.
+    title: SharedString,
+    purpose: Purpose,
     /// `None` until the server said what the workflow takes.
     form: Option<Result<Form, Unready>>,
     /// Whether the keys are yet to go to the first field.
@@ -93,7 +130,7 @@ struct Launcher {
     starts: Starts,
     sending: bool,
     error: Option<SharedString>,
-    started: Started,
+    finish: Finish,
 }
 
 /// What the user fills in.
@@ -101,7 +138,16 @@ struct Form {
     filled: Filled,
     /// The text of each input that is one, by its name.
     written: Vec<(String, Field)>,
+    /// `None` for a run that starts now.
+    schedule: Option<Scheduled>,
     _typing: Vec<Subscription>,
+}
+
+/// What a schedule has besides what its runs start with.
+struct Scheduled {
+    scheduling: Scheduling,
+    name: Entity<InputState>,
+    when: Entity<ScheduleEditor>,
 }
 
 /// Where the user writes an input: a line, or as many as it takes.
@@ -141,27 +187,65 @@ struct Chosen<'a> {
 }
 
 impl Form {
-    fn new(startable: Startable, window: &mut Window, cx: &mut Context<Launcher>) -> Self {
+    fn new(
+        startable: Startable,
+        launcher: &Launcher,
+        window: &mut Window,
+        cx: &mut Context<Launcher>,
+    ) -> Self {
+        let edited = match &launcher.purpose {
+            Purpose::Edit(trigger) => Some(&**trigger),
+            _ => None,
+        };
         let (mut written, mut typing) = (Vec::new(), Vec::new());
         let inputs = startable.template().inputs.iter();
         for input in inputs.filter(|input| input.kind == WorkflowInputKind::Text) {
+            let given = edited.and_then(|trigger| trigger.input.get(&input.name)?.as_str());
+            let given = given.unwrap_or_default().to_owned();
             let field = match input.max_length {
                 Some(most) if most <= ONE_LINE => {
-                    let line = cx.new(|cx| InputState::new(window, cx));
+                    let line = cx.new(|cx| InputState::new(window, cx).default_value(given));
                     typing.push(cx.subscribe(&line, |this, _, event, cx| this.typed(event, cx)));
                     Field::Line(line)
                 }
                 _ => {
-                    let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
+                    let text = cx.new(|cx| {
+                        let mut text = TextareaState::new(window, cx).auto_grow(3, 8);
+                        text.set_value(given, window, cx);
+                        text
+                    });
                     typing.push(cx.subscribe(&text, |this, _, event, cx| this.typed(event, cx)));
                     Field::Text(text)
                 }
             };
             written.push((input.name.clone(), field));
         }
+        let schedule = (!matches!(launcher.purpose, Purpose::Start)).then(|| {
+            let title = match edited {
+                Some(trigger) => trigger.title.clone().into(),
+                None => launcher.title.clone(),
+            };
+            let name = cx.new(|cx| InputState::new(window, cx).default_value(title));
+            let workflows = launcher.app.workflows(cx);
+            let zone = workflows.and_then(Workflows::time_zone);
+            let saved = edited.map(|trigger| &trigger.schedule);
+            let saved = saved.or(startable.template().schedule.as_ref());
+            let when = cx.new(|cx| ScheduleEditor::new(saved, KINDS, zone, window, cx));
+            typing.push(cx.subscribe(&name, |this, _, event, cx| this.typed(event, cx)));
+            typing.push(cx.subscribe(&when, |this, _, _: &Changed, cx| this.changed(cx)));
+            Scheduled {
+                scheduling: edited.map_or_else(Scheduling::new, Scheduling::of),
+                name,
+                when,
+            }
+        });
         Self {
-            filled: Filled::new(startable),
+            filled: match edited {
+                Some(trigger) => Filled::of(startable, &trigger.input),
+                None => Filled::new(startable),
+            },
             written,
+            schedule,
             _typing: typing,
         }
     }
@@ -200,7 +284,11 @@ impl Launcher {
             let answer = answer.await;
             // Closed, the dialog has nothing to show it in.
             let _ = this.update_in(cx, |this, window, cx| {
-                let form = answer.map(|startable| Form::new(startable, window, cx));
+                let startable = match this.purpose {
+                    Purpose::Start => answer,
+                    _ => answer.and_then(Startable::on_schedule),
+                };
+                let form = startable.map(|startable| Form::new(startable, this, window, cx));
                 this.form = Some(form);
                 cx.notify();
             });
@@ -222,81 +310,135 @@ impl Launcher {
 
     fn typed(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
         if let InputEvent::Change = event {
-            self.error = None;
-            cx.notify();
+            self.changed(cx);
         }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        cx.notify();
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Filled), cx: &mut Context<Self>) {
         if let Some(Ok(form)) = &mut self.form {
             change(&mut form.filled);
         }
-        self.error = None;
-        cx.notify();
+        self.changed(cx);
+    }
+
+    fn is_scheduled(&self) -> bool {
+        !matches!(self.purpose, Purpose::Start)
     }
 
     fn is_connected(&self, cx: &App) -> bool {
         let workflows = self.app.workflows(cx);
-        workflows.is_some_and(|workflows| *workflows.standing() == Standing::Loaded)
+        workflows.is_some_and(|workflows| match self.is_scheduled() {
+            true => workflows.can_schedule(),
+            false => *workflows.standing() == Standing::Loaded,
+        })
+    }
+
+    /// Whether the server would start a run now. A schedule can be saved all the
+    /// same, and starts runs once workflows are on.
+    fn is_off(&self, cx: &App) -> bool {
+        !self.is_scheduled() && !self.app.is_on(cx)
     }
 
     fn is_ready(&self, cx: &App) -> bool {
-        matches!(self.form, Some(Ok(_))) && self.is_connected(cx) && self.app.is_on(cx)
+        matches!(self.form, Some(Ok(_))) && self.is_connected(cx) && !self.is_off(cx)
     }
 
-    /// Why it cannot start, or did not. What keeps the fields from showing
-    /// stands in their place.
+    /// Why it cannot be sent, or came to nothing. What keeps the fields from
+    /// showing stands in their place.
     fn problem(&self, cx: &App) -> Option<SharedString> {
         let text = t(cx);
         let fills = matches!(self.form, Some(Ok(_)));
         self.error.clone().or_else(|| match fills {
-            true if !self.is_connected(cx) => Some(text.offline.into()),
-            true if !self.app.is_on(cx) => Some(text.off.into()),
+            true if !self.is_connected(cx) => Some((text.offline)(self.is_scheduled()).into()),
+            true if self.is_off(cx) => Some(text.off.into()),
             _ => None,
         })
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ready = self.is_ready(cx) && !self.sending;
-        let Some(Ok(form)) = self.form.as_ref().filter(|_| ready) else {
-            return;
+    /// What the form sends as it is filled in, or why nothing can be sent yet.
+    /// A field that is at fault takes the keys.
+    fn command(&mut self, window: &mut Window, cx: &mut App) -> Option<Result<Command, String>> {
+        let Some(Ok(form)) = &self.form else {
+            return None;
         };
+        let text = t(cx);
         let choices = host::task_choices(cx);
         let chosen = form.chosen(&choices, &*self.app, cx);
-        let written = |input: &str| form.field(input).map_or_else(String::new, |f| f.value(cx));
+        let written = |input: &str| {
+            let field = form.field(input);
+            field.map_or_else(String::new, |field| field.value(cx))
+        };
         let input = form
             .filled
             .input(chosen.project.as_ref(), &chosen.agents, written);
         let input = match input {
             Ok(input) => input,
             Err(Missing { input, why }) => {
-                let name = names(&self.workflow, cx).input(&input).to_owned();
-                self.error = Some((t(cx).missing)(&name, why).into());
+                let name = names(&self.workflow, cx).input(&input);
+                let missing = (text.missing)(name, why);
                 if let (Some(field), Why::Empty | Why::TooLong(_)) = (form.field(&input), why) {
                     field.focus(window, cx);
                 }
+                return Some(Err(missing));
+            }
+        };
+        let Some(schedule) = &form.schedule else {
+            return Some(Ok(Command::Start(self.starts.next(&form.filled, input))));
+        };
+        let when = match schedule.when.read(cx).schedule() {
+            Ok(Schedule::Interval { every_ms }) if every_ms > MAX_WORKFLOW_INTERVAL_MS => {
+                return Some(Err(text.long_interval.to_owned()));
+            }
+            Ok(when) => when,
+            Err(error) => {
+                return Some(Err(error.message(tern_ui::text::locale(cx)).to_owned()));
+            }
+        };
+        let name = schedule.name.read(cx).value();
+        let name = match name.trim() {
+            "" => &self.title,
+            name => name,
+        };
+        let save = schedule.scheduling.save(&form.filled, input, name, when);
+        Some(Ok(Command::SaveTrigger(save)))
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_ready(cx) || self.sending {
+            return;
+        }
+        let command = match self.command(window, cx) {
+            Some(Ok(command)) => command,
+            Some(Err(why)) => {
+                self.error = Some(why.into());
                 cx.notify();
                 return;
             }
+            None => return,
         };
-        let start = self.starts.next(&form.filled, input);
-        let answer = self.app.carry_out(Command::Start(start), cx);
+        let answer = self.app.carry_out(command, cx);
         self.sending = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
-            // Closed, the dialog leaves the run to the list.
+            // Closed, the dialog leaves what came of it to the lists.
             let _ = this.update_in(cx, |this, window, cx| {
                 this.sending = false;
                 match answer {
-                    Ok(Done::Started(run)) => {
+                    Ok(done) => {
                         window.close_dialog(cx);
-                        (this.started)(run.run_id, window, cx);
+                        (this.finish)(done, cx);
                     }
-                    // Nothing else comes of a start.
-                    Ok(_) => window.close_dialog(cx),
-                    Err(failure) => this.error = Some(t(cx).unstarted(&failure).into()),
+                    Err(failure) => {
+                        let why = t(cx).unsent(&failure, this.is_scheduled());
+                        this.error = Some(why.into());
+                    }
                 }
                 cx.notify();
             });
@@ -311,7 +453,10 @@ impl Launcher {
         let line = match unready {
             Unready::Gone => text.gone.to_owned(),
             Unready::NeedsProject => text.needs_project.to_owned(),
-            Unready::Failed(Failure::Offline | Failure::Unanswered) => text.offline.to_owned(),
+            Unready::ManualOnly => text.manual_only.to_owned(),
+            Unready::Failed(Failure::Offline | Failure::Unanswered) => {
+                (text.offline)(self.is_scheduled()).to_owned()
+            }
             Unready::Failed(Failure::Refused(refusal)) => (text.unread)(&refusal.message),
             Unready::Failed(Failure::Failed(reason)) => (text.unread)(reason),
         };
@@ -324,7 +469,7 @@ impl Launcher {
             .on_click(cx.listener(|launcher, _, window, cx| launcher.read(window, cx)));
         note(cx.theme().danger, line)
             .debug_selector(|| "launcher-unready".into())
-            .children((*unready != Unready::Gone).then_some(again))
+            .children((!matches!(unready, Unready::Gone | Unready::ManualOnly)).then_some(again))
             .into_any_element()
     }
 
@@ -334,13 +479,15 @@ impl Launcher {
         let chosen = form.chosen(&choices, &*self.app, cx);
         let template = form.template();
         let names = names(&self.workflow, cx);
-        let about = template.description.as_deref().or(names.about());
-        let version = template.definition_hash.as_ref();
-        let version = version.map(|_| (text.version)(template.version));
-        let about = about.map(str::to_owned).into_iter().chain(version);
-        let mut fields: Vec<AnyElement> = about
+        let mut fields: Vec<AnyElement> = self
+            .about(template, cx)
+            .into_iter()
             .map(|line| aside(&line, cx).into_any_element())
             .collect();
+        fields.extend(form.schedule.as_ref().map(|schedule| {
+            let name = Input::new(&schedule.name).aria_label(text.name);
+            section(text.name, name)
+        }));
         for input in &template.inputs {
             let name = names.input(&input.name).to_owned();
             let control = match input.kind {
@@ -365,7 +512,34 @@ impl Launcher {
                 .children(agents);
             fields.push(agents.into_any_element());
         }
+        let when = form.schedule.as_ref();
+        fields.extend(when.map(|schedule| section(text.schedule, schedule.when.clone())));
         fields
+    }
+
+    /// What the dialog is about, a line for each thing there is to know.
+    fn about(&self, template: &WorkflowTemplate, cx: &App) -> Vec<String> {
+        let text = t(cx);
+        let version = template.version;
+        match &self.purpose {
+            Purpose::Start => {
+                let about = template.description.clone();
+                let about = about.or_else(|| {
+                    let names = names(&self.workflow, cx);
+                    names.about().map(str::to_owned)
+                });
+                let defined = template.definition_hash.is_some();
+                let version = defined.then(|| (text.version)(version));
+                about.into_iter().chain(version).collect()
+            }
+            Purpose::Schedule => vec![(text.schedules)(&self.title)],
+            Purpose::Edit(trigger) => {
+                let newer = trigger.version != version;
+                let newer = newer.then(|| (text.newer)(trigger.version, version));
+                let about = (text.schedules)(&self.title);
+                [about].into_iter().chain(newer).collect()
+            }
+        }
     }
 
     fn render_project(
@@ -441,6 +615,15 @@ impl Launcher {
             )
             .child(div().flex_none().max_w(relative(0.6)).child(picker))
     }
+}
+
+/// `control` under what it is called.
+fn section(name: &'static str, control: impl IntoElement) -> AnyElement {
+    v_flex()
+        .gap_1p5()
+        .child(div().text_xs().font_medium().child(name))
+        .child(control)
+        .into_any_element()
 }
 
 /// `control` under what `input` is called and what its author says of it.

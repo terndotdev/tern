@@ -6,9 +6,10 @@
 //! top put it in each state the page has words for, and change the theme and
 //! the language. Those below them say how the server answers what the user
 //! decides, which takes it a moment. Its library has a definition at every
-//! point of its way to an approval, and what was approved can start. The thread panel's section opens the run
-//! at the step its thread works for. What would leave the page, such as
-//! opening a step's thread, says so along the top instead.
+//! point of its way to an approval, and what was approved can start, by itself
+//! too: it has a schedule for each way that one stands. The thread panel's
+//! section opens the run at the step its thread works for. What would leave the
+//! page, such as opening a step's thread, says so along the top instead.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,7 +25,9 @@ use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
-use tern_protocol::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{
+    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
+};
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::{
@@ -196,6 +199,25 @@ impl Reply {
     }
 }
 
+/// Answers the command `id`, whose effect on the definitions and the schedules
+/// shows as the server's would.
+fn answer(workflows: &mut Workflows, id: CommandId, result: Result<Done, Failure>) -> Option<Done> {
+    let now = Timestamp::now();
+    if result.is_ok() {
+        let sent = workflows.commands().iter().find(|sent| sent.id() == id);
+        let command = sent?.command();
+        if command.definition().is_some() {
+            testing::take_definition_command(workflows, id, now);
+            return None;
+        }
+        if command.trigger().is_some() {
+            return testing::take_schedule_command(workflows, id, now);
+        }
+    }
+    testing::answer_workflow_command(workflows, id, result);
+    None
+}
+
 /// The window's content, in place of the app.
 struct Example {
     server: Server,
@@ -255,10 +277,10 @@ impl Example {
         let sent = self.workflows.as_mut().and_then(|workflows| {
             let command = decide(workflows)?;
             let id = testing::send_workflow_command(workflows, command.clone())?;
-            Some((id, self.reply.to(&command), command.definition().is_some()))
+            Some((id, self.reply.to(&command)))
         });
         self.drawn(cx);
-        let Some((id, result, on_definition)) = sent else {
+        let Some((id, result)) = sent else {
             return;
         };
         cx.spawn(async move |example, cx| {
@@ -266,13 +288,8 @@ impl Example {
             // The window can have closed meanwhile.
             let _ = example.update(cx, |example, cx| {
                 example.change(
-                    |workflows| match result {
-                        Ok(_) if on_definition => {
-                            testing::take_definition_command(workflows, id, Timestamp::now());
-                        }
-                        result => {
-                            testing::answer_workflow_command(workflows, id, result);
-                        }
+                    |workflows| {
+                        answer(workflows, id, result);
                     },
                     cx,
                 );
@@ -515,11 +532,36 @@ impl Host for ExampleHost {
         })
     }
 
+    fn switch_schedule(&self, trigger: &WorkflowTriggerId, on: bool, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.switch_schedule(trigger, on), cx);
+        });
+    }
+
+    fn delete_schedule(&self, trigger: &WorkflowTriggerId, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.delete_schedule(trigger), cx);
+        });
+    }
+
+    fn follow_schedules(&self, _: &mut App) {}
+
     fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
-        let reply = self.0.upgrade().map(|example| example.read(cx).reply);
+        let example = self.0.clone();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(ANSWERS_AFTER).await;
-            reply.map_or(Err(Failure::Unanswered), |reply| reply.to(&command))
+            let answered = example.update(cx, |example, cx| {
+                let done = example.reply.to(&command)?;
+                let workflows = example.workflows.as_mut().ok_or(Failure::Offline)?;
+                let saved = command.trigger().is_some().then(|| {
+                    let id = testing::send_workflow_command(workflows, command)?;
+                    testing::take_schedule_command(workflows, id, Timestamp::now())
+                });
+                example.drawn(cx);
+                Ok(saved.flatten().unwrap_or(done))
+            });
+            // The window can have closed meanwhile.
+            answered.unwrap_or(Err(Failure::Unanswered))
         })
     }
 }
