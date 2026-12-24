@@ -2,25 +2,35 @@
 //! base a worktree gets, and its removal.
 
 use std::path::Path;
-use std::process::Command;
+use std::time::Duration;
 
 use serde_json::json;
+use tern_server_files::git::{Run, run};
 
 use super::{Base, Project, Worktrees, is_temporary_branch};
 
+/// How long a program a test starts may take, so one that stalls fails the test instead of
+/// hanging it.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(super) fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?} failed");
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    let output = run(Run {
+        args,
+        cwd: dir.to_str().unwrap(),
+        stdin: None,
+        timeout: TIMEOUT,
+        max_output_bytes: 1_000_000,
+        allow_non_zero_exit: true,
+        env: &[
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ],
+    })
+    .unwrap_or_else(|| panic!("git {args:?} did not run or took over 30 seconds"));
+    assert_eq!(output.exit_code, 0, "git {args:?}: {}", output.stderr);
+    output.stdout.trim().to_owned()
 }
 
 /// A repository with one commit on `main`, in a real folder (macOS's temp folder is a link).
@@ -169,8 +179,10 @@ async fn a_worktree_is_made_while_another_git_is_half_way_through_one() {
     let commondir = Path::new(&root).join(".git/worktrees/other/commondir");
     let written = commondir.with_extension("written");
     std::fs::rename(&commondir, &written).unwrap();
-    let piped = Command::new("mkfifo").arg(&commondir).status().unwrap();
-    assert!(piped.success());
+    let mut mkfifo = tokio::process::Command::new("mkfifo");
+    mkfifo.arg(&commondir).kill_on_drop(true);
+    let piped = tokio::time::timeout(TIMEOUT, mkfifo.status()).await;
+    assert!(piped.expect("mkfifo stalled").unwrap().success());
     let pipe = commondir.clone();
     std::thread::spawn(move || {
         // Opens once Git reads it.
