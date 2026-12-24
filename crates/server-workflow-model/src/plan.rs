@@ -16,11 +16,10 @@
 //! branches are independent: none has a step of another, reads one, or ends the run by itself.
 //!
 //! A step can take a place in named [`Pool`]s while it works, and a plan can limit how many agent
-//! steps of its template work at once; [`super::pools`] says who goes first.
+//! steps of its template work at once; its engine says who goes first.
 //!
-//! An agent step can work in a worktree the run owns ([`super::workspace`]) instead of the
-//! project's own folder. The plan only names it, and steps that name the same one share it, one
-//! after the other.
+//! An agent step can work in a worktree the run owns instead of the project's own folder. The plan
+//! only names it, and steps that name the same one share it, one after the other.
 //!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
@@ -39,7 +38,7 @@ use std::fmt;
 
 use serde_json::Value;
 
-use super::{Outcome, RunStatus, StepKind};
+use crate::{Outcome, RunStatus, StepKind};
 
 /// The plan format this version of tern carries out.
 pub const PLAN_FORMAT: u32 = 1;
@@ -243,7 +242,7 @@ pub struct Choice {
     pub require_reason: bool,
     /// What picking it approves, such as the contents of a worktree: read when the question is
     /// asked, when it becomes a [value](Source::Value) of the question, and checked by the
-    /// [executor](super::engine::Executor::unchanged) before an answer counts.
+    /// executor before an answer counts.
     pub approves: Option<Source>,
 }
 

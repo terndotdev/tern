@@ -103,6 +103,7 @@ tern-server-threads-model = { path = "crates/server-threads-model" }
 tern-server-usage = { path = "crates/server-usage" }
 tern-server-vcs = { path = "crates/server-vcs" }
 tern-server-wire = { path = "crates/server-wire" }
+tern-server-workflow-model = { path = "crates/server-workflow-model" }
 tern-connections = { path = "crates/connections" }
 tern-connections-view = { path = "crates/connections-view" }
 tern-sidebar = { path = "crates/sidebar" }

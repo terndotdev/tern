@@ -36,7 +36,6 @@ pub mod agents;
 pub mod builtin;
 pub mod definitions;
 pub mod engine;
-pub mod plan;
 pub mod pools;
 pub mod questions;
 pub mod requests;
@@ -50,6 +49,9 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use tern_server_workflow_model::{
+    Outcome, RunStatus, StepKind, StepStatus, WorktreeState, plan,
+};
 
 /// Where the workflows read the time, so tests can move it.
 pub trait Clock: Send + Sync + 'static {
@@ -67,116 +69,6 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
         Timestamp::now()
-    }
-}
-
-/// A closed set of names as the tables spell them, with the conversions both ways.
-macro_rules! names {
-    ($(#[$meta:meta])* $name:ident { $($(#[$doc:meta])* $variant:ident => $text:literal,)+ }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub enum $name {
-            $($(#[$doc])* $variant,)+
-        }
-
-        impl $name {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $(Self::$variant => $text,)+
-                }
-            }
-
-            pub fn parse(text: &str) -> Option<Self> {
-                match text {
-                    $($text => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-    };
-}
-
-names! {
-    /// Where a run is in its life (`WorkflowRunStatus`).
-    RunStatus {
-        Running => "running",
-        /// Waiting on something outside the run: an agent, a person or a timer.
-        Waiting => "waiting",
-        /// Stopped by a failure until it is resumed.
-        Paused => "paused",
-        Completed => "completed",
-        /// Ended by the workflow before its last step.
-        Stopped => "stopped",
-        /// Ended by the workflow as not its to do.
-        Skipped => "skipped",
-        Cancelled => "cancelled",
-    }
-}
-
-impl RunStatus {
-    /// Whether the run has ended, after which nothing of it changes.
-    pub fn has_ended(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Stopped | Self::Skipped | Self::Cancelled
-        )
-    }
-}
-
-names! {
-    /// How a run ended (`runEnded`'s statuses).
-    Outcome {
-        Completed => "completed",
-        Stopped => "stopped",
-        Skipped => "skipped",
-        Cancelled => "cancelled",
-    }
-}
-
-names! {
-    /// What a step does (`WorkflowStep.kind`).
-    StepKind {
-        /// Work the server does itself.
-        Step => "step",
-        /// Waiting for a signal.
-        Wait => "wait",
-        /// An agent's turn in a thread.
-        Agent => "agent",
-        /// A question to a person.
-        Ask => "ask",
-        Sleep => "sleep",
-        /// Waiting for a place in a pool.
-        Queue => "queue",
-    }
-}
-
-names! {
-    /// Where a step is (`WorkflowStep.status`).
-    StepStatus {
-        /// It waits for a place in a pool, and has not started; see [`Step::queue`].
-        Queued => "queued",
-        Running => "running",
-        Completed => "completed",
-        Failed => "failed",
-        /// It acted outside the server, which lost sight of it before learning how it ended, so
-        /// a person checks what it did before it is run again.
-        Interrupted => "interrupted",
-    }
-}
-
-names! {
-    /// What became of a worktree a run made ([`workspace`]).
-    WorktreeState {
-        /// It is being made, or was when the server stopped or Git failed.
-        Making => "making",
-        /// It is whole, and stays until a person removes it.
-        Kept => "kept",
-        /// Only part of it was made. It stays as it is, and the run made another instead.
-        Unfinished => "unfinished",
-        /// A person removed it, and its branch stays, which Git does not see merged.
-        BranchKept => "branch-kept",
-        /// A person removed it with its branch.
-        Removed => "removed",
     }
 }
 

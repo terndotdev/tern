@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::agents::Agents;
 use super::plan::{Ask, Choice, Source};
 use super::store::{
-    Json, StoreError, WorkflowStore, complete_step, count, cut, end_run, live, start_step,
+    Json, StoreError, WorkflowStore, complete_step, count, cut, end_run, live, named, start_step,
 };
 use super::{Outcome, RunStatus, Step, StepKind, StepStatus, StepThread};
 
@@ -374,7 +374,7 @@ fn decided(
         .query_row([run_id, step], |row| {
             let checkpoint: Option<Json> = row.get(1)?;
             Ok((
-                row.get(0)?,
+                named(row, 0, StepStatus::parse)?,
                 checkpoint.map(|Json(mut kept)| kept["output"].take()),
             ))
         })
@@ -668,7 +668,9 @@ impl WorkflowStore {
                 .prepare_cached(
                     "SELECT status, attempts FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
                 )?
-                .query_row([run_id, step], |row| Ok((row.get(0)?, count(row, 1)?)))
+                .query_row([run_id, step], |row| {
+                    Ok((named(row, 0, StepStatus::parse)?, count(row, 1)?))
+                })
                 .optional()?;
             if !matches!(running, Some((StepStatus::Running, _))) {
                 // A question is only open while its step runs; one left without it is not this
