@@ -1,5 +1,12 @@
 {
   "second-opinion": {
+    "inputs": [
+      "project",
+      "question",
+      "firstModel",
+      "secondModel",
+      "comparisonModel"
+    ],
     "steps": [
       "first-answer",
       "second-answer",
@@ -22,6 +29,14 @@
     ]
   },
   "implement-review": {
+    "inputs": [
+      "project",
+      "base",
+      "brief",
+      "implementationModel",
+      "reviewModel",
+      "verification"
+    ],
     "steps": [
       "implement",
       "changes",
@@ -68,6 +83,16 @@
     ]
   },
   "compare-implementations": {
+    "inputs": [
+      "project",
+      "brief",
+      "modelA",
+      "modelB",
+      "instructionsA",
+      "instructionsB",
+      "verification",
+      "comparisonModel"
+    ],
     "steps": [
       "implement-a",
       "implement-b",

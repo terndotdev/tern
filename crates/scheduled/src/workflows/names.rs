@@ -64,6 +64,18 @@ impl<'a> Names<'a> {
             .map_or(self.workflow, |texts| self.pick(texts.name))
     }
 
+    /// What a run of the workflow comes to. `None` for one that says so itself.
+    pub fn about(&self) -> Option<&'static str> {
+        Some(self.pick(self.texts?.about))
+    }
+
+    /// What a start gives the workflow as `input`.
+    pub fn input<'s>(&self, input: &'s str) -> &'s str {
+        let inputs = self.texts.map_or(&[][..], |texts| texts.inputs);
+        let known = inputs.iter().find(|(name, _)| *name == input);
+        known.map_or(input, |(_, words)| self.pick(*words))
+    }
+
     /// The title of `run`. One started without a title goes by its workflow.
     pub fn title<'s>(&self, run: &'s WorkflowRun) -> &'s str
     where

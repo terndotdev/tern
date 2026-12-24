@@ -13,8 +13,8 @@ use tern_protocol::ids::{ProjectId, WorkflowQuestionId};
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS, WorkflowAnswerInput, WorkflowCancelInput,
-    WorkflowErrorReason, WorkflowRunRef,
+    SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
+    WorkflowAnswerInput, WorkflowCancelInput, WorkflowErrorReason, WorkflowRunRef,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -22,7 +22,10 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
-use crate::testing::{older_workflow_runs, second_opinion_plan, workflow_run, workflow_runs};
+use crate::testing::{
+    older_workflow_runs, second_opinion_plan, workflow_definition, workflow_definitions,
+    workflow_run, workflow_runs,
+};
 use crate::workflows::Filter;
 use crate::workflows::launch::Setup;
 use crate::workflows::state::Standing;
@@ -95,6 +98,11 @@ struct Server {
 impl Server {
     /// The next connection to `listener`, told whether it has workflows.
     async fn accept(listener: &TcpListener, workflows: bool) -> Self {
+        Self::accept_with(listener, json!({"workflows": workflows})).await
+    }
+
+    /// The next connection to `listener`, told what the server can do.
+    async fn accept_with(listener: &TcpListener, capabilities: Value) -> Self {
         let (stream, _) = tokio::time::timeout(WAIT, listener.accept())
             .await
             .unwrap()
@@ -105,8 +113,7 @@ impl Server {
             asked: Vec::new(),
         };
         let config = server.ask(SUBSCRIBE_SERVER_CONFIG).await;
-        let environment =
-            json!({"environmentId": "home", "capabilities": {"workflows": workflows}});
+        let environment = json!({"environmentId": "home", "capabilities": capabilities});
         let config_item = json!({
             "type": "snapshot", "version": 1,
             "config": {"providers": [], "environment": environment},
@@ -363,4 +370,48 @@ async fn a_plan_is_asked_for_only_with_a_connection_that_lasts() {
     server.ask(PLAN_WORKFLOW).await;
     drop(server);
     assert_eq!(lost.await.unwrap(), Err(Failure::Offline));
+}
+
+#[tokio::test]
+async fn a_definition_is_read_then_approved_by_the_hash_it_had() {
+    let listener = listen().await;
+    let mut client = Client::start(&listener);
+    let now = Timestamp::UNIX_EPOCH;
+    let mut server = Server::accept_with(
+        &listener,
+        json!({"workflows": true, "workflowDefinitions": true}),
+    )
+    .await;
+    let definitions = server.ask(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
+    let known = json!(workflow_definitions(now));
+    server.chunk(&definitions, known).await;
+    client
+        .until(|workflows| !workflows.entries().is_empty())
+        .await;
+
+    let open = Browsing::Open("custom/fix-and-review".into());
+    let reading = browse(&mut client.workflows, &client.backend, open, None).unwrap();
+    let detail = workflow_definition("fix-and-review", now).unwrap();
+    let hash = detail.definition.hash.clone().unwrap();
+    let answers = async {
+        let (id, asked) = server.ask_with_input(READ_WORKFLOW_DEFINITION).await;
+        assert_eq!(asked, json!({"name": "fix-and-review"}));
+        server.succeed(&id, json!(detail)).await;
+    };
+    let (reading, ()) = tokio::join!(reading, answers);
+    client.workflows.take_read(reading);
+
+    let command = client.workflows.approve(&hash).unwrap();
+    let answer = client.send(command);
+    let answers = async {
+        let (id, asked) = server.ask_with_input(APPROVE_WORKFLOW_DEFINITION).await;
+        assert_eq!(asked, json!({"name": "fix-and-review", "hash": hash}));
+        let refusal = json!({
+            "_tag": "WorkflowRequestError", "reason": "stale", "message": "It was changed.",
+        });
+        server.fail(&id, refusal).await;
+    };
+    let (answer, ()) = tokio::join!(answer, answers);
+    assert_eq!(client.workflows.finish(answer), None);
+    assert!(!client.workflows.can_approve(), "it has to be read again");
 }

@@ -35,6 +35,10 @@ fn all_that_the_servers_own_workflows_say_has_words_in_korean() {
     for (workflow, said) in said.as_object().unwrap() {
         let names = Names::of(workflow, KO);
         assert!(is_korean(names.workflow()), "{workflow}");
+        assert!(names.about().is_some_and(is_korean), "{workflow}");
+        for input in texts(&said["inputs"]) {
+            assert!(is_korean(names.input(&input)), "{workflow}: {input}");
+        }
         for step in texts(&said["steps"]) {
             assert!(is_korean(&names.step(&step)), "{workflow}: {step}");
         }
@@ -114,6 +118,8 @@ fn what_tern_does_not_know_shows_as_the_server_sent_it() {
 
     let other = Names::of("release-notes", KO);
     assert_eq!(other.workflow(), "release-notes");
+    assert_eq!(other.about(), None);
+    assert_eq!(other.input("question"), "question");
     assert_eq!(other.step("compare"), "compare");
     assert_eq!(other.choice("first"), "first");
     // What only says its name again adds nothing to it.

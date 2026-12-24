@@ -11,6 +11,10 @@ pub(super) type Words = [&'static str; 2];
 pub(super) struct Texts {
     pub workflow: &'static str,
     pub name: Words,
+    /// What a run of it comes to.
+    pub about: Words,
+    /// What a start gives it, by the names the server has for them.
+    pub inputs: &'static [(&'static str, Words)],
     pub steps: &'static [(&'static str, Words)],
     /// What the run asks a person.
     pub question: Sentence,
@@ -42,6 +46,9 @@ const fn as_said(said: &'static str, korean: &'static str) -> Sentence {
     }
 }
 
+const PROJECT: Words = ["Project", "프로젝트"];
+const BRIEF: Words = ["Task", "할 일"];
+const VERIFICATION: Words = ["How to verify", "검증 방법"];
 const DECISION: Words = ["Decision", "결정"];
 // Numbered, so that they read the same however many answers a run asks for.
 const ANSWER_1: Words = ["Answer 1", "답변 1"];
@@ -55,6 +62,20 @@ pub(super) static TEXTS: [Texts; 3] = [
     Texts {
         workflow: SECOND_OPINION,
         name: ["Second opinion", "다른 의견 듣기"],
+        about: [
+            "Two models answer the same question without seeing each other's answer. Then the answers are compared, and you decide.",
+            "두 모델이 서로의 답변을 보지 않고 같은 질문에 답해요. 두 답변을 비교한 내용을 보고 직접 결정해요.",
+        ],
+        inputs: &[
+            ("project", PROJECT),
+            ("question", ["Question", "질문"]),
+            ("firstModel", ["Model for answer 1", "답변 1 모델"]),
+            ("secondModel", ["Model for answer 2", "답변 2 모델"]),
+            (
+                "comparisonModel",
+                ["Model for the comparison", "답변 비교 모델"],
+            ),
+        ],
         steps: &[
             ("first-answer", ANSWER_1),
             ("second-answer", ANSWER_2),
@@ -115,6 +136,21 @@ pub(super) static TEXTS: [Texts; 3] = [
     Texts {
         workflow: "implement-review",
         name: ["Implement and review", "구현하고 리뷰하기"],
+        about: [
+            "One agent makes the change in a worktree of its own, and another reviews it. You accept the change or ask for another round.",
+            "한 에이전트가 따로 만든 워크트리에서 구현하면 다른 에이전트가 리뷰해요. 결과를 받아들일지 한 번 더 고칠지 직접 결정해요.",
+        ],
+        inputs: &[
+            ("project", PROJECT),
+            ("base", ["Start from", "기준 브랜치"]),
+            ("brief", BRIEF),
+            (
+                "implementationModel",
+                ["Model for the implementation", "구현 모델"],
+            ),
+            ("reviewModel", ["Model for the review", "리뷰 모델"]),
+            ("verification", VERIFICATION),
+        ],
         steps: &[
             ("implement", ["Implementation", "구현"]),
             ("changes", ["Changes", "변경 사항"]),
@@ -208,6 +244,29 @@ pub(super) static TEXTS: [Texts; 3] = [
     Texts {
         workflow: "compare-implementations",
         name: ["Compare implementations", "두 가지로 구현하고 비교하기"],
+        about: [
+            "Two agents do the same task, each in a worktree of its own. Then the implementations are compared, and you pick the one to keep.",
+            "두 에이전트가 같은 일을 각자의 워크트리에서 구현해요. 두 구현을 비교한 내용을 보고 어떤 구현으로 진행할지 직접 골라요.",
+        ],
+        inputs: &[
+            ("project", PROJECT),
+            ("brief", BRIEF),
+            ("modelA", ["Model for implementation A", "구현 A 모델"]),
+            ("modelB", ["Model for implementation B", "구현 B 모델"]),
+            (
+                "instructionsA",
+                ["Instructions for implementation A", "구현 A 추가 지시"],
+            ),
+            (
+                "instructionsB",
+                ["Instructions for implementation B", "구현 B 추가 지시"],
+            ),
+            ("verification", VERIFICATION),
+            (
+                "comparisonModel",
+                ["Model for the comparison", "구현 비교 모델"],
+            ),
+        ],
         steps: &[
             ("implement-a", ["Implementation A", "구현 A"]),
             ("implement-b", ["Implementation B", "구현 B"]),

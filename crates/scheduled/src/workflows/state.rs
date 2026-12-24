@@ -10,7 +10,8 @@
 //!   sent again by itself.
 //! - What a person writes for a question, and how the open run's questions
 //!   end, are kept in [`decisions`], and the agent they pick for one of its
-//!   steps in [`agents`].
+//!   steps in [`agents`]. The workflows there are to start are in
+//!   [`library`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -28,9 +29,11 @@ use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
 
 use agents::{AgentEdit, Missed};
 use decisions::{Asked, Draft};
+use library::Library;
 
 pub mod agents;
 pub mod decisions;
+pub mod library;
 
 /// Where tern stands with a server's workflows.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -46,6 +49,21 @@ pub enum Standing {
     /// The connection is up, but the server did not send its runs, or none
     /// tern can read. [`super::server::reload`] asks again.
     Failed(Failure),
+}
+
+impl Standing {
+    /// Takes in how the connection to the server is.
+    fn follow(&mut self, status: &ConnectionStatus) {
+        *self = match status {
+            // Trying again after a loss brings nothing back yet. A connection
+            // that moved elsewhere comes here without having been lost.
+            ConnectionStatus::Connecting if *self == Self::Disconnected => return,
+            ConnectionStatus::Connecting | ConnectionStatus::Connected => Self::Loading,
+            ConnectionStatus::Disconnected(_) | ConnectionStatus::Unauthorized => {
+                Self::Disconnected
+            }
+        };
+    }
 }
 
 /// The run on screen.
@@ -145,6 +163,8 @@ pub struct Workflows {
     /// The runs that ended before those of `runs`.
     older: Older,
     open: Option<OpenRun>,
+    /// `None` on a server that keeps no definitions.
+    library: Option<Library>,
     /// The questions the server said are decided, while `runs` still has
     /// them.
     settled: HashSet<WorkflowQuestionId>,
@@ -158,15 +178,10 @@ pub struct Workflows {
 impl Workflows {
     /// Takes in how the connection to the server is.
     pub fn status(&mut self, status: &ConnectionStatus) {
-        self.standing = match status {
-            // Trying again after a loss brings nothing back yet. A connection
-            // that moved elsewhere comes here without having been lost.
-            ConnectionStatus::Connecting if self.standing == Standing::Disconnected => return,
-            ConnectionStatus::Connecting | ConnectionStatus::Connected => Standing::Loading,
-            ConnectionStatus::Disconnected(_) | ConnectionStatus::Unauthorized => {
-                Standing::Disconnected
-            }
-        };
+        self.standing.follow(status);
+        if let Some(library) = &mut self.library {
+            library.status(status);
+        }
         if let Some(open) = &mut self.open {
             open.fresh = false;
             open.failure = None;
@@ -195,6 +210,11 @@ impl Workflows {
             self.forget();
             self.standing = Standing::Unsupported;
         }
+        if config.supports_workflow_definitions() {
+            self.library.get_or_insert_default();
+        } else {
+            self.library = None;
+        }
     }
 
     /// Lets go of what a server said and was asked. The run that is open
@@ -205,6 +225,7 @@ impl Workflows {
         self.settled.clear();
         self.drafts.clear();
         self.commands.clear();
+        self.library = None;
         if let Some(open) = &mut self.open {
             *open = OpenRun {
                 step: open.step.take(),
@@ -235,6 +256,12 @@ impl Workflows {
                 if let Some(open) = self.open_as(&run) {
                     open.fresh = false;
                     open.failure = Some(Failure::said(&error));
+                }
+            }
+            WorkflowEvent::Definitions(definitions) => self.receive_definitions(*definitions),
+            WorkflowEvent::DefinitionsFailed(error) => {
+                if let Some(library) = &mut self.library {
+                    library.failed(Failure::said(&error));
                 }
             }
         }
@@ -440,6 +467,12 @@ impl Workflows {
                 match &done {
                     Done::Decided(decision) => self.record(&sent.command, decision, true),
                     Done::AgentsChanged => self.agents_changed(&sent.command),
+                    Done::Approved(detail) => self.approved(detail.clone()),
+                    Done::Removed => {
+                        if let Some(name) = sent.command.definition() {
+                            self.removed(name);
+                        }
+                    }
                     _ => {}
                 }
                 Some(done)
@@ -452,6 +485,8 @@ impl Workflows {
                         self.record(&command, decision, false);
                     }
                 }
+                let command = self.commands[index].command.clone();
+                self.follow_refusal(&command, &failure);
                 if !self.missed_change(index, &failure) {
                     self.commands[index].failure = Some(failure);
                     self.follow_agents();
@@ -534,6 +569,12 @@ impl Workflows {
             return None;
         }
         self.older.begin()
+    }
+
+    /// Whether to ask for the definitions again. They stay as they are until
+    /// they come.
+    pub(super) fn reload_definitions(&mut self) -> bool {
+        self.library.as_mut().is_some_and(Library::reload)
     }
 
     /// Whether to ask for the runs again, which are then on their way.

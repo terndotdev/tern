@@ -13,16 +13,19 @@
 //! - [`steps`] says how far the steps of the open run are, [`layout`] where
 //!   each sits when they are drawn as a flow, and [`activity`] what has
 //!   happened in the run.
+//! - [`state::library`] is the workflows there are to start runs from, and
+//!   what the user reads of one before they approve it.
 //! - [`server`] asks the server: for the run that is open, for the runs again
-//!   or for older ones, for a plan, and to carry out a [`Command`].
+//!   or for older ones, for a workflow, for a plan, and to carry out a
+//!   [`Command`].
 
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{
-    WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
-    WorkflowQuestion, WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus,
-    WorkflowStartInput, WorkflowStartResult, WorkflowStepAgentsInput, WorkflowWait,
-    WorkflowWithdrawInput,
+    WorkflowAnswerInput, WorkflowApproveInput, WorkflowCancelInput, WorkflowDecision,
+    WorkflowDefinitionDetail, WorkflowDefinitionRef, WorkflowErrorReason, WorkflowQuestion,
+    WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus, WorkflowStartInput,
+    WorkflowStartResult, WorkflowStepAgentsInput, WorkflowWait, WorkflowWithdrawInput,
 };
 
 pub mod activity;
@@ -146,6 +149,10 @@ pub enum Command {
     Cancel(WorkflowCancelInput),
     Answer(WorkflowAnswerInput),
     Withdraw(WorkflowWithdrawInput),
+    /// Lets runs start from a definition as the user read it.
+    Approve(WorkflowApproveInput),
+    /// Deletes a definition's file and every approval of it.
+    RemoveDefinition(WorkflowDefinitionRef),
 }
 
 /// What a command acts on. Two that act on the same are not sent at once.
@@ -157,13 +164,16 @@ enum Target<'a> {
     Agents(&'a WorkflowRunId),
     Cancel(&'a WorkflowRunId),
     Question(&'a WorkflowQuestionId),
+    /// By its name.
+    Definition(&'a str),
 }
 
 impl Command {
-    /// The run it is about. `None` for a start, which makes one.
+    /// The run it is about. `None` for a start, which makes one, and for what
+    /// is about a definition.
     pub fn run(&self) -> Option<&WorkflowRunId> {
         match self {
-            Self::Start(_) => None,
+            Self::Start(_) | Self::Approve(_) | Self::RemoveDefinition(_) => None,
             Self::Resume(input) | Self::Pause(input) => Some(&input.run_id),
             Self::SetAgents(input) | Self::RetryWithAgents(input) => Some(&input.run_id),
             Self::Cancel(input) => Some(&input.run_id),
@@ -176,6 +186,14 @@ impl Command {
     pub fn question(&self) -> Option<&WorkflowQuestionId> {
         match self.target() {
             Target::Question(question) => Some(question),
+            _ => None,
+        }
+    }
+
+    /// The name of the definition it is about, if it is about one.
+    pub fn definition(&self) -> Option<&str> {
+        match self.target() {
+            Target::Definition(name) => Some(name),
             _ => None,
         }
     }
@@ -206,6 +224,8 @@ impl Command {
             },
             Self::Answer(input) => Target::Question(&input.question_id),
             Self::Withdraw(input) => Target::Question(&input.question_id),
+            Self::Approve(input) => Target::Definition(&input.name),
+            Self::RemoveDefinition(input) => Target::Definition(&input.name),
         }
     }
 }
@@ -223,6 +243,9 @@ pub enum Done {
     AgentsChanged,
     Cancelled,
     Decided(WorkflowDecision),
+    /// With what the definition says now.
+    Approved(Box<WorkflowDefinitionDetail>),
+    Removed,
 }
 
 /// Why something asked of the server was not done, or may not have been.

@@ -1,6 +1,6 @@
-//! A run drawn as a flow from left to right, as GitHub Actions draws one: where
-//! each of its steps sits and how they lead to each other. How far each step
-//! is, [`super::steps`] says.
+//! A run, or the plan of one, drawn as a flow from left to right, as GitHub
+//! Actions draws one: where each of its steps sits and how they lead to each
+//! other. How far each step is, [`super::steps`] says.
 //!
 //! - Where a step sits follows from the run's plan alone, whose steps and
 //!   paths stay the same for as long as the run goes on. So no update, further
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use tern_protocol::workflow::{WorkflowPlan, WorkflowPlanStep, WorkflowRunDetail};
 
-use super::steps::{Step, steps, went_on_to};
+use super::steps::{Step, planned, steps, went_on_to};
 
 /// How far an edge keeps from a step it passes, and from another edge that
 /// passes the same column.
@@ -84,12 +84,30 @@ impl<'a> Flow<'a> {
     /// of them when the server can no longer build the plan, stand right of
     /// the others, one after the other and without edges.
     pub fn new(detail: &'a WorkflowRunDetail, metrics: &Metrics) -> Self {
-        let graph = Graph::new(detail.plan.as_ref());
+        let mut flow = Self::place(detail.plan.as_ref(), steps(detail), metrics);
+        for edge in &mut flow.edges {
+            let next = flow.nodes[edge.to].step;
+            edge.taken = next.taken.is_some()
+                && went_on_to(detail, &flow.nodes[edge.from].step)
+                    .iter()
+                    .any(|step| step == next.name);
+        }
+        flow
+    }
+
+    /// The flow of a run that would follow `plan`.
+    pub fn of_plan(plan: &'a WorkflowPlan, metrics: &Metrics) -> Self {
+        Self::place(Some(plan), planned(plan), metrics)
+    }
+
+    /// `steps`, those of `plan` first and in its order, where the plan has
+    /// them.
+    fn place(plan: Option<&'a WorkflowPlan>, steps: Vec<Step<'a>>, metrics: &Metrics) -> Self {
+        let graph = Graph::new(plan);
         let columns = graph.columns();
         let middles = graph.middles(&columns, metrics);
         let pitch = metrics.step_width + metrics.column_gap;
 
-        let steps = steps(detail);
         let mut places = vec![None; steps.len()];
         for (at, step) in graph.steps.iter().enumerate() {
             if let Some(step) = *step {
@@ -113,18 +131,9 @@ impl<'a> Flow<'a> {
             })
             .collect();
 
-        let mut edges = graph.edges(&columns, &middles, metrics);
-        for edge in &mut edges {
-            let next = nodes[edge.to].step;
-            edge.taken = next.taken.is_some()
-                && went_on_to(detail, &nodes[edge.from].step)
-                    .iter()
-                    .any(|step| step == next.name);
-        }
-
         let mut flow = Self {
             nodes,
-            edges,
+            edges: graph.edges(&columns, &middles, metrics),
             width: (last as f32 * pitch - metrics.column_gap).max(0.),
             height: 0.,
         };

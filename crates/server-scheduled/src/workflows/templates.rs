@@ -59,8 +59,8 @@ mod tests {
     /// What tern's app has names for, in the languages it speaks.
     const SAID: &str = include_str!("../../../scheduled/src/workflows/names/said.json");
 
-    /// What a template says to a person: its steps' ids, the questions, choices and endings its
-    /// plan words itself, and what its own step says of the others.
+    /// What a template says to a person: the names of its inputs, its steps' ids, the questions,
+    /// choices and endings its plan words itself, and what its own step says of the others.
     fn said(template: &Template) -> Value {
         let model = json!({ "instanceId": "codex", "model": "{model}" });
         let mut input: Map<String, Value> = Map::new();
@@ -94,7 +94,9 @@ mod tests {
             }
         }
         let steps: Vec<&str> = plan.steps.iter().map(|step| step.id.as_str()).collect();
+        let inputs = template.parameters.iter().map(|known| &*known.name);
         json!({
+            "inputs": inputs.collect::<Vec<_>>(),
             "steps": steps,
             "questions": questions,
             "lines": lines(&template.workflow),
