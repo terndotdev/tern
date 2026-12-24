@@ -1,6 +1,8 @@
 //! What a person reads while they decide about a workflow run, in English and
 //! Korean. `docs/l10n.md` governs how it reads.
 
+use std::borrow::Cow;
+
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome};
@@ -70,12 +72,12 @@ pub(super) struct Text {
 
 impl Text {
     /// How a question ended: the choice, or that there was none.
-    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision, names: Names) -> &'a str {
+    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision, names: Names) -> Cow<'a, str> {
         match (&decision.choice, decision.outcome) {
             (Some(choice), _) => names.choice(choice),
-            (None, WorkflowDecisionOutcome::Withdrawn) => self.withdrawn,
-            (None, WorkflowDecisionOutcome::Expired) => self.expired,
-            (None, _) => self.decided_elsewhere,
+            (None, WorkflowDecisionOutcome::Withdrawn) => self.withdrawn.into(),
+            (None, WorkflowDecisionOutcome::Expired) => self.expired.into(),
+            (None, _) => self.decided_elsewhere.into(),
         }
     }
 

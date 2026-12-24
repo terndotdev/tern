@@ -10,7 +10,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 use tern_providers_interface::ModelChoice;
 
-use texts::{Choice, HELD, PARTS, Sentence, TEXTS, Texts, Words};
+use texts::{Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts, Words};
 
 mod texts;
 
@@ -97,17 +97,27 @@ impl<'a> Names<'a> {
             return name.into();
         }
         // A step that can run in several rounds has the later ones' number.
-        let round = step.rsplit_once('-').and_then(|(step, round)| {
-            let round: u32 = round.parse().ok().filter(|round| *round > 1)?;
-            Some((self.known_step(step)?, round))
-        });
+        let round = number(step)
+            .filter(|(_, round)| *round > 1)
+            .and_then(|(step, round)| Some((self.known_step(step)?, round)));
         match round {
             Some((name, round)) => match self.locale {
                 Locale::English => format!("{name} (round {round})").into(),
                 Locale::Korean => format!("{round}차 {name}").into(),
             },
-            None => step.into(),
+            None => self.numbered(step),
         }
+    }
+
+    /// What goes by `id`, a step or a choice: by its number when it is one of
+    /// several of a kind, else by the id.
+    fn numbered<'s>(&self, id: &'s str) -> Cow<'s, str> {
+        let known = number(id).filter(|_| self.texts.is_some());
+        let named = known.and_then(|(kind, number)| {
+            let (_, name) = NUMBERED.iter().find(|(known, _)| *known == kind)?;
+            Some(format!("{} {number}", self.pick(*name)))
+        });
+        named.map_or(Cow::Borrowed(id), Cow::Owned)
     }
 
     fn known_step(&self, step: &str) -> Option<&'static str> {
@@ -153,9 +163,11 @@ impl<'a> Names<'a> {
     }
 
     /// The choice of a question that goes by `value`.
-    pub fn choice<'s>(&self, value: &'s str) -> &'s str {
-        self.known_choice(value)
-            .map_or(value, |choice| self.pick(choice.name))
+    pub fn choice<'s>(&self, value: &'s str) -> Cow<'s, str> {
+        match self.known_choice(value) {
+            Some(choice) => self.pick(choice.name).into(),
+            None => self.numbered(value),
+        }
     }
 
     /// What picking `choice` does. `None` when that adds nothing to its name.
@@ -220,6 +232,12 @@ impl<'a> Names<'a> {
         let model = self.models.iter().find(|model| model.slug == slug);
         model.map_or(slug, |model| &model.name)
     }
+}
+
+/// `id` without the number at its end, and that number.
+fn number(id: &str) -> Option<(&str, u32)> {
+    let (rest, number) = id.rsplit_once('-')?;
+    Some((rest, number.parse().ok()?))
 }
 
 /// What `said` has in each `{blank}` of `sentence`. `None` when it is another

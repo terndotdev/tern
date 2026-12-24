@@ -103,7 +103,7 @@ impl Decisions {
         let id = format!("workflow-choice-{}-{}", question.question_id, choice.value);
         let id = SharedString::from(id);
         let focus = self.stops.focus(&id, cx);
-        let name = names.choice(&choice.value).to_owned();
+        let name = names.choice(&choice.value).into_owned();
         let means = names.means(choice);
         let label = match &means {
             Some(means) => format!("{name}. {means}"),

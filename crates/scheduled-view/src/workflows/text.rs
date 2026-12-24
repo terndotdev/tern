@@ -133,8 +133,8 @@ impl Text {
             WorkflowDecisionOutcome::Answered => decision
                 .choice
                 .as_deref()
-                .map_or(self.decided, |choice| names.choice(choice))
-                .to_owned(),
+                .map_or(self.decided.into(), |choice| names.choice(choice))
+                .into_owned(),
             WorkflowDecisionOutcome::Withdrawn => self.withdrawn.to_owned(),
             WorkflowDecisionOutcome::Expired => self.expired.to_owned(),
             WorkflowDecisionOutcome::Unknown => self.decided.to_owned(),
@@ -153,7 +153,7 @@ impl Text {
             What::Asked => self.asked.to_owned(),
             What::Decided(decision) => match &decision.choice {
                 Some(choice) if decision.outcome == WorkflowDecisionOutcome::Answered => {
-                    (self.chose)(names.choice(choice))
+                    (self.chose)(&names.choice(choice))
                 }
                 _ => self.decision_line(decision, names),
             },

@@ -179,10 +179,10 @@ impl Decisions {
         let note = if draft.is_too_long() {
             Some(text.reason_too_long.to_owned())
         } else if draft.unexplained().is_some() {
-            Some((text.needs_reason)(choice))
+            Some((text.needs_reason)(&choice))
         } else {
             let can_send = !sent && workflows.can_decide();
-            can_send.then(|| (text.enter_sends)(choice))
+            can_send.then(|| (text.enter_sends)(&choice))
         };
         let field = Input::new(&reason.input)
             .small()
@@ -214,7 +214,7 @@ impl Decisions {
             let line = match sent {
                 Command::Answer(answer) => {
                     let names = self.names(&answer.run_id, cx);
-                    (text.sending)(names.choice(&answer.choice))
+                    (text.sending)(&names.choice(&answer.choice))
                 }
                 _ => text.cancelling.to_owned(),
             };
@@ -418,11 +418,11 @@ fn render_decided(
                 None
             }
             (Command::Answer(answer), _) => {
-                Some((text.answer_unused)(names.choice(&answer.choice)))
+                Some((text.answer_unused)(&names.choice(&answer.choice)))
             }
             _ => None,
         });
-    let outcome = text.outcome(decision, names).to_owned();
+    let outcome = text.outcome(decision, names).into_owned();
     let told = match &who {
         Some(who) => format!("{outcome}. {who}"),
         None => outcome.clone(),

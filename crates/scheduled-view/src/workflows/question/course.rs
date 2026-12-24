@@ -129,7 +129,7 @@ impl Decisions {
                 let choice = self.names(&answer.run_id, cx).choice(&answer.choice);
                 Some(match &answer.reason {
                     Some(reason) => format!("{choice}. {reason}"),
-                    None => choice.to_owned(),
+                    None => choice.into_owned(),
                 })
             }
             _ => None,

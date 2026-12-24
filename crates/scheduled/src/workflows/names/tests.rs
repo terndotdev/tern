@@ -53,7 +53,7 @@ fn all_that_the_servers_own_workflows_say_has_words_in_korean() {
             let says = says.as_str().unwrap();
             let choice = choice(value, Some(&says.replace("{model}", "gpt-5.4")));
             let means = names.means(&choice).unwrap();
-            assert!(is_korean(names.choice(value)), "{workflow}: {value}");
+            assert!(is_korean(&names.choice(value)), "{workflow}: {value}");
             assert!(is_korean(&means), "{workflow}: {says}");
             assert_eq!(
                 means.contains("gpt-5.4"),
@@ -76,10 +76,30 @@ fn a_step_of_a_later_round_says_which() {
 }
 
 #[test]
+fn each_of_any_number_of_answers_goes_by_its_number() {
+    let names = |locale| Names::of(SECOND_OPINION, locale);
+    for (first, second) in [("first-answer", "second-answer"), ("answer-1", "answer-2")] {
+        assert_eq!(names(EN).steps([first, second]), "Answer 1, Answer 2");
+        assert_eq!(names(KO).steps([first, second]), "답변 1, 답변 2");
+    }
+    assert_eq!(names(KO).step("answer-12"), "답변 12");
+    for (first, second) in [("first", "second"), ("answer-1", "answer-2")] {
+        assert_eq!(names(EN).choice(first), "Answer 1");
+        assert_eq!(names(KO).choice(second), "답변 2");
+    }
+    for other in ["answer", "answer-", "answer-b", "answer-2-3"] {
+        assert_eq!(names(KO).step(other), other);
+        assert_eq!(names(KO).choice(other), other);
+    }
+    // What another workflow means by it is not known.
+    assert_eq!(Names::of("release-notes", KO).step("answer-1"), "answer-1");
+}
+
+#[test]
 fn what_tern_does_not_know_shows_as_the_server_sent_it() {
     let newer = choice("first", Some("The first answer, which took a minute."));
     let names = Names::of(SECOND_OPINION, KO);
-    assert_eq!(names.choice("first"), "첫 번째 답변");
+    assert_eq!(names.choice("first"), "답변 1");
     assert_eq!(names.means(&newer).as_deref(), newer.description.as_deref());
     assert_eq!(names.question("Which one?"), "Which one?");
     assert_eq!(names.step("measure"), "measure");
@@ -156,11 +176,11 @@ fn a_steps_thread_says_which_step_it_is_in_words() {
     let asked = "Is the list slow: why?: second-answer";
     assert_eq!(
         title(asked, "second-answer", EN),
-        "Second answer: Is the list slow: why?"
+        "Answer 2: Is the list slow: why?"
     );
     assert_eq!(
         title(asked, "second-answer", KO),
-        "두 번째 답변: Is the list slow: why?"
+        "답변 2: Is the list slow: why?"
     );
     // A run without a title goes by its workflow.
     assert_eq!(
@@ -182,7 +202,7 @@ fn a_run_that_waits_says_why_with_the_name_of_its_step() {
                 Resume the run to try it again, or cancel it.";
     assert_eq!(
         names.detail(said),
-        "Second answer failed: Overloaded. Resume the run to try it again, or cancel it. \
+        "Answer 2 failed: Overloaded. Resume the run to try it again, or cancel it. \
          Resume the run to try it again, or cancel it."
     );
     let names = Names::of(SECOND_OPINION, KO);

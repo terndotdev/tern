@@ -43,14 +43,21 @@ const fn as_said(said: &'static str, korean: &'static str) -> Sentence {
 }
 
 const DECISION: Words = ["Decision", "결정"];
+// Numbered, so that they read the same however many answers a run asks for.
+const ANSWER_1: Words = ["Answer 1", "답변 1"];
+const ANSWER_2: Words = ["Answer 2", "답변 2"];
+
+/// What any number of can be in a run, by what comes before the number in the
+/// id of a step or a choice: `answer-3`.
+pub(super) static NUMBERED: &[(&str, Words)] = &[("answer", ["Answer", "답변"])];
 
 pub(super) static TEXTS: [Texts; 3] = [
     Texts {
         workflow: SECOND_OPINION,
         name: ["Second opinion", "다른 의견 듣기"],
         steps: &[
-            ("first-answer", ["First answer", "첫 번째 답변"]),
-            ("second-answer", ["Second answer", "두 번째 답변"]),
+            ("first-answer", ANSWER_1),
+            ("second-answer", ANSWER_2),
             ("compare", ["Comparison", "답변 비교"]),
             ("decide", DECISION),
         ],
@@ -60,7 +67,7 @@ pub(super) static TEXTS: [Texts; 3] = [
         choices: &[
             Choice {
                 value: "first",
-                name: ["First answer", "첫 번째 답변"],
+                name: ANSWER_1,
                 means: Sentence {
                     said: "The first answer, by {model}.",
                     words: ["By {model}.", "{model}의 답변이에요."],
@@ -68,7 +75,7 @@ pub(super) static TEXTS: [Texts; 3] = [
             },
             Choice {
                 value: "second",
-                name: ["Second answer", "두 번째 답변"],
+                name: ANSWER_2,
                 means: Sentence {
                     said: "The second answer, by {model}.",
                     words: ["By {model}.", "{model}의 답변이에요."],
