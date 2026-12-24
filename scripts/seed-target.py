@@ -77,7 +77,11 @@ def finish(command, seconds, **options):
         output, errors = child.communicate(timeout=seconds)
     except BaseException as stop:
         with contextlib.suppress(OSError):  # It just ended.
-            os.killpg(child.pid, signal.SIGKILL)
+            if os.name == "nt":  # Windows has no process groups to signal.
+                tree = ["taskkill", "/T", "/F", "/PID", str(child.pid)]
+                subprocess.run(tree, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.killpg(child.pid, signal.SIGKILL)
         child.wait()
         if isinstance(stop, subprocess.TimeoutExpired):
             raise Problem(
