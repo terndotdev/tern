@@ -332,18 +332,26 @@ impl Core {
         }
     }
 
-    /// The skills agy finds for the machine: the user's own, then the ones written in tern. The
-    /// first of a name is the one listed.
-    fn global_skills(&self) -> Vec<Value> {
-        let tern = custom_skills::agents_skills_dir(&custom_skills::root(&self.host.state_dir));
-        let mut names = HashSet::new();
-        let folders = self.skill_folders().into_iter().chain([tern]);
-        let mut skills: Vec<Value> = folders
-            .flat_map(|folder| custom_skills::read(&folder, "user"))
-            .filter(|skill| names.insert(skill["name"].as_str().unwrap_or_default().to_owned()))
-            .collect();
-        skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
-        skills
+    /// What a check reads of agy's configuration, off the runtime. `None` when the disk answers no
+    /// sooner than a probe may take.
+    async fn configured(&self) -> Option<Configured> {
+        let profile = self.profile_directory().to_path_buf();
+        let mut folders = self.skill_folders();
+        folders.push(custom_skills::agents_skills_dir(&custom_skills::root(
+            &self.host.state_dir,
+        )));
+        let read = tokio::task::spawn_blocking(move || Configured {
+            hooks: global_hooks(&profile),
+            skills: global_skills(&folders),
+            text_generation: text_generation_available(&profile),
+        });
+        let failure = match tokio::time::timeout(self.probe_timeout(), read).await {
+            Ok(Ok(configured)) => return Some(configured),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the disk took too long".to_owned(),
+        };
+        tracing::warn!(instance = %self.id, %failure, "Antigravity's hooks and skills were not read.");
+        None
     }
 
     /// The model catalog's default chat model (`defaultModel`).
@@ -703,10 +711,14 @@ impl Core {
             .unwrap_or(Probe::TimedOut {
                 seconds: timeout.as_secs(),
             });
-        let text_generation = matches!(probe, Probe::Ready { .. }) && self.text_generation();
-        self.status
-            .set_hooks(global_hooks(self.profile_directory()));
-        self.status.set_skills(self.global_skills());
+        let configured = self.configured().await;
+        let text_generation = matches!(probe, Probe::Ready { .. })
+            && configured.as_ref().is_some_and(|read| read.text_generation);
+        // What was not read stays listed as it was.
+        if let Some(Configured { hooks, skills, .. }) = configured {
+            self.status.set_hooks(hooks);
+            self.status.set_skills(skills);
+        }
         let draft = self
             .status
             .apply_check(before, &probe, text_generation, defer_failure);
@@ -715,6 +727,27 @@ impl Core {
         }
         self.stamp(draft)
     }
+}
+
+/// What agy's configuration on disk says for the machine.
+struct Configured {
+    hooks: Vec<Value>,
+    skills: Vec<Value>,
+    /// [`text_generation_available`].
+    text_generation: bool,
+}
+
+/// The skills agy finds for the machine in `folders`: the user's own, then the ones written in
+/// tern. The first of a name is the one listed.
+fn global_skills(folders: &[PathBuf]) -> Vec<Value> {
+    let mut names = HashSet::new();
+    let mut skills: Vec<Value> = folders
+        .iter()
+        .flat_map(|folder| custom_skills::read(folder, "user"))
+        .filter(|skill| names.insert(skill["name"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    skills
 }
 
 /// The hooks agy runs from the global `hooks.json` of `profile`, its `--gemini-dir`, in every

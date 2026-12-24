@@ -467,14 +467,16 @@ impl Shared {
         let caps = capabilities.and_then(|found| found.effort_caps.clone());
         let listed = models::with_custom_models(listed, &self.custom_models);
         let commands = capabilities.map(|found| found.slash_commands.clone());
+        let (skills, hooks) =
+            skills::listed(&self.settings.claude_home, &self.host.state_dir).await;
         let lists = Lists {
             models: models::cap_effort(&catalog, listed, caps.as_deref().unwrap_or_default()),
             update_required: catalog.update_required(version.as_deref()),
             slash_commands: probe::dedupe_slash_commands(
                 std::iter::once(probe::compact()).chain(commands.into_iter().flatten()),
             ),
-            skills: skills::discover(&self.settings.claude_home, &self.host.state_dir),
-            hooks: skills::hooks(&self.settings.claude_home),
+            skills,
+            hooks,
         };
         let capabilities = match found {
             Ok(capabilities) => capabilities,
