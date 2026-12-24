@@ -8,20 +8,32 @@ use crate::process::{
 /// Reads `sub` until its output has `text`.
 async fn wait_for_output(sub: &mut EventSubscription, text: &str) -> anyhow::Result<String> {
     let mut seen = String::new();
-    let found = tokio::time::timeout(WAIT, async {
-        while let Some(event) = sub.receiver.recv().await {
-            if let TerminalEvent::Output { data, .. } = event {
+    let found = tokio::time::timeout(WAIT, read_output_until(sub, text, &mut seen)).await;
+    anyhow::ensure!(matches!(found, Ok(Ok(()))), "no {text:?} in {seen:?}");
+    Ok(seen)
+}
+
+async fn read_output_until(
+    sub: &mut EventSubscription,
+    text: &str,
+    seen: &mut String,
+) -> anyhow::Result<()> {
+    seen.clear();
+    while let Some(event) = sub.receiver.recv().await {
+        match event {
+            TerminalEvent::Output { data, .. } => {
                 seen.push_str(&data);
                 if seen.contains(text) {
-                    return true;
+                    return Ok(());
                 }
             }
+            TerminalEvent::Exited { .. } | TerminalEvent::Error { .. } => {
+                anyhow::bail!("shell ended while waiting for {text:?}: {event:?}");
+            }
+            _ => {}
         }
-        false
-    })
-    .await;
-    anyhow::ensure!(matches!(found, Ok(true)), "no {text:?} in {seen:?}");
-    Ok(seen)
+    }
+    anyhow::bail!("event stream closed while waiting for {text:?}")
 }
 
 #[tokio::test]
@@ -125,6 +137,8 @@ async fn ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping() 
             .map_err(terminal_error)
     };
 
+    let mut stage = "starting PowerShell";
+    let mut seen = String::new();
     let result = tokio::time::timeout(WAIT, async {
         let opened = manager.open(input).await.map_err(terminal_error)?;
         anyhow::ensure!(opened["status"] == "running", "{opened}");
@@ -143,11 +157,13 @@ async fn ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping() 
         // the shell's prompt, both before and after the foreground command.
         let prompt = "tern-interrupt>";
         let command = "function prompt { 'tern-' + 'interrupt> ' }\r";
+        stage = "setting the PowerShell prompt";
         write(command).await?;
-        wait_for_output(&mut sub, prompt).await?;
+        read_output_until(&mut sub, prompt, &mut seen).await?;
+        stage = "waiting for the first ping reply";
         let ping = "& \"$env:SystemRoot\\System32\\ping.exe\" -t 127.0.0.1\r";
         write(ping).await?;
-        wait_for_output(&mut sub, "TTL=").await?;
+        read_output_until(&mut sub, "TTL=", &mut seen).await?;
         let table = snapshot_process_table()?;
         let ping_pid = table
             .children_by_parent
@@ -163,8 +179,10 @@ async fn ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping() 
                     .is_some_and(|name| name.eq_ignore_ascii_case("ping"))
             })
             .ok_or_else(|| anyhow::anyhow!("expected ping under PowerShell"))?;
+        stage = "writing Ctrl+C to PowerShell";
         write("\x03").await?;
-        wait_for_output(&mut sub, prompt).await?;
+        stage = "waiting for PowerShell to return to its prompt after Ctrl+C";
+        read_output_until(&mut sub, prompt, &mut seen).await?;
         let table = snapshot_process_table()?;
         anyhow::ensure!(
             !table.command_by_pid.contains_key(&ping_pid),
@@ -178,7 +196,8 @@ async fn ctrl_c_returns_to_the_same_powershell_prompt_after_interrupting_ping() 
     })
     .await;
     manager.shutdown().await;
-    result
-        .expect("PowerShell interrupt test timed out")
-        .unwrap();
+    assert!(
+        matches!(result, Ok(Ok(()))),
+        "{stage}: {result:?}; output: {seen:?}"
+    );
 }

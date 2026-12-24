@@ -19,6 +19,18 @@ use crate::util::LockExt;
 /// ended. ConPTY hands it over as it closes.
 pub(super) const DRAIN: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+pub(super) fn enable_interrupts_in_probe() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+
+    // SAFETY: No callback is registered. This resets the inheritable ignore
+    // flag only in the disposable probe process, before it spawns ConPTY.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// How long the shell may take to end once its console closes. Windows gives
 /// a program five seconds to, then ends it.
 const CLOSE_GRACE: Duration = Duration::from_secs(6);
