@@ -72,7 +72,13 @@ before removing the app.
 If Setup cannot create the Start menu shortcut or save its ownership, it
 reports an incomplete installation and exits with code `10`. The files and
 Installed apps entry are already in place. Run Setup again to retry, or use
-Installed apps to remove tern.
+Installed apps to remove tern. Inno Setup replaces the uninstall key during
+an upgrade, so Setup first saves the installation path, shortcut path and
+verified shortcut hash under `HKCU\Software\dev.tern.tern.setup`. If that
+write fails, the upgrade stops before replacing files. A retry or removal
+uses this record only when the normal hash is missing and both paths and
+the shortcut bytes still match. Successful registration, removal and a
+fresh install clear the record.
 
 Use a disposable Windows 11 x86_64 VM or runner with a fresh profile for the
 unattended check. Give it two versions of the installer with shortcut ownership
@@ -91,9 +97,10 @@ installed files to the bundles, starts the GUI and its local server on the same
 scratch profile across the upgrade, and checks that upgrade and removal preserve
 fake data separately in the disposable Windows profile. It also checks that
 Setup refuses a shortcut collision and preserves a replaced shortcut.
-With `--iscc`, the check compiles a temporary installer that cannot save
-the shortcut hash. It expects exit code `10` and no orphaned shortcut,
-then retries Setup, upgrades, uninstalls and installs again.
+With `--iscc`, the check compiles throwaway installers that fail the
+recovery or ownership write. It checks refusal before upgrade, exit code
+`10` after a failed ownership write, removal with and without a retry,
+fresh installation and preservation of a shortcut replaced between attempts.
 The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifications.
 It leaves the fake data and logs for inspection. Also try the interactive
 installer from a standard-user account on Windows 11, confirm the UAC and

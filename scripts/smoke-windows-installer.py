@@ -56,30 +56,40 @@ def install(exe, log, *options, succeeds=True):
     return result.returncode
 
 
-def check_ownership_failure(compiler, bundle, scratch, shortcut, log):
-    import winreg
-
+def failure_installer(compiler, bundle, scratch, key, name):
     # Compile a throwaway copy with an overlong registry key component for
     # this write alone. Exercise the real error path without changing ACLs.
     script = scratch / "scripts/windows-installer.iss"
     icon = Path("crates/app/windows/tern.ico")
-    script.parent.mkdir()
+    script.parent.mkdir(parents=True)
     (scratch / icon).parent.mkdir(parents=True)
     shutil.copyfile(HERE.parent / icon, scratch / icon)
     source = (HERE / script.name).read_text(encoding="utf-8")
-    target = "RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash',"
+    target = f"RegWriteStringValue(HKCU64, {key}, '{name}',"
     if source.count(target) != 1:
         raise RuntimeError("could not inject the shortcut ownership failure")
-    invalid = target.replace("UninstallKey", "UninstallKey + '\\" + "x" * 300 + "'")
+    invalid = target.replace(key, key + " + '\\" + "x" * 300 + "'")
     script.write_text(source.replace(target, invalid), encoding="utf-8")
     subprocess.run(
         [str(compiler), f"/O{scratch}", str(script)], timeout=600, check=True,
-        env={**os.environ, "TERN_INSTALLER_BUNDLE": str(bundle), "TERN_INSTALLER_VERSION": "0.0.0"},
+        env={**os.environ, "TERN_INSTALLER_BUNDLE": str(bundle), "TERN_INSTALLER_VERSION": "0.0.1"},
     )
-    code = install(scratch / "tern-windows-x86_64.exe", log, succeeds=False)
+    return scratch / "tern-windows-x86_64.exe"
+
+
+def check_ownership_failure(exe, shortcut, log):
+    import winreg
+
+    original = shortcut.read_bytes() if shortcut.exists() else None
+    code = install(exe, log, succeeds=False)
     account = registration(winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY)
-    if code != 10 or not account or account.get("ShortcutHash") or os.path.lexists(shortcut):
-        raise RuntimeError(f"failed shortcut registration left an incomplete rollback. See {log}")
+    if code != 10 or not account or "ShortcutHash" in account:
+        raise RuntimeError(f"did not reproduce the failed ownership write. See {log}")
+    if original is None:
+        if os.path.lexists(shortcut):
+            raise RuntimeError(f"failed install left an orphaned shortcut. See {log}")
+    else:
+        check_shortcut_contents(shortcut, original)
 
 
 def check_install_script(exe, installed):
@@ -262,14 +272,28 @@ def run(args):
         saved = {path: path.read_bytes() for path in (settings, state)}
 
         if args.iscc:
-            check_ownership_failure(args.iscc, args.old_bundle, scratch, shortcut, args.logs / "ownership.log")
-        # With fault injection this retries Setup. After uninstall, the
-        # replacement test below must still be able to do a fresh install.
+            failure = failure_installer(args.iscc, args.bundle, scratch / "ownership",
+                                        "UninstallKey", "ShortcutHash")
+            backup_failure = failure_installer(args.iscc, args.bundle, scratch / "backup",
+                                               "RecoveryKey", "PreviousShortcut")
+            check_ownership_failure(failure, shortcut, args.logs / "ownership.log")
+            install(args.old_installer, args.logs / "retry.log")
+            version = check_registration(installed, shortcut)
+            install(backup_failure, args.logs / "refuse-backup.log", succeeds=False)
+            if check_registration(installed, shortcut) != version:
+                raise RuntimeError("failed backup changed the existing installation")
+            check_ownership_failure(failure, shortcut, args.logs / "direct-removal.log")
+            uninstall(installed, args.logs / "remove-after-failure.log")
+            if os.path.lexists(shortcut) or installed.exists():
+                raise RuntimeError("uninstall after a failed upgrade left files behind")
+
         install(args.old_installer, args.logs / "install.log")
         old_version = check_registration(installed, shortcut)
         check_payload(args.old_bundle, installed)
         profile = scratch / "app smoke"
         check_launch(installed, profile)
+        if args.iscc:
+            check_ownership_failure(failure, shortcut, args.logs / "upgrade-ownership.log")
 
         # The CI baseline and current packages contain the same binaries. Prove
         # replacement independently of the version in the uninstall registry.
@@ -300,6 +324,8 @@ def run(args):
             check_registration(installed, shortcut)
         else:
             install(args.old_installer, args.logs / "replacement-install.log")
+        if args.iscc:
+            check_ownership_failure(failure, shortcut, args.logs / "replacement-ownership.log")
         # Replace the owned shortcut and leave the replacement in place across both operations.
         shortcut.write_bytes(foreign)
         install(args.installer, args.logs / "replacement-upgrade.log")

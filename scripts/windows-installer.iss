@@ -46,6 +46,7 @@ const
   ShareReadWriteDelete = 7;
   OpenExisting = 3;
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdentifier}_is1';
+  RecoveryKey = 'Software\{#AppIdentifier}.setup';
   OwnershipError = 'The Start menu shortcut ownership could not be saved. Run Setup again to retry.';
   ShortcutCreateError = 'The Start menu shortcut could not be created. Run Setup again to retry.';
 
@@ -83,25 +84,64 @@ begin
   Result := ExpandConstant('{userprograms}\tern.lnk');
 end;
 
-function LinkHash(Path: String): String;
+function InstalledHere: Boolean;
+var
+  PreviousDir: String;
+begin
+  Result := RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', PreviousDir) and
+    (CompareText(RemoveBackslashUnlessRoot(PreviousDir), ExpectedDir) = 0);
+end;
+
+function RecoveryRecord(Hash: String): String;
+begin
+  Result := ExpectedDir + '|' + ShortcutPath + '|' + Hash;
+end;
+
+function ReadOwnership(var Hash: String): Boolean;
 var
   Attributes: Cardinal;
+  Actual, Stored: String;
 begin
-  Result := '';
-  Attributes := FileAttributes(Path);
+  Result := True;
+  Hash := '';
+  if not InstalledHere then
+    exit;
+  Attributes := FileAttributes(ShortcutPath);
   if (Attributes = InvalidAttributes) or ((Attributes and (ReparsePoint or DirectoryAttribute)) <> 0) then
     exit;
   try
-    Result := GetSHA256OfFile(Path);
+    Actual := GetSHA256OfFile(ShortcutPath);
   except
+    // A temporarily unreadable file must not lose its ownership on upgrade.
     Log('Cannot read the shortcut: ' + GetExceptionMessage);
+    Result := False;
+    exit;
   end;
+  // An explicit empty hash means Setup did not create this shortcut.
+  if RegQueryStringValue(HKCU64, UninstallKey, 'ShortcutHash', Stored) then
+  begin
+    if Stored = Actual then
+      Hash := Actual;
+  end
+  else if RegQueryStringValue(HKCU64, RecoveryKey, 'PreviousShortcut', Stored) and
+          (Stored = RecoveryRecord(Actual)) then
+    Hash := Actual;
+end;
+
+function ClearRecovery: Boolean;
+begin
+  Result := not RegValueExists(HKCU64, RecoveryKey, 'PreviousShortcut') or
+    RegDeleteValue(HKCU64, RecoveryKey, 'PreviousShortcut');
+  if Result then
+    RegDeleteKeyIfEmpty(HKCU64, RecoveryKey);
 end;
 
 procedure SaveOwnership;
 begin
   if not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
     RaiseException(OwnershipError);
+  if not ClearRecovery then
+    Log('Could not clear the previous shortcut record.');
 end;
 
 procedure PublishShortcut;
@@ -225,15 +265,13 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  PreviousDir: String;
   Installed: Boolean;
 begin
   Result := UnsafeLocation;
   if Result <> '' then
     exit;
 
-  Installed := RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', PreviousDir) and
-    (CompareText(RemoveBackslashUnlessRoot(PreviousDir), ExpectedDir) = 0);
+  Installed := InstalledHere;
   if DirExists(ExpectedDir) and not Installed then
   begin
     Result := 'A folder already exists at ' + ExpectedDir + '. Move it aside before installing tern.';
@@ -244,15 +282,31 @@ begin
     Result := 'The Start menu shortcut already exists at ' + ShortcutPath + '. Rename it before installing tern.';
     exit;
   end;
+  Result := BusyPrograms;
+  if Result <> '' then
+    exit;
   LegacyShortcutLog := 0;
   ShortcutHash := '';
   if Installed then
   begin
     if not RegQueryDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) then
       LegacyShortcutLog := 1;
-    RegQueryStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash);
+    if not ReadOwnership(ShortcutHash) then
+    begin
+      Result := 'The Start menu shortcut could not be read. Close other programs and retry the upgrade.';
+      exit;
+    end;
   end;
-  Result := BusyPrograms;
+
+  // Inno replaces the uninstall key during upgrade. Preserve proof of
+  // ownership before it can do so, or stop with the old install intact.
+  if ShortcutHash <> '' then
+  begin
+    if not RegWriteStringValue(HKCU64, RecoveryKey, 'PreviousShortcut', RecoveryRecord(ShortcutHash)) then
+      Result := 'Could not preserve the Start menu shortcut ownership. Retry the upgrade.';
+  end
+  else if not ClearRecovery then
+    Result := 'Could not clear the previous shortcut record. Retry Setup.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -285,14 +339,6 @@ begin
   end;
 end;
 
-function OwnsShortcut: Boolean;
-var
-  Hash: String;
-begin
-  Result := RegQueryStringValue(HKCU64, UninstallKey, 'ShortcutHash', Hash) and
-    (Hash <> '') and (Hash = LinkHash(ShortcutPath));
-end;
-
 function InitializeUninstall: Boolean;
 var
   Problem: String;
@@ -300,10 +346,12 @@ begin
   Problem := UnsafeLocation;
   if Problem = '' then
     Problem := BusyPrograms;
+  if (Problem = '') and not ReadOwnership(ShortcutHash) then
+    Problem := 'The Start menu shortcut could not be read. Close other programs and retry removal.';
   // An older development installer logged unconditional deletion of this path.
   if (Problem = '') and (FileAttributes(ShortcutPath) <> InvalidAttributes) and
      (not RegQueryDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) or
-      (LegacyShortcutLog <> 0)) and not OwnsShortcut then
+      (LegacyShortcutLog <> 0)) and (ShortcutHash = '') then
     Problem := 'An older installation could remove the existing Start menu shortcut. Rename ' +
       ShortcutPath + ' before uninstalling tern.';
   Result := Problem = '';
@@ -313,6 +361,9 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usUninstall) and OwnsShortcut and not DeleteFile(ShortcutPath) then
+  if (CurUninstallStep = usUninstall) and ReadOwnership(ShortcutHash) and
+     (ShortcutHash <> '') and not DeleteFile(ShortcutPath) then
     RaiseException('The Start menu shortcut could not be removed. Try uninstalling tern again.');
+  if (CurUninstallStep = usPostUninstall) and not ClearRecovery then
+    Log('Could not clear the previous shortcut record.');
 end;
