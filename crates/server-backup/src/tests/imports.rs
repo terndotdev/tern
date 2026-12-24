@@ -338,6 +338,35 @@ fn a_project_goes_where_the_user_says_and_shares_no_folder() {
 }
 
 #[test]
+fn a_thread_without_a_project_gets_a_folder_to_go_on_in() {
+    let al = als();
+    let folder = |computer: &Computer| computer.base.join("scratch").join("2026-12-24-hi-t1");
+    al.database()
+        .execute(
+            "UPDATE orchestration_v2_projection_threads \
+             SET payload_json = json_set(payload_json, '$.worktreePath', ?1)",
+            [folder(&al).display().to_string()],
+        )
+        .unwrap();
+    let exported = al.export("a.tern-backup").unwrap();
+    let bo = computer("bo", "tern");
+    let preview = bo.inspect(&exported.path).unwrap();
+    bo.backup.import(&everything_of(&preview)).unwrap();
+    assert!(!folder(&bo).exists());
+    assert_eq!(bo.start().outcome.unwrap().error, None);
+    let path = "SELECT json_extract(payload_json, '$.worktreePath') \
+                FROM orchestration_v2_projection_threads";
+    assert_eq!(Path::new(&bo.text(path)), folder(&bo));
+    assert!(folder(&bo).is_dir());
+    // What it does there stays when the same file is taken in again.
+    fs::write(folder(&bo).join("notes.md"), "mine").unwrap();
+    let preview = bo.inspect(&exported.path).unwrap();
+    bo.backup.import(&everything_of(&preview)).unwrap();
+    assert_eq!(bo.start().outcome.unwrap().error, None);
+    assert!(folder(&bo).join("notes.md").is_file());
+}
+
+#[test]
 fn threads_at_work_stop_an_import() {
     let al = als();
     let exported = al.export("a.tern-backup").unwrap();

@@ -24,6 +24,9 @@ use crate::{
 /// The commands of a file that are shown; more than that nobody reads, so their number follows.
 const COMMANDS_SHOWN: usize = 100;
 
+/// Where threads without a project have their folders, in the server's folder.
+const SCRATCH: &str = "scratch";
+
 /// A backup file the user looks at.
 pub struct Opened {
     pub id: String,
@@ -312,6 +315,16 @@ impl Backup {
         fs::copy(opened.file(DATABASE), &from).map_err(disk(&from))?;
         chats::settle(&from, remap, &now())?;
         shared_folder(&opened.file(DATABASE), &from)?;
+        // Each thread without a project works in a folder of its own, which stayed behind. No
+        // agent starts in one that is not there, so it gets an empty one.
+        let scratch = self.base.join(SCRATCH);
+        for name in chats::folders_in(&chats::live(&from)?, &scratch)? {
+            let to = scratch.join(&name);
+            if !to.exists() {
+                let empty = private_folder(ready, &format!("{SCRATCH}-{name}"))?;
+                plan.put(Some(empty), to, &format!("{SCRATCH}/{name}"));
+            }
+        }
         let to = self.database();
         for end in ["-wal", "-shm"] {
             let beside = PathBuf::from(format!("{}{end}", to.display()));

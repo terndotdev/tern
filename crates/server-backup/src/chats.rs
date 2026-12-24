@@ -126,6 +126,28 @@ pub fn projects(connection: &Connection) -> Result<Vec<(String, String)>, Failur
     read().map_err(unreadable)
 }
 
+/// The names of the folders directly in `folder` that threads work in.
+pub fn folders_in(connection: &Connection, folder: &Path) -> Result<Vec<String>, Failure> {
+    let read = || {
+        connection
+            .prepare(
+                "SELECT DISTINCT json_extract(payload_json, '$.worktreePath') \
+                 FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL \
+                 AND json_type(payload_json, '$.worktreePath') = 'text'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()
+    };
+    let paths = read().map_err(unreadable)?.into_iter();
+    Ok(paths
+        .filter_map(|path| {
+            let path = Path::new(&path);
+            let name = path.file_name()?.to_str()?;
+            (path.parent()? == folder).then(|| name.to_owned())
+        })
+        .collect())
+}
+
 /// The projects' own scripts, some of which run at once in a new worktree.
 pub fn scripts(connection: &Connection) -> Result<Vec<Value>, Failure> {
     let read = || {

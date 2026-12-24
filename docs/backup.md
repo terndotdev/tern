@@ -51,6 +51,7 @@ What it returns is the preview: what the file holds and what is here, each proje
 - **Programs** that are not where the settings say are forgotten, so tern looks for them.
 - **Nothing starts by itself.** Schedules arrive off, workflow runs paused, pull request watches ended, and work that was queued is dropped.
 - **Threads go on in a new session.** The agent's own session is on the other computer, so its thread is marked broken. The next message fails to resume it and hands the conversation over, as after any lost session.
+- **A thread without a project** gets an empty folder in `scratch`, since the one it worked in stayed behind and no agent starts without one. A thread in a worktree keeps its path and goes on once a worktree is there, as after its worktree was removed on the same computer.
 - **This computer's clients stay paired**, and Claude accounts signed in here stay signed in.
 - **Files of a CLI** that would be replaced must each be agreed to (`replaces`). The rest of its folder stays.
 
