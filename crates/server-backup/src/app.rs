@@ -12,6 +12,8 @@ use crate::places::{APP_ACCOUNTS, APP_MUTED, APP_SERVERS, APP_SETTINGS};
 use crate::secrets;
 
 pub const FILES: [&str; 4] = [APP_SETTINGS, APP_SERVERS, APP_MUTED, APP_ACCOUNTS];
+/// Programs the user pointed tern at, which tern looks for itself when the setting is gone.
+const TOOLS: [&str; 4] = ["xcodePath", "dockerCliPath", "gitCliPath", "nodePath"];
 
 /// Where one of [`FILES`] is on this computer.
 pub fn place(folders: &BackupFolders, path: &str) -> PathBuf {
@@ -109,6 +111,50 @@ fn accounts(file: &Value) -> Option<Value> {
     Some(list)
 }
 
+/// The file's accounts in their order, those signed in on this computer as they are, and then the
+/// ones only this computer has. `here` is its list, and `home` whether Claude's own folder
+/// comes from the file too.
+pub fn join_accounts(file: Value, here: &Value, home: bool) -> Value {
+    let Some(known) = here["accounts"].as_array() else {
+        return file;
+    };
+    let brought = file["accounts"].as_array().cloned().unwrap_or_default();
+    let is = |one: &Value, other: &Value| one["id"] == other["id"];
+    let mut joined: Vec<Value> = Vec::new();
+    for account in &brought {
+        let same = known.iter().find(|known| is(known, account));
+        joined.push(same.unwrap_or(account).clone());
+    }
+    for account in known {
+        if !joined.iter().any(|joined| is(joined, account)) {
+            joined.push(account.clone());
+        }
+    }
+    let mut list = here.clone();
+    list["accounts"] = json!(joined);
+    if let Some(fields) = list.as_object_mut() {
+        // The app reads it from the server's settings again.
+        fields.shift_remove("homeInUse");
+        if home {
+            match file.get("defaultHome") {
+                Some(home) => fields.insert("defaultHome".into(), home.clone()),
+                None => fields.shift_remove("defaultHome"),
+            };
+        }
+    }
+    list
+}
+
+/// Forgets the programs that are not where the settings say on this computer.
+pub fn forget_missing_tools(settings: &mut Value) {
+    if let Some(settings) = settings.as_object_mut() {
+        settings.retain(|name, value| {
+            !TOOLS.contains(&name.as_str())
+                || value.as_str().is_some_and(|path| Path::new(path).exists())
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +197,25 @@ mod tests {
         assert_eq!(clean(APP_MUTED, json!([1])), None);
         let settings = json!({ "keybindings": { "usage.tokens": "cmd-t" }, "locale": "ko" });
         assert_eq!(clean(APP_SETTINGS, settings.clone()).unwrap(), settings);
+    }
+
+    #[test]
+    fn accounts_signed_in_here_stay_signed_in() {
+        let out = |id: &str| json!({ "id": id, "home": { "kind": "signedOut" } });
+        let signed_in = |id: &str| json!({ "id": id, "home": { "kind": "default" } });
+        let file = json!({ "accounts": [out("a"), out("b")], "defaultHome": "/Users/bo/c" });
+        let here = json!({ "accounts": [signed_in("n"), signed_in("b")], "homeInUse": "/x" });
+        assert_eq!(
+            join_accounts(file.clone(), &here, true),
+            json!({
+                "accounts": [out("a"), signed_in("b"), signed_in("n")],
+                "defaultHome": "/Users/bo/c",
+            })
+        );
+        assert_eq!(
+            join_accounts(file.clone(), &here, false).get("defaultHome"),
+            None
+        );
+        assert_eq!(join_accounts(file.clone(), &Value::Null, false), file);
     }
 }

@@ -284,19 +284,21 @@ pub fn toml(text: &str, removed: &mut Vec<String>) -> Option<String> {
     Some(file.with(&clean, comment))
 }
 
-/// Whether a file holds a credential: in a field of its own, when its name is that of a JSON or
-/// TOML file, or anywhere in its text.
-pub fn holds_credential(name: &str, content: &[u8]) -> bool {
-    let value = if name.ends_with(".json") {
+/// What a file with the name of a JSON or TOML file has in its fields.
+pub fn fields(name: &str, content: &[u8]) -> Option<Value> {
+    if name.ends_with(".json") {
         serde_json::from_slice(content).ok()
     } else if name.ends_with(".toml") {
-        let text = std::str::from_utf8(content).ok();
-        text.and_then(Toml::read).map(|file| file.value)
+        Some(Toml::read(std::str::from_utf8(content).ok()?)?.value)
     } else {
         None
-    };
+    }
+}
+
+/// Whether a file holds a credential: in a field of its own, or anywhere in its text.
+pub fn holds_credential(name: &str, content: &[u8]) -> bool {
     let mut removed = Vec::new();
-    if let Some(mut value) = value {
+    if let Some(mut value) = fields(name, content) {
         json(&mut value, "", &mut removed);
     }
     !removed.is_empty() || text::holds_credential(content)

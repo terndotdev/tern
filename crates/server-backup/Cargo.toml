@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-backup"
-description = "tern-server's backup file: what a computer's tern takes along to another, without a credential"
+description = "tern-server's backup file: what a computer's tern takes along to another without a credential, and taking it in there with its paths rewritten and a way back"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,6 +27,7 @@ tern-server-paths.workspace = true
 tern-server-store.workspace = true
 tern-server-wire.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tern-server-paths = { workspace = true, features = ["testing"] }

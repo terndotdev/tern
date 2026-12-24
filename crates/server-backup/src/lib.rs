@@ -1,12 +1,18 @@
-//! Moving tern to another computer (`docs/backup.md`): [`Backup::export`] writes what the user
-//! chose to one file, without a credential in it.
+//! Moving tern to another computer (`docs/backup.md`). [`Backup::export`] writes what the user
+//! chose to one file, without a credential in it. On the other computer [`Backup::inspect`]
+//! checks the file and says what it would change, [`Backup::import`] makes it ready with the
+//! paths of that computer, and [`pending::open`] puts it in place when the server starts next,
+//! before anything is open, keeping what was there and giving it back when something fails.
 
 mod agents;
 mod app;
 mod archive;
 mod chats;
 mod export;
+mod import;
+pub mod pending;
 mod places;
+mod remap;
 mod secrets;
 #[cfg(test)]
 mod tests;
@@ -16,7 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
-use tern_protocol::backup::{BACKUP_ERROR, BackupError, BackupErrorReason, BackupFolders};
+use tern_protocol::backup::{
+    BACKUP_ERROR, BackupError, BackupErrorReason, BackupFolders, BackupRef,
+};
+use tern_server_paths::access;
 
 /// Why something was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,19 +71,20 @@ fn disk<P: AsRef<Path> + ?Sized>(path: &P) -> impl Fn(io::Error) -> Failure {
 
 type EnvironmentId = Box<dyn Fn() -> io::Result<String> + Send + Sync>;
 
-/// Exports from the server on one base folder. Every call blocks, one at a time.
+/// Exports and imports for the server on one base folder. Every call blocks, one at a time.
 pub struct Backup {
     base: PathBuf,
     home: Option<PathBuf>,
     environment_id: EnvironmentId,
-    one: Mutex<()>,
+    /// The file the user looks at, read into a folder of its own.
+    opened: Mutex<Option<import::Opened>>,
 }
 
 impl Backup {
     /// For the server that holds `base`'s owner lock. `home` is the user's home folder, which
     /// holds the AI CLIs' own.
     pub fn new(base: PathBuf, home: Option<PathBuf>, environment_id: EnvironmentId) -> Self {
-        // Whole, since another computer looks for it in text.
+        // Whole, since it is written into plans and looked for in text.
         let base = std::path::absolute(&base).unwrap_or(base);
         // An export that was cut off leaves its copy of the database.
         let cut_off = base.join(export::EXPORTS);
@@ -87,7 +97,7 @@ impl Backup {
             base,
             home,
             environment_id,
-            one: Mutex::new(()),
+            opened: Mutex::new(None),
         }
     }
 
@@ -105,8 +115,26 @@ impl Backup {
             .ok_or_else(|| Failure::new(BackupErrorReason::Disk, "The home folder is unknown."))
     }
 
-    fn lock(&self) -> MutexGuard<'_, ()> {
-        self.one.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Option<import::Opened>> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops an import that was opened or is staged.
+    pub fn discard(&self, input: &BackupRef) -> Result<(), Failure> {
+        let mut opened = self.lock();
+        if opened
+            .as_ref()
+            .is_some_and(|opened| opened.id == input.import_id)
+        {
+            *opened = None;
+            pending::forget(&self.base)?;
+        }
+        Ok(())
+    }
+
+    /// The last import this server took in or gave up.
+    pub fn last_import(&self) -> tern_protocol::backup::BackupLastImport {
+        pending::last(&self.base)
     }
 }
 
@@ -131,4 +159,11 @@ fn absolute(path: &str) -> Result<&Path, Failure> {
     let shown = path.display().to_string();
     let message = format!("{shown} is not an absolute path.");
     Err(Failure::new(BackupErrorReason::Folder, message).about([shown]))
+}
+
+/// A new folder under `parent` that only the user can open.
+fn private_folder(parent: &Path, name: &str) -> Result<PathBuf, Failure> {
+    let folder = parent.join(name);
+    access::make_private_all(&folder).map_err(disk(&folder))?;
+    Ok(folder)
 }

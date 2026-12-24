@@ -1,4 +1,6 @@
-//! Whole exports from a computer that is a scratch home of its own.
+//! Whole exports and imports between two computers, each a scratch home of its own.
+
+mod imports;
 
 use std::fs;
 use std::path::PathBuf;
@@ -170,7 +172,7 @@ fn als() -> Computer {
         ".codex/config.toml",
         format!(
             "model = \"gpt\"\nnotify_token = \"{SECRET}\"\n[projects.\"{home}/work\"]\n\
-             [mcp_servers.db]\nargs = [\"--api-key\", \"{SECRET}\"]\n"
+             [mcp_servers.db]\ncommand = \"npx\"\nargs = [\"db\", \"--api-key\", \"{SECRET}\"]\n"
         ),
     );
     al.write(".codex/auth.json", SECRET);
@@ -361,16 +363,22 @@ fn settings_that_say_little_go_along_as_they_are() {
     }
 }
 
-#[test]
-fn threads_at_work_stop_an_export_of_the_chats() {
-    let al = als();
-    al.database()
+/// Has an agent work in al's thread.
+fn work(computer: &Computer) {
+    computer
+        .database()
         .execute(
             "INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider, \
              status, requested_at, payload_json) VALUES ('r', 't1', 1, 'x', 'running', 'x', '{}')",
             [],
         )
         .unwrap();
+}
+
+#[test]
+fn threads_at_work_stop_an_export_of_the_chats() {
+    let al = als();
+    work(&al);
     let survey = al.backup.survey(&al.folders).unwrap();
     assert_eq!(survey.running_threads, 1);
     assert_eq!(survey.agents.len(), 3);

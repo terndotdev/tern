@@ -1,4 +1,5 @@
-//! What a backup file may hold. Nothing without a place in this list goes into one.
+//! What a backup file may hold. Every path in one is checked against this list, both when it is
+//! written and when it is read, so a file made by someone else reaches nothing beyond it.
 
 use tern_protocol::backup::{BackupAgent, BackupSection};
 
