@@ -4,9 +4,10 @@ use std::path::Path;
 
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
 use tern_protocol::backup::BackupErrorReason as Reason;
 
-use crate::Failure;
+use crate::{Failure, secrets};
 
 /// Who may connect and what may run without asking. They name this computer's clients, so they
 /// never leave it.
@@ -26,6 +27,27 @@ const DROPPED: [&str; 6] = [
     "workflow_hooks",
     "layout_command_approvals",
 ];
+
+/// What the user set up in tern rather than said in a thread: the table, what tells the user
+/// which row it is, and the column. It loses its credentials as the settings do.
+const SET_UP: [(&str, &str, &str); 8] = [
+    ("projection_projects", "title", "scripts_json"),
+    // What `projection_projects` was made from. The project above says what was left out.
+    ("orchestration_events", "NULL", PROJECT_EVENT),
+    ("scheduled_tasks", "title", "prompt"),
+    ("workflow_triggers", "trigger_id", "tern_trigger_json"),
+    ("workflow_runs", "title", "input_json"),
+    ("workflow_runs", "title", "tern_definition_json"),
+    ("workflow_waits", "workflow", "request_json"),
+    (
+        APPROVED,
+        "replace(key, 'tern/definitions/', '')",
+        "value_json",
+    ),
+];
+const PROJECT_EVENT: &str = "payload_json";
+/// The workflow definitions a person approved. One that changed is none, so it goes as a whole.
+const APPROVED: &str = "workflow_store";
 
 fn unreadable(error: rusqlite::Error) -> Failure {
     let full = error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull);
@@ -62,9 +84,10 @@ pub fn refuse_running(connection: &Connection) -> Result<(), Failure> {
     }
 }
 
-/// Copies the live database to `to` while the server goes on, and takes out what lets anyone in.
-/// The copy is written anew, so nothing that was deleted, now or before, is left in its pages.
-pub fn snapshot(live: &Connection, to: &Path) -> Result<(), Failure> {
+/// Copies the live database to `to` while the server goes on, takes out what lets anyone in and
+/// gives where that was in what the user set up. The copy is written anew, so nothing that was
+/// deleted, now or before, is left in its pages.
+pub fn snapshot(live: &Connection, to: &Path) -> Result<Vec<String>, Failure> {
     let mut copy = Connection::open(to).map_err(unreadable)?;
     let pause = std::time::Duration::from_millis(50);
     Backup::new(live, &mut copy)
@@ -74,7 +97,9 @@ pub fn snapshot(live: &Connection, to: &Path) -> Result<(), Failure> {
     let clean = || {
         copy.pragma_update(None, "journal_mode", "DELETE")?;
         without_access(&copy)?;
-        copy.execute_batch("VACUUM")
+        let removed = without_credentials(&copy)?;
+        copy.execute_batch("VACUUM")?;
+        Ok(removed)
     };
     clean().map_err(unreadable)
 }
@@ -88,4 +113,51 @@ fn without_access(connection: &Connection) -> rusqlite::Result<()> {
         [],
     )?;
     Ok(())
+}
+
+fn without_credentials(connection: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut removed = Vec::new();
+    for (table, name, column) in SET_UP {
+        let rows: Vec<(i64, Option<String>, String)> = connection
+            .prepare(&format!(
+                "SELECT rowid, {name}, {column} FROM {table} WHERE {column} IS NOT NULL{}",
+                if column == PROJECT_EVENT {
+                    " AND aggregate_kind = 'project'"
+                } else {
+                    ""
+                }
+            ))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (row, name, text) in rows {
+            let (mut at, mut value) = (column, Value::String(text));
+            if column.ends_with("_json")
+                && let Some(fields) = value
+                    .as_str()
+                    .and_then(|text| serde_json::from_str(text).ok())
+            {
+                (at, value) = ("", fields);
+            }
+            let mut found = Vec::new();
+            secrets::json(&mut value, at, &mut found);
+            if found.is_empty() {
+                continue;
+            }
+            if table == APPROVED {
+                connection.execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [row])?;
+            } else {
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                let update = format!("UPDATE {table} SET {column} = ?1 WHERE rowid = ?2");
+                connection.execute(&update, (text, row))?;
+            }
+            let name = name.iter();
+            removed
+                .extend(name.flat_map(|name| found.iter().map(move |at| format!("{name}: {at}"))));
+        }
+    }
+    removed.sort();
+    removed.dedup();
+    Ok(removed)
 }

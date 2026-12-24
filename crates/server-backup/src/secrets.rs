@@ -105,6 +105,7 @@ fn is_credential(name: &str, value: &str) -> bool {
     };
     names_credential(name)
         && is_literal(value)
+        && !is_package(name, value)
         && !(value.trim().parse::<f64>().is_ok() && counts())
 }
 
@@ -121,11 +122,14 @@ fn is_literal(value: &str) -> bool {
     };
     let nothing = ["true", "false", "none", "null", "nil"];
     let nothing = nothing.iter().any(|word| value.eq_ignore_ascii_case(word));
-    // `"js-tokens": "^3.0.0 || ^4.0.0"`
-    let mut parts = value.split([' ', '|', '^', '~', '.']);
-    let is_version = value.matches('.').count() > 1
-        && parts.all(|part| part.bytes().all(|c| c.is_ascii_digit()));
-    !(value.is_empty() || nothing || is_version || stands_for_one)
+    !(value.is_empty() || nothing || stands_for_one)
+}
+
+/// Whether a list of packages has one of this name at this version: `"js-tokens": "^4.0.0"`.
+fn is_package(name: &str, version: &str) -> bool {
+    let is_version = |c: char| c.is_ascii_digit() || " |^~.".contains(c);
+    let named = name == "js-tokens" || name.contains("cookie") && !name.contains('_');
+    named && version.contains('.') && version.chars().all(is_version)
 }
 
 /// The user in `me:<password>`, after a flag that takes both.
@@ -300,6 +304,7 @@ mod tests {
                 "GITHUB_TOKEN": "${GITHUB_TOKEN}",
                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000",
                 "DB_PASSWORD": "123456",
+                "PIN_SECRET": "1.2.3",
                 "LANG": "ko",
             },
             "db": { "password": 123456, "hash": "$2b$10$fake", "secret": "$2b$10$fake" },
@@ -358,6 +363,7 @@ mod tests {
                 "db.secret",
                 "env.ANTHROPIC_API_KEY",
                 "env.DB_PASSWORD",
+                "env.PIN_SECRET",
                 "headers.Authorization",
                 "hooks.command",
                 "pairs",

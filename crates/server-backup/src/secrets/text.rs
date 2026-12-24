@@ -384,6 +384,7 @@ mod tests {
             // A password may be short.
             "export DB_PASSWORD=12345",
             "PIN_PASSWORD=1",
+            "DB_PASSWORD=1.2.3",
             "password: admin",
             "curl -u al:admin https://host",
             "curl -sS \\\n  -u al:pw \\\n  https://x",

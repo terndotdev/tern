@@ -177,6 +177,45 @@ fn als() -> Computer {
     al.write(".gemini/GEMINI.md", "Be brief.");
     al.write(".gemini/oauth_creds.json", SECRET);
     fill(&al, "One", &format!("{home}/work"));
+    let database = al.database();
+    let command = json!({ "command": format!("deploy --token {SECRET}") });
+    let scripts = json!([command]).to_string();
+    let event = json!({ "scripts": [command] }).to_string();
+    let kept = json!({ "kept": { "definition": { "steps": [command] } } }).to_string();
+    for (sql, value) in [
+        ("UPDATE projection_projects SET scripts_json = ?1", &scripts),
+        (
+            "INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, \
+             event_type, occurred_at, actor_kind, payload_json, metadata_json) \
+             VALUES ('v1', 'project', 'p1', 0, 'project.created', 'x', 'client', ?1, '{}')",
+            &event,
+        ),
+        (
+            "UPDATE scheduled_tasks SET prompt = 'Go with ' || json_extract(?1, '$[0].command')",
+            &scripts,
+        ),
+        (
+            "INSERT INTO workflow_triggers (trigger_id, next_at, tern_trigger_json) \
+             VALUES ('nightly', 'x', ?1)",
+            &event,
+        ),
+        (
+            "UPDATE workflow_runs SET input_json = ?1, tern_definition_json = ?1",
+            &kept,
+        ),
+        (
+            "INSERT INTO workflow_waits (run_id, name, workflow, token, schema_json, request_json, \
+             opened_at) VALUES ('r1', 'ask', 'ship', 'x', '{}', ?1, 'x')",
+            &event,
+        ),
+        (
+            "INSERT INTO workflow_store (key, value_json, updated_at) \
+             VALUES ('tern/definitions/deploy/1', ?1, 'x'), ('tern/definitions/ship/1', '{}', 'x')",
+            &kept,
+        ),
+    ] {
+        database.execute(sql, [value]).unwrap();
+    }
     al
 }
 
@@ -291,6 +330,20 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
         assert!(left.contains(&expected), "{expected} in {left:?}");
     }
     assert!(left.iter().any(|path| path.ends_with("deploy.json")));
+    // What was set up in the database counts as the settings do.
+    for expected in [
+        "Daily: prompt",
+        "One: command",
+        "Ship: kept.definition.steps.command",
+        "deploy/1: kept.definition.steps.command",
+        "nightly: scripts.command",
+        "ship: scripts.command",
+    ] {
+        assert!(left.contains(&expected), "{expected} in {left:?}");
+    }
+    assert!(holds(&content, "deploy --token <removed>"));
+    assert!(holds(&content, "tern/definitions/ship/1"));
+    assert!(!holds(&content, "tern/definitions/deploy/1"));
     // What tern does while it exports is not left behind.
     assert_eq!(fs::read_dir(al.base.join("exports")).unwrap().count(), 0);
 }

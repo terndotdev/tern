@@ -97,7 +97,9 @@ impl Backup {
                 BackupSection::Server => self.collect_settings(&input.folders, &mut found)?,
                 BackupSection::Chats => {
                     let snapshot = scratch.path().join("snapshot.sqlite");
-                    chats::snapshot(&chats::live(&self.database())?, &snapshot)?;
+                    for at in chats::snapshot(&chats::live(&self.database())?, &snapshot)? {
+                        found.leave(at, Why::Credential);
+                    }
                     found.items.push(Item::file(DATABASE, snapshot));
                     // After the snapshot, so everything it names is there.
                     self.collect_attachments(&mut found);
