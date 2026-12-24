@@ -158,7 +158,7 @@ const KO: Text = Text {
     description_help: "에이전트가 이 설명을 보고 언제 스킬을 쓸지 정해요.",
     description_placeholder: "풀 리퀘스트를 리뷰할 때 사용해요.",
     instructions: "지침",
-    instructions_help: "스킬을 실행하면 에이전트가 따를 내용이에요. Markdown으로 써요.",
+    instructions_help: "스킬을 실행하면 에이전트가 따를 내용이에요. 마크다운을 지원해요.",
     instructions_placeholder: "1. 변경 사항을 읽어요.\n2. 문제를 심각한 순서로 정리해요.",
     name_empty: "이름을 입력하세요.",
     name_invalid: "영문 소문자, 숫자, 하이픈만 64자까지 쓸 수 있어요. 하이픈은 맨 앞과 끝에 올 수 없고 두 개를 잇달아 쓸 수 없어요.",
