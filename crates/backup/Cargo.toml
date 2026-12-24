@@ -1,0 +1,25 @@
+[package]
+name = "tern-backup"
+description = "Moving tern to another computer: what the user chose to export, and what a backup file they opened would change here"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "backup"
+part = "logic"
+
+[features]
+# Made-up answers of the server, for tests and the view's example.
+testing = []
+
+[dependencies]
+serde_json.workspace = true
+tern-core.workspace = true
+tern-protocol.workspace = true
+
+[lints]
+workspace = true

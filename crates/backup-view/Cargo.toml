@@ -1,0 +1,35 @@
+[package]
+name = "tern-backup-view"
+description = "The settings' Backup and migration section: exporting to a backup file, opening one and taking it in, how that went after the restart, and their text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "feature"
+feature = "backup"
+part = "view"
+
+[features]
+# A computer whose server answers with made-up data, for tests and the example.
+testing = ["tern-backup/testing"]
+
+[dependencies]
+gpui-kit.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+tern-backup.workspace = true
+tern-core.workspace = true
+tern-protocol.workspace = true
+tern-ui.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+# The example and the tests run on a made-up computer.
+tern-backup-view = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true
