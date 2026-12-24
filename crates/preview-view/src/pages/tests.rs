@@ -1,14 +1,17 @@
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
     ParentElement as _, Pixels, Render, RenderImage, Size, Styled as _, TestAppContext,
     VisualTestContext, Window, div, point, px, size,
 };
-use tern_ui::scroller::ScrollerState;
+use tern_preview::testing::FakeWebView;
+use tern_ui::scroller::{Scroller, ScrollerState};
+use tokio::sync::mpsc;
 
-use super::{Host, PageRow, Pages, to_make_room};
-use crate::frame::Picture;
+use super::{Host, Live, PICTURES, PageRow, Pages, to_make_room};
+use crate::frame::{PageFrame, Picture};
 
 #[test]
 fn the_page_farthest_out_of_view_makes_room() {
@@ -67,16 +70,23 @@ impl Render for View {
         let other = div().w_full().h(px(40.)).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
+                this.pages.scroller.update(cx, |scroller, cx| {
+                    scroller.splice(0..scroller.item_count(), 0, cx);
+                });
                 this.pages.set_rows(Vec::new(), cx);
                 cx.notify();
             }),
         );
         let view = cx.entity();
-        let pages = (self.pages.rows.iter()).map(|row| {
-            let (page, title) = (&row.attachment, &row.title);
-            self.pages.render_page(page, title, row.height, &view, cx)
+        let rows = Scroller::new("pages", self.pages.scroller.clone(), move |at, _, cx| {
+            let pages = &view.read(cx).pages;
+            let row = &pages.rows[at];
+            pages.render_page(&row.attachment, &row.title, row.height, &view, cx)
         });
-        div().size_full().child(other).children(pages)
+        div()
+            .size_full()
+            .child(other)
+            .child(rows.w_full().h(px(440.)))
     }
 }
 
@@ -94,8 +104,14 @@ fn show(view: &Entity<View>, shown: &[&'static str], cx: &mut TestAppContext) ->
         title: (*page).into(),
         height: 300.,
     });
-    let rows = rows.collect();
-    view.update(cx, |view, cx| view.pages.set_rows(rows, cx));
+    let rows: Vec<_> = rows.collect();
+    view.update(cx, |view, cx| {
+        view.pages.scroller.update(cx, |scroller, cx| {
+            scroller.splice(0..scroller.item_count(), rows.len(), cx);
+        });
+        view.pages.set_rows(rows, cx);
+        cx.notify();
+    });
     asked(cx)
 }
 
@@ -139,20 +155,32 @@ fn the_bytes_of_what_is_no_page_on_show_are_handed_back(cx: &mut TestAppContext)
 }
 
 /// How large the rows draw a page in a window 640px wide.
-const PAGE: Size<Pixels> = size(px(632.), px(300.));
+const PAGE: Size<Pixels> = size(px(608.), px(300.));
 
-/// A window that shows the picture of the page `one`, and that picture.
-fn pictured(cx: &mut TestAppContext) -> (Entity<View>, Arc<RenderImage>, &mut VisualTestContext) {
+/// A window that shows the pages `shown`, the newest at the bottom.
+fn window<'a>(
+    shown: &[&'static str],
+    cx: &'a mut TestAppContext,
+) -> (Entity<View>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|_, cx| View {
         pages: Pages::new(cx.new(|cx| ScrollerState::new(0, cx))),
     });
     cx.simulate_resize(size(px(640.), px(480.)));
-    show(&view, &["one"], cx);
+    show(&view, shown, cx);
     view.update(cx, |view, cx| {
-        let taken = view.pages.take_bytes("one", Ok(b"<p>One</p>".to_vec()), cx);
-        assert_eq!(taken, None);
+        for page in shown {
+            let taken = view.pages.take_bytes(page, Ok(b"<p>Page</p>".to_vec()), cx);
+            assert_eq!(taken, None);
+        }
     });
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// A window that shows the picture of the page `one`, and that picture.
+fn pictured(cx: &mut TestAppContext) -> (Entity<View>, Arc<RenderImage>, &mut VisualTestContext) {
+    let (view, cx) = window(&["one"], cx);
     let image = keep_picture(&view, cx);
     assert!(holds(&image, cx));
     (view, image, cx)
@@ -160,16 +188,92 @@ fn pictured(cx: &mut TestAppContext) -> (Entity<View>, Arc<RenderImage>, &mut Vi
 
 /// Takes a new picture of the page `one` while the window handles an event.
 fn keep_picture(view: &Entity<View>, cx: &mut VisualTestContext) -> Arc<RenderImage> {
-    let pixels = image::RgbaImage::new(2, 2);
-    let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
-    let taken = image.clone();
+    let image = pixels(2, 2);
+    keep(view, "one", image.clone(), cx);
+    image
+}
+
+fn pixels(width: u32, height: u32) -> Arc<RenderImage> {
+    let pixels = image::RgbaImage::new(width, height);
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+/// Takes `image` as the picture of `page` while the window handles an event.
+fn keep(
+    view: &Entity<View>,
+    page: &'static str,
+    image: Arc<RenderImage>,
+    cx: &mut VisualTestContext,
+) {
     view.update_in(cx, |view, _, cx| {
-        let picture = Picture::test(taken, PAGE, cx);
-        view.pages.keep_picture("one".into(), picture, cx);
+        let picture = Picture::test(image, PAGE, cx);
+        view.pages.keep_picture(page.into(), picture, cx);
         cx.notify();
     });
     cx.run_until_parked();
-    image
+}
+
+/// Gives `page` a web view, which the reader has left and which was asked for
+/// a picture. `before` stands in for the page until it is drawn.
+fn leave(
+    view: &Entity<View>,
+    page: &'static str,
+    before: Arc<RenderImage>,
+    cx: &mut VisualTestContext,
+) {
+    view.update_in(cx, |view, window, cx| {
+        let host = crate::host::Host {
+            web_view: Box::new(FakeWebView::new().0),
+            page: None,
+            #[cfg(target_os = "linux")]
+            raster: None,
+        };
+        let (_, events) = mpsc::unbounded_channel();
+        let before = Picture::test(before, PAGE, cx);
+        let frame = cx
+            .new(|cx| PageFrame::over(host, events, "".into(), 300., window, cx).stands_in(before));
+        view.pages.frames.push(Live {
+            page: page.into(),
+            _told: cx.subscribe(&frame, |_, _, _, _| {}),
+            frame,
+            left: Some(Instant::now()),
+            picturing: true,
+            leaving: None,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn scroll_to(view: &Entity<View>, row: usize, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        let scroller = &view.pages.scroller;
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_item(row, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    // What the frame let go of goes with the next update.
+    cx.update(|_, _| {});
+}
+
+/// The pages that `have` a picture, or a web view, in the order of their rows.
+fn pages_with(
+    view: &Entity<View>,
+    have: impl Fn(&Pages, &str) -> bool,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    view.read_with(cx, |view, _| {
+        let rows = view.pages.rows.iter().map(|row| row.attachment.to_string());
+        rows.filter(|page| have(&view.pages, page)).collect()
+    })
+}
+
+fn has_picture(pages: &Pages, page: &str) -> bool {
+    pages.pictures.iter().any(|(id, _)| id.as_ref() == page)
+}
+
+fn has_web_view(pages: &Pages, page: &str) -> bool {
+    pages.live(page).is_some()
 }
 
 /// Whether the window holds `image` in the GPU's memory.
@@ -197,4 +301,95 @@ fn a_new_picture_of_a_page_frees_the_one_before(cx: &mut TestAppContext) {
     let left = Arc::downgrade(&before);
     drop(before);
     assert!(left.upgrade().is_none());
+}
+
+#[gpui_kit::test]
+fn a_picture_leaves_the_gpu_while_it_is_out_of_view(cx: &mut TestAppContext) {
+    let (view, cx) = window(&["one", "two", "three", "four", "five"], cx);
+    scroll_to(&view, 0, cx);
+    let image = keep_picture(&view, cx);
+    assert!(holds(&image, cx));
+    scroll_to(&view, 4, cx);
+    assert!(!holds(&image, cx));
+    // It is kept, and drawn from what is kept when the reader is back.
+    assert_eq!(pages_with(&view, has_picture, cx), ["one"]);
+    scroll_to(&view, 0, cx);
+    assert!(holds(&image, cx));
+}
+
+#[gpui_kit::test]
+fn the_pictures_farthest_from_the_reader_go_past_the_limit(cx: &mut TestAppContext) {
+    let (view, cx) = window(&["one", "two", "three", "four", "five"], cx);
+    scroll_to(&view, 0, cx);
+    // Two fit, and a third does not.
+    let side = 3_400;
+    let takes = 4 * side as usize * side as usize;
+    assert!(2 * takes < PICTURES && 3 * takes > PICTURES);
+    let large = |page, cx: &mut VisualTestContext| {
+        keep(&view, page, pixels(side, side), cx);
+        pages_with(&view, has_picture, cx)
+    };
+    large("one", cx);
+    assert_eq!(large("three", cx), ["one", "three"]);
+    // Kept last, it is farther away than those there are.
+    assert_eq!(large("five", cx), ["one", "three"]);
+    assert_eq!(large("two", cx), ["one", "two"]);
+    // One that went is pictured again only once it is in view.
+    let waits = |pages: &Pages, page: &str| pages.crowded.contains(page);
+    assert_eq!(pages_with(&view, waits, cx), ["three", "five"]);
+
+    // What a page with a web view holds of itself counts too.
+    view.update(cx, |view, _| view.pages.pictures.clear());
+    leave(&view, "five", pixels(side, side), cx);
+    assert_eq!(large("three", cx), ["three"]);
+    assert_eq!(large("one", cx), ["one"]);
+
+    // Those in view stay, whatever they take.
+    keep(&view, "one", pixels(2 * side, 2 * side), cx);
+    assert_eq!(large("two", cx), ["one", "two"]);
+}
+
+#[gpui_kit::test]
+fn a_page_out_of_view_gives_its_web_view_back_as_its_picture_comes(cx: &mut TestAppContext) {
+    let (view, cx) = window(&["one", "two", "three", "four", "five"], cx);
+    scroll_to(&view, 0, cx);
+    leave(&view, "one", pixels(2, 2), cx);
+    let picture = |view: &Entity<View>, cx: &mut VisualTestContext| {
+        let image = pixels(2, 2);
+        let taken = image.clone();
+        view.update_in(cx, |view, _, cx| {
+            let picture = Picture::test(taken, PAGE, cx);
+            view.pages.live_pictured("one", Some(picture), cx);
+        });
+        image
+    };
+
+    // In view, the web view stays until the picture was drawn over it.
+    picture(&view, cx);
+    let leaves =
+        |pages: &Pages, page: &str| (pages.live(page)).is_some_and(|live| live.leaving.is_some());
+    assert_eq!(pages_with(&view, leaves, cx), ["one"]);
+    view.update(cx, |view, _| view.pages.frames.clear());
+
+    // Out of view, nothing would draw it.
+    leave(&view, "one", pixels(2, 2), cx);
+    scroll_to(&view, 4, cx);
+    let image = picture(&view, cx);
+    assert!(pages_with(&view, has_web_view, cx).is_empty());
+    assert_eq!(pages_with(&view, has_picture, cx), ["one"]);
+    cx.run_until_parked();
+    assert!(!holds(&image, cx));
+
+    // While the reader scrolls no web view goes, and it goes once they rest.
+    leave(&view, "one", pixels(2, 2), cx);
+    view.update(cx, |view, cx| {
+        view.pages.resting = Some(cx.spawn(async |_, _| {}));
+    });
+    picture(&view, cx);
+    assert_eq!(pages_with(&view, has_web_view, cx), ["one"]);
+    view.update_in(cx, |view, window, cx| {
+        view.pages.resting = None;
+        view.pages.leave_pages(window, cx);
+    });
+    assert!(pages_with(&view, has_web_view, cx).is_empty());
 }

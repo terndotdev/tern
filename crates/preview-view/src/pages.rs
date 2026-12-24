@@ -29,9 +29,10 @@ mod tests;
 /// How many pages keep a web view of their own at once. Each is a process of
 /// its own.
 const KEPT: usize = 3;
-/// How much memory the pictures of the pages may hold, in bytes: about two
-/// dozen pages of a screen each.
-const PICTURES: usize = 256 << 20;
+/// How much memory the pictures of the pages may hold, in bytes, those the
+/// pages with a web view hold of themselves included: about a dozen pages of a
+/// screen each. Only the pictures in view are in the GPU's memory too.
+const PICTURES: usize = 128 << 20;
 /// How many measured heights are remembered, as upstream's.
 const REMEMBERED: usize = 200;
 /// How long the conversation keeps still before it is at rest. A web view
@@ -88,9 +89,12 @@ pub struct Pages {
     /// The web view that pictures the pages without a picture, one after
     /// another: those in view first, then those nearest to it.
     painter: Option<Painter>,
-    /// The last picture of each page, the oldest first, which shows in the
-    /// page's place.
+    /// The last picture of each page, which shows in the page's place.
     pictures: Vec<(SharedString, Picture)>,
+    /// The pages whose picture went as the pictures took too much. They are
+    /// pictured again once they are in view, not before: one that takes more
+    /// than there is room for would go again each time.
+    crowded: HashSet<SharedString>,
     /// The pages that gave no picture, which show in a web view.
     unpictured: HashSet<SharedString>,
     /// How wide the rows draw a page, as they were laid out last. The painter
@@ -149,6 +153,7 @@ impl Pages {
             frames: Vec::new(),
             painter: None,
             pictures: Vec::new(),
+            crowded: HashSet::new(),
             unpictured: HashSet::new(),
             width: Rc::default(),
             heights: HashMap::new(),
@@ -199,6 +204,8 @@ impl Pages {
         self.loads.retain(|id, _| shown.contains(id));
         self.frames.retain(|live| shown.contains(&live.page));
         self.unpictured.retain(|id| shown.contains(id));
+        self.pictures.retain(|(id, _)| shown.contains(id));
+        self.crowded.retain(|id| shown.contains(id));
         if (self.reaching.as_ref()).is_some_and(|(id, _)| !shown.contains(id)) {
             self.reaching = None;
         }
@@ -209,11 +216,6 @@ impl Pages {
         {
             painter.page = None;
         }
-        let (pictures, gone) = std::mem::take(&mut self.pictures)
-            .into_iter()
-            .partition(|(id, _)| shown.contains(id));
-        self.pictures = pictures;
-        release(gone, cx);
         for id in shown {
             if !self.loads.contains_key(&id) {
                 self.load_page(id, cx);
@@ -312,20 +314,13 @@ impl Pages {
     /// or else the one nearest to it while the pictures have room.
     fn paint_next<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) {
         let scroller = self.scroller.read(cx);
-        let viewport = scroller.viewport();
         let here = scroller.reading_row().unwrap_or(scroller.item_count());
-        let bounds: Vec<_> = self
+        let roomy = self.bytes(cx) < PICTURES / 4 * 3;
+        let next = self
             .to_paint(cx)
-            .map(|(at, page, height)| (scroller.item_bounds(at), at, page, height))
-            .collect();
-        let in_view = |bounds: &Option<Bounds<Pixels>>| {
-            bounds.is_some_and(|bounds| bounds.intersects(&viewport))
-        };
-        let roomy = self.pictures.iter().map(|(_, p)| p.bytes()).sum::<usize>() < PICTURES / 4 * 3;
-        let next = bounds
-            .into_iter()
-            .filter(|(bounds, ..)| roomy || in_view(bounds))
-            .min_by_key(|(bounds, at, ..)| (!in_view(bounds), at.abs_diff(here)));
+            .map(|(at, page, height)| (self.in_view(&page, cx), at, page, height))
+            .filter(|(in_view, _, page, _)| *in_view || roomy && !self.crowded.contains(page))
+            .min_by_key(|(in_view, at, ..)| (!in_view, at.abs_diff(here)));
         if let Some((_, _, page, height)) = next {
             self.paint_page(page, height, window, cx);
         }
@@ -382,16 +377,10 @@ impl Pages {
                     (Some((page, _)), None) => {
                         // A picture of it from before, at another size, no
                         // longer stands in for it: it gets a web view.
-                        if let Some(at) = (self.pictures.iter()).position(|(id, _)| *id == page) {
-                            self.pictures.remove(at).1.release(cx);
-                        }
+                        self.pictures.retain(|(id, _)| *id != page);
                         self.unpictured.insert(page);
                     }
-                    (None, picture) => {
-                        if let Some(picture) = picture {
-                            picture.clone().release(cx);
-                        }
-                    }
+                    (None, _) => {}
                 }
                 cx.notify();
             }
@@ -523,14 +512,8 @@ impl Pages {
         let height = self.height(&attachment, height);
         let picture = (self.pictures.iter())
             .position(|(id, _)| *id == attachment)
-            .map(|at| self.pictures.remove(at).1);
-        let picture = match picture {
-            Some(picture) if !picture.fits(cx) => {
-                picture.release(cx);
-                None
-            }
-            picture => picture,
-        };
+            .map(|at| self.pictures.remove(at).1)
+            .filter(|picture| picture.fits(cx));
         let frame = cx.new(|cx| {
             let frame = PageFrame::new(html, height, window, cx).expands();
             match picture {
@@ -577,15 +560,7 @@ impl Pages {
         while let Some(newest) = self.frames.len().checked_sub(1)
             && newest >= KEPT
         {
-            let scroller = self.scroller.read(cx);
-            let viewport = scroller.viewport();
-            let kept = self.frames[..newest].iter().map(|live| {
-                let row = self.page_row(&live.page)?;
-                let in_view = scroller
-                    .item_bounds(row)
-                    .is_some_and(|bounds| bounds.intersects(&viewport));
-                Some((row, in_view))
-            });
+            let kept = (self.frames[..newest].iter()).map(|live| self.place(&live.page, cx));
             let here = self.page_row(&self.frames[newest].page);
             let Some(far) = to_make_room(kept, here) else {
                 break;
@@ -618,6 +593,7 @@ impl Pages {
     /// Asks the pages the reader has been away from for [`LEAVES`] for a
     /// picture to show in their place. Whether any page has a web view still.
     fn leave_pages<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) -> bool {
+        self.let_unseen_go(cx);
         if self.frames.is_empty() {
             self.watching = None;
             return false;
@@ -666,9 +642,6 @@ impl Pages {
             .iter()
             .position(|live| live.page.as_ref() == page)
         else {
-            if let Some(picture) = picture {
-                picture.release(cx);
-            }
             return;
         };
         let live = &mut self.frames[at];
@@ -684,8 +657,24 @@ impl Pages {
             live.leaving = Some(picture.clone());
         }
         let page = live.page.clone();
+        self.let_unseen_go(cx);
         self.keep_picture(page, picture, cx);
         cx.notify();
+    }
+
+    /// Lets the web views go of the pages out of view that a picture shows in
+    /// the place of, once the conversation rests. No frame draws the picture
+    /// of one of those over it first, and nobody sees neither.
+    fn let_unseen_go(&mut self, cx: &App) {
+        if self.is_moving() {
+            return;
+        }
+        let gone: Vec<_> = (self.frames.iter())
+            .filter(|live| live.leaving.is_some())
+            .filter(|live| !self.in_view(&live.page, cx))
+            .map(|live| live.page.clone())
+            .collect();
+        self.frames.retain(|live| !gone.contains(&live.page));
     }
 
     /// Lets the web view of a page go, once its picture was drawn over it.
@@ -695,20 +684,43 @@ impl Pages {
         cx.notify();
     }
 
-    /// Keeps `picture` of a page that let its web view go, and lets the
-    /// oldest go past [`PICTURES`].
-    fn keep_picture(&mut self, page: SharedString, picture: Picture, cx: &mut App) {
-        let pictures = &mut self.pictures;
-        let before = pictures.iter().position(|(id, _)| *id == page);
-        let mut gone: Vec<_> = before.map(|at| pictures.remove(at)).into_iter().collect();
-        pictures.push((page, picture));
-        let mut bytes: usize = pictures.iter().map(|(_, picture)| picture.bytes()).sum();
-        while bytes > PICTURES && pictures.len() > 1 {
-            let (id, oldest) = pictures.remove(0);
-            bytes -= oldest.bytes();
-            gone.push((id, oldest));
+    /// Keeps `picture` of a page that let its web view go. Past [`PICTURES`],
+    /// those of the pages farthest from the reader go. Those in view stay
+    /// whatever they take: each would be pictured again at once.
+    fn keep_picture(&mut self, page: SharedString, picture: Picture, cx: &App) {
+        self.pictures.retain(|(id, _)| *id != page);
+        self.crowded.remove(&page);
+        self.pictures.push((page, picture));
+        let scroller = self.scroller.read(cx);
+        let here = scroller.reading_row().unwrap_or(scroller.item_count());
+        while self.bytes(cx) > PICTURES {
+            let kept = (self.pictures.iter()).map(|(page, _)| self.place(page, cx));
+            let Some(far) = to_make_room(kept, Some(here)) else {
+                break;
+            };
+            let (page, _) = self.pictures.remove(far);
+            self.crowded.insert(page);
         }
-        release(gone, cx);
+    }
+
+    /// How much memory the pictures of the pages take.
+    fn bytes(&self, cx: &App) -> usize {
+        let pictures = self.pictures.iter().map(|(_, picture)| picture.bytes());
+        let frames = self.frames.iter().map(|live| live.frame.read(cx).bytes());
+        pictures.chain(frames).sum()
+    }
+
+    /// The row of the page, and whether it is in view.
+    fn place(&self, page: &str, cx: &App) -> Option<(usize, bool)> {
+        Some((self.page_row(page)?, self.in_view(page, cx)))
+    }
+
+    /// Whether any of the page's row is in view, as the list was laid out last.
+    fn in_view(&self, page: &str, cx: &App) -> bool {
+        let scroller = self.scroller.read(cx);
+        self.page_row(page)
+            .and_then(|row| scroller.item_bounds(row))
+            .is_some_and(|bounds| bounds.intersects(&scroller.viewport()))
     }
 
     /// Where the page shows among the rows of the conversation.
@@ -947,16 +959,10 @@ fn close_page<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
     cx.notify();
 }
 
-fn release(pictures: Vec<(SharedString, Picture)>, cx: &mut App) {
-    for (_, picture) in pictures {
-        picture.release(cx);
-    }
-}
-
-/// Which of the pages with a web view, each at its row and whether it is near
-/// the view, makes room for the one at `here`: the one farthest from it of
-/// those not near, so the pages around where the reader is keep theirs. A
-/// page with no row any more goes first.
+/// Which of the pages with a web view, or with a picture, each at its row and
+/// whether it is in view, makes room for the one at `here`: the one farthest
+/// from it of those not in view, so the pages around where the reader is keep
+/// theirs. A page with no row any more goes first.
 fn to_make_room(
     kept: impl IntoIterator<Item = Option<(usize, bool)>>,
     here: Option<usize>,
