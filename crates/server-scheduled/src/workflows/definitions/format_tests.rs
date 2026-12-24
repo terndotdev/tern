@@ -1,10 +1,8 @@
 //! What a definition compiles to, and what is refused before anything can run from it.
 
 use super::*;
+use crate::workflows::definitions::{EXAMPLE, SPLIT};
 use crate::workflows::plan::InputKind;
-
-const EXAMPLE: &str = include_str!("example.json");
-const SPLIT: &str = include_str!("split.json");
 
 fn example() -> Value {
     serde_json::from_str(EXAMPLE).unwrap()

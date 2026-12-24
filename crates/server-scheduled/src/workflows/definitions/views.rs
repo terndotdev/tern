@@ -171,6 +171,13 @@ fn mark(by: &Value, at: &str) -> WorkflowDefinitionMark {
     }
 }
 
+/// What the `definition` says and comes to, without saving it. `Err` says what is wrong with it.
+pub fn validated(definition: Value) -> Result<WorkflowDefinitionContent, DefinitionError> {
+    let definition = format::read(definition).map_err(DefinitionError::Invalid)?;
+    let name = definition.name.clone();
+    Ok(content(&name, 1, definition))
+}
+
 /// What the definition says, with the plan of a run whose start leaves out all it may.
 fn content(name: &str, version: u32, definition: Definition) -> WorkflowDefinitionContent {
     let agents = Agents {

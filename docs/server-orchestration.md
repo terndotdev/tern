@@ -623,7 +623,7 @@ An agent step of a workflow run is one turn in a regular thread of its own (`cra
 
 ### One agent for each item of a list
 
-A step can work through a list that an earlier agent returned, with one agent for each item (#1422, `crates/server-workflow-model/src/plan/fan_out.rs`). [Workflow definitions](workflow-definitions.md#foreach) write it as `forEach`.
+A step can work through a list that an earlier agent returned, with one agent for each item (#1422, `crates/server-workflow-model/src/plan/fan_out.rs`). Workflow definitions write it as [`forEach`](../crates/server-scheduled/src/workflows/definitions/guide.md#foreach).
 
 - **Before the list is there**, the plan has one step for all of it, which says how many items there can be. From then on the step stands for its workers: `worker-1`, `worker-2` and so on, in the order of the list. A client gets the one or the others in the run's plan, each with `fanOut`, whose `worker` is the number to show.
 - **Nothing of that is stored.** `Plan::unfolded` makes the workers from the plan and the outputs of the completed steps, which the checkpoints keep, wherever a run's plan is read: as the engine looks at the run, as a client reads it and in the transaction that changes agents. So a restarted server has the same steps by the same ids, finds each one's record, thread and worktree under them, and never splits the work again.
