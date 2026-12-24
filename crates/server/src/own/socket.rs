@@ -284,6 +284,16 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        tern_protocol::project::ENSURE_SCRATCH => {
+            start_unary(socket, id, |socket, id| async move {
+                let outcome = socket.own.projects.ensure_scratch().await;
+                let outcome = outcome
+                    .map(|project_id| json!({ "projectId": project_id }))
+                    .map_err(|error| error.to_json());
+                socket.finish(&id, outcome).await;
+            })
+            .await;
+        }
         "orchestration.dispatchCommand" => {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
@@ -1250,11 +1260,12 @@ const PROVIDER_STATUS_DEBOUNCE: Duration = Duration::from_millis(200);
 /// The config snapshot, then each settings change and each change of the providers, one chunk
 /// per ack, until interrupted. A provider list equal to the last one sent sends nothing.
 async fn stream_config(socket: &Socket, id: &RequestKey, mut acks: mpsc::UnboundedReceiver<()>) {
+    let scratch = socket.own.projects.offered_scratch_root().await;
     // Subscribed before the snapshot is read, so no change falls between.
     let mut changes = socket.own.settings.subscribe();
     let mut provider_changes = socket.own.providers.changes();
     provider_changes.borrow_and_update();
-    let snapshot = match config::snapshot(&socket.own) {
+    let snapshot = match config::snapshot(&socket.own, scratch.as_deref()) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             tracing::error!(%error, "could not read the keybindings bundled with tern-server");
