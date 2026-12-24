@@ -78,10 +78,12 @@ Each job says what it guarantees once it passes. Its name starts with the platfo
 Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
 
 `common-bridge` also loads the packaged web build through `tern-server`'s HTTP
-listener. The macOS release smoke reads the client from the app bundle, and the
-Linux smoke reads it from each installed package. These checks open the entry,
-load its scripts and styles, follow an SPA route, and check that the descriptor,
-auth, API and WebSocket routes keep their responses.
+listener. It packs that build in a temporary folder behind a symlink, as macOS's
+is, since npm can fail there and no pull request packs the app on macOS. The
+macOS release smoke reads the client from the app bundle, and the Linux smoke
+reads it from each installed package. These checks open the entry, load its
+scripts and styles, follow an SPA route, and check that the descriptor, auth, API
+and WebSocket routes keep their responses.
 
 ## The wire schema
 

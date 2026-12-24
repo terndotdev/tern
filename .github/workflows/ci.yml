@@ -377,7 +377,10 @@ jobs:
           cargo build -p tern-server --locked
           mkdir "$RUNNER_TEMP/server-bundle"
           cp target/debug/tern-server "$RUNNER_TEMP/server-bundle/"
-          ./scripts/bundle-web.sh "$RUNNER_TEMP/server-bundle/web"
+          # Stage through a symlink, as macOS's temporary folder is one.
+          mkdir "$RUNNER_TEMP/web-stage"
+          ln -s web-stage "$RUNNER_TEMP/web-stage-link"
+          TMPDIR="$RUNNER_TEMP/web-stage-link" ./scripts/bundle-web.sh "$RUNNER_TEMP/server-bundle/web"
           node scripts/smoke-server.mjs "$RUNNER_TEMP/server-bundle/tern-server" "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke-without-sdk" --check-web
           TERN_SMOKE_CLAUDE_SDK=bridge/node_modules/@anthropic-ai/claude-agent-sdk \
             node scripts/smoke-server.mjs target/debug/tern-server "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/smoke"
