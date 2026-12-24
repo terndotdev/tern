@@ -1,0 +1,108 @@
+{
+  "format": 1,
+  "name": "split-and-merge",
+  "title": "Split and merge",
+  "description": "One agent splits what the brief describes, an agent for each part does it in a worktree of its own, another brings the parts together, and you decide.",
+  "inputs": [
+    { "name": "project", "type": "project" },
+    { "name": "brief", "type": "text", "maxLength": 8000, "description": "What to make." },
+    { "name": "base", "type": "text", "required": false, "maxLength": 200, "description": "The branch to start from." }
+  ],
+  "roles": [
+    { "name": "lead", "description": "Splits the work and brings it together." },
+    { "name": "worker", "description": "Does one part." }
+  ],
+  "start": "split",
+  "steps": [
+    {
+      "id": "split",
+      "agent": {
+        "role": "lead",
+        "access": "approval-required",
+        "prompt": "Split what the brief below describes into parts that different people can make at the same time: none waits for another, and no two change the same files. Only read. Say in each part all that whoever makes it has to know.",
+        "quotes": [{ "tag": "brief", "from": { "input": "brief" } }],
+        "returns": {
+          "type": "object",
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "enum": ["ready", "unclear"],
+              "description": "Unclear when the brief leaves open what to make."
+            },
+            "tasks": {
+              "type": "array",
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string", "maxLength": 80 },
+                  "instructions": { "type": "string" }
+                },
+                "required": ["title", "instructions"]
+              }
+            }
+          },
+          "required": ["verdict", "tasks"]
+        }
+      },
+      "next": {
+        "on": "returns.verdict",
+        "cases": [
+          { "is": "unclear", "next": { "end": "stopped", "detail": "The brief leaves open what to make." } }
+        ],
+        "otherwise": "worker"
+      }
+    },
+    {
+      "id": "worker",
+      "forEach": { "step": "split", "field": "returns.tasks" },
+      "max": 3,
+      "agent": {
+        "role": "worker",
+        "access": "auto-accept-edits",
+        "worktree": "own",
+        "base": { "input": "base" },
+        "prompt": "Make the part of the work that is described below, in the folder you are in. Others make the other parts at the same time, so change nothing outside yours. Commit your changes on the branch you are on, and publish nothing.",
+        "quotes": [
+          { "tag": "title", "from": { "item": true, "field": "title" } },
+          { "tag": "instructions", "from": { "item": true, "field": "instructions" } }
+        ]
+      },
+      "next": "changes"
+    },
+    { "id": "changes", "do": "worktree-changes", "with": { "step": "worker" }, "next": "merge" },
+    {
+      "id": "merge",
+      "agent": {
+        "role": "lead",
+        "access": "auto-accept-edits",
+        "worktree": "merge",
+        "base": { "input": "base" },
+        "prompt": "Bring the parts below together in the folder you are in. Each was made on the branch that is named with its changes. Check that they work together, commit the result, and publish nothing.",
+        "quotes": [
+          { "tag": "brief", "from": { "input": "brief" } },
+          { "tag": "reports", "from": { "step": "worker" } },
+          { "tag": "changes", "from": { "step": "changes", "field": "patch" } }
+        ]
+      },
+      "next": "merged"
+    },
+    { "id": "merged", "do": "worktree-changes", "with": { "step": "merge" }, "next": "decide" },
+    {
+      "id": "decide",
+      "ask": {
+        "title": "Do you take the result?",
+        "text": { "step": "merge", "field": "answer" },
+        "references": ["worker", "merge"],
+        "choices": [
+          {
+            "value": "take",
+            "approves": "merged",
+            "next": { "end": "completed", "result": { "step": "decide" } }
+          },
+          { "value": "leave", "next": { "end": "stopped", "detail": "You left the result." } }
+        ]
+      }
+    }
+  ]
+}

@@ -50,7 +50,7 @@ pub(super) fn relay(_: &Value) -> Result<Plan, String> {
     ))
 }
 
-fn agent(name: &str) -> Value {
+pub(super) fn agent(name: &str) -> Value {
     json!({ "instanceId": name, "model": format!("{name}-1") })
 }
 
@@ -71,7 +71,7 @@ fn drafted() -> StepOutcome {
     done(json!({ "threadId": "draft" }))
 }
 
-fn change(step: &str, expected: &str, to: &str) -> AgentChange {
+pub(super) fn change(step: &str, expected: &str, to: &str) -> AgentChange {
     AgentChange {
         step: step.to_owned(),
         expected: Some(agent(expected)),
@@ -79,7 +79,7 @@ fn change(step: &str, expected: &str, to: &str) -> AgentChange {
     }
 }
 
-async fn give(
+pub(super) async fn give(
     engine: &Arc<Engine>,
     run: &str,
     when: When,
@@ -94,7 +94,7 @@ async fn give(
 }
 
 /// The agent the step's latest call was given.
-fn worked(fake: &Fake, step: &str) -> Value {
+pub(super) fn worked(fake: &Fake, step: &str) -> Value {
     fake.given(step).input[MODEL_SELECTION].clone()
 }
 
@@ -106,7 +106,7 @@ async fn planned(engine: &Engine, run: &str, step: &str) -> WorkflowPlanStep {
 }
 
 /// The model of the step as clients read it, and whether it takes another.
-async fn shown(
+pub(super) async fn shown(
     engine: &Engine,
     run: &str,
     step: &str,
@@ -117,11 +117,11 @@ async fn shown(
     (model, step.agent_editable, step.agent_lock)
 }
 
-fn open(model: &str) -> (Option<String>, bool, Option<WorkflowAgentLock>) {
+pub(super) fn open(model: &str) -> (Option<String>, bool, Option<WorkflowAgentLock>) {
     (Some(model.to_owned()), true, None)
 }
 
-fn locked(
+pub(super) fn locked(
     model: &str,
     lock: WorkflowAgentLock,
 ) -> (Option<String>, bool, Option<WorkflowAgentLock>) {

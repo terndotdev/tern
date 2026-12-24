@@ -132,7 +132,7 @@ impl From<AgentError> for WorkflowRequestError {
             | AgentError::NoAgent(_)
             | AgentError::NotStarted(_) => WorkflowErrorReason::Invalid,
             AgentError::Started { .. } | AgentError::GoesOn(_) => WorkflowErrorReason::Started,
-            AgentError::Stale(_) => WorkflowErrorReason::Stale,
+            AgentError::Stale(_) | AgentError::Unfolded(_) => WorkflowErrorReason::Stale,
         };
         refused(reason, message)
     }

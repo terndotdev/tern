@@ -9,7 +9,8 @@
 //!   an agent is told besides the material it works on. Characters that show nothing of what they
 //!   say are refused for the same reason ([`is_hidden`]).
 //! - An agent's step can say what its agent `returns` ([`Returns`]), whose fields later steps read
-//!   and lead on by.
+//!   and lead on by. One of them can be a list that a step has one agent work on each item of
+//!   ([`Each`]), up to a number that is in the definition.
 //! - Everything a run relies on is checked here: the names of steps, roles and inputs, the fields
 //!   of outputs that steps read, and then the graph itself ([`Plan::validate`]).
 //! - The same definition compiles to the same plan for good, since runs that wait for a person for
@@ -31,7 +32,7 @@ use crate::workflows::agent::{
 use crate::workflows::builtin;
 use crate::workflows::engine::{Parameter, ParameterKind, Start};
 use crate::workflows::plan::{
-    Ask, Choice, End, Ending, Plan, PlanStep, Source, Target, Transition,
+    Ask, Choice, Each, End, Ending, Plan, PlanStep, Source, Target, Transition, WORKERS_MAX,
 };
 use crate::workflows::returns::{RETURNS, Returns, Shape, pointer};
 use crate::workflows::templates::implement_review;
@@ -59,6 +60,9 @@ const ACCESS: [(&str, bool); 4] = [
     ("auto", true),
     ("full-access", true),
 ];
+
+/// What a step that works through a list names as the worktree of each of its agents.
+const OWN: &str = "own";
 
 const UNANSWERED: &str = "The question ended without a decision.";
 
@@ -192,9 +196,13 @@ struct RolePart {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct StepPart {
     id: String,
+    /// The list it works through, one agent for each item.
+    for_each: Option<From>,
+    /// How many of them work at once.
+    max: Option<u32>,
     agent: Option<Value>,
     ask: Option<Value>,
     r#do: Option<String>,
@@ -227,13 +235,16 @@ struct Quote {
     from: From,
 }
 
-/// Where a value comes from: words the run was started with, or what an earlier step produced.
+/// Where a value comes from: words the run was started with, what an earlier step produced, or the
+/// item a step works on.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct From {
     input: Option<String>,
     step: Option<String>,
-    /// All the step produced without it.
+    #[serde(default)]
+    item: bool,
+    /// All the step produced, or the whole item, without it.
     field: Option<String>,
     /// Only some of the paths here run the step.
     #[serde(default)]
@@ -601,7 +612,14 @@ struct Step {
     work: Work,
     /// What its agent returns.
     returns: Option<Returns>,
+    list: Option<List>,
     next: Option<Value>,
+}
+
+/// The list a step works through.
+struct List {
+    from: From,
+    at_once: Option<u32>,
 }
 
 impl Step {
@@ -614,17 +632,23 @@ impl Step {
     /// Where the field `name` of what the step produces is, and what it holds. `Err` says why no
     /// step can read it.
     fn field(&self, name: &str) -> Result<(String, Holds), String> {
-        if let Some(shape) = self.returned(name) {
+        let many = self.list.is_some();
+        // Of a step with an agent for each item, that is a list of what each returned.
+        if let Some(shape) = self.returned(name).filter(|_| !many || name == RETURNS) {
+            let held = if many { Holds::Data } else { Holds::of(shape?) };
             let path = returned_path(name).unwrap_or_default();
-            return Ok((format!("/{RETURNS}{}", pointer(path)), Holds::of(shape?)));
+            return Ok((format!("/{RETURNS}{}", pointer(path)), held));
         }
-        let fields = self.work.fields();
+        let fields = if many { &[] } else { self.work.fields() };
         if let Some((_, holds)) = fields.iter().find(|(known, _)| *known == name) {
             return Ok((format!("/{name}"), *holds));
         }
         let mut known: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
         known.extend(self.returns.as_ref().map(|_| RETURNS));
-        Err(format!("it has {}", known.join(", ")))
+        Err(match known.is_empty() {
+            true => "it has none".to_owned(),
+            false => format!("it has {}", known.join(", ")),
+        })
     }
 }
 
@@ -661,6 +685,22 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
                 "{what} has \"with\", which goes with \"do\" alone."
             ));
         }
+        let list = match (step.for_each, step.max) {
+            (None, Some(_)) => {
+                return Err(format!(
+                    "{what} has \"max\", which goes with \"forEach\" alone."
+                ));
+            }
+            (Some(_), _) if step.agent.is_none() => {
+                return Err(format!(
+                    "{what} has \"forEach\", which goes with \"agent\" alone."
+                ));
+            }
+            (Some(_), Some(max)) if !(1..=WORKERS_MAX).contains(&max) => {
+                return Err(format!("{what} has a max out of 1 to {WORKERS_MAX}."));
+            }
+            (from, at_once) => from.map(|from| List { from, at_once }),
+        };
         let mut work = match (step.agent, step.ask, step.r#do) {
             (Some(agent), None, None) => Work::Agent(part(&what, agent)?),
             (None, Some(ask), None) => Work::Ask(part(&what, ask)?),
@@ -680,6 +720,7 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
             id: step.id,
             work,
             returns: returns.map_err(|why| format!("{what} cannot return that: {why}."))?,
+            list,
             next: step.next,
         });
     }
@@ -732,6 +773,8 @@ impl Compiler<'_> {
     }
 
     fn agent(&self, of: &Step, what: &str, agent: &AgentPart) -> Result<PlanStep, String> {
+        let list = of.list.as_ref().map(|list| self.list(what, list, agent));
+        let (each, items) = list.transpose()?.unzip();
         let kind = |kind: ParameterKind| self.parameters.iter().find(|has| has.kind == kind);
         let project = kind(ParameterKind::Project).ok_or_else(|| {
             format!("{what} has an agent work, so the workflow needs an input of type project.")
@@ -783,14 +826,19 @@ impl Compiler<'_> {
             worktree: worktree.map(|name| StepWorktree { name, base }),
         }
         .plan(&of.id);
+        if let Some(each) = each {
+            // The plan names one for each agent instead.
+            step.worktree = None;
+            step = step.each(each);
+        }
         if let Some(of) = &agent.continues {
             let earlier = self.earlier(what, of)?;
             let same = matches!(&earlier.work, Work::Agent(earlier) if
                 (&earlier.role, &earlier.access, &earlier.worktree)
                     == (&agent.role, &agent.access, &agent.worktree));
-            if !same {
+            if !same || earlier.list.is_some() {
                 return Err(format!(
-                    "{what} continues step {of}, which is not an agent's of the same role, access \
+                    "{what} continues step {of}, which is not one agent's of the same role, access \
                      and worktree."
                 ));
             }
@@ -807,7 +855,10 @@ impl Compiler<'_> {
                      and underscores."
                 ));
             }
-            let (source, holds) = self.source(what, from)?;
+            let (source, holds) = match from.item {
+                true => item(what, from, items)?,
+                false => self.source(what, from)?,
+            };
             step = match holds {
                 Holds::Other => {
                     return Err(format!("{what} quotes in the tag {tag} what is no text."));
@@ -823,6 +874,76 @@ impl Compiler<'_> {
         Ok(step)
     }
 
+    /// The list the step `what` works through with one `agent` for each item, and the shape of its
+    /// items.
+    fn list(&self, what: &str, list: &List, agent: &AgentPart) -> Result<(Each, &Shape), String> {
+        let From {
+            input: None,
+            step: Some(step),
+            item: false,
+            field: Some(field),
+            optional: false,
+        } = &list.from
+        else {
+            return Err(format!(
+                "{what} works through something that is not \
+                 {{\"step\": …, \"field\": \"{RETURNS}.…\"}}, a list an earlier agent returns."
+            ));
+        };
+        let earlier = self.earlier(what, step)?;
+        let shape = earlier.returned(field).filter(|_| earlier.list.is_none());
+        let Some(shape) = shape else {
+            return Err(format!(
+                "{what} works through {field:?} of step {step}, which is in no \"{RETURNS}\" that \
+                 one agent has."
+            ));
+        };
+        let unfit = |why: &str| format!("{what} works through {field:?} of step {step}, {why}.");
+        let shape = shape.map_err(|why| unfit(&format!("where {why}")))?;
+        let Shape::List { items, most, .. } = shape else {
+            return Err(unfit(&format!("which is {shape} and not a list")));
+        };
+        let most = most.and_then(|most| u32::try_from(most).ok());
+        let most = most.filter(|most| (1..=WORKERS_MAX).contains(most));
+        let most = most.ok_or_else(|| {
+            unfit(&format!(
+                "which needs a maxItems of 1 to {WORKERS_MAX}, for whoever approves it to know how \
+                 many agents can start"
+            ))
+        })?;
+        let own_worktrees = match agent.worktree.as_deref() {
+            None => false,
+            Some(OWN) => true,
+            Some(shared) => {
+                return Err(format!(
+                    "{what} has agents work side by side in the worktree {shared}. Give each one \
+                     to itself with \"worktree\": \"{OWN}\"."
+                ));
+            }
+        };
+        if agent.continues.is_some() {
+            return Err(format!(
+                "{what} has an agent for each item, so it cannot go on in the thread of one."
+            ));
+        }
+        if !agent.quotes.iter().any(|quote| quote.from.item) {
+            return Err(format!(
+                "{what} does not tell its agents which item is theirs. Quote it with \
+                 {{\"item\": true}}."
+            ));
+        }
+        let path = returned_path(field).unwrap_or_default();
+        let each = Each {
+            step: step.clone(),
+            pointer: format!("/{RETURNS}{}", pointer(path)),
+            most,
+            at_once: list.at_once,
+            own_worktrees,
+            workers: None,
+        };
+        Ok((each, items))
+    }
+
     fn does(&self, id: &str, what: &str, does: &Do) -> Result<PlanStep, String> {
         match does {
             Do::Changes(ChangesPart { step }) => match self.earlier(what, step)? {
@@ -832,8 +953,12 @@ impl Compiler<'_> {
                             worktree: Some(worktree),
                             ..
                         }),
+                    list,
                     ..
-                } => Ok(builtin::changes(id, worktree).after(step)),
+                } => Ok(match list {
+                    Some(_) => builtin::changes_of_workers(id, step),
+                    None => builtin::changes(id, worktree).after(step),
+                }),
                 _ => Err(format!(
                     "{what} reads what step {step} changed, which is not an agent's with a \
                      worktree."
@@ -847,9 +972,9 @@ impl Compiler<'_> {
             }) => {
                 for (step, is_review) in [(work, false), (review, true)] {
                     let earlier = self.earlier(what, step)?;
-                    if !matches!(earlier.work, Work::Agent(_)) {
+                    if !matches!(earlier.work, Work::Agent(_)) || earlier.list.is_some() {
                         return Err(format!(
-                            "{what} needs an agent's step as its work and as its review, which \
+                            "{what} needs one agent's step as its work and as its review, which \
                              step {step} is not."
                         ));
                     }
@@ -859,7 +984,7 @@ impl Compiler<'_> {
                         })?;
                     }
                 }
-                self.reads_changes(what, changes)?;
+                self.one_worktree(what, changes)?;
                 Ok(implement_review::summing(
                     id,
                     [work, changes, review],
@@ -881,7 +1006,7 @@ impl Compiler<'_> {
             choice.description.clone_from(&part.description);
             choice.require_reason = part.require_reason;
             if let Some(changes) = &part.approves {
-                self.reads_changes(what, changes)?;
+                self.one_worktree(what, changes)?;
                 choice = choice.approves(Source::output(changes, &format!("/{REVISION}")));
                 read.push(changes.clone());
             }
@@ -920,15 +1045,42 @@ impl Compiler<'_> {
         found.ok_or_else(|| format!("{what} names step {step}, which the definition lacks."))
     }
 
-    /// Checks that the step `changes` reads what was changed in a worktree.
-    fn reads_changes(&self, what: &str, changes: &str) -> Result<(), String> {
-        match self.earlier(what, changes)?.work {
-            Work::Do(Do::Changes(_)) => Ok(()),
-            _ => Err(format!(
+    /// Whether the step reads what several agents changed, each in a worktree of its own.
+    fn reads_many(&self, step: &Step) -> bool {
+        let Work::Do(Do::Changes(ChangesPart { step })) = &step.work else {
+            return false;
+        };
+        let by = self.steps.get(step.as_str());
+        by.is_some_and(|by| by.list.is_some())
+    }
+
+    /// Checks that the step `changes` reads what was changed in one worktree.
+    fn one_worktree(&self, what: &str, changes: &str) -> Result<(), String> {
+        let read = self.earlier(what, changes)?;
+        if !matches!(read.work, Work::Do(Do::Changes(_))) {
+            return Err(format!(
                 "{what} takes step {changes} for one that read changes, but it does not do {}.",
                 builtin::CHANGES
-            )),
+            ));
         }
+        if self.reads_many(read) {
+            return Err(format!(
+                "{what} takes what step {changes} read for the changes in one worktree, but each \
+                 agent before it has its own. Have an agent merge them first."
+            ));
+        }
+        Ok(())
+    }
+
+    /// Where the field `name` of what the step produces is, and what it holds. `Err` says why no
+    /// step can read it, as a clause.
+    fn field(&self, step: &Step, name: &str) -> Result<(String, Holds), String> {
+        // The changes in several worktrees are on no one branch and from no one commit.
+        let together = ["patch", "files", "added", "deleted"];
+        if self.reads_many(step) && !together.contains(&name) {
+            return Err(format!("it has {}", together.join(", ")));
+        }
+        step.field(name)
     }
 
     /// Where `from` reads, and what that holds.
@@ -937,6 +1089,7 @@ impl Compiler<'_> {
             From {
                 input: Some(name),
                 step: None,
+                item: false,
                 field: None,
                 optional: false,
             } => {
@@ -953,6 +1106,7 @@ impl Compiler<'_> {
             From {
                 input: None,
                 step: Some(step),
+                item: false,
                 field,
                 optional,
             } => {
@@ -962,7 +1116,7 @@ impl Compiler<'_> {
                         (String::new(), Holds::Answer)
                     }
                     None => (String::new(), Holds::Other),
-                    Some(field) => earlier.field(field).map_err(|why| {
+                    Some(field) => self.field(earlier, field).map_err(|why| {
                         format!("{what} cannot read the field {field:?} of step {step}: {why}.")
                     })?,
                 };
@@ -974,7 +1128,8 @@ impl Compiler<'_> {
             }
             _ => Err(format!(
                 "{what} reads something that is neither {{\"input\": …}} nor {{\"step\": …}}. A \
-                 step can have a \"field\" and be \"optional\"."
+                 step can have a \"field\" and be \"optional\", and only an agent's quotes can have \
+                 an \"item\"."
             )),
         }
     }
@@ -984,7 +1139,7 @@ impl Compiler<'_> {
             return self.target(what, next).map(Transition::To);
         }
         let branch: BranchPart = part(what, next)?;
-        let text = match step.field(&branch.on) {
+        let text = match self.field(step, &branch.on) {
             Ok((on, Holds::Text)) => Ok(on),
             Ok(_) => Err(String::new()),
             Err(why) => Err(format!(": {why}")),
@@ -1051,6 +1206,23 @@ impl Compiler<'_> {
         end.result = result.transpose()?.map(|(source, _)| source);
         Ok(Target::End(end))
     }
+}
+
+/// Where `from` is in the item a step works on, of a list of `items`, and what it holds.
+fn item(what: &str, from: &From, items: Option<&Shape>) -> Result<(Source, Holds), String> {
+    if from.input.is_some() || from.step.is_some() || from.optional {
+        return Err(format!(
+            "{what} reads an \"item\", which has a \"field\" and nothing else beside it."
+        ));
+    }
+    let items = items.ok_or_else(|| {
+        format!("{what} reads an \"item\", but has no \"forEach\" with a list of them.")
+    })?;
+    let field = from.field.as_deref().unwrap_or_default();
+    let shape = items
+        .at(field)
+        .map_err(|why| format!("{what} cannot read {field:?} of its item: {why}."))?;
+    Ok((Source::Item(pointer(field)), Holds::of(shape)))
 }
 
 fn is_role(kind: ParameterKind) -> bool {

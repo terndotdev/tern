@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
-use super::plan::{InputKind, PlanStep, Source};
+use super::plan::{InputKind, PlanStep, Source, WORKTREES};
 use super::templates::{compare_implementations, implement_review};
 use super::workspace::Workspaces;
 use super::{StepKind, sentence};
@@ -26,6 +26,16 @@ pub fn changes(id: &str, name: &str) -> PlanStep {
         WORKTREE,
         InputKind::Text,
         Source::Value(name.into()),
+    )
+}
+
+/// The step `id` that reads what the run changed in the worktrees that the workers of the step `of`
+/// have to themselves.
+pub fn changes_of_workers(id: &str, of: &str) -> PlanStep {
+    PlanStep::new(id, StepKind::Step, CHANGES).after(of).input(
+        WORKTREES,
+        InputKind::List,
+        Source::output(of, &format!("/{WORKTREES}")),
     )
 }
 
@@ -54,10 +64,16 @@ impl Executor for BuiltinSteps {
         let workspaces = self.workspaces.clone();
         Box::pin(async move {
             let done = match call.operation.as_str() {
-                CHANGES => {
-                    let name = call.input[WORKTREE].as_str().unwrap_or_default();
-                    workspaces.changes(&call.run_id, name).await
-                }
+                CHANGES => match call.input.get(WORKTREES).and_then(Value::as_array) {
+                    Some(names) => {
+                        let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+                        workspaces.changes_in_all(&call.run_id, &names).await
+                    }
+                    None => {
+                        let name = call.input[WORKTREE].as_str().unwrap_or_default();
+                        workspaces.changes(&call.run_id, name).await
+                    }
+                },
                 SUMMARIZE => Ok(implement_review::summary(&call.input)),
                 RESULTS => compare_implementations::results(&workspaces, &call).await,
                 other => Err(format!(

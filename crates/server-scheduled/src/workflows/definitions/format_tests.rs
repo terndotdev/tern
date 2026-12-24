@@ -4,9 +4,15 @@ use super::*;
 use crate::workflows::plan::InputKind;
 
 const EXAMPLE: &str = include_str!("example.json");
+const SPLIT: &str = include_str!("split.json");
 
 fn example() -> Value {
     serde_json::from_str(EXAMPLE).unwrap()
+}
+
+/// One agent splits the work, one makes each part and another merges them.
+fn split() -> Value {
+    serde_json::from_str(SPLIT).unwrap()
 }
 
 fn step<'a>(content: &'a mut Value, id: &str) -> &'a mut Value {
@@ -183,6 +189,131 @@ fn a_summary_reads_what_the_agents_return_in_place_of_their_last_lines() {
     with(json!(["clean", "findings"])).unwrap();
     let why = with(json!(["clean", "bad"])).unwrap_err();
     assert!(why.contains("nothing but clean, findings"), "{why}");
+}
+
+#[test]
+fn a_step_works_through_a_list_an_agent_returns() {
+    let mut content = split();
+    step(&mut content, "worker")["agent"]["returns"] = json!({
+        "type": "object", "properties": { "done": { "type": "boolean" } }, "required": ["done"],
+    });
+    let quotes = &mut step(&mut content, "worker")["agent"]["quotes"];
+    let quotes = quotes.as_array_mut().unwrap();
+    quotes.push(json!({ "tag": "part", "from": { "item": true } }));
+    let quotes = &mut step(&mut content, "merge")["agent"]["quotes"];
+    let quotes = quotes.as_array_mut().unwrap();
+    quotes.push(json!({ "tag": "went", "from": { "step": "worker", "field": "returns" } }));
+    let definition = read(content).unwrap();
+    let plan = &definition.plan;
+
+    let worker = plan.step("worker").unwrap();
+    let each = worker.each.as_ref().unwrap();
+    assert_eq!(
+        (each.step.as_str(), each.pointer.as_str()),
+        ("split", "/returns/tasks")
+    );
+    assert_eq!((each.most, each.at_once), (6, Some(3)));
+    assert!(each.own_worktrees);
+    assert_eq!(worker.worktree, None);
+    // Whoever comes after reads all of them at once.
+    for (of, name, source) in [
+        ("worker", "baseRef", Source::input("/base")),
+        ("worker", "quoted:title", Source::Item("/title".to_owned())),
+        ("worker", "quoted-data:part", Source::Item(String::new())),
+        ("merge", "quoted:reports", Source::output("worker", "")),
+        (
+            "merge",
+            "quoted-data:went",
+            Source::output("worker", "/returns"),
+        ),
+        (
+            "changes",
+            "worktrees",
+            Source::output("worker", "/worktrees"),
+        ),
+    ] {
+        assert_eq!(reads(plan, of, name), Some(&source), "{name}");
+    }
+}
+
+#[test]
+fn a_list_that_agents_could_not_work_through_is_refused() {
+    type Change = fn(&mut Value);
+    let cases: &[(&str, Change)] = &[
+        ("\"max\", which goes with \"forEach\"", |content| {
+            step(content, "merge")["max"] = json!(2);
+        }),
+        ("\"forEach\", which goes with \"agent\"", |content| {
+            step(content, "changes")["forEach"] = json!({ "step": "split" });
+        }),
+        ("a max out of 1 to 20", |content| {
+            step(content, "worker")["max"] = json!(0);
+        }),
+        ("a list an earlier agent returns", |content| {
+            step(content, "worker")["forEach"] = json!({ "input": "brief" });
+        }),
+        ("a list an earlier agent returns", |content| {
+            step(content, "worker")["forEach"]["optional"] = json!(true);
+        }),
+        ("in no \"returns\"", |content| {
+            step(content, "worker")["forEach"]["field"] = json!("answer");
+        }),
+        ("there is no \"parts\"", |content| {
+            step(content, "worker")["forEach"]["field"] = json!("returns.parts");
+        }),
+        ("which is text and not a list", |content| {
+            step(content, "worker")["forEach"]["field"] = json!("returns.verdict");
+        }),
+        // Whoever approves it could not tell how many agents it starts.
+        ("a maxItems of 1 to 20", |content| {
+            let tasks = &mut step(content, "split")["agent"]["returns"]["properties"]["tasks"];
+            tasks.as_object_mut().unwrap().shift_remove("maxItems");
+        }),
+        ("a maxItems of 1 to 20", |content| {
+            let tasks = &mut step(content, "split")["agent"]["returns"]["properties"]["tasks"];
+            tasks["maxItems"] = json!(21);
+        }),
+        ("side by side in the worktree shared", |content| {
+            step(content, "worker")["agent"]["worktree"] = json!("shared");
+        }),
+        ("go on in the thread of one", |content| {
+            step(content, "worker")["agent"]["continues"] = json!("split");
+        }),
+        ("which item is theirs", |content| {
+            step(content, "worker")["agent"]["quotes"] = json!([]);
+        }),
+        ("there is no \"size\"", |content| {
+            step(content, "worker")["agent"]["quotes"][0]["from"]["field"] = json!("size");
+        }),
+        ("no \"forEach\" with a list", |content| {
+            step(content, "merge")["agent"]["quotes"][0]["from"] = json!({ "item": true });
+        }),
+        ("the one step that waits", |content| {
+            step(content, "worker")["next"] = json!({ "end": "completed" });
+        }),
+        ("named worker-1", |content| {
+            step(content, "merge")["agent"]["worktree"] = json!("worker-1");
+        }),
+        // Each of them has a branch and an answer of its own.
+        ("it has patch, files, added, deleted", |content| {
+            step(content, "merge")["agent"]["quotes"][2]["from"]["field"] = json!("branch");
+        }),
+        (
+            "the field \"answer\" of step worker: it has none",
+            |content| {
+                step(content, "merge")["agent"]["quotes"][1]["from"]["field"] = json!("answer");
+            },
+        ),
+        ("Have an agent merge them", |content| {
+            step(content, "decide")["ask"]["choices"][0]["approves"] = json!("changes");
+        }),
+    ];
+    for (says, change) in cases {
+        let mut content = split();
+        change(&mut content);
+        let why = read(content).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
 }
 
 #[test]

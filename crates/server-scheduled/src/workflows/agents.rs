@@ -14,6 +14,8 @@
 //! - A change checks its steps in the transaction that saves it, and a step reads its agent in the
 //!   one it begins in ([`WorkflowStore::step_begun`]). So either the change comes first and the
 //!   step works with the new agent, or the step begins first and the change is refused.
+//! - A step that works through a list takes another agent for all of its workers until the list is
+//!   there. From then on each worker is changed by itself ([`Assigned::given_to`]).
 //! - A thread belongs to one agent. A step given another one leaves the thread it worked in before,
 //!   and does not go on in the thread of a step that another agent did ([`Assigned::apply`]). It
 //!   starts a thread of its own, in the same worktree when its plan names one.
@@ -46,7 +48,8 @@ pub struct Assigned(BTreeMap<String, Assignment>);
 #[serde(rename_all = "camelCase")]
 struct Assignment {
     /// The provider instance, the model and its options. `None` when the step went back to the
-    /// agent its plan gives it after it had worked with another.
+    /// agent its plan gives it after it had worked with another, or as a worker of a step that was
+    /// given one.
     model_selection: Option<Value>,
     by: Value,
     at: String,
@@ -70,10 +73,21 @@ impl Assigned {
         self.0.get(step)?.model_selection.as_ref()
     }
 
+    /// The same for a step that may be a worker `of` another, which has the agent that one was
+    /// given until somebody changes its own.
+    fn given_to(&self, step: &str, of: Option<&str>) -> Option<&Value> {
+        let whose = match of {
+            Some(of) if !self.0.contains_key(step) => of,
+            _ => step,
+        };
+        self.given(whose)
+    }
+
     /// Has the step of `call` done by the agent a person gave it, where one did, and in a thread
     /// of that agent's own. Done twice, it changes nothing more.
     pub(super) fn apply(&self, call: &mut StepCall, planned: &Planned) {
-        let agent = self.given(&call.step).or(planned.agent.as_ref());
+        let agent = self.given_to(&call.step, planned.worker_of.as_deref());
+        let agent = agent.or(planned.agent.as_ref());
         if let Some(agent) = agent {
             call.input.insert(MODEL_SELECTION.to_owned(), agent.clone());
         }
@@ -100,6 +114,8 @@ pub(super) struct Planned {
     agent: Option<Value>,
     /// The step whose thread it goes on in, with the agent of that one.
     goes_on: Option<(String, Option<Value>)>,
+    /// The step it is a worker of.
+    worker_of: Option<String>,
 }
 
 impl Planned {
@@ -113,8 +129,14 @@ impl Planned {
         Self {
             agent: planned(step, input, outputs),
             goes_on: earlier.map(|of| (of.id.clone(), planned(of, input, outputs))),
+            worker_of: worker_of(step).map(str::to_owned),
         }
     }
+}
+
+/// The step it is a worker of, if it is one.
+fn worker_of(step: &PlanStep) -> Option<&str> {
+    step.worker.as_ref().map(|worker| worker.of.as_str())
 }
 
 /// The input that says which agent does the step. `None` for a step no agent does.
@@ -141,7 +163,8 @@ pub(super) struct Agents<'a> {
 impl Agents<'_> {
     /// The agent that does the step, or did.
     pub(super) fn of(&self, step: &PlanStep) -> Option<Value> {
-        let given = names_agent(step).and_then(|_| self.assigned.given(&step.id));
+        let given = names_agent(step);
+        let given = given.and_then(|_| self.assigned.given_to(&step.id, worker_of(step)));
         let given = given.cloned();
         given.or_else(|| planned(step, self.input, self.outputs))
     }
@@ -236,6 +259,8 @@ pub enum AgentError {
     NotStarted(String),
     /// The step has another agent than the person saw.
     Stale(String),
+    /// The step works through a list that is there by now, so its workers have agents instead.
+    Unfolded(String),
 }
 
 impl fmt::Display for AgentError {
@@ -280,6 +305,11 @@ impl fmt::Display for AgentError {
                 f,
                 "The agent of step {step} was changed since this one was read, so nothing \
                  changed. Reload the run and choose again."
+            ),
+            Self::Unfolded(step) => write!(
+                f,
+                "Step {step} has become a step for each item of its list, so nothing changed. \
+                 Reload the run and choose for those."
             ),
         }
     }
@@ -336,18 +366,26 @@ struct Standing {
 }
 
 impl Standing {
-    fn read(transaction: &Transaction<'_>, run_id: &str) -> Result<Self, StoreError> {
+    /// The run, and the `plan` it follows with the steps it has by now.
+    fn read(
+        transaction: &Transaction<'_>,
+        run_id: &str,
+        plan: &Plan,
+    ) -> Result<(Self, Plan), StoreError> {
         live(transaction, run_id)?;
         let run = store::run(transaction, run_id)?;
         let outputs = store::checkpoints(transaction, run_id)?.into_iter();
-        Ok(Self {
+        let mut outputs = outputs
+            .map(|(step, checkpoint)| (step, checkpoint.output))
+            .collect();
+        let plan = plan.clone().unfolded(&mut outputs);
+        let standing = Self {
             run: run.ok_or_else(|| StoreError::NoRun(run_id.to_owned()))?,
             steps: store::steps(transaction, run_id)?,
-            outputs: outputs
-                .map(|(step, checkpoint)| (step, checkpoint.output))
-                .collect(),
+            outputs,
             assigned: read(transaction, run_id)?,
-        })
+        };
+        Ok((standing, plan))
     }
 
     fn record(&self, step: &str) -> Option<&Step> {
@@ -397,6 +435,13 @@ impl Standing {
         if !has_agent(step) {
             return Err(AgentError::NoAgent(name()));
         }
+        if step
+            .each
+            .as_ref()
+            .is_some_and(|each| each.workers.is_some())
+        {
+            return Err(AgentError::Unfolded(name()));
+        }
         let status = self.run.summary.status;
         match (when, lock(status, self.record(&step.id))) {
             (When::Ahead, None) => {}
@@ -440,8 +485,8 @@ impl WorkflowStore {
         when: When,
     ) -> Result<Vec<Needs>, AgentError> {
         self.snapshot(|transaction| {
-            let standing = Standing::read(transaction, run_id)?;
-            let checked = standing.check(plan, changes, when)?;
+            let (standing, plan) = Standing::read(transaction, run_id, plan)?;
+            let checked = standing.check(&plan, changes, when)?;
             Ok(checked.into_iter().map(|(_, needs)| needs).collect())
         })
     }
@@ -459,8 +504,8 @@ impl WorkflowStore {
     ) -> Result<(), AgentError> {
         let at = self.stamp();
         self.write(|transaction| {
-            let standing = Standing::read(transaction, run_id)?;
-            let checked = standing.check(plan, changes, when)?;
+            let (standing, plan) = Standing::read(transaction, run_id, plan)?;
+            let checked = standing.check(&plan, changes, when)?;
             let mut assigned = standing.assigned.clone();
             for (change, (step, needs)) in changes.iter().zip(checked) {
                 let agent = change.agent.clone();
@@ -475,7 +520,10 @@ impl WorkflowStore {
                     let thread = thread.and_then(|record| record.thread.as_ref());
                     thread.map(|thread| thread.thread_id.clone())
                 };
-                if agent.is_none() && left_thread_id.is_none() {
+                // A worker whose step was given another agent goes back to its plan's only by
+                // saying so itself.
+                let inherits = worker_of(step).is_some_and(|of| assigned.0.contains_key(of));
+                if agent.is_none() && left_thread_id.is_none() && !inherits {
                     assigned.0.remove(&step.id);
                     continue;
                 }
