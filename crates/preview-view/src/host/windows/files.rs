@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
+use tern_preview::address::{canonical_preview_path, local_preview_path};
 use url::Url;
 use wry::http::{Method, Request, Response, StatusCode};
 use wry::{RequestAsyncResponder, WebViewBuilder};
@@ -24,13 +25,8 @@ const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const REPARSE_POINT: u32 = 0x400;
 
-#[derive(Default)]
-struct Content {
-    roots: HashMap<String, PathBuf>,
-}
-
 #[derive(Clone, Default)]
-pub(super) struct Files(Arc<Mutex<Content>>);
+pub(super) struct Files(Arc<Mutex<HashMap<String, PathBuf>>>);
 
 impl Files {
     pub(super) fn register<'a>(
@@ -55,30 +51,22 @@ impl Files {
     pub(super) fn grant(&self, path: &Path, root: &Path) -> Option<String> {
         // Only the approved file/root arrive here. UNC and device paths
         // never become paths that a page can open.
-        if !(tern_preview::address::local_preview_path(root)
-            && tern_preview::address::local_preview_path(path))
-        {
+        if !local_preview_path(root) || !local_preview_path(path) {
             return None;
         }
-        let root = root.canonicalize().ok()?;
-        let path = path.canonicalize().ok()?;
-        if !(tern_preview::address::local_preview_path(&root)
-            && tern_preview::address::local_preview_path(&path))
-        {
-            return None;
-        }
+        let root = canonical_preview_path(root).ok()?;
+        let path = canonical_preview_path(path).ok()?;
         let relative = path.strip_prefix(&root).ok()?;
         let encoded = Url::from_file_path(Path::new(r"C:\").join(relative)).ok()?;
         let encoded = encoded.path().strip_prefix("/C:")?;
-        let mut content = self.0.lock().ok()?;
-        let id = content
-            .roots
+        let mut roots = self.0.lock().ok()?;
+        let id = roots
             .iter()
             .find(|(_, current)| **current == root)
             .map(|(key, _)| key.clone())
             .unwrap_or_else(|| {
                 let key = uuid::Uuid::new_v4().simple().to_string();
-                content.roots.insert(key.clone(), root);
+                roots.insert(key.clone(), root);
                 key
             });
         // Wry rewrites an initial custom URL, but load_url calls Navigate
@@ -100,7 +88,7 @@ impl Files {
         if relative.as_os_str().is_empty() || !relative.components().all(normal) {
             return None;
         }
-        let root = self.0.lock().ok()?.roots.get(id)?.clone();
+        let root = self.0.lock().ok()?.get(id)?.clone();
         Some((root, relative.to_owned()))
     }
 
@@ -124,18 +112,15 @@ impl Files {
         if let Ok(value) = content_type.parse() {
             reply.headers_mut().insert("content-type", value);
         }
-        reply.headers_mut().insert(
-            "referrer-policy",
-            wry::http::HeaderValue::from_static("no-referrer"),
-        );
-        reply.headers_mut().insert(
-            "cache-control",
-            wry::http::HeaderValue::from_static("no-store"),
-        );
-        reply.headers_mut().insert(
-            "x-content-type-options",
-            wry::http::HeaderValue::from_static("nosniff"),
-        );
+        for (header, value) in [
+            ("referrer-policy", "no-referrer"),
+            ("cache-control", "no-store"),
+            ("x-content-type-options", "nosniff"),
+        ] {
+            reply
+                .headers_mut()
+                .insert(header, wry::http::HeaderValue::from_static(value));
+        }
         reply
     }
 

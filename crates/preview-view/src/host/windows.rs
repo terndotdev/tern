@@ -262,9 +262,13 @@ impl WindowsWebView {
         world: World,
         finish: impl FnOnce(Result<String, String>) + 'static,
     ) {
-        let document = self.state.document.clone();
-        let generation = document.get();
-        scripts::evaluate(self.page(), body, world, document, generation, finish);
+        scripts::evaluate(
+            self.page(),
+            body,
+            world,
+            self.state.document.clone(),
+            finish,
+        );
     }
 }
 
@@ -290,9 +294,15 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
     let frames = state.clone();
     let loading = state.clone();
     let finished = state.clone();
-    let history = state.clone();
-    let address = state.clone();
-    let title = state.clone();
+    let reporting = state.clone();
+    let changed = move |page: Option<ICoreWebView2>| {
+        if let Some(page) = page {
+            reporting.report(&page, None);
+        }
+        Ok(())
+    };
+    let history = changed.clone();
+    let address = changed.clone();
     let dialog = state.clone();
     // SAFETY: All events run on the UI thread, and the view owns their
     // callable COM objects. Callbacks never read GPUI through a raw pointer.
@@ -390,29 +400,16 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
             &mut 0,
         )?;
         page.add_HistoryChanged(
-            &HistoryChangedEventHandler::create(Box::new(move |page, _| {
-                if let Some(page) = page {
-                    history.report(&page, None);
-                }
-                Ok(())
-            })),
+            &HistoryChangedEventHandler::create(Box::new(move |page, _| history(page))),
             &mut 0,
         )?;
         page.add_SourceChanged(
-            &SourceChangedEventHandler::create(Box::new(move |page, _| {
-                if let Some(page) = page {
-                    address.report(&page, None);
-                }
-                Ok(())
-            })),
+            &SourceChangedEventHandler::create(Box::new(move |page, _| address(page))),
             &mut 0,
         )?;
         page.add_DocumentTitleChanged(
             &webview2_com::DocumentTitleChangedEventHandler::create(Box::new(move |page, _| {
-                if let Some(page) = page {
-                    title.report(&page, None);
-                }
-                Ok(())
+                changed(page)
             })),
             &mut 0,
         )?;

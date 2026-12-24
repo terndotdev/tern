@@ -58,7 +58,6 @@ pub(super) fn evaluate(
     body: &str,
     world: World,
     document: Rc<Cell<u64>>,
-    generation: u64,
     finish: impl FnOnce(Result<String, String>) + 'static,
 ) {
     let params = json!({
@@ -67,6 +66,7 @@ pub(super) fn evaluate(
         "returnByValue": true,
         "allowUnsafeEvalBlockedByCSP": false,
     });
+    let generation = document.get();
     let run = move |page: &ICoreWebView2, context: Result<Option<i64>, String>| {
         if document.get() != generation {
             finish(Err(
@@ -149,13 +149,13 @@ pub(super) fn evaluate(
     });
 }
 
-fn capture(page: &ICoreWebView2, finish: impl FnOnce(Result<image::RgbaImage, String>) + 'static) {
+pub(super) fn picture(page: ICoreWebView2, detail: Detail, zoom: f64, answer: Answer<Screenshot>) {
     call(
-        page,
+        &page,
         "Page.captureScreenshot",
         json!({ "format": "png", "fromSurface": true }),
         move |result| {
-            finish(result.and_then(|result| {
+            let captured = result.and_then(|result| {
                 let encoded = result["data"]
                     .as_str()
                     .ok_or("WebView2 returned no picture.")?;
@@ -165,42 +165,37 @@ fn capture(page: &ICoreWebView2, finish: impl FnOnce(Result<image::RgbaImage, St
                 image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
                     .map(|image| image.into_rgba8())
                     .map_err(|error| error.to_string())
+            });
+            let _ = answer.send(captured.and_then(|image| {
+                let (width, height) = image.dimensions();
+                let long = width.max(height);
+                let scale = match detail {
+                    Detail::Full => 1.,
+                    Detail::Capped => (f64::from(PICTURE) / f64::from(long.max(1))).min(1.),
+                    Detail::Css => (1. / zoom).min(1.),
+                };
+                let width = (f64::from(width) * scale).round().max(1.) as u32;
+                let height = (f64::from(height) * scale).round().max(1.) as u32;
+                let image = if scale == 1. {
+                    image
+                } else {
+                    image::imageops::resize(
+                        &image,
+                        width,
+                        height,
+                        image::imageops::FilterType::Triangle,
+                    )
+                };
+                let mut png = Vec::new();
+                PngEncoder::new(&mut png)
+                    .write_image(&image, width, height, image::ExtendedColorType::Rgba8)
+                    .map_err(|error| error.to_string())?;
+                Ok(Screenshot {
+                    data: STANDARD.encode(png),
+                    width,
+                    height,
+                })
             }));
         },
     );
-}
-
-pub(super) fn picture(page: ICoreWebView2, detail: Detail, zoom: f64, answer: Answer<Screenshot>) {
-    capture(&page, move |result| {
-        let _ = answer.send(result.and_then(|image| {
-            let (width, height) = image.dimensions();
-            let long = width.max(height);
-            let scale = match detail {
-                Detail::Full => 1.,
-                Detail::Capped => (f64::from(PICTURE) / f64::from(long.max(1))).min(1.),
-                Detail::Css => (1. / zoom).min(1.),
-            };
-            let width = (f64::from(width) * scale).round().max(1.) as u32;
-            let height = (f64::from(height) * scale).round().max(1.) as u32;
-            let image = if scale == 1. {
-                image
-            } else {
-                image::imageops::resize(
-                    &image,
-                    width,
-                    height,
-                    image::imageops::FilterType::Triangle,
-                )
-            };
-            let mut png = Vec::new();
-            PngEncoder::new(&mut png)
-                .write_image(&image, width, height, image::ExtendedColorType::Rgba8)
-                .map_err(|error| error.to_string())?;
-            Ok(Screenshot {
-                data: STANDARD.encode(png),
-                width,
-                height,
-            })
-        }));
-    });
 }

@@ -130,7 +130,8 @@ pub fn open_file(path: &Path, place: Place<'_>) -> Result<Target, AddressError> 
     Ok(Target::File { path, root })
 }
 
-pub(crate) fn canonical_preview_path(path: &Path) -> Result<PathBuf, AddressError> {
+/// Resolves a local preview path without looking up network or device paths.
+pub fn canonical_preview_path(path: &Path) -> Result<PathBuf, AddressError> {
     if !local_preview_path(path) {
         return Err(AddressError::UnsupportedLocalPath);
     }

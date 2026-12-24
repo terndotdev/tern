@@ -134,12 +134,11 @@ pub(super) fn start(cx: &mut App) -> Option<mpsc::UnboundedReceiver<Click>> {
 
 pub(super) fn show(key: String, title: &str, body: &str, open: &str, cx: &mut App) {
     let shown = cx.try_global::<WindowsNotifications>().and_then(|state| {
-        state
-            .0
-            .try_borrow_mut()
-            .ok()?
-            .show(key, title, body, open)
-            .ok()
+        checked(
+            "prepare or show toast",
+            state.0.try_borrow_mut().ok()?.show(key, title, body, open),
+        )
+        .ok()
     });
     if let Some(count) = shown {
         badge::update(count);
@@ -206,47 +205,35 @@ impl State {
 
         self.serial = self.serial.wrapping_add(1);
         let tag = HSTRING::from(format!("{:x}{:x}", std::process::id(), self.serial));
-        let content = checked("create toast XML document", XmlDocument::new())?;
-        checked(
-            "load toast XML",
-            content.LoadXml(&HSTRING::from(toast_xml(title, body, open))),
-        )?;
-        let native = checked(
-            "create toast",
-            ToastNotification::CreateToastNotification(&content),
-        )?;
-        checked("set toast group", native.SetGroup(&HSTRING::from(GROUP)))?;
-        checked("set toast tag", native.SetTag(&tag))?;
+        let content = XmlDocument::new()?;
+        content.LoadXml(&HSTRING::from(toast_xml(title, body, open)))?;
+        let native = ToastNotification::CreateToastNotification(&content)?;
+        native.SetGroup(&HSTRING::from(GROUP))?;
+        native.SetTag(&tag)?;
         let activation = Activation(Arc::new(AtomicBool::new(true)));
         let clicks = self.clicks.clone();
         let (target, live) = (key.clone(), activation.clone());
-        let clicked = checked(
-            "register toast activation",
-            native.Activated(&TypedEventHandler::new(move |_, _| {
-                if live.is_current() {
-                    let _ = clicks.send(Click {
-                        key: target.clone(),
-                        windows: live.clone(),
-                    });
-                }
-                Ok(())
-            })),
-        )?;
+        let clicked = native.Activated(&TypedEventHandler::new(move |_, _| {
+            if live.is_current() {
+                let _ = clicks.send(Click {
+                    key: target.clone(),
+                    windows: live.clone(),
+                });
+            }
+            Ok(())
+        }))?;
         let failures = self.failures.clone();
         let (target, live) = (key.clone(), activation.clone());
-        let failed = checked(
-            "register toast failure",
-            native.Failed(&TypedEventHandler::new(
-                move |_, args: Ref<ToastFailedEventArgs>| {
-                    match args.ok().and_then(|args| args.ErrorCode()) {
-                        Ok(code) => report("deliver toast", code),
-                        Err(error) => report("read toast failure", error.code()),
-                    }
-                    let _ = failures.send((target.clone(), live.clone()));
-                    Ok(())
-                },
-            )),
-        )?;
+        let failed = native.Failed(&TypedEventHandler::new(
+            move |_, args: Ref<ToastFailedEventArgs>| {
+                match args.ok().and_then(|args| args.ErrorCode()) {
+                    Ok(code) => report("deliver toast", code),
+                    Err(error) => report("read toast failure", error.code()),
+                }
+                let _ = failures.send((target.clone(), live.clone()));
+                Ok(())
+            },
+        ))?;
         let toast = Toast {
             native,
             tag,

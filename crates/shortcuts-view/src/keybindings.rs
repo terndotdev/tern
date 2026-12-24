@@ -154,21 +154,25 @@ impl Keys {
         text
     }
 
-    /// The shortcut as its desktop shows it, such as `Ctrl+Shift+F` or
-    /// `⇧⌘F`. Escape reads `Esc` because its symbol resembles the reset button.
+    /// Ctrl desktops name the modifiers and join them with plus signs.
+    #[cfg(any(target_os = "linux", windows))]
     pub fn symbols(&self) -> String {
-        if tern_ui::shortcut::PRIMARY_IS_CONTROL {
-            return tern_ui::shortcut::named_label(
-                gpui_kit::Modifiers {
-                    control: self.ctrl,
-                    alt: self.alt,
-                    shift: self.shift,
-                    platform: self.cmd,
-                    function: self.function,
-                },
-                &self.key,
-            );
-        }
+        tern_ui::shortcut::named_label(
+            gpui_kit::Modifiers {
+                control: self.ctrl,
+                alt: self.alt,
+                shift: self.shift,
+                platform: self.cmd,
+                function: self.function,
+            },
+            &self.key,
+        )
+    }
+
+    /// The modifiers in macOS order ⌃⌥⇧⌘, then the key, as `⇧⌘F`. Escape
+    /// reads `Esc`, since its symbol looks like the list's reset buttons.
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn symbols(&self) -> String {
         let mut text = String::new();
         if self.function {
             text.push_str("fn");

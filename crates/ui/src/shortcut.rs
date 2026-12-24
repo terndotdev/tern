@@ -5,22 +5,21 @@ use gpui_kit::Modifiers;
 /// Ctrl on Linux and Windows, Command on macOS.
 pub const PRIMARY_IS_CONTROL: bool = cfg!(any(target_os = "linux", windows));
 
-/// The name of the platform modifier in a shortcut with named keys.
-const PLATFORM_KEY_NAME: &str = if cfg!(windows) { "Win" } else { "Super" };
-
 /// Names joined with plus signs, as Linux and Windows display shortcuts.
 pub fn named_label(modifiers: Modifiers, key: &str) -> String {
     let mut text = String::new();
     for (held, name) in [
-        (modifiers.control, "Ctrl"),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-        (modifiers.platform, PLATFORM_KEY_NAME),
-        (modifiers.function, "Fn"),
+        (modifiers.control, "Ctrl+"),
+        (modifiers.alt, "Alt+"),
+        (modifiers.shift, "Shift+"),
+        (
+            modifiers.platform,
+            if cfg!(windows) { "Win+" } else { "Super+" },
+        ),
+        (modifiers.function, "Fn+"),
     ] {
         if held {
             text.push_str(name);
-            text.push('+');
         }
     }
     match key {

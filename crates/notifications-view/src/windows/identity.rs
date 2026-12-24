@@ -66,7 +66,10 @@ impl Registration {
         let portable = if is_installed(&folder.join("tern.lnk")) {
             None
         } else {
-            Some(Portable::register(&folder)?)
+            Some(checked(
+                "register portable shortcut",
+                Portable::register(&folder),
+            )?)
         };
         Ok(Self {
             _portable: portable,
@@ -103,17 +106,11 @@ fn is_installed(path: &Path) -> bool {
 }
 
 fn app_id_property() -> windows::core::Result<PROPVARIANT> {
+    let source = PROPVARIANT::from(APP_ID);
     let mut id = PROPVARIANT::default();
     // SAFETY: The destination is empty and owns the string allocated by
     // PropVariantChangeType. The call only borrows the BSTR source.
-    unsafe {
-        PropVariantChangeType(
-            &mut id,
-            &PROPVARIANT::from(APP_ID),
-            PVCHF_DEFAULT,
-            VT_LPWSTR,
-        )?
-    };
+    unsafe { PropVariantChangeType(&mut id, &source, PVCHF_DEFAULT, VT_LPWSTR)? };
     Ok(id)
 }
 
@@ -130,10 +127,7 @@ struct Portable(PathBuf);
 impl Portable {
     fn register(folder: &Path) -> windows::core::Result<Self> {
         static SERIAL: AtomicU32 = AtomicU32::new(0);
-        let exe = checked(
-            "locate portable executable",
-            std::env::current_exe().map_err(Into::into),
-        )?;
+        let exe = std::env::current_exe().map_err(windows::core::Error::from)?;
         let pid = std::process::id();
         // Reserving with create_new prevents clobbering another shortcut,
         // including when Windows reuses a PID after a crash.
@@ -143,7 +137,7 @@ impl Portable {
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(_) => break Self(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return checked("reserve portable shortcut", Err(error.into())),
+                Err(error) => return Err(error.into()),
             }
         };
         let exe = wide(&exe);
@@ -151,23 +145,17 @@ impl Portable {
         // SAFETY: All COM objects stay on the GPUI thread. The only target
         // is current_exe(), and the link has no arguments or external data.
         unsafe {
-            let link: IShellLinkW = checked(
-                "create ShellLink",
-                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER),
-            )?;
-            checked("set shortcut target", link.SetPath(PCWSTR(exe.as_ptr())))?;
-            checked("set shortcut description", link.SetDescription(w!("tern")))?;
-            let properties = checked(
-                "open shortcut property store",
-                link.cast::<IPropertyStore>(),
-            )?;
-            let id = checked("convert AppUserModelID", app_id_property())?;
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(PCWSTR(exe.as_ptr()))?;
+            link.SetDescription(w!("tern"))?;
+            let properties = link.cast::<IPropertyStore>()?;
+            let id = app_id_property()?;
             checked(
                 "set shortcut AppUserModelID",
                 properties.SetValue(&PKEY_AppUserModel_ID, &id),
             )?;
-            checked("commit shortcut properties", properties.Commit())?;
-            let persist = checked("open shortcut persistence", link.cast::<IPersistFile>())?;
+            properties.Commit()?;
+            let persist = link.cast::<IPersistFile>()?;
             checked(
                 "save portable shortcut",
                 persist.Save(PCWSTR(path.as_ptr()), false),

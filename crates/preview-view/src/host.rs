@@ -78,34 +78,33 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
         };
     }
     #[cfg(windows)]
-    {
+    let web_view: Box<dyn WebView> = {
         use tern_preview::host::HostEvent;
         use windows::{OpenError, WindowsWebView};
 
-        // A WebView2 child HWND covers GPUI. Only the browser panel
-        // manages its visibility, so the inline and offscreen renderers
-        // keep their fallback rather than covering the main window.
-        let web_view: Box<dyn WebView> = if storage == Storage::None {
-            Box::new(Unavailable::new(events))
-        } else {
+        // Inline and offscreen renderers cannot host a child HWND.
+        let event = if storage == Storage::Shared {
             match WindowsWebView::open(window, cx, events.clone()) {
-                Ok(view) => Box::new(view),
-                Err(OpenError::MissingRuntime) => {
-                    Box::new(Unavailable::with_event(events, HostEvent::WebView2Missing))
+                Ok(view) => {
+                    return Host {
+                        web_view: Box::new(view),
+                        page: None,
+                    };
                 }
-                Err(OpenError::Unavailable) => Box::new(Unavailable::new(events)),
+                Err(OpenError::MissingRuntime) => HostEvent::WebView2Missing,
+                Err(OpenError::Unavailable) => HostEvent::Unavailable,
             }
+        } else {
+            HostEvent::Unavailable
         };
-        Host {
-            web_view,
-            page: None,
-        }
-    }
+        Box::new(Unavailable::with_event(events, event))
+    };
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (window, cx, storage);
     #[cfg(not(windows))]
+    let web_view = Box::new(Unavailable::new(events));
     Host {
-        web_view: Box::new(Unavailable::new(events)),
+        web_view,
         page: None,
         #[cfg(target_os = "linux")]
         raster: None,

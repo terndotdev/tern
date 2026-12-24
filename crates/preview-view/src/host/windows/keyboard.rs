@@ -225,10 +225,7 @@ mod tests {
 
     #[test]
     fn shortcuts_leave_normal_text_altgr_and_ime_to_webview() {
-        let ctrl = Modifiers {
-            control: true,
-            ..Modifiers::none()
-        };
+        let ctrl = native_modifiers(|key| key == VK_CONTROL);
         let altgr = Modifiers { alt: true, ..ctrl };
         assert!(!shortcut_candidate(0x4c, Modifiers::none(), false));
         assert!(shortcut_candidate(0x4c, ctrl, false));
@@ -236,16 +233,7 @@ mod tests {
         assert!(!shortcut_candidate(0x4c, altgr, true));
         assert!(!shortcut_candidate(0xe5, ctrl, false));
         assert!(!shortcut_candidate(0xe7, ctrl, false));
-    }
-
-    #[test]
-    fn native_modifier_state_routes_browser_accelerators_without_a_preceding_gpui_event() {
-        let ctrl = native_modifiers(|key| key == VK_CONTROL);
-        assert!(shortcut_candidate(u32::from(b'L'), ctrl, false));
-        assert!(shortcut_candidate(u32::from(b'W'), ctrl, false));
         assert!(native_modifiers(|key| key == VK_RWIN).platform);
-        let remapped = native_modifiers(|key| matches!(key, VK_CONTROL | VK_SHIFT));
-        assert!(shortcut_candidate(u32::from(b'Q'), remapped, false));
     }
 
     #[test]

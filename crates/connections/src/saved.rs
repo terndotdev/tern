@@ -207,17 +207,14 @@ impl SavedTokens {
 }
 
 fn store() -> SavedTokens {
-    #[cfg(windows)]
+    #[cfg(any(target_os = "linux", windows))]
     if std::env::var("TERN_KEYCHAIN").as_deref() != Ok("off") {
+        #[cfg(windows)]
+        let store = Box::new(credential_manager::CredentialManager);
+        #[cfg(target_os = "linux")]
+        let store = Box::new(secret_service::SecretService::default());
         return SavedTokens {
-            store: Box::new(credential_manager::CredentialManager),
-            legacy: Some(token_file::TokenFile(TOKEN_FILE)),
-        };
-    }
-    #[cfg(target_os = "linux")]
-    if std::env::var("TERN_KEYCHAIN").as_deref() != Ok("off") {
-        return SavedTokens {
-            store: Box::new(secret_service::SecretService::default()),
+            store,
             legacy: Some(token_file::TokenFile(TOKEN_FILE)),
         };
     }
@@ -840,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn token_migration_keeps_each_origin_and_uses_the_secure_copy_on_retry() {
+    fn secret_service_migration_keeps_each_origin_and_uses_the_secure_copy_on_retry() {
         let store = MemoryStore::default();
         let legacy = MemoryStore::holding(&[(A, "fake-old-a"), (B, "fake-old-b")]);
         assert_eq!(
@@ -865,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn token_migration_keeps_plaintext_sources_when_the_store_is_locked() {
+    fn secret_service_migration_keeps_plaintext_sources_when_the_store_is_locked() {
         let store = MemoryStore::holding(&[(B, "fake-secure-b")]).locked();
         let legacy = MemoryStore::holding(&[(A, "fake-old-a")]);
         let (file, old) = parse(&format!(r#"{{"origin":"{B}","token":"fake-inline-b"}}"#)).unwrap();
@@ -879,7 +876,7 @@ mod tests {
     }
 
     #[test]
-    fn token_migration_keeps_the_old_copy_until_the_write_reads_back() {
+    fn secret_service_migration_keeps_the_old_copy_until_the_write_reads_back() {
         let store = MemoryStore {
             loses_write: true,
             ..MemoryStore::default()
