@@ -33,7 +33,7 @@ jobs:
         env:
           # The platforms a release tag ships, each listed in
           # .github/release-platforms.json with its release-<id> job below.
-          READY_PLATFORMS: "macos linux"
+          READY_PLATFORMS: "macos linux windows"
         shell: python
         run: |
           import datetime
