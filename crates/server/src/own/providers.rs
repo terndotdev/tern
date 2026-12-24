@@ -11,10 +11,13 @@
 //!   [`Subscription`]s that stop when dropped.
 //! - **MCP server sign-in** (`provider.mcpSignIn.*`) is upstream's `McpSignIn`: own mode finds the
 //!   thread's provider thread and its live session, whose adapter runs the sign-in.
+//! - **Global skills.** `provider.skills.*`, tern's own, read and change an agent's own global
+//!   skills (`global_skills`).
 //!
 //! The registry starts with own mode ([`Providers::start`], `start`); until then the list is
 //! empty and the setup methods say so.
 
+mod global_skills;
 mod google;
 pub(super) use google::google_removal;
 mod hooks;
@@ -29,6 +32,10 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use serde_json::{Value, json};
+use tern_protocol::global_skills::{
+    CREATE_GLOBAL_SKILL, DELETE_GLOBAL_SKILL, LIST_GLOBAL_SKILLS, READ_GLOBAL_SKILL,
+    UPDATE_GLOBAL_SKILL,
+};
 use tern_server_providers::Registry;
 use tern_server_providers::auth::SetupError;
 use tern_server_providers::drivers::claude::{ClaudeInstance, claude_instance};
@@ -57,6 +64,8 @@ pub enum StreamEvent {
 pub struct Providers {
     started: OnceLock<Started>,
     shadow_check: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a call reads or changes a provider's global skills.
+    global_skills: Arc<tokio::sync::Mutex<()>>,
     /// The registry's list, as the config stream sends it.
     list: watch::Sender<Value>,
     /// The Codex adapter, whose live app-servers answer for their instances' usage.
@@ -71,6 +80,7 @@ impl Default for Providers {
         Self {
             started: OnceLock::new(),
             shadow_check: Default::default(),
+            global_skills: Default::default(),
             list: watch::Sender::new(json!([])),
             codex: OnceLock::new(),
             probed_manifest: Mutex::new(None),
@@ -151,6 +161,7 @@ fn decode(method: &str, payload: Option<Value>) -> Option<Value> {
     }
     let takes_instance = method.starts_with("provider.auth.")
         || method.starts_with("provider.install.")
+        || method.starts_with("provider.skills.")
         || method == "server.checkClaudeAccount"
         || (method == "provider.consumeResetCredit" && !input.contains_key("sourceId"));
     if method == "server.checkClaudeAccount"
@@ -304,6 +315,10 @@ impl Providers {
             "provider.install.start" => answered(started.installation.start(&input).await),
             "provider.install.cancel" => answered(started.installation.cancel(&input).await),
             "provider.install.remove" => answered(started.installation.remove(&input).await),
+            LIST_GLOBAL_SKILLS | READ_GLOBAL_SKILL | CREATE_GLOBAL_SKILL | UPDATE_GLOBAL_SKILL
+            | DELETE_GLOBAL_SKILL => {
+                global_skills::call(self, &started.registry, method, &input).await
+            }
             _ => Answer::Defect(format!("{method} is not a provider method")),
         }
     }

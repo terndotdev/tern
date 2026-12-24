@@ -176,6 +176,7 @@ impl Environment {
                 "usagePriceOverrides": true,
                 "usageModelAliases": true,
                 "customSkills": true,
+                "globalSkills": true,
                 "customHooks": true,
                 "workflows": true,
                 "workflowDefinitions": true,

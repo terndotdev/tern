@@ -768,7 +768,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | "provider.auth.logout"
         | "provider.install.start"
         | "provider.install.cancel"
-        | "provider.install.remove" => {
+        | "provider.install.remove"
+        | tern_protocol::global_skills::LIST_GLOBAL_SKILLS
+        | tern_protocol::global_skills::READ_GLOBAL_SKILL
+        | tern_protocol::global_skills::CREATE_GLOBAL_SKILL
+        | tern_protocol::global_skills::UPDATE_GLOBAL_SKILL
+        | tern_protocol::global_skills::DELETE_GLOBAL_SKILL => {
             let input: Option<Value> =
                 payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
             let method = tag.to_owned();

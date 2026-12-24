@@ -53,7 +53,7 @@ async fn write(root: PathBuf, skills: Value) {
 /// Checks each live instance of a driver that receives the skills again, so its list of skills
 /// is current.
 async fn recheck(registry: &Arc<Registry>) {
-    let checks = registry
+    let receivers = registry
         .live()
         .into_iter()
         .filter(|(_, entry, _)| {
@@ -62,11 +62,18 @@ async fn recheck(registry: &Arc<Registry>) {
                 .and_then(|kind| registry.driver(kind))
                 .is_some_and(|driver| driver.metadata().receives_custom_skills)
         })
-        .map(|(id, _, _)| {
-            let registry = registry.clone();
-            async move {
-                registry.refresh_instance(&id).await;
-            }
-        });
+        .map(|(id, _, _)| id)
+        .collect();
+    check_again(registry, receivers).await;
+}
+
+/// Checks the instances `ids` again, all at once.
+pub(super) async fn check_again(registry: &Arc<Registry>, ids: Vec<String>) {
+    let checks = ids.into_iter().map(|id| {
+        let registry = registry.clone();
+        async move {
+            registry.refresh_instance(&id).await;
+        }
+    });
     futures_util::future::join_all(checks).await;
 }
