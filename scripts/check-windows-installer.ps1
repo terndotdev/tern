@@ -28,5 +28,5 @@ Copy-Item scripts/install-windows.ps1 $current
 python scripts/smoke-windows-installer.py --disposable-profile `
     --old-installer "$old/tern-windows-x86_64.exe" --old-bundle $bundle `
     --installer "$current/tern-windows-x86_64.exe" --bundle $bundle `
-    --logs "$work/installer-logs" --check-script
+    --logs "$work/installer-logs" --check-script --iscc $iscc
 exit $LASTEXITCODE

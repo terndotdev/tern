@@ -53,6 +53,33 @@ def install(exe, log, *options, succeeds=True):
     )
     if (result.returncode == 0) != succeeds:
         raise RuntimeError(f"{exe.name} exited {result.returncode}. See {log}")
+    return result.returncode
+
+
+def check_ownership_failure(compiler, bundle, scratch, shortcut, log):
+    import winreg
+
+    # Compile a throwaway copy with an overlong registry key component for
+    # this write alone. Exercise the real error path without changing ACLs.
+    script = scratch / "scripts/windows-installer.iss"
+    icon = Path("crates/app/windows/tern.ico")
+    script.parent.mkdir()
+    (scratch / icon).parent.mkdir(parents=True)
+    shutil.copyfile(HERE.parent / icon, scratch / icon)
+    source = (HERE / script.name).read_text(encoding="utf-8")
+    target = "RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash',"
+    if source.count(target) != 1:
+        raise RuntimeError("could not inject the shortcut ownership failure")
+    invalid = target.replace("UninstallKey", "UninstallKey + '\\" + "x" * 300 + "'")
+    script.write_text(source.replace(target, invalid), encoding="utf-8")
+    subprocess.run(
+        [str(compiler), f"/O{scratch}", str(script)], timeout=600, check=True,
+        env={**os.environ, "TERN_INSTALLER_BUNDLE": str(bundle), "TERN_INSTALLER_VERSION": "0.0.0"},
+    )
+    code = install(scratch / "tern-windows-x86_64.exe", log, succeeds=False)
+    account = registration(winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY)
+    if code != 10 or not account or account.get("ShortcutHash") or os.path.lexists(shortcut):
+        raise RuntimeError(f"failed shortcut registration left an incomplete rollback. See {log}")
 
 
 def check_install_script(exe, installed):
@@ -234,6 +261,10 @@ def run(args):
         state.write_bytes(b"fake database")
         saved = {path: path.read_bytes() for path in (settings, state)}
 
+        if args.iscc:
+            check_ownership_failure(args.iscc, args.old_bundle, scratch, shortcut, args.logs / "ownership.log")
+        # With fault injection this retries Setup. After uninstall, the
+        # replacement test below must still be able to do a fresh install.
         install(args.old_installer, args.logs / "install.log")
         old_version = check_registration(installed, shortcut)
         check_payload(args.old_bundle, installed)
@@ -284,6 +315,7 @@ def main():
     for name in ("old-installer", "old-bundle", "installer", "bundle", "logs"):
         parser.add_argument(f"--{name}", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--disposable-profile", action="store_true", required=True)
+    parser.add_argument("--iscc", type=Path, help="also compile and test a failed shortcut registry write")
     parser.add_argument("--check-script", action="store_true",
                         help="also test install-windows.ps1 beside the old installer using pwsh")
     args = parser.parse_args()

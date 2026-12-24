@@ -83,7 +83,7 @@ accounts outside the VM.
 python scripts/smoke-windows-installer.py --disposable-profile `
   --old-installer .\old-setup\tern-windows-x86_64.exe --old-bundle .\old-bundle `
   --installer .\installer\tern-windows-x86_64.exe --bundle .\tern-windows-x86_64 `
-  --logs .\installer-smoke-logs
+  --logs .\installer-smoke-logs --iscc 'C:\Program Files\Inno Setup 7\ISCC.exe'
 ```
 
 The check reads the current user's shortcut and uninstall registration, compares
@@ -91,6 +91,9 @@ installed files to the bundles, starts the GUI and its local server on the same
 scratch profile across the upgrade, and checks that upgrade and removal preserve
 fake data separately in the disposable Windows profile. It also checks that
 Setup refuses a shortcut collision and preserves a replaced shortcut.
+With `--iscc`, the check compiles a temporary installer that cannot save
+the shortcut hash. It expects exit code `10` and no orphaned shortcut,
+then retries Setup, upgrades, uninstalls and installs again.
 The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifications.
 It leaves the fake data and logs for inspection. Also try the interactive
 installer from a standard-user account on Windows 11, confirm the UAC and

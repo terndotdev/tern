@@ -40,10 +40,14 @@ const
   ReparsePoint = $400;
   DirectoryAttribute = $10;
   GenericWrite = $40000000;
+  DeleteAccess = $10000;
+  CreateNew = 1;
+  FileDispositionInfo = 4;
   ShareReadWriteDelete = 7;
   OpenExisting = 3;
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdentifier}_is1';
   OwnershipError = 'The Start menu shortcut ownership could not be saved. Run Setup again to retry.';
+  ShortcutCreateError = 'The Start menu shortcut could not be created. Run Setup again to retry.';
 
 var
   LegacyShortcutLog: Cardinal;
@@ -57,6 +61,12 @@ function OpenFile(Path: String; Access, Share: LongWord; Security: NativeUInt;
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: NativeInt): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+function WriteFile(Handle: NativeInt; Data: AnsiString; Size: Cardinal;
+  var Written: Cardinal; Overlapped: NativeUInt): Boolean;
+  external 'WriteFile@kernel32.dll stdcall';
+function SetFileInformationByHandle(Handle: NativeInt; InfoClass: Cardinal;
+  var DeleteOnClose: Byte; Size: Cardinal): Boolean;
+  external 'SetFileInformationByHandle@kernel32.dll stdcall';
 
 function ExpectedDir: String;
 begin
@@ -88,28 +98,58 @@ begin
   end;
 end;
 
+procedure SaveOwnership;
+begin
+  if not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
+    RaiseException(OwnershipError);
+end;
+
 procedure PublishShortcut;
 var
-  Staged, Hash: String;
+  Data: AnsiString;
+  Handle: NativeInt;
+  Written: Cardinal;
+  DeleteOnClose: Byte;
 begin
   // A retry after a missing shortcut must not mistake this install for a legacy one.
   if not RegWriteDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) then
     RaiseException(OwnershipError);
 
-  // Never write through an existing path. A user may have created it after preflight.
-  if FileAttributes(ShortcutPath) = InvalidAttributes then
+  if FileAttributes(ShortcutPath) <> InvalidAttributes then
   begin
-    ShortcutHash := '';
-    Staged := ExpandConstant('{tmp}\tern.lnk');
-    Hash := LinkHash(Staged);
-    if (Hash <> '') and CopyFile(Staged, ShortcutPath, True) then
-      ShortcutHash := Hash
-    else if FileAttributes(ShortcutPath) = InvalidAttributes then
-      RaiseException('The Start menu shortcut could not be created. Run Setup again to retry.');
+    SaveOwnership;
+    exit;
   end;
 
-  if not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
-    RaiseException(OwnershipError);
+  if not LoadStringFromFile(ExpandConstant('{tmp}\tern.lnk'), Data) or (Length(Data) = 0) then
+    RaiseException(ShortcutCreateError);
+
+  // Reserve a new file exclusively. Never adopt a link that won the race.
+  Handle := OpenFile(ShortcutPath, GenericWrite or DeleteAccess, 0, 0, CreateNew, 0, 0);
+  if Handle = -1 then
+  begin
+    if FileAttributes(ShortcutPath) = InvalidAttributes then
+      RaiseException(ShortcutCreateError);
+    ShortcutHash := '';
+    SaveOwnership;
+    exit;
+  end;
+  try
+    try
+      if not WriteFile(Handle, Data, Length(Data), Written, 0) or (Written <> Length(Data)) then
+        RaiseException(ShortcutCreateError);
+      ShortcutHash := GetSHA256OfString(Data);
+      SaveOwnership;
+    except
+      // Roll back this handle only. Closing it first could delete a user's replacement.
+      DeleteOnClose := 1;
+      if not SetFileInformationByHandle(Handle, FileDispositionInfo, DeleteOnClose, 1) then
+        RaiseException('Could not roll back the Start menu shortcut. Rename it before retrying Setup.');
+      RaiseException(GetExceptionMessage);
+    end;
+  finally
+    CloseHandle(Handle);
+  end;
 end;
 
 function ContainsLink(Dir: String): Boolean;
