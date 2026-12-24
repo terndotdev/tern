@@ -29,33 +29,21 @@ use tern_protocol::scheduled_task::{
 use tern_protocol::shell::ModelSelection;
 use tern_providers_interface::ModelChoice;
 use tern_providers_interface::modes;
-use tern_scheduled::schedule::{self as schedules, Draft, Kind, Preset, Unit};
+use tern_scheduled::schedule::{self as schedules, Kind};
 
 use crate::host::{self, ScheduledState, ScheduledTasksShown, TaskChoices};
 use crate::pickers;
+use crate::schedule_editor::{Changed, ScheduleEditor, segmented, zone_label};
 use crate::text::t;
 use tern_scheduled::server::ScheduledTaskCall;
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use tern_ui::text;
-
-/// How many coming runs the form lists.
-const PREVIEW_RUNS: usize = 3;
 
 /// The zone the server runs fixed times in, when it said and tern knows it.
 fn server_zone(list: &ScheduledTaskList) -> Option<TimeZone> {
     list.time_zone
         .as_deref()
         .and_then(|name| TimeZone::get(name).ok())
-}
-
-/// What the zone is called in a note: its name and abbreviation now.
-fn zone_label(zone: &TimeZone, now: Timestamp) -> String {
-    let short = schedules::zone_name(zone, now);
-    match zone.iana_name() {
-        Some(name) if name != short => format!("{name} ({short})"),
-        Some(name) => name.to_owned(),
-        None => short,
-    }
 }
 
 /// The active server's tasks, as the settings page shows them.
@@ -458,10 +446,7 @@ pub struct TaskForm {
     editing: Option<ScheduledTask>,
     name: Entity<InputState>,
     prompt: Entity<TextareaState>,
-    time: Entity<InputState>,
-    every: Entity<InputState>,
-    date: Entity<InputState>,
-    date_time: Entity<InputState>,
+    schedule: Entity<ScheduleEditor>,
     project: Option<ProjectId>,
     /// The model the user chose. A new task takes its project's.
     model: Option<ModelSelection>,
@@ -471,13 +456,10 @@ pub struct TaskForm {
     /// The project's default branch, which a new worktree starts from, and
     /// whether its folder is a repository, once listed.
     refs: Option<(ProjectId, Option<String>, bool)>,
-    draft: Draft,
-    /// The server's zone for fixed times.
-    zone: Option<TimeZone>,
     enabled: bool,
     error: Option<SharedString>,
     saving: bool,
-    _typing: Vec<Subscription>,
+    _typing: [Subscription; 3],
     _refs: Option<Task<()>>,
 }
 
@@ -489,28 +471,14 @@ impl TaskForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let st = t(cx);
-        let local = TimeZone::system();
-        let now = Timestamp::now();
-        let mut draft = task.as_ref().map_or_else(
-            || Draft::new(now, &local),
-            |task| Draft::from_schedule(&task.schedule, &local),
-        );
-        draft.set_once_default(now, &local);
-        let field =
-            |value: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
-                let (value, placeholder) = (value.to_owned(), placeholder.to_owned());
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                })
-            };
-        let name = field(
-            task.as_ref().map_or("", |task| task.title.as_str()),
-            st.name_placeholder,
-            window,
-            cx,
-        );
+        let title = task
+            .as_ref()
+            .map_or(String::new(), |task| task.title.clone());
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(st.name_placeholder)
+                .default_value(title)
+        });
         let prompt_text = task
             .as_ref()
             .map_or(String::new(), |task| task.prompt.clone());
@@ -521,24 +489,14 @@ impl TaskForm {
             prompt.set_value(prompt_text, window, cx);
             prompt
         });
-        let time = field(&draft.time, "09:00", window, cx);
-        let every = field(&draft.every, "15", window, cx);
-        let date = field(&draft.date, "2026-12-03", window, cx);
-        let date_time = field(&draft.date_time, "14:00", window, cx);
-        let mut typing = Vec::new();
-        for input in [&name, &time, &every, &date, &date_time] {
-            typing.push(cx.subscribe(input, |this, _, event: &InputEvent, cx| {
-                if let InputEvent::Change = event {
-                    this.sync(cx);
-                }
-            }));
-        }
-        typing.push(cx.subscribe(&prompt, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.error = None;
-                cx.notify();
-            }
-        }));
+        const KINDS: &[Kind] = &[Kind::Fixed, Kind::Once, Kind::Interval];
+        let saved = task.as_ref().map(|task| &task.schedule);
+        let schedule = cx.new(|cx| ScheduleEditor::new(saved, KINDS, zone, window, cx));
+        let typing = [
+            cx.subscribe(&name, |this, _, event, cx| this.typed(event, cx)),
+            cx.subscribe(&prompt, |this, _, event, cx| this.typed(event, cx)),
+            cx.subscribe(&schedule, |this, _, _: &Changed, cx| this.changed(cx)),
+        ];
         let choices = host::task_choices(cx);
         let project = task
             .as_ref()
@@ -566,15 +524,10 @@ impl TaskForm {
             editing: task,
             name,
             prompt,
-            time,
-            every,
-            date,
-            date_time,
+            schedule,
             project: None,
             place,
             refs: None,
-            draft,
-            zone,
             error: None,
             saving: false,
             _typing: typing,
@@ -584,13 +537,13 @@ impl TaskForm {
         form
     }
 
-    /// Reads the schedule's fields into the draft.
-    fn sync(&mut self, cx: &mut Context<Self>) {
-        let value = |input: &Entity<InputState>, cx: &App| input.read(cx).value().to_string();
-        self.draft.time = value(&self.time, cx);
-        self.draft.every = value(&self.every, cx);
-        self.draft.date = value(&self.date, cx);
-        self.draft.date_time = value(&self.date_time, cx);
+    fn typed(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        if let InputEvent::Change = event {
+            self.changed(cx);
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         cx.notify();
     }
@@ -691,7 +644,7 @@ impl TaskForm {
             cx.notify();
             return;
         };
-        let schedule = match self.draft.schedule(Timestamp::now(), &TimeZone::system()) {
+        let schedule = match self.schedule.read(cx).schedule() {
             Ok(schedule) => schedule,
             Err(error) => {
                 self.error = Some(error.message(locale).into());
@@ -735,23 +688,6 @@ impl TaskForm {
             });
         })
         .detach();
-    }
-
-    fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        self.draft.kind = kind;
-        self.error = None;
-        cx.notify();
-    }
-
-    fn apply_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft.apply(preset, &TimeZone::system());
-        let (time, every) = (self.draft.time.clone(), self.draft.every.clone());
-        self.time
-            .update(cx, |input, cx| input.set_value(time, window, cx));
-        self.every
-            .update(cx, |input, cx| input.set_value(every, window, cx));
-        self.error = None;
-        cx.notify();
     }
 
     fn render_project(&self, choices: &TaskChoices, cx: &mut Context<Self>) -> AnyElement {
@@ -895,215 +831,6 @@ impl TaskForm {
             }))
             .into_any_element()
     }
-
-    fn render_schedule(&self, cx: &mut Context<Self>) -> AnyElement {
-        let st = t(cx);
-        let locale = text::locale(cx);
-        let theme = cx.theme();
-        let local = TimeZone::system();
-        let now = Timestamp::now();
-        let form = cx.weak_entity();
-        let presets = h_flex()
-            .flex_wrap()
-            .gap_1p5()
-            .children(Preset::ALL.map(|preset| {
-                let form = form.clone();
-                let words = schedules::describe(&preset.schedule(), None, &local, now, locale);
-                Button::new(SharedString::from(format!("preset-{preset:?}")))
-                    .outline()
-                    .xsmall()
-                    .label(words)
-                    .on_click(move |_, window, cx| {
-                        let _ = form.update(cx, |form, cx| form.apply_preset(preset, window, cx));
-                    })
-            }));
-        let form = cx.weak_entity();
-        let kinds = segmented(
-            "task-kind",
-            vec![
-                (Kind::Fixed, st.kind_fixed),
-                (Kind::Once, st.kind_once),
-                (Kind::Interval, st.kind_interval),
-            ],
-            self.draft.kind,
-            move |kind, cx| {
-                let _ = form.update(cx, |form, cx| form.set_kind(kind, cx));
-            },
-            cx,
-        );
-        let field = |label: &'static str, control: AnyElement| {
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(52.))
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-                .child(control)
-        };
-        let small = |input: &Entity<InputState>, width: f32| {
-            div()
-                .w(px(width))
-                .child(Input::new(input).small())
-                .into_any_element()
-        };
-        let fields = match self.draft.kind {
-            Kind::Fixed => {
-                let form = cx.weak_entity();
-                // Monday first, as a week reads.
-                let days = h_flex()
-                    .gap_1()
-                    .children([1u8, 2, 3, 4, 5, 6, 0].map(|day| {
-                        let on = self.draft.weekdays.contains(&day);
-                        let form = form.clone();
-                        div()
-                            .id(("task-day", usize::from(day)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size_7()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .text_xs()
-                            .cursor_pointer()
-                            .map(|this| {
-                                if on {
-                                    this.bg(theme.accent)
-                                        .border_color(theme.ring.opacity(0.4))
-                                        .font_medium()
-                                        .text_color(theme.accent_foreground)
-                                } else {
-                                    this.border_color(theme.border)
-                                        .text_color(theme.muted_foreground)
-                                        .hover(|this| this.text_color(theme.foreground))
-                                }
-                            })
-                            .on_click(move |_, _, cx| {
-                                let _ = form.update(cx, |form, cx| {
-                                    if !form.draft.weekdays.remove(&day) {
-                                        form.draft.weekdays.insert(day);
-                                    }
-                                    form.error = None;
-                                    cx.notify();
-                                });
-                            })
-                            .child(schedules::weekday_name(day, locale))
-                    }));
-                v_flex()
-                    .gap_2()
-                    .child(field(st.time, small(&self.time, 96.)))
-                    .child(field(st.days, days.into_any_element()))
-            }
-            Kind::Once => v_flex()
-                .gap_2()
-                .child(field(st.date, small(&self.date, 128.)))
-                .child(field(st.time, small(&self.date_time, 96.))),
-            Kind::Interval => {
-                let form = cx.weak_entity();
-                let units = segmented(
-                    "task-unit",
-                    vec![(Unit::Minutes, st.minutes), (Unit::Hours, st.hours)],
-                    self.draft.unit,
-                    move |unit, cx| {
-                        let _ = form.update(cx, |form, cx| {
-                            form.draft.unit = unit;
-                            form.error = None;
-                            cx.notify();
-                        });
-                    },
-                    cx,
-                );
-                v_flex().child(field(
-                    st.every,
-                    h_flex()
-                        .gap_2()
-                        .child(small(&self.every, 72.))
-                        .child(units)
-                        .into_any_element(),
-                ))
-            }
-        };
-        // The preview: the schedule in words and its next runs, or why it
-        // cannot be saved.
-        let zone_for_runs = match self.draft.kind {
-            Kind::Fixed => self.zone.clone().unwrap_or_else(|| local.clone()),
-            _ => local.clone(),
-        };
-        let preview = match self.draft.schedule(now, &local) {
-            Ok(schedule) => {
-                let words = schedules::describe(&schedule, self.zone.as_ref(), &local, now, locale);
-                let runs: Vec<String> =
-                    schedules::next_runs(&schedule, &zone_for_runs, now, PREVIEW_RUNS)
-                        .iter()
-                        .map(|run| {
-                            let run = run.timestamp().to_zoned_datetime(local.clone());
-                            schedules::run_time(&run, now, locale)
-                        })
-                        .collect();
-                let zone_note = match self.draft.kind {
-                    Kind::Fixed => self
-                        .zone
-                        .as_ref()
-                        .map(|zone| (st.server_zone)(&zone_label(zone, now))),
-                    Kind::Once => Some((st.local_zone)(&zone_label(&local, now))),
-                    Kind::Interval => None,
-                };
-                v_flex()
-                    .gap_1()
-                    .child(div().text_sm().font_medium().child(words))
-                    .when(!runs.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(st.next_runs),
-                        )
-                        .children(runs.into_iter().map(|run| {
-                            h_flex()
-                                .gap_1p5()
-                                .text_xs()
-                                .child(
-                                    Icon::new(Lucide::CalendarClock)
-                                        .size_3()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(run)
-                        }))
-                    })
-                    .children(zone_note.map(|note| {
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(note)
-                    }))
-            }
-            Err(error) => v_flex().child(
-                div()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(error.message(locale)),
-            ),
-        };
-        v_flex()
-            .gap_3()
-            .child(presets)
-            .child(kinds)
-            .child(fields)
-            .child(
-                div()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(px(look::RADIUS_LG))
-                    .bg(look::code_surface(cx))
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(preview),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for TaskForm {
@@ -1123,7 +850,7 @@ impl Render for TaskForm {
         let project = self.render_project(&choices, cx);
         let place = self.render_place(cx);
         let model = self.render_model(&choices, cx);
-        let schedule = self.render_schedule(cx);
+        let schedule = self.schedule.clone().into_any_element();
         let theme = cx.theme();
         let enabled = h_flex()
             .gap_4()
@@ -1222,62 +949,6 @@ fn open_form_dialog(form: Entity<TaskForm>, window: &mut Window, cx: &mut App) {
                 ),
         )
     });
-}
-
-/// A segmented control of a few `options`, the chosen one filled, as the
-/// settings draw one.
-fn segmented<T: Clone + PartialEq + 'static>(
-    id: &'static str,
-    options: Vec<(T, &'static str)>,
-    current: T,
-    choose: impl Fn(T, &mut App) + Clone + 'static,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    // Only as wide as its choices, wherever it sits.
-    h_flex()
-        .child(
-            h_flex()
-                .p_0p5()
-                .gap_0p5()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background.opacity(0.5))
-                .children(
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (value, label))| {
-                            let chosen = value == current;
-                            let choose = choose.clone();
-                            div()
-                                .id((id, index))
-                                .px_2p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .text_xs()
-                                .cursor_pointer()
-                                .map(|this| {
-                                    if chosen {
-                                        this.bg(theme.accent)
-                                            .font_medium()
-                                            .text_color(theme.accent_foreground)
-                                    } else {
-                                        this.text_color(theme.muted_foreground)
-                                            .hover(|this| this.text_color(theme.foreground))
-                                    }
-                                })
-                                .on_click(move |_, _, cx| {
-                                    if !chosen {
-                                        choose(value.clone(), cx);
-                                    }
-                                })
-                                .child(label)
-                        }),
-                ),
-        )
-        .into_any_element()
 }
 
 /// The title of the task that sent a message, for its mark in the
