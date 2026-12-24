@@ -6,9 +6,9 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Elapsed};
 use tern_protocol::shell::ModelSelection;
-use tern_protocol::workflow::{WorkflowDecision, WorkflowRun, WorkflowStepKind};
+use tern_protocol::workflow::{WorkflowDecision, WorkflowPlan, WorkflowRun, WorkflowStepKind};
 use tern_providers_interface::ModelChoice;
-use tern_scheduled::workflows::steps::{self, Produced, Step, StepAgent, StepState};
+use tern_scheduled::workflows::steps::{self, Produced, Step, StepAgent, StepState, Workers};
 use tern_ui::look::{self, Lucide};
 
 use super::run::{fact, facts, known};
@@ -24,6 +24,7 @@ pub(super) const INDENT: f32 = 22.;
 /// What the steps of a run are drawn from besides themselves.
 pub(super) struct Shown<'a> {
     pub(super) run: &'a WorkflowRun,
+    pub(super) plan: Option<&'a WorkflowPlan>,
     pub(super) picked: Option<&'a str>,
     /// Whether the run may have gone on since the server sent it.
     pub(super) stale: bool,
@@ -46,6 +47,15 @@ impl Shown<'_> {
         }
         let (since, until) = step.span(self.run, self.now)?;
         Some(Elapsed::between(since, until))
+    }
+
+    /// How many agents `step` stands for while the list that they work through
+    /// is not there yet.
+    pub(super) fn stands_for(&self, step: &Step, cx: &App) -> Option<String> {
+        match step.workers(self.plan?)? {
+            (Workers::UpTo(most), _) => Some((t(cx).up_to)(most)),
+            (Workers::InAll(_), _) => None,
+        }
     }
 
     /// The provider and model `step` runs on, once that is decided.
@@ -87,6 +97,7 @@ impl Shown<'_> {
             Some(self.name(step, cx)),
             Some((text.step_state)(step.state).to_owned()),
             Some((text.step_kind)(step.kind).to_owned()),
+            self.stands_for(step, cx),
             self.model(step),
             // Without a connection the user cannot change it now.
             self.agent(step)
@@ -281,7 +292,12 @@ impl WorkflowsPage {
             [(text.kind, Some((text.step_kind)(step.kind).to_owned()))],
             cx,
         );
+        let workers = shown.plan.and_then(|plan| step.workers(plan));
         let rest = [
+            (
+                text.workers,
+                workers.map(|(workers, at_once)| (text.workers_line)(workers, at_once)),
+            ),
             (
                 text.started,
                 taken.and_then(|taken| when(&taken.started_at)),

@@ -99,6 +99,13 @@ impl<K: Clone + Eq + Hash> Rows<K> {
             .collect()
     }
 
+    /// Has the row of `key` go by `to` from now on, with the focus it has.
+    pub(super) fn rename(&mut self, key: &K, to: K) {
+        if let Some(index) = self.position(key) {
+            self.rows[index].0 = to;
+        }
+    }
+
     fn position(&self, key: &K) -> Option<usize> {
         self.rows.iter().position(|(row, _)| row == key)
     }

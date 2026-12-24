@@ -48,6 +48,16 @@ fn a_flow_in_place_of_the_list_fits_at_once(cx: &mut TestAppContext) {
     check(420., |workflows| open(workflows, "run-10"), cx);
 }
 
+#[gpui_kit::test]
+fn a_flow_with_workers_fits_at_once(cx: &mut TestAppContext) {
+    check(1000., |workflows| open(workflows, "run-13"), cx);
+}
+
+#[gpui_kit::test]
+fn a_flow_with_workers_in_place_of_the_list_fits_at_once(cx: &mut TestAppContext) {
+    check(420., |workflows| open(workflows, "run-13"), cx);
+}
+
 /// Opens a run whose question comes with a result too long to show in full.
 fn open_long(workflows: &mut Workflows) {
     open(workflows, "run-1");

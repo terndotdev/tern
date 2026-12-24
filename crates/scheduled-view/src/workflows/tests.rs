@@ -23,6 +23,7 @@ use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
 mod agents;
+mod fan_out;
 mod first_frame;
 mod flow;
 mod question;

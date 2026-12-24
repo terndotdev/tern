@@ -11,7 +11,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::workflow::WorkflowRunDetail;
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
-use tern_scheduled::workflows::steps::StepState;
+use tern_scheduled::workflows::steps::{self, StepState};
 use tern_ui::zoom::zoomed;
 
 use super::rows::Place;
@@ -72,6 +72,13 @@ impl WorkflowsPage {
         cx: &Context<Self>,
     ) -> AnyElement {
         let flow = Flow::new(detail, &METRICS);
+        // Workers take the place of the step that stood for them, and one of
+        // them its focus.
+        if let Some(focused) = self.steps.focused_key(window)
+            && let Some(worker) = steps::in_place_of(detail, focused)
+        {
+            self.steps.rename(&focused.clone(), worker.name.to_owned());
+        }
         let names = flow.nodes.iter();
         let names = names.map(|node| node.step.name.to_owned()).collect();
         let picked = shown.picked.map(str::to_owned);
@@ -130,7 +137,7 @@ impl WorkflowsPage {
     }
 
     /// A step: its name and the thread it works in, then how far it is and
-    /// since when, then what it is, on which attempt, and whether it takes
+    /// since when, or how many it stands for, then what it is, on which attempt, and whether it takes
     /// another agent.
     fn render_card(
         &self,
@@ -215,7 +222,9 @@ impl WorkflowsPage {
                 line().child(render_state(step, cx).flex_1()).children(
                     shown
                         .elapsed(step)
-                        .map(|elapsed| div().flex_none().child((text.elapsed)(elapsed))),
+                        .map(text.elapsed)
+                        .or_else(|| shown.stands_for(step, cx))
+                        .map(|beside| div().flex_none().child(beside)),
                 ),
             )
             .child(
