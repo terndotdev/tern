@@ -6,7 +6,9 @@
 //! into place. Its first line is what the scans keep in memory ([`Indexed`]) and its second what
 //! the transcript held ([`Cached`]). The scan uses an entry only while its transcript keeps its
 //! identity, size and mtime. It goes on from the entry's position when the same transcript only
-//! grew. A release or a parser change starts a new version folder and removes the old ones.
+//! grew. Antigravity's conversations have entries of their own in a folder beside them
+//! ([`crate::antigravity::Cache`]). A release or a parser change starts a new version folder and
+//! removes the old ones.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -25,12 +27,16 @@ use crate::transcript::{FileIdentity, Format, Position, TranscriptFile};
 /// The cache's folder in the server's state folder.
 const DIR: &str = "usage-cache";
 
+/// The folder of Antigravity's conversations beside the transcripts' entries.
+const CONVERSATIONS: &str = "antigravity";
+
 /// The file of what each complete scan covered beside the transcripts' entries.
 const COVERAGE: &str = "coverage";
 
-/// Raise it when `claude.rs`, `codex.rs`, `transcript.rs` or a stored type change what a read
-/// keeps of a transcript, so entries an older parser wrote are read again. tern's version is in
-/// the folder name too, so a release never trusts another release's entries.
+/// Raise it when `claude.rs`, `codex.rs`, `transcript.rs`, `antigravity.rs` or a stored type
+/// change what a read keeps of a transcript or a conversation, so entries an older parser wrote
+/// are read again. tern's version is in the folder name too, so a release never trusts another
+/// release's entries.
 const PARSER_VERSION: u32 = 5;
 
 /// A transcript as the scans know it: its path and how it is read.
@@ -208,6 +214,11 @@ impl Store {
         self.dir.join(COVERAGE)
     }
 
+    /// Where Antigravity's conversations are kept.
+    pub fn conversations_dir(&self) -> PathBuf {
+        self.dir.join(CONVERSATIONS)
+    }
+
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
     }
@@ -226,7 +237,10 @@ impl Store {
             Ok(entries) => entries
                 .flatten()
                 .map(|entry| entry.path())
-                .filter(|path| path.file_name().is_none_or(|name| name != COVERAGE))
+                .filter(|path| {
+                    path.file_name()
+                        .is_none_or(|name| name != COVERAGE && name != CONVERSATIONS)
+                })
                 .collect(),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {

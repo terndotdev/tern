@@ -227,6 +227,7 @@ fn open_store(kept: &mut Kept, state_dir: &Path, workers: usize) {
     let started = Instant::now();
     let store = Store::new(state_dir);
     let coverage = coverage::Coverage::load(&store);
+    kept.antigravity = antigravity::Cache::in_dir(store.conversations_dir());
     // A damaged entry could have been part of any directory's saved scan.
     if kept.transcripts.open(store, workers) {
         kept.coverage = coverage;

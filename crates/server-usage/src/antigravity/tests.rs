@@ -270,6 +270,67 @@ async fn says_what_could_not_be_read_and_skips_other_databases() {
     assert_eq!(answer.sources[1].status, SOURCE_MISSING);
 }
 
+#[tokio::test]
+async fn keeps_unchanged_conversations_on_disk_until_they_are_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let dir = root.path().join("conversations");
+    let conversation = |name: &str, minutes| {
+        database(
+            &dir.join(name),
+            &[generation(
+                9001,
+                "Gemini 9 Pro",
+                minutes,
+                usage(9001, 1, 1, name),
+            )],
+            &[],
+        );
+    };
+    let models = async |usage: &Usage| {
+        let resolved = Resolved {
+            antigravity: vec![dir.clone()],
+            ..Resolved::default()
+        };
+        let answer = usage
+            .summary_offline_in(input(), resolved, state.path())
+            .await
+            .unwrap();
+        let models: Vec<(String, u64)> = answer
+            .buckets
+            .into_iter()
+            .map(|bucket| (bucket.model, bucket.records))
+            .collect();
+        models
+    };
+    let entries = || -> Vec<PathBuf> {
+        let kept = crate::cache::Store::new(state.path()).conversations_dir();
+        let entries = std::fs::read_dir(kept).unwrap();
+        entries.map(|entry| entry.unwrap().path()).collect()
+    };
+    conversation("one.db", 0);
+    let usage = Usage::new("host".into());
+    assert_eq!(models(&usage).await, [("gemini-9-pro".into(), 1)]);
+
+    // The server that read it and the next one both answer from the entry.
+    let entry = entries().pop().unwrap();
+    let text = std::fs::read_to_string(&entry).unwrap();
+    std::fs::write(&entry, text.replace("gemini-9-pro", "gemini-8-pro")).unwrap();
+    let restarted = Usage::new("host".into());
+    for usage in [&usage, &restarted] {
+        assert_eq!(models(usage).await, [("gemini-8-pro".into(), 1)]);
+    }
+
+    // A damaged entry is read again, and one whose conversation went away goes with it.
+    std::fs::write(&entry, text.lines().next().unwrap()).unwrap();
+    conversation("two.db", 1);
+    assert_eq!(models(&usage).await, [("gemini-9-pro".into(), 2)]);
+    assert_eq!(entries().len(), 2);
+    std::fs::remove_file(dir.join("one.db")).unwrap();
+    assert_eq!(models(&usage).await, [("gemini-9-pro".into(), 1)]);
+    assert_eq!(entries().len(), 1);
+}
+
 #[test]
 fn reads_allowed_profiles_and_never_an_unread_instances_profile() {
     let root = tempfile::tempdir().unwrap();

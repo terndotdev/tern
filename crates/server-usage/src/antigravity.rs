@@ -18,8 +18,10 @@ use std::time::UNIX_EPOCH;
 use regex::Regex;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
 use tern_protocol::usage::{PROVIDER_ANTIGRAVITY, UsageTokenTotals};
 
+use crate::cache;
 use crate::record::{Record, Speed};
 use proto::{Fields, Invalid, Value};
 
@@ -280,7 +282,7 @@ fn metadata(bytes: &[u8], step: bool) -> Result<Metadata, Invalid> {
 }
 
 /// One call's usage as a row reports it, before the copies of it are merged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Candidate {
     record: Record,
     model_id: u64,
@@ -292,7 +294,7 @@ struct Candidate {
 }
 
 /// What one database holds.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Database {
     candidates: Vec<Candidate>,
     models: HashMap<u64, Option<String>>,
@@ -525,9 +527,66 @@ fn fingerprint(path: &Path) -> std::io::Result<(String, i64)> {
     Ok((format!("{}/{wal}", part(&metadata)), modified))
 }
 
-/// The databases read before, by canonical path, with the fingerprint they were read at.
+/// The databases read before, by canonical path, with the fingerprint they were read at. They
+/// are kept on disk, so the server holds no calls in memory between scans and a restart reads no
+/// unchanged database again.
 #[derive(Default)]
-pub struct Cache(HashMap<PathBuf, (String, Option<Database>)>);
+pub struct Cache {
+    dir: Option<PathBuf>,
+    /// The ones the disk did not take, or every one without a folder for them.
+    held: HashMap<PathBuf, (String, Option<Database>)>,
+}
+
+impl Cache {
+    pub(crate) fn in_dir(dir: PathBuf) -> Self {
+        Self {
+            dir: Some(dir),
+            held: HashMap::new(),
+        }
+    }
+
+    fn file(&self, path: &Path) -> Option<PathBuf> {
+        let dir = self.dir.as_deref()?;
+        Some(cache::entry_file(dir, "Antigravity", path))
+    }
+
+    /// What `path` held at `fingerprint`, when it was read then.
+    fn load(&self, path: &Path, fingerprint: &str) -> Option<Option<Database>> {
+        if let Some((known, database)) = self.held.get(path) {
+            return (known == fingerprint).then(|| database.clone());
+        }
+        let (header, database) =
+            cache::read_entry::<(PathBuf, String), _>(&self.file(path)?).ok()?;
+        (header.0 == path && header.1 == fingerprint).then_some(database)
+    }
+
+    fn keep(&mut self, path: PathBuf, fingerprint: String, database: &Option<Database>) {
+        let saved = self.file(&path).is_some_and(|file| {
+            cache::write_entry(&file, &(&path, &fingerprint), database)
+                .inspect_err(|error| {
+                    tracing::debug!(path = %path.display(), %error, "could not keep an Antigravity conversation in the usage cache");
+                })
+                .is_ok()
+        });
+        if saved {
+            self.held.remove(&path);
+        } else {
+            self.held.insert(path, (fingerprint, database.clone()));
+        }
+    }
+
+    /// Forgets every database but `paths`.
+    fn retain(&mut self, paths: &HashSet<PathBuf>) {
+        self.held.retain(|path, _| paths.contains(path));
+        let kept: HashSet<PathBuf> = paths.iter().filter_map(|path| self.file(path)).collect();
+        let entries = self.dir.iter().flat_map(std::fs::read_dir).flatten();
+        for entry in entries.flatten() {
+            if !kept.contains(&entry.path()) {
+                cache::remove_entry(&entry.path());
+            }
+        }
+    }
+}
 
 /// One conversations folder's records.
 pub(crate) struct FolderRecords {
@@ -554,7 +613,7 @@ pub(crate) fn read(roots: &[PathBuf], since_ms: i64, cache: &mut Cache) -> Vec<F
             &mut errors,
         );
     }
-    cache.0.retain(|path, _| visited.contains(path));
+    cache.retain(&visited);
 
     let mut models: HashMap<u64, Option<String>> = HashMap::new();
     for (_, database) in &found {
@@ -564,8 +623,9 @@ pub(crate) fn read(roots: &[PathBuf], since_ms: i64, cache: &mut Cache) -> Vec<F
     }
 
     let mut groups = Groups::default();
-    for (file_index, (_, database)) in found.iter().enumerate() {
-        for candidate in &database.candidates {
+    let root_indexes: Vec<usize> = found.iter().map(|(root_index, _)| *root_index).collect();
+    for (file_index, (_, database)) in found.into_iter().enumerate() {
+        for mut candidate in database.candidates {
             let learned = models.get(&candidate.model_id);
             let fallback = match learned {
                 Some(None) => None,
@@ -584,7 +644,6 @@ pub(crate) fn read(roots: &[PathBuf], since_ms: i64, cache: &mut Cache) -> Vec<F
                         "antigravity-unknown".into()
                     }
                 });
-            let mut candidate = candidate.clone();
             candidate.model_quality = if candidate.model_quality == 4 {
                 4
             } else if learned.is_some() {
@@ -599,7 +658,7 @@ pub(crate) fn read(roots: &[PathBuf], since_ms: i64, cache: &mut Cache) -> Vec<F
         }
     }
 
-    let mut by_file: Vec<Vec<Record>> = vec![Vec::new(); found.len()];
+    let mut by_file: Vec<Vec<Record>> = vec![Vec::new(); root_indexes.len()];
     for (index, group) in groups.groups.into_iter().enumerate() {
         if group.parent == index && group.candidate.record.timestamp_ms >= since_ms {
             by_file[group.file_index].push(group.candidate.record);
@@ -612,8 +671,8 @@ pub(crate) fn read(roots: &[PathBuf], since_ms: i64, cache: &mut Cache) -> Vec<F
             failed: errors.iter().any(|error| error.starts_with(root)),
         })
         .collect();
-    for ((root_index, _), records) in found.iter().zip(by_file) {
-        folders[*root_index].files.push(records);
+    for (root_index, records) in root_indexes.into_iter().zip(by_file) {
+        folders[root_index].files.push(records);
     }
     folders
 }
@@ -675,17 +734,15 @@ fn read_file(
     }
     let (fingerprint, modified) =
         fingerprint(path).map_err(|_| ReadError::Decode("The file could not be read"))?;
-    if let Some((known, database)) = cache.0.get(&canonical)
-        && *known == fingerprint
-    {
-        return Ok(database.clone());
+    if let Some(database) = cache.load(&canonical, &fingerprint) {
+        return Ok(database);
     }
     let session_id = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
     let database = read_database(path, &session_id, modified)?;
-    cache.0.insert(canonical, (fingerprint, database.clone()));
+    cache.keep(canonical, fingerprint, &database);
     Ok(database)
 }
 
@@ -778,9 +835,9 @@ impl Groups {
         self.groups[b].parent = a;
     }
 
-    fn append(&mut self, candidate: Candidate, file_index: usize) {
+    fn append(&mut self, mut candidate: Candidate, file_index: usize) {
         let index = self.groups.len();
-        let keys = candidate.keys.clone();
+        let keys = std::mem::take(&mut candidate.keys);
         self.groups.push(Group {
             candidate,
             parent: index,
