@@ -1,8 +1,10 @@
-//! What tern's workflows decide without I/O (`pure`): the execution [`plan`] a run follows, and the
-//! names the records of runs, steps and worktrees are kept under. `tern-server-scheduled` builds
-//! the plans, carries them out and re-exports these where it uses them.
+//! What tern's workflows decide without I/O (`pure`): the execution [`plan`] a run follows, the
+//! shape an agent step [`returns`] its result in, and the names the records of runs, steps and
+//! worktrees are kept under. `tern-server-scheduled` builds the plans, carries them out and
+//! re-exports these where it uses them.
 
 pub mod plan;
+pub mod returns;
 
 /// A closed set of names as the tables spell them, with the conversions both ways.
 macro_rules! names {

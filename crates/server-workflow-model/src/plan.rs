@@ -332,6 +332,18 @@ impl InputKind {
     }
 }
 
+/// What `value` is, in the words [`InputKind::as_str`] has for what it should be.
+pub fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "true or false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
 /// Where a value comes from. A pointer is a JSON pointer: empty for the whole value.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {

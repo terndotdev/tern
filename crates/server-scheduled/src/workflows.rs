@@ -16,6 +16,7 @@
 //!   a step without a place waits in line for one, which a restart keeps.
 //! - An agent step works in a regular thread of its own, which it links to ([`agent`]), in the
 //!   project's folder or in a worktree the run owns ([`workspace`]).
+//! - An agent step can say what its agent [`returns`] as data, which the steps after it read.
 //! - A person can give a step another agent until it starts, or as it is tried again after a failure
 //!   ([`agents`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
@@ -50,7 +51,7 @@ use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use tern_server_workflow_model::{
-    Outcome, RunStatus, StepKind, StepStatus, WorktreeState, plan,
+    Outcome, RunStatus, StepKind, StepStatus, WorktreeState, plan, returns,
 };
 
 /// Where the workflows read the time, so tests can move it.
