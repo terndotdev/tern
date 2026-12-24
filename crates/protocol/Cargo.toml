@@ -15,5 +15,10 @@ regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 
+# Times decoding, with a `main` of its own; see docs/performance.md.
+[[bench]]
+name = "decode"
+harness = false
+
 [lints]
 workspace = true

@@ -157,6 +157,8 @@ RULES = [
             "scripts/claude-cargo-guard.py",
             "scripts/seed-target.py",
             "scripts/measure-loop.py",
+            # Runs the benchmarks, which no job of ci.yml does.
+            "scripts/benchmark.py",
             ".claude/*",
         ),
         (LINT,),
