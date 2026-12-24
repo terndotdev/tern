@@ -18,7 +18,7 @@ use super::question::{cancel_button, pause_button};
 use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, activity, marks, names};
+use super::{WorkflowsPage, activity, marks, names, workflow_title};
 use crate::host;
 
 /// The widest the run's lines go. A flow can be wider.
@@ -143,7 +143,7 @@ impl WorkflowsPage {
             let cancel = cancel_button(self.app.clone(), cx);
             let cancel = cancel.map(|cancel| self.stops.button("workflow-cancel", cancel, cx));
             let buttons = pause.into_iter().chain(cancel).collect();
-            parts.push(column(render_heading(&listed, buttons, cx)));
+            parts.push(column(render_heading(workflows, &listed, buttons, cx)));
             parts.extend(render_notes(&listed, cx).into_iter().map(column));
             parts.push(column(self.decisions.clone()));
         }
@@ -264,7 +264,12 @@ impl WorkflowsPage {
     }
 }
 
-fn render_heading(listed: &Listed, buttons: Vec<Div>, cx: &App) -> AnyElement {
+fn render_heading(
+    workflows: &Workflows,
+    listed: &Listed,
+    buttons: Vec<Div>,
+    cx: &App,
+) -> AnyElement {
     let text = t(cx);
     let run = listed.run;
     let names = names(&run.workflow, cx);
@@ -314,7 +319,10 @@ fn render_heading(listed: &Listed, buttons: Vec<Div>, cx: &App) -> AnyElement {
         )
         .child(facts(
             [
-                (text.workflow, Some(names.workflow().to_owned())),
+                (
+                    text.workflow,
+                    Some(workflow_title(workflows, &run.workflow, cx).to_owned()),
+                ),
                 (text.subject, subject.filter(|title| !title.is_empty())),
                 (text.current_step, current),
                 (text.started, when(&run.started_at)),

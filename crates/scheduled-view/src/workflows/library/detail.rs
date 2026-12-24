@@ -9,7 +9,7 @@ use tern_core::timestamps;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowDefinition, WorkflowDefinitionMark, WorkflowInputKind, WorkflowPath, WorkflowPlan,
-    WorkflowPlanStep, WorkflowStepKind, WorkflowTemplate,
+    WorkflowPlanStep, WorkflowStartKind, WorkflowStepKind, WorkflowTemplate,
 };
 use tern_providers_interface::{ModelChoice, modes};
 use tern_scheduled::workflows::layout::Flow;
@@ -28,7 +28,7 @@ use super::super::rows::Place;
 use super::super::run::{column, fact, facts, note, section, skeleton};
 use super::super::steps::{INDENT, stands_for};
 use super::super::text::t as page;
-use super::super::{flow, list, marks, names, tabs};
+use super::super::{Go, flow, launcher, list, marks, names, tabs};
 use super::text::t;
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
@@ -324,6 +324,7 @@ impl LibraryPane {
             Entry::Definition(definition) => Some(self.delete_button(workflows, definition, cx)),
             Entry::BuiltIn(_) => None,
         };
+        let start = self.start_button(workflows, entry, cx);
         v_flex()
             .gap_3()
             .pb_4()
@@ -331,7 +332,7 @@ impl LibraryPane {
                 v_flex()
                     .gap_1()
                     .child(
-                        // The button goes below the title without room for both.
+                        // The buttons go below the title without room for both.
                         h_flex()
                             .flex_wrap()
                             .items_start()
@@ -345,12 +346,55 @@ impl LibraryPane {
                                     .font_semibold()
                                     .child(title(entry, cx)),
                             )
-                            .children(delete),
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_2()
+                                    .children(start)
+                                    .children(delete),
+                            ),
                     )
                     .child(standing.gap_1p5().text_sm()),
             )
             .children(about.map(|about| div().text_sm().child(about)))
             .child(known)
+    }
+
+    /// The button that starts the workflow. `None` for one that a person cannot
+    /// start: a definition no one approved, or one that says so.
+    fn start_button(
+        &self,
+        workflows: &Workflows,
+        entry: &Entry,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let offered = workflows.offered(entry.workflow())?;
+        if !offered.starts.contains(&WorkflowStartKind::Manual) {
+            return None;
+        }
+        let (app, pane) = (self.app.clone(), cx.weak_entity());
+        let (workflow, title) = (entry.workflow().to_owned(), title(entry, cx));
+        let title = SharedString::from(title);
+        let ready = workflows.can_start(&workflow, WorkflowStartKind::Manual) && self.app.is_on(cx);
+        let button = Button::new("workflow-start").small();
+        // The approval is what a change is read for.
+        let button = match workflows.can_approve() {
+            true => button.outline(),
+            false => button.primary(),
+        };
+        let button = button
+            .label(t(cx).start)
+            .disabled(!ready)
+            .on_click(move |_, window, cx| {
+                let pane = pane.clone();
+                let started = move |run, _: &mut Window, cx: &mut App| {
+                    // The page can have gone with the dialog open.
+                    let _ = pane.update(cx, |_, cx| cx.emit(Go::Run(run)));
+                };
+                let (app, workflow) = (app.clone(), workflow.clone());
+                launcher::open(app, workflow, title.clone(), started, window, cx);
+            });
+        Some(self.stops.button("workflow-start", button, cx))
     }
 
     /// The button that deletes `definition`, once the user confirmed it.

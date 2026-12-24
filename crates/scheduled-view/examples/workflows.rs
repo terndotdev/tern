@@ -6,7 +6,7 @@
 //! top put it in each state the page has words for, and change the theme and
 //! the language. Those below them say how the server answers what the user
 //! decides, which takes it a moment. Its library has a definition at every
-//! point of its way to an approval. The thread panel's section opens the run
+//! point of its way to an approval, and what was approved can start. The thread panel's section opens the run
 //! at the step its thread works for. What would leave the page, such as
 //! opening a step's thread, says so along the top instead.
 
@@ -24,19 +24,20 @@ use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
-use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
-    WorkflowRunsSnapshot, WorkflowThread,
+    WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread,
 };
 use tern_scheduled::testing;
+use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
-use tern_scheduled_view::host::{self, TaskChoices};
+use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
 use tern_scheduled_view::thread_panel;
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent};
 use tern_ui::text::{self, ChosenLocale};
@@ -47,11 +48,16 @@ const THREAD: &str = "thread-compare";
 /// How long the server takes to answer.
 const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
 
-/// The models the fake runs' agents work on.
+/// The project of the fake runs, and the models their agents work on.
 fn task_choices(_: &App) -> TaskChoices {
     TaskChoices {
+        connected: true,
+        projects: vec![TaskProject {
+            id: ProjectId(testing::PROJECT.into()),
+            title: "tern".into(),
+            root: "/tmp/tern".into(),
+        }],
         models: testing::models(),
-        ..Default::default()
     }
 }
 
@@ -154,6 +160,10 @@ impl Reply {
                 }
                 Command::Resume(_) => Done::Resumed(true),
                 Command::Pause(_) => Done::Paused(true),
+                Command::Start(_) => Done::Started(WorkflowStartResult {
+                    run_id: WorkflowRunId("run-2".into()),
+                    started: true,
+                }),
                 Command::SetAgents(_) | Command::RetryWithAgents(_) => Done::AgentsChanged,
                 _ => Done::Cancelled,
             }),
@@ -488,6 +498,29 @@ impl Host for ExampleHost {
         self.update(cx, |example, cx| {
             example.send(|workflows| workflows.remove_definition(name), cx);
         });
+    }
+
+    fn current_project(&self, _: &App) -> Option<ProjectId> {
+        None
+    }
+
+    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
+        let workflows = self.workflows(cx);
+        let read = workflows.map_or(Err(Unready::Gone), |workflows| {
+            testing::startable(workflows, workflow, Timestamp::now())
+        });
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(ANSWERS_AFTER).await;
+            read
+        })
+    }
+
+    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
+        let reply = self.0.upgrade().map(|example| example.read(cx).reply);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(ANSWERS_AFTER).await;
+            reply.map_or(Err(Failure::Unanswered), |reply| reply.to(&command))
+        })
     }
 }
 

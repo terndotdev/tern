@@ -13,7 +13,7 @@ use tern_ui::look::{self, Lucide};
 
 use crate::scheduled_tasks::task_state;
 use crate::workflows::text::t;
-use crate::workflows::{marks, names};
+use crate::workflows::{marks, names, workflow_title};
 
 /// What the automations section asks of the app.
 pub trait Host: Sized + 'static {
@@ -84,9 +84,10 @@ pub fn workflows_section<H: WorkflowsHost>(
     // A run that ended long ago is not among those the server sends by
     // itself, so only its workflow's name is known.
     let names = names(&step.workflow, cx);
-    let title = run
-        .as_ref()
-        .map_or(names.workflow(), |listed| names.title(listed.run));
+    let title = run.as_ref().map_or_else(
+        || workflow_title(workflows, &step.workflow, cx),
+        |listed| names.title(listed.run),
+    );
     let label = v_flex()
         .py_1()
         .child(div().truncate().child(title.to_owned()))

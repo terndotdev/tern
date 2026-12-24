@@ -1,0 +1,175 @@
+//! The dialog that starts a workflow, from the library that opens it.
+
+use gpui_kit::Global;
+use gpui_kit::component::WindowExt as _;
+use tern_protocol::workflow::{WorkflowErrorReason, WorkflowRequestError, WorkflowStartInput};
+use tern_providers_interface::ModelChoice;
+
+use super::*;
+use crate::host::{self, TaskChoices, TaskProject};
+
+/// What the fake server has for a run.
+struct Offered(TaskChoices);
+
+impl Global for Offered {}
+
+fn choices() -> TaskChoices {
+    let project = |id: &str| TaskProject {
+        id: ProjectId(id.into()),
+        title: id.into(),
+        root: format!("/tmp/{id}"),
+    };
+    let mut models = testing::models();
+    // The one the definition names.
+    models[1].slug = "gpt-5.4".into();
+    TaskChoices {
+        connected: true,
+        projects: vec![project("app"), project("docs")],
+        models,
+    }
+}
+
+impl<'a> Shown<'a> {
+    /// The dialog that starts `entry`, open over the library.
+    fn starting(entry: &'static str, choices: TaskChoices, cx: &'a mut TestAppContext) -> Self {
+        cx.update(|cx| {
+            cx.set_global(Offered(choices));
+            cx.set_global(host::Host {
+                backend: |_| None,
+                task_choices: |cx| cx.global::<Offered>().0.clone(),
+                default_task_model: |_, _| Some(testing::models()[0].selection()),
+                task_model: |choice, _, _| choice.selection(),
+                latest_run_thread: |_, _| None,
+                open_thread: |_, _, _| {},
+                default_base: |_| (None, true),
+            });
+        });
+        let mut shown = Self::library(1100., cx);
+        shown.click(entry);
+        shown.click("workflow-start");
+        shown
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.cx.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// Lets the server answer the form.
+    fn wait(&mut self) {
+        self.cx.executor().advance_clock(ANSWERS_IN);
+        self.draw();
+    }
+
+    fn started(&mut self) -> Vec<WorkflowStartInput> {
+        self.fake.read_with(self.cx, |fake, _| {
+            let sent = fake.carried_out.iter();
+            let starts = sent.map(|command| match command {
+                Command::Start(start) => start.clone(),
+                other => panic!("{other:?}"),
+            });
+            starts.collect()
+        })
+    }
+}
+
+const RELEASE: &str = "workflow-entry-custom/release-notes";
+
+#[gpui_kit::test]
+fn a_definition_starts_as_it_shows_and_its_run_opens(cx: &mut TestAppContext) {
+    let mut shown = Shown::starting(RELEASE, choices(), cx);
+    // The keys are in the first field, which is still to be filled in.
+    shown.click("launcher-start");
+    assert_eq!(shown.started(), []);
+    shown.write("Fix the cache");
+    shown.click("launcher-start");
+    // It is not sent twice.
+    shown.click("launcher-start");
+    let started = shown.started();
+    let [start] = &started[..] else {
+        panic!("{started:?}")
+    };
+    assert_eq!(
+        (&*start.workflow, start.version),
+        ("custom/release-notes", 3)
+    );
+    assert_eq!(start.input["project"], "app");
+    assert_eq!(start.input["brief"], "Fix the cache");
+    let agents = ["fixer", "reviewer"].map(|role| start.input[role]["model"].clone());
+    assert_eq!(agents, ["gpt-5.4", "gpt-5"]);
+    shown.wait();
+    assert!(!shown.is_open());
+    assert_eq!(shown.open_run().as_deref(), Some("run-1"));
+    assert!(!shown.shows("workflow-library") && shown.shows("workflow-run-run-1"));
+}
+
+#[gpui_kit::test]
+fn a_start_that_failed_stays_to_be_sent_again(cx: &mut TestAppContext) {
+    let mut shown = Shown::starting(RELEASE, choices(), cx);
+    shown.write("Fix the cache");
+    for fails in [
+        Failure::Unanswered,
+        Failure::Refused(WorkflowRequestError {
+            reason: WorkflowErrorReason::NotFound,
+            message: "This server has no project app.".into(),
+            decision: None,
+        }),
+    ] {
+        shown
+            .fake
+            .update(shown.cx, |fake, _| fake.fails = Some(fails));
+        shown.click("launcher-start");
+        shown.wait();
+        assert!(shown.is_open());
+    }
+    shown.click("launcher-start");
+    shown.wait();
+    assert!(!shown.is_open());
+    let started = shown.started();
+    assert_eq!(started.len(), 3);
+    let key = &started[0].idempotency_key;
+    assert!(started.iter().all(|start| start.idempotency_key == *key));
+}
+
+#[gpui_kit::test]
+fn nothing_starts_without_an_agent_or_a_connection(cx: &mut TestAppContext) {
+    let none = TaskChoices {
+        models: Vec::<ModelChoice>::new(),
+        ..choices()
+    };
+    let mut shown = Shown::starting(RELEASE, none, cx);
+    shown.write("Fix the cache");
+    shown.click("launcher-start");
+    assert_eq!(shown.started(), []);
+    shown.cx.update(|window, cx| {
+        cx.set_global(Offered(choices()));
+        window.refresh();
+    });
+    shown.change(|workflows| workflows.status(&ConnectionStatus::Disconnected("Gone.".into())));
+    shown.click("launcher-start");
+    assert_eq!(shown.started(), []);
+    // What was written is still there once the server is.
+    shown.change(|workflows| *workflows = testing::workflow_library(Timestamp::now()));
+    shown.click("launcher-start");
+    assert_eq!(shown.started()[0].input["brief"], "Fix the cache");
+}
+
+#[gpui_kit::test]
+fn only_what_was_approved_has_a_way_to_start(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.click("workflow-entry-custom/fix-and-review");
+    assert!(shown.shows("workflow-approve") && !shown.shows("workflow-start"));
+    shown.click("workflow-entry-custom/nightly-check");
+    assert!(shown.shows("workflow-approve") && shown.shows("workflow-start"));
+    shown.click("workflow-entry-compare-implementations");
+    assert!(shown.shows("workflow-start"));
+    // Turned off, the server would start nothing.
+    shown.fake.update(shown.cx, |fake, cx| {
+        fake.on = false;
+        cx.notify();
+    });
+    shown.draw();
+    shown.click("workflow-start");
+    assert!(!shown.is_open());
+    shown.click("workflows-setting");
+    assert_eq!(shown.asked().last().map(String::as_str), Some("setting"));
+}

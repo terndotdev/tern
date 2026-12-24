@@ -6,13 +6,14 @@
 
 use std::rc::Rc;
 
-use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
-use tern_scheduled::workflows::{Command, names, server};
+use tern_scheduled::workflows::{Command, Done, Failure, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 
 use super::*;
@@ -259,6 +260,35 @@ impl Workspace {
         .detach();
     }
 
+    /// Sends `command` to the active server for a form, and answers with what
+    /// came of it.
+    fn carry_out_workflow_command(
+        &mut self,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Done, Failure>> {
+        let key = self.servers.active_key().cloned();
+        let sent = key.and_then(|key| {
+            let server = self.servers.get_mut(&key)?;
+            let answer = server::send(&mut server.workflows, &server.backend, command)?;
+            Some((key, answer))
+        });
+        let Some((key, answer)) = sent else {
+            return Task::ready(Err(Failure::Offline));
+        };
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let done = this.update(cx, |this, cx| {
+                let server = this.servers.get_mut(&key)?;
+                let done = server.workflows.finish_asked(answer);
+                this.draw_workflows(cx);
+                Some(done)
+            });
+            // The window or the server went meanwhile, with the command sent.
+            done.ok().flatten().unwrap_or(Err(Failure::Unanswered))
+        })
+    }
+
     /// Draws the page again, whose content the workspace holds.
     pub(super) fn draw_workflows(&self, cx: &mut Context<Self>) {
         if let Some(page) = &self.workflows {
@@ -460,5 +490,37 @@ impl Host for WorkspaceHost {
         self.update(cx, |workspace, cx| {
             workspace.send_workflow_command(|workflows| workflows.remove_definition(name), cx)
         });
+    }
+
+    fn current_project(&self, cx: &App) -> Option<ProjectId> {
+        let workspace = self.0.upgrade()?;
+        let project = workspace.read(cx).screen_project()?;
+        Some(project.id.clone())
+    }
+
+    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
+        let asked = self.0.upgrade().and_then(|workspace| {
+            let workspace = workspace.read(cx);
+            let server = workspace.servers.active()?;
+            let sample = workspace.workflow_sample();
+            let (workflows, backend) = (&server.workflows, &server.backend);
+            Some(server::startable(
+                workflows,
+                backend,
+                workflow,
+                sample.as_ref(),
+            ))
+        });
+        match asked {
+            Some(asked) => cx.spawn(async move |_| asked.await),
+            None => Task::ready(Err(Unready::Failed(Failure::Offline))),
+        }
+    }
+
+    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
+        let sent = self.0.update(cx, |workspace, cx| {
+            workspace.carry_out_workflow_command(command, cx)
+        });
+        sent.unwrap_or_else(|_| Task::ready(Err(Failure::Offline)))
     }
 }

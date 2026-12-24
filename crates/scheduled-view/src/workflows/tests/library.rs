@@ -11,7 +11,7 @@ const COMPARE: &str = "workflow-entry-compare-implementations";
 
 impl<'a> Shown<'a> {
     /// The library in a page `width` wide.
-    fn library(width: f32, cx: &'a mut TestAppContext) -> Self {
+    pub(super) fn library(width: f32, cx: &'a mut TestAppContext) -> Self {
         let workflows = testing::workflow_library(Timestamp::now());
         let mut shown = Self::new(width, Some(workflows), cx);
         // Tall, so that all of a workflow is in view.

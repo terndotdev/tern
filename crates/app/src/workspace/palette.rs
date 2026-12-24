@@ -458,7 +458,7 @@ impl Host for Workspace {
 
 impl Workspace {
     /// The project of the thread or new thread on screen.
-    fn screen_project(&self) -> Option<&tern_protocol::shell::ProjectShell> {
+    pub(super) fn screen_project(&self) -> Option<&tern_protocol::shell::ProjectShell> {
         let id = self
             .selected_thread()
             .map(|thread| &thread.project_id)
