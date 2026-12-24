@@ -3,6 +3,8 @@
 
 use std::sync::LazyLock;
 
+use serde_json::Value;
+
 use crate::js::js_trim_start;
 
 const ORCHESTRATION_HEAD: &str = r##"## tern orchestration
@@ -51,9 +53,35 @@ pub fn tern_orchestration_sections(native_subagents: bool) -> [String; 3] {
     ]
 }
 
-/// `TERN_ORCHESTRATION_INSTRUCTIONS`.
+/// The sections as one text, for a provider that takes them whole.
+fn joined_sections(native_subagents: bool) -> String {
+    let sections = tern_orchestration_sections(native_subagents);
+    format!("\n\n{}\n", sections.join("\n\n"))
+}
+
+/// `TERN_ORCHESTRATION_INSTRUCTIONS`, with every subagent through `delegate_task`, where
+/// upstream's default is the provider's own tool: a delegated task shows its progress and has its
+/// own Stop on every provider, while only Claude's own subagents can be stopped one at a time.
 pub static TERN_ORCHESTRATION_INSTRUCTIONS: LazyLock<String> =
-    LazyLock::new(|| format!("\n\n{}\n", tern_orchestration_sections(true).join("\n\n")));
+    LazyLock::new(|| joined_sections(false));
+
+static NATIVE_SUBAGENT_INSTRUCTIONS: LazyLock<String> = LazyLock::new(|| joined_sections(true));
+
+/// [`TERN_ORCHESTRATION_INSTRUCTIONS`], or with `native_subagents` the ones that keep to the
+/// provider's own subagents.
+pub fn tern_orchestration_instructions(native_subagents: bool) -> &'static str {
+    if native_subagents {
+        &NATIVE_SUBAGENT_INSTRUCTIONS
+    } else {
+        &TERN_ORCHESTRATION_INSTRUCTIONS
+    }
+}
+
+/// Whether the agent of `app_thread` keeps to its provider's own subagents. A workflow's step
+/// does: tern refuses it `delegate_task`, since a step starts no other work.
+pub fn keeps_native_subagents(app_thread: &Value) -> bool {
+    app_thread["lineage"]["workflowStep"] == true
+}
 
 /// `TERN_BROWSER_TOOL_INSTRUCTIONS`.
 pub const TERN_BROWSER_TOOL_INSTRUCTIONS: &str = r##"
@@ -125,6 +153,8 @@ pub struct TernAcpInstructionState<'a> {
     pub interaction_mode: &'a str,
     pub has_tern_mcp: bool,
     pub has_device_tools: bool,
+    /// [`keeps_native_subagents`] of the thread.
+    pub native_subagents: bool,
     /// `McpToolExposureMode`, such as `"deferred-proxy"`.
     pub tool_exposure: Option<&'a str>,
 }
@@ -150,7 +180,9 @@ pub fn tern_acp_prompt_with_instructions(
         if state.has_device_tools {
             instructions.push(&TERN_DEVICE_TOOL_INSTRUCTIONS);
         }
-        instructions.push(crate::js::js_trim(&TERN_ORCHESTRATION_INSTRUCTIONS));
+        instructions.push(crate::js::js_trim(tern_orchestration_instructions(
+            state.native_subagents,
+        )));
         if state.tool_exposure == Some("deferred-proxy") {
             instructions.push(TERN_ACP_DEFERRED_PROXY_INSTRUCTIONS);
         }
@@ -231,6 +263,8 @@ pub fn tern_orchestration_system_prompt(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     const LOGIN: &str = "Check the login screen.";
@@ -331,6 +365,7 @@ mod tests {
             interaction_mode: "default",
             has_tern_mcp: true,
             has_device_tools: false,
+            native_subagents: false,
             tool_exposure: None,
         };
         let with_devices = tern_acp_prompt_with_instructions(
@@ -363,11 +398,58 @@ mod tests {
     }
 
     #[test]
+    fn subagents_go_through_delegate_task_unless_the_thread_may_not_delegate() {
+        let threads = [
+            (json!({ "lineage": { "workflowStep": true } }), true),
+            (
+                json!({ "lineage": { "relationshipToParent": "subagent" } }),
+                false,
+            ),
+            (Value::Null, false),
+        ];
+        for (thread, native) in threads {
+            let native_subagents = keeps_native_subagents(&thread);
+            assert_eq!(native_subagents, native, "{thread}");
+            let state = TernAcpInstructionState {
+                interaction_mode: "default",
+                has_tern_mcp: true,
+                has_device_tools: false,
+                native_subagents,
+                tool_exposure: None,
+            };
+            let prompt = tern_acp_prompt_with_instructions(LOGIN, &state, None);
+            assert_eq!(prompt.contains(NATIVE_SUBAGENTS), native, "{thread}");
+            assert_eq!(prompt.contains(DELEGATED_SUBAGENTS), !native, "{thread}");
+        }
+        // A provider that takes them as a system prompt or on its first prompt.
+        let system = tern_orchestration_system_prompt(true, false).unwrap();
+        let first = tern_orchestration_prompt(&TernOrchestrationPromptInput {
+            prompt: LOGIN,
+            has_tern_mcp: true,
+            ..Default::default()
+        });
+        for text in [system, first] {
+            assert!(text.contains(DELEGATED_SUBAGENTS));
+            assert!(!text.contains(NATIVE_SUBAGENTS));
+        }
+    }
+
+    #[test]
+    fn each_section_stays_below_what_codex_keeps_of_an_entry() {
+        for native_subagents in [false, true] {
+            for section in tern_orchestration_sections(native_subagents) {
+                assert!(section.len() < 4_000, "{} bytes: {section}", section.len());
+            }
+        }
+    }
+
+    #[test]
     fn keeps_slash_commands_at_the_start_of_the_prompt() {
         let state = TernAcpInstructionState {
             interaction_mode: "plan",
             has_tern_mcp: false,
             has_device_tools: false,
+            native_subagents: false,
             tool_exposure: None,
         };
         assert_eq!(

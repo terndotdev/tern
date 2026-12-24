@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use tern_server_provider::AdapterError;
-use tern_server_provider::mcp_sessions::{McpSessions, NoMcpSessions};
+use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions, NoMcpSessions};
 
 use super::Session;
 use crate::adapter::host::ClaudeHost;
@@ -22,6 +22,21 @@ struct Host {
     reports: Reports,
     entry: Entry,
     homes: Arc<Homes>,
+    mcp: Arc<dyn McpSessions>,
+}
+
+/// Every thread has tern's MCP server.
+struct TernMcp;
+
+impl McpSessions for TernMcp {
+    fn read(&self, thread_id: &str) -> Option<McpSessionConfig> {
+        Some(McpSessionConfig {
+            thread_id: thread_id.to_owned(),
+            endpoint: "http://127.0.0.1:1/mcp".into(),
+            authorization_header: "Bearer token".into(),
+            capabilities: Vec::new(),
+        })
+    }
 }
 
 /// The instance's settings as the server holds them now, which a test may
@@ -49,7 +64,7 @@ impl ClaudeHost for Host {
     }
 
     fn mcp(&self) -> Arc<dyn McpSessions> {
-        Arc::new(NoMcpSessions)
+        self.mcp.clone()
     }
 
     fn model_catalog(&self, _instance_id: &str) -> ModelCatalog {
@@ -105,11 +120,26 @@ impl Harness {
 }
 
 pub(super) fn harness() -> Harness {
+    harness_on(Arc::new(NoMcpSessions))
+}
+
+/// [`harness`], for a thread with tern's MCP server.
+pub(super) fn harness_with_tern_mcp() -> Harness {
+    harness_on(Arc::new(TernMcp))
+}
+
+fn harness_on(mcp: Arc<dyn McpSessions>) -> Harness {
     let home = tempfile::tempdir().unwrap();
     let sdk = FakeSdk::default();
     let reports = Reports::default();
     let entry = Entry::default();
-    let (session, events) = open(home.path(), sdk.clone(), reports.clone(), entry.clone());
+    let (session, events) = open(
+        home.path(),
+        sdk.clone(),
+        reports.clone(),
+        entry.clone(),
+        mcp,
+    );
     Harness {
         session,
         sdk,
@@ -126,6 +156,7 @@ fn session(home: &Path) -> Arc<Session> {
         FakeSdk::default(),
         Reports::default(),
         Entry::default(),
+        Arc::new(NoMcpSessions),
     );
     std::mem::forget(events);
     session
@@ -136,6 +167,7 @@ fn open(
     sdk: FakeSdk,
     reports: Reports,
     entry: Entry,
+    mcp: Arc<dyn McpSessions>,
 ) -> (
     Arc<Session>,
     tokio::sync::mpsc::Receiver<tern_server_provider::event::SessionEvent>,
@@ -147,6 +179,7 @@ fn open(
         reports,
         entry: entry.clone(),
         homes: Arc::default(),
+        mcp,
     };
     let instance =
         instance::resolve("claudeAgent", &entry.lock().unwrap(), &host.environment()).unwrap();

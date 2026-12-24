@@ -11,7 +11,8 @@ use tern_server_acp_core::flavor::{Flavor, Generic};
 use tern_server_acp_core::testing::FakeAgent;
 use tern_server_provider::adapter::{Operation, SessionRuntime};
 use tern_server_provider::event::SessionEvent;
-use tern_server_provider::mcp_sessions::NoMcpSessions;
+use tern_server_provider::instructions::orchestration::tern_orchestration_instructions;
+use tern_server_provider::mcp_sessions::{McpSessionConfig, McpSessions, NoMcpSessions};
 use tern_server_provider::{AdapterError, Opened};
 use tokio::sync::mpsc;
 
@@ -27,6 +28,20 @@ pub(super) fn host() -> Arc<AcpHost> {
         resolve_attachment_path: Arc::new(|_| None),
         drivers: Vec::new(),
     })
+}
+
+/// Every thread has tern's MCP server.
+struct TernMcp;
+
+impl McpSessions for TernMcp {
+    fn read(&self, thread_id: &str) -> Option<McpSessionConfig> {
+        Some(McpSessionConfig {
+            thread_id: thread_id.to_owned(),
+            endpoint: "http://127.0.0.1:1/mcp".into(),
+            authorization_header: "Bearer token".into(),
+            capabilities: Vec::new(),
+        })
+    }
 }
 
 pub(super) fn policy(runtime_mode: &str) -> Value {
@@ -243,6 +258,31 @@ async fn a_turn_ends_as_the_agent_stopped_it() {
     let terminal = harness.next("turn.terminal").await;
     assert_eq!(terminal["status"], "failed");
     assert_eq!(terminal["failure"]["code"], "refusal");
+}
+
+#[tokio::test]
+async fn only_a_workflow_step_is_told_to_use_the_agents_own_subagents() {
+    for (lineage, native) in [(json!({}), false), (json!({ "workflowStep": true }), true)] {
+        let host = Arc::new(AcpHost {
+            mcp: Arc::new(TernMcp),
+            ..Arc::into_inner(host()).expect("a host of its own")
+        });
+        let initialize = json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "mcpCapabilities": { "http": true } },
+        });
+        let mut harness = opened_on("full-access", initialize, Arc::new(Generic), host).await;
+        let mut input = turn("hi", "full-access");
+        input["appThread"] = json!({ "lineage": lineage });
+        harness
+            .runtime
+            .run(Operation::StartTurn, input)
+            .await
+            .expect("the turn starts");
+        let prompt = harness.agent.expect("session/prompt").await.unwrap();
+        let text = prompt["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert!(text.contains(tern_orchestration_instructions(native).trim()));
+    }
 }
 
 #[tokio::test]
