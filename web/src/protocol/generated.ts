@@ -134,7 +134,11 @@ export type ProtocolMethods = {
   "terminal.close": { input: terminal$CloseInput; result: void; };
   "terminal.resize": { input: terminal$ResizeInput; result: void; };
   "terminal.write": { input: terminal$WriteInput; result: void; };
+  "tern.backup.discard": { input: backup$BackupRef; result: void; };
   "tern.backup.export": { input: backup$BackupExportInput; result: backup$BackupExported; };
+  "tern.backup.import": { input: backup$BackupImportInput; result: backup$BackupStaged; };
+  "tern.backup.inspect": { input: backup$BackupInspectInput; result: backup$BackupPreview; };
+  "tern.backup.lastImport": { input: void; result: backup$BackupLastImport; };
   "tern.backup.survey": { input: void; result: backup$BackupFolders | backup$BackupSurvey; };
   "tern.performance.subscribe": { input: performance$Mode; result: performance$Pressure | performance$Sample; };
   "tern.threadResources.subscribe": { input: thread_resources$SubscribeInput; result: thread_resources$Sample; };
@@ -194,14 +198,20 @@ export type attachments$CreateUploadUrlInput = {
 export type attachments$UploadUrl = { "attachmentId": string; "relativeUrl": string; };
 
 export type backup$BackupAgent = "claude" | "codex" | "gemini";
+export type backup$BackupAgentPreview = {
+  "agent": backup$BackupAgent;
+  "size": backup$BackupSize;
+  "replaces": Array<string>;
+};
 export type backup$BackupAgentSize = { "agent": backup$BackupAgent; "size": backup$BackupSize; };
+export type backup$BackupContents = { "projects": number; "threads": number; };
 export type backup$BackupError = {
   "_tag": string;
   "reason": backup$BackupErrorReason;
   "message": string;
   "paths": Array<string>;
 };
-export type backup$BackupErrorReason = "notAllowed" | "running" | "nothing" | "damaged" | "folder" | "disk";
+export type backup$BackupErrorReason = "notAllowed" | "running" | "nothing" | "notABackup" | "otherVersion" | "damaged" | "unsafe" | "replaces" | "folder" | "expired" | "disk";
 export type backup$BackupExportInput = {
   "path": string;
   "folders": backup$BackupFolders;
@@ -213,12 +223,51 @@ export type backup$BackupExported = {
   "bytes": number;
   "leftOut": Array<backup$BackupLeftOut>;
 };
+export type backup$BackupFolderMove = { "from": string; "to": string; };
 export type backup$BackupFolders = { "config": string; "data": string; };
+export type backup$BackupImportInput = {
+  "importId": string;
+  "sections": Array<backup$BackupSection>;
+  "agents": Array<backup$BackupAgent>;
+  "projects": Array<backup$BackupFolderMove>;
+  "replaces": Array<string>;
+};
+export type backup$BackupInspectInput = { "path": string; "folders": backup$BackupFolders; };
+export type backup$BackupLastImport = { "outcome": backup$BackupOutcome | null; };
 export type backup$BackupLeftOut = { "path": string; "reason": backup$BackupLeftOutReason; };
 export type backup$BackupLeftOutReason = "credential" | "link" | "tooLarge" | "unreadable";
+export type backup$BackupOutcome = {
+  "importId": string;
+  "at": string;
+  "backup": string;
+  "error": string | null;
+};
+export type backup$BackupPreview = {
+  "importId": string;
+  "createdAt": string;
+  "ternVersion": string;
+  "homeFrom": string;
+  "homeTo": string;
+  "sections": Array<backup$BackupSectionSize>;
+  "agents": Array<backup$BackupAgentPreview>;
+  "projects": Array<backup$BackupProject>;
+  "incoming": backup$BackupContents;
+  "here": backup$BackupContents;
+  "turnedOff": number;
+  "commands": Array<string>;
+  "credentials": Array<string>;
+};
+export type backup$BackupProject = {
+  "title": string;
+  "from": string;
+  "to": string;
+  "exists": boolean;
+};
+export type backup$BackupRef = { "importId": string; };
 export type backup$BackupSection = "app" | "server" | "chats";
 export type backup$BackupSectionSize = { "section": backup$BackupSection; "size": backup$BackupSize; };
 export type backup$BackupSize = { "files": number; "bytes": number; };
+export type backup$BackupStaged = { "importId": string; "backup": string; };
 export type backup$BackupSurvey = {
   "sections": Array<backup$BackupSectionSize>;
   "agents": Array<backup$BackupAgentSize>;
