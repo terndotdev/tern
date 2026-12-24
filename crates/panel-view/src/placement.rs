@@ -76,7 +76,7 @@ impl Surface {
 
     pub const fn default_extent(self, dock: Dock) -> u16 {
         match (self, dock) {
-            (Self::Tools, Dock::Right) => 520,
+            (Self::Tools, Dock::Right) => 360,
             (Self::Tools, Dock::Bottom) => 360,
             (Self::Terminal, Dock::Right) => 420,
             (Self::Terminal, Dock::Bottom) => 300,
@@ -263,7 +263,7 @@ mod tests {
                 "terminalDrawerHeight":null,"terminalDrawerPosition":"right"}"#,
         );
         assert_eq!(layouts.tools.dock, Dock::Right);
-        assert_eq!(layouts.tools.extent(Dock::Right), 520.);
+        assert_eq!(layouts.tools.extent(Dock::Right), 360.);
         assert_eq!(layouts.tools.extent(Dock::Bottom), 540.);
         assert_eq!(layouts.tools.mode, PanelMode::Maximized);
         assert_eq!(layouts.terminal.dock, Dock::Right);
