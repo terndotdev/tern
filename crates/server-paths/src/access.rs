@@ -21,8 +21,8 @@ use std::path::Path;
 #[cfg(windows)]
 pub use platform::{PipeAccess, is_users_pipe};
 pub use platform::{
-    identity, identity_at, is_owned, is_private, is_users_own, keep_private, make_private, names,
-    open, touch,
+    identity, identity_at, is_owned, is_private, is_users_own, keep_private, make_private,
+    may_change, names, open, touch,
 };
 
 /// Which file one is, on this computer and while it is not deleted: the
@@ -76,6 +76,31 @@ mod tests {
         assert_eq!(names(&open(&one).unwrap()).unwrap(), 2);
         assert_eq!(identity_at(&one).unwrap(), identity_at(&two).unwrap());
         assert_ne!(identity_at(&one).unwrap(), identity_at(&other).unwrap());
+    }
+
+    #[test]
+    fn a_folder_that_is_there_may_be_changed_and_one_that_is_not_may_not() {
+        let scratch = tempfile::tempdir().unwrap();
+        assert!(may_change(scratch.path()));
+        assert!(!may_change(&scratch.path().join("gone")));
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+    }
+
+    /// Root may change any folder, so there the mode says nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_the_users_write_permission_may_not_be_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let folder = scratch.path().join("locked");
+        std::fs::create_dir(&folder).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        assert_eq!(may_change(&folder), nix::unistd::geteuid().is_root());
+        mode(0o755);
+        assert!(may_change(&folder));
     }
 
     #[test]

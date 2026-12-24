@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use nix::fcntl::OFlag;
-use nix::unistd::geteuid;
+use nix::unistd::{AccessFlags, access, geteuid};
 
 use super::Identity;
 
@@ -18,6 +18,11 @@ pub fn open(path: &Path) -> io::Result<File> {
         // Opening a pipe someone put there must not wait for its other end.
         .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
         .open(path)
+}
+
+/// Whether the user may put entries in a folder and take them out.
+pub fn may_change(folder: &Path) -> bool {
+    access(folder, AccessFlags::W_OK | AccessFlags::X_OK).is_ok()
 }
 
 /// Says a file or folder changed just now.
