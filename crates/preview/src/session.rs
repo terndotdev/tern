@@ -116,10 +116,18 @@ impl Session {
                 if let Some(frame) = self.frame {
                     self.view.set_frame(frame);
                 }
+                let mut focus = false;
                 for call in std::mem::take(&mut self.pending) {
-                    self.run(call);
+                    if matches!(call, Call::Focus) {
+                        focus = true;
+                    } else {
+                        self.run(call);
+                    }
                 }
                 self.sync_visible();
+                if focus {
+                    self.view.focus();
+                }
             }
             HostEvent::Unavailable | HostEvent::WebView2Missing => {
                 self.readiness = if event == HostEvent::WebView2Missing {
@@ -313,8 +321,10 @@ impl Session {
 
     /// Takes the keyboard back from the page, for the address or find bar.
     pub fn blur(&mut self) {
-        if self.readiness == Readiness::Ready {
-            self.view.blur();
+        match self.readiness {
+            Readiness::Ready => self.view.blur(),
+            Readiness::Starting => self.pending.retain(|call| !matches!(call, Call::Focus)),
+            Readiness::Unavailable | Readiness::WebView2Missing => {}
         }
     }
 

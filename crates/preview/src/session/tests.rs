@@ -302,3 +302,34 @@ fn a_page_is_answered_once_and_never_left_waiting() {
     );
     assert_eq!(session.dialog(), None);
 }
+
+#[test]
+fn queued_focus_waits_until_the_page_is_visible() {
+    let (mut session, calls) = session();
+    session.set_shown(true);
+    session.set_frame(Some(FRAME));
+    session.load(web("http://localhost:1/"));
+    session.focus();
+
+    session.apply(HostEvent::Ready, &marks());
+    assert_eq!(
+        taken(&calls),
+        [
+            "frame 10 20 300 200",
+            "load http://localhost:1/",
+            "visible true",
+            "focus"
+        ]
+    );
+}
+
+#[test]
+fn leaving_the_page_before_it_is_ready_cancels_queued_focus() {
+    let (mut session, calls) = session();
+    session.load(web("http://localhost:1/"));
+    session.focus();
+    session.blur();
+
+    session.apply(HostEvent::Ready, &marks());
+    assert_eq!(taken(&calls), ["load http://localhost:1/", "visible false"]);
+}

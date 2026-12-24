@@ -226,6 +226,9 @@ impl PreviewPanel {
                 this.session.borrow_mut().blur()
             }),
         ];
+        // A host can already know it is unavailable when it is constructed.
+        // Apply those initial events before the tab can accept an agent call.
+        let initial: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = receiver.recv().await {
                 let applied =
@@ -235,7 +238,7 @@ impl PreviewPanel {
                 }
             }
         });
-        Self {
+        let mut panel = Self {
             session: Rc::new(RefCell::new(Session::new(view))),
             focus,
             address,
@@ -262,7 +265,11 @@ impl PreviewPanel {
             locale,
             _events: events,
             _subscriptions: subscriptions,
+        };
+        for event in initial {
+            panel.receive(event, window, cx);
         }
+        panel
     }
 
     /// What the tab is called: the page's title, else its host or file,
@@ -374,7 +381,10 @@ impl PreviewPanel {
         }
         match &self.page {
             Some(page) => window.focus(&page.focus_handle(cx), cx),
-            None => window.focus(&self.focus, cx),
+            None => {
+                window.focus(&self.focus, cx);
+                self.session.borrow_mut().focus();
+            }
         }
     }
 
@@ -741,3 +751,6 @@ fn listed(
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests;
+
+#[cfg(test)]
+mod tests;

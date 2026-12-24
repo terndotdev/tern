@@ -69,6 +69,10 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
+        }
         self.sync_appearance(cx);
         let asked = target.address();
         let within = self.session.borrow().moves_within(&target);
@@ -292,15 +296,8 @@ impl PreviewPanel {
 
     fn has_page(&self) -> Result<(), String> {
         let session = self.session.borrow();
-        if session.readiness() == Readiness::WebView2Missing {
-            return Err(crate::text::text(Locale::English)
-                .webview2_missing
-                .to_owned());
-        }
-        if session.readiness() == Readiness::Unavailable {
-            return Err(crate::text::text(Locale::English)
-                .unavailable_hint
-                .to_owned());
+        if let Some(why) = unavailable(session.readiness()) {
+            return Err(why.to_owned());
         }
         if let Some((url, failure)) = session.failure() {
             return Err(format!("{url} did not load: {}", said(failure)));
@@ -312,6 +309,15 @@ impl PreviewPanel {
             return Err(DIALOG.to_owned());
         }
         Ok(())
+    }
+}
+
+fn unavailable(readiness: Readiness) -> Option<&'static str> {
+    let text = crate::text::text(Locale::English);
+    match readiness {
+        Readiness::Unavailable => Some(text.unavailable_hint),
+        Readiness::WebView2Missing => Some(text.webview2_missing),
+        Readiness::Starting | Readiness::Ready => None,
     }
 }
 
@@ -330,11 +336,16 @@ async fn load(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let started = Instant::now();
+    let mut ready_since = None;
     loop {
-        let (progress, failure) = this
+        let (readiness, progress, failure) = this
             .update(cx, |this, _| {
-                (this.session.borrow().progress(), this.has_page().err())
+                let session = this.session.borrow();
+                (
+                    session.readiness(),
+                    session.progress(),
+                    this.has_page().err(),
+                )
             })
             .map_err(|_| CLOSED)?;
         let came = within || matches!(progress, Progress::Committed | Progress::Loaded);
@@ -346,6 +357,9 @@ async fn load(
         if let Some(why) = failure {
             return Err(why);
         }
+        if readiness == Readiness::Ready {
+            ready_since.get_or_insert_with(Instant::now);
+        }
         match progress {
             Progress::Loaded => return Ok(()),
             Progress::Committed if until == Until::DomContentLoaded => {
@@ -356,7 +370,7 @@ async fn load(
             }
             // Nothing began, or the web view turned down what came, as it does
             // a file to download. The page that was there before still is.
-            Progress::Idle if started.elapsed() >= START => {
+            Progress::Idle if ready_since.is_some_and(|since| since.elapsed() >= START) => {
                 let there = this
                     .update(cx, |this, _| {
                         this.session.borrow().page_url() == Some(asked)
