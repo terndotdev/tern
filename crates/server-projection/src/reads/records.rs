@@ -1,7 +1,7 @@
 //! What the agent tools read of a thread besides its shell (`docs/server-orchestration.md`,
 //! "Agent tools in own mode"), ported from `ProjectionStore.ts`: `getThreadRecords` without a
-//! window, with the filters the thread tools pass; `getRunCount`; and `getTimelinePage`, the
-//! visible rows of a thread with its fork ancestry, paged by view.
+//! window, with the filters the thread tools pass; and `getRunCount`. `getTimelinePage` is
+//! `timeline`'s.
 //!
 //! The SQL is upstream's, with the planner hints left out. Payloads stay as stored, so the
 //! bridge decodes them with the schemas upstream's store decodes them with.
@@ -14,7 +14,7 @@ use rusqlite::types::Value as Sql;
 use serde_json::{Map, Value, json};
 
 use tern_server_projection_model::records::{
-    FIELDS, TimelineQuery, list, matches_nothing, ordinal_lookup, refusal,
+    FIELDS, list, matches_nothing, ordinal_lookup, refusal,
 };
 
 use super::js;
@@ -56,15 +56,7 @@ impl Query {
 
     fn payloads(self, transaction: &Transaction<'_>) -> Result<Vec<Record>, ReadError> {
         let mut statement = transaction.prepare(&self.sql)?;
-        let texts = statement
-            .query_map(rusqlite::params_from_iter(self.values), |row| {
-                row.get::<_, String>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        texts
-            .iter()
-            .map(|payload| js::parse_object(payload).ok_or(ReadError::Payload))
-            .collect()
+        projection::parsed(statement.query(rusqlite::params_from_iter(self.values))?)
     }
 }
 
@@ -487,16 +479,4 @@ pub fn run_count(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Re
         [thread_id],
         |row| row.get(0),
     )
-}
-
-/// `getTimelinePage` for the options `tern_thread_read` passes: the thread's visible rows, its fork
-/// source's history included, filtered by view or to one item, and paged by position.
-pub fn timeline_page(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-    options: &Map<String, Value>,
-) -> Result<Value, ReadError> {
-    let query = TimelineQuery::read(options).map_err(ReadError::Unsupported)?;
-    let whole = projection::whole(transaction, thread_id)?;
-    Ok(query.page(&whole.visible_turn_items))
 }

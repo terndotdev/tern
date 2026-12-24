@@ -13,6 +13,7 @@ mod history;
 mod listing;
 mod projection;
 mod records;
+mod timeline;
 
 pub use tern_server_projection_model::visibility;
 use tern_server_projection_model::{bounded, js, paging};
@@ -31,8 +32,9 @@ use crate::legacy::Legacy;
 use tern_server_store::db::Database;
 
 pub use history::PageError;
-pub use projection::ReadError;
 pub use projection::fork_source_run_ids;
+pub use projection::{ReadError, Record};
+pub use tern_server_projection_model::history::index::IndexRow;
 pub use tern_server_projection_model::thread_stream::{Opening, SubscribeInput, overflow};
 pub use tern_server_projection_model::tool_output::{
     command_indicates_failure, rendered_attachment_id,
@@ -105,13 +107,11 @@ pub fn wire_projection(db: &Database, thread_id: &str) -> Result<Value, String> 
         })
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("{error:?}"))?;
-    let mut value = bounded::projection_value(&bounded::project_for_wire(snapshot.projection));
+    let mut value = bounded::projection_value(bounded::project_for_wire(snapshot.projection));
     js::to_wire(&mut value);
     Ok(value)
 }
 
-/// `getThreadProjection` as upstream's store returns it, unbounded, for the Git actions' thread
-/// context, which the bridge decodes.
 /// A thread's runs in ordinal order, as stored; an error for a thread that is not there.
 pub fn thread_runs(db: &Database, thread_id: &str) -> Result<Value, String> {
     db.read(|transaction| {
@@ -141,6 +141,8 @@ pub fn thread_runs(db: &Database, thread_id: &str) -> Result<Value, String> {
     .ok_or_else(|| format!("No orchestration projection exists for thread {thread_id}."))
 }
 
+/// `getThreadProjection` as upstream's store returns it, unbounded, for the Git actions' thread
+/// context.
 pub fn full_projection(db: &Database, thread_id: &str) -> Result<Value, String> {
     let snapshot = db
         .snapshot(|transaction| {
@@ -148,9 +150,22 @@ pub fn full_projection(db: &Database, thread_id: &str) -> Result<Value, String> 
         })
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("{error:?}"))?;
-    let mut value = bounded::projection_value(&snapshot.projection);
+    let mut value = bounded::projection_value(snapshot.projection);
     js::to_wire(&mut value);
     Ok(value)
+}
+
+/// Shows `visit` every visible row of the thread in timeline order, its fork source's history
+/// first, with the stored item of the ones whose type `reads` names, never more than a few items
+/// at a time. Returns the thread and its own runs in ordinal order; an error for a thread that is
+/// not there or was deleted.
+pub fn walk_timeline(
+    db: &Database,
+    thread_id: &str,
+    reads: impl Fn(&str) -> bool,
+    visit: impl FnMut(&IndexRow, Option<&Record>),
+) -> Result<(Record, Vec<Record>), ReadError> {
+    db.snapshot(|transaction| timeline::walk(transaction, thread_id, reads, visit))
 }
 
 /// `getThreadRecords` for the agent tools (`records`): the thread and the `fields` asked for,
@@ -173,13 +188,13 @@ pub fn run_count(db: &Database, thread_id: &str) -> Result<Value, Value> {
         .map_err(|error| store_error(thread_id, &ReadError::Sqlite(error)))
 }
 
-/// `getTimelinePage` for `tern_thread_read` (`records`).
+/// `getTimelinePage` for `tern_thread_read` (`timeline`).
 pub fn timeline_page(
     db: &Database,
     thread_id: &str,
     options: &Map<String, Value>,
 ) -> Result<Value, Value> {
-    db.snapshot(|transaction| records::timeline_page(transaction, thread_id, options))
+    db.snapshot(|transaction| timeline::page(transaction, thread_id, options))
         .map_err(|error| store_error(thread_id, &error))
 }
 

@@ -252,7 +252,9 @@ fn invariant_a_timeline_page_is_the_limit_of_its_view_next_to_its_cursor() {
             item_id: *draw.pick(&[None, None, Some("i1")]),
             activity: draw.below(2) == 0,
         };
-        let page = query.page(&visible);
+        let selected = query.select(&visible);
+        let read = selected.positions.iter().map(|&at| visible[at].clone());
+        let page = selected.value(read.collect());
         assert_eq!(page["totalItems"], json!(visible.len()));
         let in_view: Vec<i64> = visible
             .iter()

@@ -1,12 +1,16 @@
 //! What the agent tools read of a thread besides its shell, apart from the SQL
 //! (`ProjectionStore.ts`): the fields and filters `getThreadRecords` takes, whether it looks up
 //! its messages' first ordinals and for which, and the page `getTimelinePage` cuts from a
-//! thread's visible rows.
+//! thread's visible rows. The page is picked from rows that need not hold their items
+//! (`TimelineQuery::select`), so only its own items are read (`TimelinePage::value`).
 //!
 //! `tern-server-projection` reads the records and rows and hands them in.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value, json};
 
+use crate::paging::{HistoryItem, HistoryRow};
 use crate::projection::{Projected, Record};
 
 /// The record fields `getThreadRecords` reads (`ProjectionRecordField`).
@@ -184,7 +188,7 @@ impl<'a> TimelineQuery<'a> {
 
     /// The page of `visible`, the thread's visible rows, filtered by view or to one item and
     /// paged by position.
-    pub fn page(&self, visible: &[Projected]) -> Value {
+    pub fn select<R: HistoryRow>(&self, visible: &[R]) -> TimelinePage {
         let Self {
             limit,
             after,
@@ -192,64 +196,77 @@ impl<'a> TimelineQuery<'a> {
             item_id,
             activity,
         } = *self;
-        let total = visible.len();
-        let in_view: Vec<(i64, &Projected)> = visible
+        let in_view: Vec<i64> = visible
             .iter()
             .enumerate()
-            .map(|(position, row)| (position as i64, row))
             .filter(|(_, row)| match item_id {
-                Some(item_id) => row.source_item_id == item_id,
-                None => {
-                    activity
-                        || row
-                            .item
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .is_some_and(|kind| MESSAGE_VIEW.contains(&kind))
-                }
+                Some(item_id) => row.source_item_id() == item_id,
+                None => activity || MESSAGE_VIEW.contains(&row.item().kind()),
             })
+            .map(|(position, _)| position as i64)
             .collect();
         let below = |position: i64| match before {
             Some(Some(before)) => position < before,
             _ => true,
         };
-        let matching: Vec<&(i64, &Projected)> = match item_id {
-            Some(_) => in_view.iter().collect(),
-            None => in_view
-                .iter()
-                .filter(|(position, _)| *position > after && below(*position))
-                .collect(),
-        };
-        let page: &[&(i64, &Projected)] = match before {
+        let matching: Vec<i64> = in_view
+            .iter()
+            .copied()
+            .filter(|&position| item_id.is_some() || (position > after && below(position)))
+            .collect();
+        let page = match before {
             None => &matching[..limit.min(matching.len())],
             Some(_) => &matching[matching.len().saturating_sub(limit)..],
         };
-        let page_start = page.first().map_or(after + 1, |(position, _)| *position);
-        let has_more = match before {
-            None => matching.len() > page.len(),
-            Some(None) => false,
-            Some(Some(before)) => in_view.last().map_or(-1, |(position, _)| *position) >= before,
-        };
-        let has_earlier = in_view
-            .first()
-            .is_some_and(|(position, _)| *position < page_start);
-        let items: Vec<Value> = page
+        let page_start = page.first().copied().unwrap_or(after + 1);
+        TimelinePage {
+            positions: page.iter().map(|&position| position as usize).collect(),
+            total: visible.len(),
+            has_more: match before {
+                None => matching.len() > page.len(),
+                Some(None) => false,
+                Some(Some(before)) => in_view.last().copied().unwrap_or(-1) >= before,
+            },
+            has_earlier: in_view
+                .first()
+                .is_some_and(|&position| position < page_start),
+        }
+    }
+}
+
+/// The page a [`TimelineQuery`] selects, before its items are read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelinePage {
+    /// Where its rows are among the thread's visible ones, in order.
+    pub positions: Vec<usize>,
+    /// How many visible rows the thread has.
+    pub total: usize,
+    pub has_more: bool,
+    pub has_earlier: bool,
+}
+
+impl TimelinePage {
+    /// The page as `getTimelinePage` answers it, with the `rows` at its positions.
+    pub fn value(&self, rows: Vec<Projected>) -> Value {
+        let items: Vec<Value> = self
+            .positions
             .iter()
+            .zip(rows)
             .map(|(position, row)| {
                 json!({
                     "position": position,
                     "sourceThreadId": row.source_thread_id,
                     "sourceItemId": row.source_item_id,
                     "visibility": row.visibility,
-                    "item": Value::Object((*row.item).clone()),
+                    "item": Value::Object(Arc::unwrap_or_clone(row.item)),
                 })
             })
             .collect();
         json!({
             "items": items,
-            "totalItems": total,
-            "hasMore": has_more,
-            "hasEarlier": has_earlier,
+            "totalItems": self.total,
+            "hasMore": self.has_more,
+            "hasEarlier": self.has_earlier,
         })
     }
 }

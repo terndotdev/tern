@@ -56,84 +56,80 @@ fn text<'a>(record: &'a Record, key: &str) -> Option<&'a str> {
 }
 
 /// A visible row as JSON.
-fn row_value(row: &Projected) -> Value {
+fn row_value(row: Projected) -> Value {
     json!({
         "position": row.position,
         "visibility": row.visibility,
         "sourceThreadId": row.source_thread_id,
         "sourceItemId": row.source_item_id,
-        "item": Value::Object((*row.item).clone()),
+        "item": Value::Object(Arc::unwrap_or_clone(row.item)),
     })
 }
 
-fn records(records: &[Record]) -> Value {
-    Value::Array(records.iter().cloned().map(Value::Object).collect())
+fn records(records: Vec<Record>) -> Value {
+    Value::Array(records.into_iter().map(Value::Object).collect())
 }
 
-/// The projection as `OrchestrationV2ThreadProjection` encodes it.
-pub fn projection_value(projection: &Projection) -> Value {
+/// The projection as `OrchestrationV2ThreadProjection` encodes it. It takes the projection's
+/// records rather than copying them, but for the items `turnItems` and `visibleTurnItems` share,
+/// which the answer holds twice.
+pub fn projection_value(projection: Projection) -> Value {
+    let updated_at = projection.thread.get("updatedAt").cloned();
     let mut object = Map::new();
-    object.insert("thread".into(), Value::Object(projection.thread.clone()));
-    object.insert("runs".into(), records(&projection.runs));
-    object.insert("attempts".into(), records(&projection.attempts));
-    object.insert("nodes".into(), records(&projection.nodes));
-    object.insert("subagents".into(), records(&projection.subagents));
+    object.insert("thread".into(), Value::Object(projection.thread));
+    object.insert("runs".into(), records(projection.runs));
+    object.insert("attempts".into(), records(projection.attempts));
+    object.insert("nodes".into(), records(projection.nodes));
+    object.insert("subagents".into(), records(projection.subagents));
     object.insert(
         "providerSessions".into(),
-        records(&projection.provider_sessions),
+        records(projection.provider_sessions),
     );
     object.insert(
         "providerThreads".into(),
-        records(&projection.provider_threads),
+        records(projection.provider_threads),
     );
-    object.insert("providerTurns".into(), records(&projection.provider_turns));
+    object.insert("providerTurns".into(), records(projection.provider_turns));
     object.insert(
         "runtimeRequests".into(),
-        records(&projection.runtime_requests),
+        records(projection.runtime_requests),
     );
-    object.insert("messages".into(), records(&projection.messages));
-    object.insert("plans".into(), records(&projection.plans));
+    object.insert("messages".into(), records(projection.messages));
+    object.insert("plans".into(), records(projection.plans));
     object.insert(
         "turnItems".into(),
         Value::Array(
             projection
                 .turn_items
-                .iter()
-                .map(|item| Value::Object((**item).clone()))
+                .into_iter()
+                .map(|item| Value::Object(Arc::unwrap_or_clone(item)))
                 .collect(),
         ),
     );
     object.insert(
         "checkpointScopes".into(),
-        records(&projection.checkpoint_scopes),
+        records(projection.checkpoint_scopes),
     );
-    object.insert("checkpoints".into(), records(&projection.checkpoints));
+    object.insert("checkpoints".into(), records(projection.checkpoints));
     object.insert(
         "contextHandoffs".into(),
-        records(&projection.context_handoffs),
+        records(projection.context_handoffs),
     );
     object.insert(
         "contextTransfers".into(),
-        records(&projection.context_transfers),
+        records(projection.context_transfers),
     );
     object.insert(
         "visibleTurnItems".into(),
         Value::Array(
             projection
                 .visible_turn_items
-                .iter()
+                .into_iter()
                 .map(row_value)
                 .collect(),
         ),
     );
-    object.insert(
-        "updatedAt".into(),
-        projection
-            .thread
-            .get("updatedAt")
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
+    object.insert("updatedAt".into(), updated_at.unwrap_or(Value::Null));
     Value::Object(object)
 }
 
@@ -270,7 +266,7 @@ pub fn build(projection: Projection, snapshot_sequence: i64) -> Bounded {
             context_transfers: projection.context_transfers.clone(),
             ..Projection::default()
         };
-        js::json_bytes(&projection_value(&control)) as i64
+        js::json_bytes(&projection_value(control)) as i64
     };
     // Control state cannot be paged, so the window keeps half the budget; dependency cards take
     // their reserve from that half.
@@ -485,7 +481,7 @@ pub fn bounded_item(snapshot: Snapshot) -> Value {
     let mut item = Map::new();
     item.insert("kind".into(), "snapshot".into());
     item.insert("snapshotSequence".into(), snapshot.sequence.into());
-    item.insert("projection".into(), projection_value(&bounded.projection));
+    item.insert("projection".into(), projection_value(bounded.projection));
     item.insert(
         "historyCursor".into(),
         bounded.history_cursor.map_or(Value::Null, Value::String),
@@ -508,7 +504,7 @@ pub fn whole_item(snapshot: Snapshot) -> Value {
     let mut item = json!({
         "kind": "snapshot",
         "snapshotSequence": snapshot.sequence,
-        "projection": projection_value(&projection),
+        "projection": projection_value(projection),
     });
     js::to_wire(&mut item);
     item

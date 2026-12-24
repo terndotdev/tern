@@ -362,10 +362,20 @@ fn records(
     sql: &str,
     values: &[(&str, Sql)],
 ) -> Result<Vec<Record>, ReadError> {
-    texts(transaction, sql, values)?
-        .iter()
-        .map(|payload| js::parse_object(payload).ok_or(ReadError::Payload))
-        .collect()
+    let mut statement = transaction.prepare_cached(sql)?;
+    bind(&mut statement, values)?;
+    parsed(statement.raw_query())
+}
+
+/// Each row's first column as an object, parsed as it is read: a long thread's payloads and what
+/// they parse to are never held side by side.
+pub(super) fn parsed(mut rows: rusqlite::Rows<'_>) -> Result<Vec<Record>, ReadError> {
+    let mut records = Vec::new();
+    while let Some(row) = rows.next()? {
+        let payload = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+        records.push(js::parse_object(payload).ok_or(ReadError::Payload)?);
+    }
+    Ok(records)
 }
 
 /// `getForkSourceRunIds`: the source runs a fork inherited, as JSON.
@@ -1113,15 +1123,6 @@ pub fn snapshot_window(
         sequence: snapshot_sequence(transaction, thread_id)?,
         projection,
     })
-}
-
-/// `readProjection` without a window: the thread's rows and, for a fork, its source's history,
-/// a deleted thread's included, as the timeline index reads them.
-pub(super) fn whole(
-    transaction: &Transaction<'_>,
-    thread_id: &str,
-) -> Result<Projection, ReadError> {
-    read_projection(transaction, thread_id, None, &HashSet::new())
 }
 
 /// `getThreadSnapshot`: the whole projection.
