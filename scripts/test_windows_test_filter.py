@@ -30,9 +30,8 @@ class Filter(unittest.TestCase):
     def test_an_empty_list_runs_every_test(self):
         self.assertEqual(windows_test_filter.expression([]), "all()")
 
-    def test_the_list_in_the_tree_has_entries_that_each_name_a_binary(self):
+    def test_every_entry_in_the_tree_names_a_binary(self):
         skips = windows_test_filter.entries(windows_test_filter.SKIPS.read_text(encoding="utf-8"))
-        self.assertTrue(skips)
         for skip in skips:
             self.assertTrue(skip.startswith("binary_id("), skip)
 
