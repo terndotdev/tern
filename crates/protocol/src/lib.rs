@@ -13,6 +13,7 @@ pub mod diff;
 pub mod editor;
 pub mod filesystem;
 pub mod git;
+pub mod global_skills;
 pub mod hooks;
 pub mod ids;
 pub mod issue_list;
