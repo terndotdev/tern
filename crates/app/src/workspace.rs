@@ -93,6 +93,7 @@ mod alerts;
 mod archive_page;
 mod claude_install;
 mod claude_sdk;
+mod composition;
 mod connect;
 mod crash_reports;
 mod devices;
@@ -582,6 +583,7 @@ impl Workspace {
             }
         });
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
+            let was_active = this.window_active;
             this.window_active = window.is_window_active();
             if !this.window_active {
                 // A drag whose release went to another window ends here.
@@ -590,6 +592,11 @@ impl Workspace {
                 hover::schedule_dismissal(this, window, cx);
             }
             if this.window_active {
+                // X11 may say again that the window at the front has the
+                // keyboard, while the user is composing.
+                if !was_active {
+                    composition::keep_left_behind(window, cx);
+                }
                 // Back in tern, the user sees for themselves, and may have
                 // changed in System Settings whether tern may notify.
                 tern_notifications_view::notify::seen(cx);
