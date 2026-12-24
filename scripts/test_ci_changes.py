@@ -290,6 +290,8 @@ class Rules(unittest.TestCase):
             "scripts/measure-loop.py",
             "scripts/benchmark.py",
             "scripts/test_benchmark.py",
+            "scripts/benchmark_report.py",
+            "scripts/test_benchmark_report.py",
             ".claude/settings.json",
         ):
             self.assertEqual(ci_changes.needs_of(path), {"lint"})
