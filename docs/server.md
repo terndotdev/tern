@@ -9,7 +9,7 @@ tern runs its own server in Rust, `crates/server` (`tern-server`) over the `tern
 
 ## How tern runs it
 
-tern runs `tern-server` as this Mac's server. It reads nothing of T3 Code's: no T3 home, no runtime file, no `t3` CLI, no pairing. Servers on other machines are paired with from the connect form and dialed at their own address, as before.
+tern runs `tern-server` as this Mac's server. It reads nothing of T3 Code's: no T3 home, no runtime file, no `t3` CLI, no pairing. Servers on other machines are paired with from the connect form and dialed at their own address ([over TLS](#servers-on-other-computers)).
 
 ```sh
 tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session --app-session
@@ -68,6 +68,16 @@ For isolated development and tests, `TERN_KEYCHAIN=off` explicitly selects `toke
 The desktop app saves connection tokens in the current user's Windows Credential Manager. It removes an older token from `tokens.json` only after reading back the saved credential. When Credential Manager is unavailable, tern reports the error and keeps the old token for a later retry.
 
 For isolated tests, use `TERN_KEYCHAIN=off` with scratch `HOME`, `USERPROFILE` and `LOCALAPPDATA` to use `tokens.json` alone.
+
+## Servers on other computers
+
+tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `http://` and `ws://` go only to this computer: `localhost`, `127.0.0.0/8` and `::1`. Any other plain address is refused before anything is sent to it, on the local network too, since a session can run commands and write files.
+
+- **Setting one up.** `tern-server` itself speaks plain HTTP. Keep it on a loopback address, put a reverse proxy with a certificate in front of it that passes WebSockets on, and mint the code with `tern-server auth pairing create --base-dir <dir> --base-url https://<address>`. An address typed without a scheme is taken as `https://`.
+- **Certificates.** One counts when an authority the computer trusts signed it, as the system's own store says (`SSL_CERT_FILE` and `SSL_CERT_DIR` replace the store). So a private authority works once the user adds it to the system. The store is read when a server first needs it and again after a certificate was refused, so an added authority counts without restarting tern. A removed one counts until tern restarts.
+- **A server saved with a plain address.** An earlier tern could pair with one. It stays in the list, tern does not dial it, and a notice says to remove it and pair again with an encrypted address.
+- **Redirects and proxies.** Requests to a server follow no redirect, which could lead to plain text. Requests to this computer go around the proxy that `HTTP_PROXY` and the like name.
+- **The code.** `tern_core::transport` holds the rule and opens every socket and request to a server, so a new one goes through its `websocket` or `agent` as well.
 
 ## Pages of a thread on another computer
 
