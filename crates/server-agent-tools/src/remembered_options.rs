@@ -2,8 +2,9 @@
 //! chose for the model, which the app keeps in the `modelOptionsByModel` setting.
 
 use serde_json::{Value, json};
+use tern_server_threads::turns::selection::SESSION_MODE_OPTIONS;
 
-use super::delegation::{SESSION_MODE_OPTIONS, advertised};
+use super::delegation::advertised;
 use super::text;
 
 /// Gives `selection` the user's options for its model when it has no `options`. An empty list is

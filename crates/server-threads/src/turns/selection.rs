@@ -13,7 +13,9 @@ use tern_server_threads_model::turns::selection::{
 use super::Turns;
 use crate::threads::thread;
 
-pub use tern_server_threads_model::turns::selection::{Plan, Transition, selections_equal};
+pub use tern_server_threads_model::turns::selection::{
+    Plan, SESSION_MODE_OPTIONS, Transition, selections_equal,
+};
 
 fn read(
     transaction: &rusqlite::Transaction<'_>,

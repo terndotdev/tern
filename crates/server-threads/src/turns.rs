@@ -189,6 +189,9 @@ pub trait ProviderRegistry: Send + Sync {
     /// adapter reads its launch from.
     fn ready(&self) -> BoxFuture<'static, ()>;
 
+    /// The providers as the config snapshot carries them: `null` before the registry started.
+    fn listed(&self) -> Value;
+
     /// Reads limits after a turn. On success, a session report since `unless_reported_since`
     /// already covers the turn. A failure on the limit always asks for another read.
     fn refresh_usage(

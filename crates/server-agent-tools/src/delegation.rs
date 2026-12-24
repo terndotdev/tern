@@ -12,6 +12,7 @@
 use serde_json::{Map, Value, json};
 pub(super) use tern_server_threads::threads::delegation::stable_command_id;
 use tern_server_threads::threads::delegation::{Cancellation, DelegationError, instance_enabled};
+use tern_server_threads::turns::selection::SESSION_MODE_OPTIONS;
 
 use super::{AgentTools, Caller, ToolResult, remembered_options, text};
 
@@ -21,9 +22,6 @@ const FULL_CATALOG_DRIVERS: &[&str] = &["codex", "claudeAgent", "muse", "grok"];
 const LISTED_MODEL_LIMIT: usize = 8;
 /// `MAX_LISTED_TASKS`.
 const MAX_LISTED_TASKS: usize = 10;
-/// Option ids that set an agent's own session mode whatever the descriptors say: today's, and the
-/// one it had before, which the agent's adapter still takes.
-pub(super) const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode"];
 const TERMINAL: &[&str] = &["completed", "failed", "cancelled", "interrupted"];
 /// `ORCHESTRATOR_MCP_RUNNING_TASK_NEXT`: what a running task's answer tells its agent.
 pub(super) const RUNNING_TASK_NEXT: &str = "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
