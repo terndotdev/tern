@@ -190,9 +190,8 @@ fn post_screenshot(url: &str, token: &str) -> Result<Vec<u8>, ScreenshotError> {
     use std::io::Read as _;
     use std::time::Duration;
 
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
+    let agent: ureq::Agent = tern_core::transport::agent(url)
+        .map_err(|_| ScreenshotError::Failed)?
         .timeout_global(Some(Duration::from_secs(20)))
         .build()
         .into();
@@ -313,14 +312,15 @@ mod hub {
     const STREAM_SPAN: Duration = Duration::from_secs(60);
     const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn agent(body: Duration) -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
+    /// An agent for `url` on the connected server, or `None` when tern cannot
+    /// reach it, which the connection's own status says.
+    fn agent(url: &str, body: Duration) -> Option<ureq::Agent> {
+        let agent = tern_core::transport::agent(url)
+            .ok()?
             .timeout_connect(Some(READ_TIMEOUT))
             .timeout_recv_response(Some(READ_TIMEOUT))
-            .timeout_recv_body(Some(body))
-            .build()
-            .into()
+            .timeout_recv_body(Some(body));
+        Some(agent.build().into())
     }
 
     pub(super) fn follow_events<T>(
@@ -329,7 +329,9 @@ mod hub {
         feed: &UnboundedSender<T>,
         read: fn(&str) -> Option<T>,
     ) {
-        let agent = agent(STREAM_SPAN);
+        let Some(agent) = agent(url, STREAM_SPAN) else {
+            return;
+        };
         while !feed.is_closed() {
             let response = agent
                 .get(url)
@@ -367,7 +369,9 @@ mod hub {
         platform: DevicePlatform,
         feed: &UnboundedSender<Vec<crate::hub::AxElement>>,
     ) {
-        let agent = agent(READ_TIMEOUT);
+        let Some(agent) = agent(url, READ_TIMEOUT) else {
+            return;
+        };
         let every = Duration::from_secs(crate::hub::AX_POLL_SECONDS);
         while !feed.is_closed() {
             let tree = agent

@@ -2263,7 +2263,7 @@ fn server_status(server: &Server, cx: &App) -> SharedString {
         ConnectionStatus::Connected if server.shell.synchronized => t.connected.into(),
         ConnectionStatus::Connected => t.loading_threads.into(),
         ConnectionStatus::Disconnected(reason) => (t.disconnected_retrying)(reason).into(),
-        ConnectionStatus::Unauthorized => t.not_connected.into(),
+        ConnectionStatus::Unauthorized | ConnectionStatus::Unencrypted => t.not_connected.into(),
     }
 }
 
@@ -2273,6 +2273,8 @@ fn status_color(server: &Server, cx: &App) -> Hsla {
     match &server.status {
         ConnectionStatus::Connected if server.shell.synchronized => theme.success,
         ConnectionStatus::Connecting | ConnectionStatus::Connected => theme.warning,
-        ConnectionStatus::Disconnected(_) | ConnectionStatus::Unauthorized => theme.danger,
+        ConnectionStatus::Disconnected(_)
+        | ConnectionStatus::Unauthorized
+        | ConnectionStatus::Unencrypted => theme.danger,
     }
 }

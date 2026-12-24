@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
 use tern_core::command::Attempt;
 use tern_core::outgoing::{Outgoing, context_records};
+use tern_core::transport::{self, ReachError};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription};
 use tern_protocol::activity::REPORT_CLIENT_ACTIVITY;
 use tern_protocol::attachments::{
@@ -120,6 +121,9 @@ pub enum ConnectionStatus {
     /// The server refused the session token. Retrying would not help, so the
     /// backend stops.
     Unauthorized,
+    /// The server is on another computer and its address is not encrypted, so
+    /// tern does not dial it. Only another address would help.
+    Unencrypted,
 }
 
 #[derive(Debug)]
@@ -1049,6 +1053,11 @@ async fn run(
                 let _ = events.send(Event::Status(ConnectionStatus::Unauthorized));
                 return;
             }
+            Err(ConnectError::Reach(ReachError::Unencrypted(_))) => {
+                let _ = events.send(Event::Status(ConnectionStatus::Unencrypted));
+                route::moved(route, endpoint, &dialed).await;
+                continue;
+            }
             Err(error) => error.to_string(),
         };
         let _ = events.send(Event::Status(ConnectionStatus::Disconnected(reason)));
@@ -1863,10 +1872,8 @@ async fn asset_bytes(target: String, endpoint: &Endpoint, limit: u64) -> Result<
     let token = endpoint.bearer_token.clone();
     // ureq blocks, so the request runs off the runtime's threads.
     tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = transport::agent(&target).map_err(|error| error.to_string())?;
+        let agent: ureq::Agent = agent.build().into();
         let mut response = agent
             .get(&target)
             .header("authorization", &format!("Bearer {token}"))
@@ -1912,10 +1919,8 @@ async fn upload(
             Attachment::Image(upload) => (&upload.mime_type, image.as_deref().unwrap_or_default()),
             Attachment::File(file) => (&file.mime_type, &file.bytes[..]),
         };
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
+        let agent = transport::agent(&target).map_err(|error| format!("{name}: {error}"))?;
+        let agent: ureq::Agent = agent.build().into();
         let response = agent
             .post(&target)
             .header("authorization", &format!("Bearer {token}"))
@@ -1966,11 +1971,8 @@ async fn older_page(
     let cursor = cursor.to_owned();
     // ureq blocks, so the request runs off the runtime's threads.
     tokio::task::spawn_blocking(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(HISTORY_TIMEOUT))
-            .build()
-            .into();
+        let agent = transport::agent(target.as_str()).map_err(|error| error.to_string())?;
+        let agent: ureq::Agent = agent.timeout_global(Some(HISTORY_TIMEOUT)).build().into();
         let mut response = agent
             .get(target.as_str())
             .query("cursor", &cursor)

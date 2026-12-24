@@ -68,7 +68,9 @@ impl Workspace {
                     server.limits_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
-                let usage_changed = connection_changed || status == ConnectionStatus::Unauthorized;
+                let unencrypted = status == ConnectionStatus::Unencrypted;
+                let usage_changed =
+                    connection_changed || unencrypted || status == ConnectionStatus::Unauthorized;
                 server.workflows.status(&status);
                 server.status = status;
                 self.sidebar_epoch += 1;
@@ -87,6 +89,13 @@ impl Workspace {
                 // active one.
                 if usage_changed {
                     self.refresh_usage(from, cx);
+                }
+                if unencrypted {
+                    // It stays in the list, and the notice says why it will
+                    // not connect: tern does not try again on its own.
+                    let name = self.server_name(from).unwrap_or_default();
+                    let error = (servers_text(cx).server_unencrypted)(&name);
+                    self.connection_error(error.into());
                 }
                 cx.notify();
                 return;

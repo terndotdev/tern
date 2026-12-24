@@ -60,9 +60,9 @@ impl Standing {
             // that moved elsewhere comes here without having been lost.
             ConnectionStatus::Connecting if *self == Self::Disconnected => return,
             ConnectionStatus::Connecting | ConnectionStatus::Connected => Self::Loading,
-            ConnectionStatus::Disconnected(_) | ConnectionStatus::Unauthorized => {
-                Self::Disconnected
-            }
+            ConnectionStatus::Disconnected(_)
+            | ConnectionStatus::Unauthorized
+            | ConnectionStatus::Unencrypted => Self::Disconnected,
         };
     }
 }
