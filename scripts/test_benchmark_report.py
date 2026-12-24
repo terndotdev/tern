@@ -1,5 +1,6 @@
 """Tests for scripts/benchmark_report.py: when a change counts, and what it refuses
-to compare. The results are written here.
+to compare. And for benchmarks.yml: which two commits a run compares. The results
+are written here, and GitHub's answers are stand-ins.
 
 usage: python3 scripts/test_benchmark_report.py
 """
@@ -9,8 +10,11 @@ import copy
 import importlib.util
 import io
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +24,7 @@ spec = importlib.util.spec_from_file_location("benchmark_report", SCRIPT)
 benchmark_report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark_report)
 
+WORKFLOW = SCRIPT.parents[1] / ".github" / "workflows" / "benchmarks.yml"
 NAME = "tern-protocol/decode"
 WORKLOAD = "shell-stream/envelope"
 # Samples of ten passes each, so one pass takes 1,000 ns. Their middle half is
@@ -274,6 +279,85 @@ class Refusals(Report):
         for run in (*self.reference, *self.candidate):
             run["benchmarks"] = []
         self.refused("Neither build measured a benchmark")
+
+
+class Revisions(unittest.TestCase):
+    """The step of benchmarks.yml that finds the two commits, against a fake `gh`."""
+
+    TEXT = WORKFLOW.read_text(encoding="utf-8")
+    STEP = TEXT.split("- name: Find the two commits\n", 1)[1]
+    CODE = textwrap.dedent(STEP.split("        run: |\n", 1)[1].split("\n  compare:\n", 1)[0])
+    REPO = "repos/example/tern"
+
+    def find(self, candidate, reference, answers):
+        """Returns the step's outputs and what it printed. `answers` maps an
+        endpoint to a commit, and any other one is refused."""
+
+        def gh(command, **_options):
+            self.assertEqual(command[:2], ["gh", "api"])
+            commit = answers.get(command[2].removeprefix(f"{self.REPO}/"))
+            if commit is None:
+                return subprocess.CompletedProcess(command, 1, "", "gh: No commit found (HTTP 422)")
+            return subprocess.CompletedProcess(command, 0, f"{commit}\n", "")
+
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder, "output")
+            output.touch()
+            env = {
+                "GITHUB_REPOSITORY": "example/tern",
+                "GITHUB_OUTPUT": str(output),
+                "CANDIDATE": candidate,
+                "REFERENCE": reference,
+            }
+            printed = io.StringIO()
+            with contextlib.ExitStack() as patches:
+                patches.enter_context(mock.patch.dict(os.environ, env))
+                patches.enter_context(mock.patch("subprocess.run", side_effect=gh))
+                patches.enter_context(contextlib.redirect_stdout(printed))
+                exec(compile(self.CODE, str(WORKFLOW), "exec"), {"__name__": "__main__"})
+            lines = output.read_text(encoding="utf-8").splitlines()
+        return dict(line.split("=", 1) for line in lines), printed.getvalue()
+
+    def test_the_reference_is_where_the_candidate_left_main_by_default(self):
+        found, printed = self.find(
+            "chore/faster",
+            "",
+            {"commits/chore%2Ffaster": "b" * 40, f"compare/main...{'b' * 40}?per_page=1": "a" * 40},
+        )
+        self.assertEqual(found, {"reference": "a" * 40, "candidate": "b" * 40})
+        self.assertNotIn("::warning", printed)
+
+    def test_a_named_reference_is_taken_as_it_is(self):
+        answers = {"commits/refs%2Fpull%2F7%2Fhead": "b" * 40, "commits/v1.20261219.1": "c" * 40}
+        found, _ = self.find("refs/pull/7/head", " v1.20261219.1 ", answers)
+        self.assertEqual(found, {"reference": "c" * 40, "candidate": "b" * 40})
+
+    def test_a_commit_on_main_is_not_silently_compared_with_itself(self):
+        answers = {"commits/main": "a" * 40, f"compare/main...{'a' * 40}?per_page=1": "a" * 40}
+        found, printed = self.find("main", "", answers)
+        self.assertEqual(found, {"reference": "a" * 40, "candidate": "a" * 40})
+        self.assertIn("::warning title=One build compared with itself::", printed)
+        self.assertIn(f"name the one before it as the reference: {'a' * 40}^", printed)
+
+    def test_a_name_github_does_not_know_stops_the_run(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.find("chore/gone", "", {})
+        self.assertIn("Could not find the candidate 'chore/gone': gh: No commit found", str(stopped.exception))
+        with self.assertRaises(SystemExit) as stopped:
+            self.find("main", "gone", {"commits/main": "a" * 40})
+        self.assertIn("Could not find the reference 'gone'", str(stopped.exception))
+
+    def test_the_run_can_only_read(self):
+        lines = [line.strip() for line in self.TEXT.splitlines()]
+        triggers = lines[lines.index("on:") + 1 : lines.index("inputs:")]
+        self.assertEqual(triggers, ["workflow_dispatch:"])
+        self.assertEqual(lines.count("permissions:"), 1)
+        self.assertEqual(lines[lines.index("permissions:") + 1], "contents: read")
+        self.assertFalse([line for line in lines if "write" in line and not line.startswith("#")])
+        self.assertNotIn("secrets.", self.TEXT)
+        self.assertEqual(
+            lines.count("- uses: actions/checkout@v7"), lines.count("persist-credentials: false")
+        )
 
 
 if __name__ == "__main__":
