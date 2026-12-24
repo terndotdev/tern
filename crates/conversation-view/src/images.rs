@@ -25,6 +25,7 @@ use tern_conversation::outbox::Handoff;
 use tern_core::paths;
 use tern_ui::copy_feedback::copy_from_menu;
 use tern_ui::look::{self, Lucide, Spinner};
+use tern_ui::textures::drop_image;
 
 /// The largest image read from the web or a file, so a huge one cannot
 /// fill memory.
@@ -299,6 +300,24 @@ pub fn load(item: &ViewerItem, sent: &SentImages, cx: &App) -> Option<Task<Optio
             executor.spawn(async move { Some(fetch(&url).and_then(decode)?.decoded(svg)) })
         }
     })
+}
+
+/// Lets go of `loaded`, which [`load`] read of `item` for a view that is done
+/// with it: its pixels go from the windows' memory too. Those the
+/// conversation's cache holds stay, since its thumbnails draw them, and so
+/// does an image without pixels of its own, which GPUI decodes and keeps for
+/// every view that draws it.
+pub(crate) fn release(item: &ViewerItem, loaded: Loaded, cx: &mut App) {
+    let Some(pixels) = loaded.pixels else {
+        return;
+    };
+    let kept = match cached(item, cx) {
+        Some(MediaState::Ready(kept)) => kept.pixels,
+        _ => None,
+    };
+    if !kept.is_some_and(|kept| Arc::ptr_eq(&kept, &pixels)) {
+        drop_image(pixels, cx);
+    }
 }
 
 /// The bytes of the image file at `path`, at most [`READ_LIMIT`] of them.

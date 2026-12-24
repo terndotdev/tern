@@ -26,6 +26,9 @@ use tern_ui::look::{Lucide, Spinner, VIEWER_BUTTON, viewer_button};
 
 use crate::images::{self, FrameBounds, ImageHost, Items, Loaded, SentImages};
 
+#[cfg(test)]
+mod tests;
+
 /// The key context the viewer's keys are bound in.
 pub const CONTEXT: &str = "ImageViewer";
 
@@ -117,6 +120,16 @@ impl<V: ImageHost> ImageViewer<V> {
         host: WeakEntity<V>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // The images it read go with it, however it goes: closed, or another
+        // opened in its place.
+        cx.on_release(|this, cx| {
+            for (index, load) in this.loads.drain() {
+                if let (Load::Ready(loaded), Some(item)) = (load, this.items.get(index)) {
+                    images::release(item, loaded, cx);
+                }
+            }
+        })
+        .detach();
         Self {
             gallery: Gallery::new(items.len(), index),
             items,

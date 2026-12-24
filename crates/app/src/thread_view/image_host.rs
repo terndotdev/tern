@@ -10,6 +10,9 @@ use tern_conversation_view::images::{
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl ImageHost for ThreadView {
     fn open_viewer(
         &mut self,
