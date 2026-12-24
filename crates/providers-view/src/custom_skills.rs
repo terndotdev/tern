@@ -1,13 +1,14 @@
 //! The Skills settings section: the skills the user writes in tern
 //! (`serverSettings.customSkills`), listed, added, edited and deleted, and
-//! the skills each of the active server's agents finds. The settings page
-//! shows it and puts its functions in a [`Host`]; the agents come from
-//! [`ProvidersShown`].
+//! the skills each of the active server's agents finds, with the agent's own
+//! global ones to edit (`global`). The settings page shows it and puts its
+//! functions in a [`Host`]; the agents come from [`ProvidersShown`].
 
 mod form;
+mod global;
 mod text;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -15,14 +16,18 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::RpcError;
+use tern_protocol::global_skills::GlobalSkillInput;
 use tern_protocol::server::{ServerProvider, ServerSettings};
 use tern_protocol::skills::CustomSkill;
 use tern_providers::custom_skills::{listed, lists_per_folder, receives};
+use tern_providers::global_skills::manages;
 use tern_ui::look::{self, Lucide};
 use tokio::sync::oneshot;
 
-use crate::host::ProvidersShown;
+use crate::host::{AccountServer, ProvidersShown};
+use global::AgentSkills;
 
+pub use global::{Answer as GlobalAnswer, Call as GlobalCall, TextAnswer as GlobalTextAnswer};
 pub use text::{Text, text};
 
 /// What a change to the skills answers: the server's settings after it, or
@@ -30,7 +35,7 @@ pub use text::{Text, text};
 pub type Answer = oneshot::Receiver<Result<ServerSettings, RpcError>>;
 
 /// What the section reads from the app and asks of it: the active server's
-/// skills and the change that saves them.
+/// skills, the change that saves them, and its agents' own global skills.
 pub trait Host {
     /// The skills written in tern on the active server, once it sent its
     /// settings.
@@ -42,6 +47,13 @@ pub trait Host {
     /// Sends `patch` of `serverSettings.customSkills` to the active server.
     /// `None` when there is none to send to.
     fn send(&self, patch: BTreeMap<String, Option<CustomSkill>>, cx: &App) -> Option<Answer>;
+    /// Whether the active server reads and changes its agents' own global
+    /// skills.
+    fn manages_global_skills(&self, cx: &App) -> bool;
+    /// Asks the active server for `call`. `None` when there is none to ask.
+    fn global_skills(&self, call: GlobalCall, cx: &App) -> Option<GlobalAnswer>;
+    /// Reads one global skill whole from the active server, as above.
+    fn global_skill(&self, skill: GlobalSkillInput, cx: &App) -> Option<GlobalTextAnswer>;
     /// Draws the section again whenever the settings change.
     fn observe(&self, cx: &mut Context<SkillsView>) -> Vec<Subscription>;
 }
@@ -63,27 +75,50 @@ pub struct SkillsView {
     busy: HashSet<String>,
     /// Why the last change failed.
     error: Option<SharedString>,
+    /// The agents whose own global skills are open, by instance.
+    open: HashMap<String, Entity<AgentSkills>>,
     _observe: Vec<Subscription>,
 }
 
 impl SkillsView {
     pub fn new(app: Rc<dyn Host>, cx: &mut Context<Self>) -> Self {
         let mut observe = app.observe(cx);
-        observe.push(cx.observe_global::<ProvidersShown>(|_, cx| cx.notify()));
+        observe.push(cx.observe_global::<ProvidersShown>(|this, cx| {
+            // Another server, or an agent set up anew, has other skills.
+            this.open.retain(|_, skills| skills.read(cx).is_current(cx));
+            cx.notify();
+        }));
         Self {
             app,
             busy: HashSet::new(),
             error: None,
+            open: HashMap::new(),
             _observe: observe,
         }
     }
 
     /// Opens the form for a new skill, or to edit the one saved as `name`.
     fn open_form(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.app.skills(cx).unwrap_or_default();
-        let app = self.app.clone();
-        let form = cx.new(|cx| form::SkillForm::new(app, name, saved, window, cx));
+        let (app, target) = (self.app.clone(), form::Target::Tern(name));
+        let form = cx.new(|cx| form::SkillForm::new(app, target, window, cx));
         form::open(form, window, cx);
+    }
+
+    /// Opens the global skills of the agent `instance` under its row, or
+    /// closes them.
+    fn toggle(&mut self, instance: &str, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.open.remove(instance).is_some() {
+            return;
+        }
+        let shown = cx.try_global::<ProvidersShown>();
+        let Some(state) = shown.and_then(|shown| shown.0.as_ref()) else {
+            return;
+        };
+        let server = AccountServer::new(state, Some(instance));
+        let (app, id) = (self.app.clone(), instance.to_owned());
+        let skills = cx.new(|cx| AgentSkills::new(app, id, server, cx));
+        self.open.insert(instance.to_owned(), skills);
     }
 
     /// Sends `patch` for `name`, and shows why it failed if it does.
@@ -217,6 +252,135 @@ impl SkillsView {
             )
             .into_any_element()
     }
+
+    /// The skills each of the server's agents finds, whether it gets the ones
+    /// written in tern, `saved`, and its own global ones to edit.
+    fn render_agents(
+        &self,
+        saved: &BTreeMap<String, CustomSkill>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = text(cx);
+        let theme = cx.theme();
+        let rows: Vec<AnyElement> = match providers(cx) {
+            None => vec![
+                div()
+                    .py_2p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t.agents_none)
+                    .into_any_element(),
+            ],
+            Some(providers) => providers
+                .iter()
+                .filter(|provider| provider.availability.as_deref() != Some("unavailable"))
+                .map(|provider| self.render_agent(provider, saved, cx))
+                .collect(),
+        };
+        let help = |text: &'static str| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let old = !self.app.manages_global_skills(cx);
+        v_flex()
+            .w_full()
+            .pt_6()
+            .gap_1()
+            .child(div().text_sm().font_medium().child(t.agents_title))
+            .child(
+                v_flex()
+                    .pb_2()
+                    .gap_0p5()
+                    .child(help(t.agents_help))
+                    .children(old.then(|| help(global::text::text(cx).old_server))),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// One agent: its name, whether it gets the skills written in tern, the
+    /// names of the skills it has, those among them, and its global skills.
+    fn render_agent(
+        &self,
+        provider: &ServerProvider,
+        saved: &BTreeMap<String, CustomSkill>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let t = text(cx);
+        let theme = cx.theme();
+        let skills = listed(provider, saved);
+        let count = if !skills.is_empty() {
+            (t.skill_count)(skills.len())
+        } else if lists_per_folder(provider) {
+            t.per_folder.to_owned()
+        } else {
+            t.no_skills.to_owned()
+        };
+        let names = (!skills.is_empty()).then(|| {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .font_family(theme.mono_font_family.clone())
+                .line_clamp(3)
+                .child(skills.join(", "))
+                .into_any_element()
+        });
+        crate::agent_row::agent_row(
+            provider,
+            receives(provider),
+            crate::agent_row::Status {
+                turned_off: t.turned_off,
+                reaches: t.reaches,
+                does_not_reach: t.does_not_reach,
+            },
+            count,
+            names.into_iter().chain(self.render_global(provider, cx)),
+            cx,
+        )
+    }
+
+    /// The button that opens `provider`'s own global skills and, once open,
+    /// the skills, or why there is none.
+    fn render_global(&self, provider: &ServerProvider, cx: &Context<Self>) -> Vec<AnyElement> {
+        // The heading says so once for every agent.
+        if !self.app.manages_global_skills(cx) {
+            return Vec::new();
+        }
+        let t = global::text::text(cx);
+        if !manages(provider) {
+            return vec![
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t.not_managed)
+                    .into_any_element(),
+            ];
+        }
+        let instance = provider.instance_id.clone();
+        let open = self.open.get(&instance);
+        let button = Button::new(SharedString::from(format!("global-skills-{instance}")))
+            .ghost()
+            .xsmall()
+            .icon(if open.is_some() {
+                Lucide::ChevronDown
+            } else {
+                Lucide::ChevronRight
+            })
+            .label(t.open)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&instance, cx)));
+        // The chevron stands under the agent's name, past the button's padding.
+        let mut parts = vec![h_flex().ml(px(-5.)).child(button).into_any_element()];
+        parts.extend(open.map(|skills| skills.clone().into_any_element()));
+        parts
+    }
 }
 
 impl Render for SkillsView {
@@ -269,95 +433,16 @@ impl Render for SkillsView {
                     .into_any_element()
             }
         };
+        let agents = saved
+            .filter(|_| connected)
+            .map(|saved| self.render_agents(&saved, cx));
         v_flex()
             .w_full()
             .child(h_flex().w_full().justify_end().py_2().child(add))
             .children(error)
             .child(body)
-            .children(saved.filter(|_| connected).map(|saved| agents(&saved, cx)))
+            .children(agents)
     }
-}
-
-/// The skills each of the server's agents finds, and whether it gets the
-/// ones written in tern, `saved`.
-fn agents(saved: &BTreeMap<String, CustomSkill>, cx: &App) -> AnyElement {
-    let t = text(cx);
-    let theme = cx.theme();
-    let rows: Vec<AnyElement> = match providers(cx) {
-        None => vec![
-            div()
-                .py_2p5()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(t.agents_none)
-                .into_any_element(),
-        ],
-        Some(providers) => providers
-            .iter()
-            .filter(|provider| provider.availability.as_deref() != Some("unavailable"))
-            .map(|provider| agent_row(provider, saved, cx))
-            .collect(),
-    };
-    v_flex()
-        .w_full()
-        .pt_6()
-        .gap_1()
-        .child(div().text_sm().font_medium().child(t.agents_title))
-        .child(
-            div()
-                .pb_2()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(t.agents_help),
-        )
-        .child(
-            v_flex()
-                .w_full()
-                .border_t_1()
-                .border_color(theme.border)
-                .children(rows),
-        )
-        .into_any_element()
-}
-
-/// One agent: its name, whether it gets the skills written in tern, and the
-/// names of the skills it has, those among them.
-fn agent_row(
-    provider: &ServerProvider,
-    saved: &BTreeMap<String, CustomSkill>,
-    cx: &App,
-) -> AnyElement {
-    let t = text(cx);
-    let theme = cx.theme();
-    let skills = listed(provider, saved);
-    let count = if !skills.is_empty() {
-        (t.skill_count)(skills.len())
-    } else if lists_per_folder(provider) {
-        t.per_folder.to_owned()
-    } else {
-        t.no_skills.to_owned()
-    };
-    let names = (!skills.is_empty()).then(|| {
-        div()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .font_family(theme.mono_font_family.clone())
-            .line_clamp(3)
-            .child(skills.join(", "))
-            .into_any_element()
-    });
-    crate::agent_row::agent_row(
-        provider,
-        receives(provider),
-        crate::agent_row::Status {
-            turned_off: t.turned_off,
-            reaches: t.reaches,
-            does_not_reach: t.does_not_reach,
-        },
-        count,
-        names,
-        cx,
-    )
 }
 
 /// What a save came to, with why it failed in the server's words: the cause

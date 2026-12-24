@@ -1,4 +1,5 @@
-//! The dialog that adds or edits a skill.
+//! The dialog that adds or edits a skill written in tern, or adds one to an
+//! agent's own global skills.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -10,15 +11,24 @@ use gpui_kit::*;
 use tern_protocol::skills::CustomSkill;
 use tern_providers::custom_skills::{Draft, Problem};
 
+use super::global::AgentSkills;
 use super::text::{Text, text};
 use super::{Host, providers};
+
+/// Where the form's skill goes.
+pub(super) enum Target {
+    /// With the skills written in tern, over the one saved by this name or as
+    /// a new one.
+    Tern(Option<String>),
+    /// With the agent's own global skills, as a new one.
+    Agent(Entity<AgentSkills>),
+}
 
 pub(super) struct SkillForm {
     /// What the form saves through.
     app: Rc<dyn Host>,
-    /// The saved name of the skill being edited, `None` for a new one.
-    editing: Option<String>,
-    /// The skills as saved, so a name is not taken twice.
+    target: Target,
+    /// The skills written in tern, so a name is not taken twice.
     saved: BTreeMap<String, CustomSkill>,
     name: Entity<InputState>,
     description: Entity<TextareaState>,
@@ -31,16 +41,19 @@ pub(super) struct SkillForm {
 impl SkillForm {
     pub(super) fn new(
         app: Rc<dyn Host>,
-        editing: Option<String>,
-        saved: BTreeMap<String, CustomSkill>,
+        target: Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let t = text(cx);
-        let draft = editing
-            .as_ref()
-            .and_then(|name| Some(Draft::from_saved(name, saved.get(name)?)))
-            .unwrap_or_default();
+        let saved = app.skills(cx).unwrap_or_default();
+        let draft = match &target {
+            Target::Tern(Some(name)) => saved
+                .get(name)
+                .map(|skill| Draft::from_saved(name, skill))
+                .unwrap_or_default(),
+            Target::Tern(None) | Target::Agent(_) => Draft::default(),
+        };
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t.name_placeholder)
@@ -77,7 +90,7 @@ impl SkillForm {
         }
         Self {
             app,
-            editing,
+            target,
             saved,
             name,
             description,
@@ -107,39 +120,56 @@ impl SkillForm {
         if self.saving {
             return;
         }
-        let t = text(cx);
-        let agents = providers(cx).unwrap_or_default();
-        let patch = match self
-            .draft(cx)
-            .patch(self.editing.as_deref(), &self.saved, agents)
-        {
-            Ok(patch) => patch,
+        let draft = self.draft(cx);
+        let sent = match &self.target {
+            Target::Tern(editing) => self.send(&draft, editing.as_deref(), cx),
+            Target::Agent(skills) => {
+                let skills = skills.clone();
+                skills.update(cx, |skills, cx| skills.add(&draft, &self.saved, cx))
+            }
+        };
+        let sent = match sent {
+            Ok(sent) => sent,
             Err(problem) => {
-                self.error = Some(complaint(&problem, t).into());
+                self.error = Some(complaint(&problem, text(cx)).into());
                 cx.notify();
                 return;
             }
-        };
-        let Some(answer) = self.app.send(patch, cx) else {
-            self.error = Some(t.connect.into());
-            cx.notify();
-            return;
         };
         self.saving = true;
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = super::outcome(answer.await);
+            let result = sent.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
                 match result {
                     Ok(()) => window.close_dialog(cx),
-                    Err(error) => this.error = Some((text(cx).save_failed)(&error).into()),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Saves `draft` with the skills written in tern, over the one saved as
+    /// `editing`.
+    fn send(
+        &self,
+        draft: &Draft,
+        editing: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Result<Task<Result<(), SharedString>>, Problem> {
+        let agents = providers(cx).unwrap_or_default();
+        let patch = draft.patch(editing, &self.saved, agents)?;
+        let Some(answer) = self.app.send(patch, cx) else {
+            return Ok(Task::ready(Err(text(cx).connect.into())));
+        };
+        Ok(cx.spawn(async move |_, cx| {
+            let result = super::outcome(answer.await);
+            result.map_err(|error| cx.update(|cx| (text(cx).save_failed)(&error).into()))
+        }))
     }
 }
 
@@ -149,6 +179,7 @@ fn complaint(problem: &Problem, t: &Text) -> String {
         Problem::NameEmpty => t.name_empty.to_owned(),
         Problem::NameInvalid => t.name_invalid.to_owned(),
         Problem::NameTaken => t.name_taken.to_owned(),
+        Problem::NameInTern => t.name_in_tern.to_owned(),
         Problem::NameUsedBy(agent) => (t.name_used_by)(agent),
         Problem::DescriptionEmpty => t.description_empty.to_owned(),
         Problem::DescriptionTooLong => t.description_too_long.to_owned(),
@@ -207,10 +238,10 @@ pub(super) fn open(form: Entity<SkillForm>, window: &mut Window, cx: &mut App) {
         }
         let t = text(cx);
         let state = form.read(cx);
-        let (title, confirm) = if state.editing.is_some() {
-            (t.edit_title, t.save)
-        } else {
-            (t.new_title, t.create)
+        let (title, confirm) = match &state.target {
+            Target::Tern(Some(_)) => (t.edit_title.into(), t.save),
+            Target::Tern(None) => (t.new_title.into(), t.create),
+            Target::Agent(skills) => (skills.read(cx).add_title(cx), t.create),
         };
         let saving = state.saving;
         let save = form.clone();
