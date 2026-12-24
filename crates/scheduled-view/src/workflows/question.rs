@@ -162,6 +162,12 @@ impl Decisions {
         names(run.map_or("", |run| &run.workflow), cx)
     }
 
+    /// Whether each result was last drawn with a button for the rest of it if
+    /// it needs one ([`Said::is_settled`]).
+    pub(super) fn is_settled(&self, cx: &App) -> bool {
+        self.said.values().all(|said| said.is_settled(cx))
+    }
+
     /// What the first of the fields holds.
     #[cfg(test)]
     pub(super) fn written(&self, cx: &App) -> Option<String> {

@@ -293,7 +293,7 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
     // Beside the list, and too low for the whole question.
     shown.cx.simulate_resize(size(px(1000.), px(320.)));
     shown.draw();
-    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view.get());
+    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view);
     let at = |shown: &mut Shown, what| shown.cx.debug_bounds(what).unwrap();
     assert!(at(&mut shown, NONE).top() > view(&mut shown).bottom());
 

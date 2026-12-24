@@ -120,11 +120,7 @@ impl WorkflowsPage {
 
     /// How much of its full size `flow` is drawn at, where one rem is `rem`.
     fn zoom(&self, flow: &Flow, rem: Pixels) -> f32 {
-        let view = self.view.get().size;
-        // Until the run was measured, there is nothing to go by.
-        if view.width == px(0.) {
-            return 1.;
-        }
+        let view = self.view.size;
         let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
         let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
         fit(

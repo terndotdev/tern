@@ -19,6 +19,7 @@ use tern_scheduled::workflows::{Command, Filter};
 
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
+mod first_frame;
 mod flow;
 mod question;
 

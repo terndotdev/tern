@@ -1,6 +1,8 @@
 //! What an agent said, or the server of what the others did, as Markdown: a
 //! few lines of it until the user asks for all.
 
+use std::cell::Cell;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{IconName, Sizable as _};
@@ -22,6 +24,8 @@ pub(super) struct Said {
     view: Entity<TextViewState>,
     /// Whether the user asked for all of it.
     whole: bool,
+    /// Whether it was last drawn with the button for the rest of it.
+    folds: Cell<bool>,
     _clamped: Subscription,
 }
 
@@ -40,6 +44,7 @@ impl Said {
             source,
             view,
             whole: before.is_some_and(|before| before.whole),
+            folds: Cell::default(),
             _clamped: clamped,
         }
     }
@@ -58,6 +63,12 @@ impl Said {
         self.whole || self.view.read(cx).is_clamped()
     }
 
+    /// Whether it was last drawn with its button if it needs one, which shows
+    /// once it is laid out.
+    pub(super) fn is_settled(&self, cx: &App) -> bool {
+        self.folds.get() == self.folds(cx)
+    }
+
     /// All of it, or `lines` lines.
     pub(super) fn text(&self, lines: usize) -> TextView {
         let view = words(TextView::new(&self.view));
@@ -70,12 +81,14 @@ impl Said {
     /// The button that shows all of what `step` came to, or less of it. `None`
     /// when all of it shows anyway.
     pub(super) fn fold(&self, id: impl Into<ElementId>, step: &str, cx: &App) -> Option<Button> {
+        let folds = self.folds(cx);
+        self.folds.set(folds);
         let text = t(cx);
         let (label, icon, of) = match self.whole {
             true => (text.show_less, IconName::ChevronUp, text.show_less_of),
             false => (text.show_all, IconName::ChevronDown, text.show_all_of),
         };
-        self.folds(cx).then(|| {
+        folds.then(|| {
             Button::new(id)
                 .ghost()
                 .xsmall()
