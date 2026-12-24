@@ -1,8 +1,10 @@
 //! Summing records into day (or hour), provider, model and source buckets
 //! (`usageAggregation.ts`). Duplicate records are combined before pricing.
 
-use std::borrow::Cow;
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
+use std::num::NonZeroUsize;
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -12,7 +14,7 @@ use tern_protocol::usage::{
 };
 
 use crate::pricing::{Priced, Pricing};
-use crate::record::{Record, Speed, merge_copies};
+use crate::record::{Billed, Record, Speed};
 
 const QUARTER_HOUR_MS: i64 = 15 * 60 * 1000;
 pub const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -144,18 +146,18 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn accumulate(&mut self, record: &Record, priced: Priced) {
-        self.totals.add(&record.totals);
+    fn accumulate(&mut self, billed: &Billed, priced: Priced) {
+        self.totals.add(&billed.totals);
         self.records += 1;
         let Some(cost) = priced.cost_usd else {
             self.unpriced_records += 1;
-            self.unpriced_tokens += record.totals.total();
+            self.unpriced_tokens += billed.totals.total();
             return;
         };
         self.cost_usd += cost;
         self.cache_savings_usd += priced.cache_savings_usd;
         self.provider_reported_records += u64::from(priced.reported);
-        match record.speed {
+        match billed.speed {
             Speed::Fast => *self.fast_cost_usd.get_or_insert(0.0) += cost,
             Speed::Ultrafast => *self.ultrafast_cost_usd.get_or_insert(0.0) += cost,
             Speed::Standard => {}
@@ -168,7 +170,7 @@ impl Bucket {
             held.cache_read += categories.cache_read;
             held.cache_write += categories.cache_write;
             held.output += categories.output;
-            if record.speed != Speed::Standard {
+            if billed.speed != Speed::Standard {
                 *self.speed_premium_usd.get_or_insert(0.0) += priced.speed_premium_usd;
             }
         }
@@ -185,12 +187,17 @@ impl Bucket {
     }
 }
 
-/// A keyed record held until every copy of it is read.
+/// A keyed record held until every copy of it is read. Its bucket names the provider and the
+/// model, so the hundreds of thousands of records in a long window hold no text.
 struct Held {
-    record: Record,
-    mapped: bool,
+    billed: Billed,
     bucket: usize,
+    mapped: bool,
 }
+
+/// A record's key as the aggregator holds it: two hashes, each under a random seed of its own.
+/// At 128 bits, two of a billion different keys meet less than once in 10^20 scans.
+type CopyKey = (u64, u64);
 
 /// `UsageAggregator`: deduplicates across the whole scan, since Claude copies records into
 /// resumed and forked transcripts.
@@ -200,9 +207,11 @@ pub struct Aggregator<'a> {
     pricing: Pricing<'a>,
     keys: HashMap<Key, usize>,
     buckets: Vec<(Key, Bucket)>,
-    /// Keyed records by key; `None` when the first copy fell outside the window, so later
-    /// copies are not counted either.
-    held: HashMap<String, Option<Held>>,
+    seeds: [RandomState; 2],
+    /// Which of `held`, counted from one, each keyed record is; `None` when its first copy fell
+    /// outside the window, so later copies are not counted either.
+    copies: HashMap<CopyKey, Option<NonZeroUsize>>,
+    held: Vec<Held>,
 }
 
 impl<'a> Aggregator<'a> {
@@ -217,7 +226,9 @@ impl<'a> Aggregator<'a> {
             pricing,
             keys: HashMap::new(),
             buckets: Vec::new(),
-            held: HashMap::new(),
+            seeds: Default::default(),
+            copies: HashMap::new(),
+            held: Vec::new(),
         }
     }
 
@@ -226,56 +237,57 @@ impl<'a> Aggregator<'a> {
         self.window.contains(timestamp_ms)
     }
 
-    /// Adds a record read from `source`, and says whether it counted: a record the filter
-    /// leaves out, a later copy of a keyed record, or one outside the window does not. A
-    /// borrowed record is copied only when it counts.
-    pub fn add(&mut self, record: Cow<'_, Record>, source: &str) -> bool {
-        if !keeps(self.filter.as_ref(), &record) {
+    /// Adds a record read from `source`, with the `key` its copies share, and says whether it
+    /// counted: a record the filter leaves out, a later copy of a keyed record, or one outside
+    /// the window does not.
+    pub fn add(&mut self, record: &Record, key: Option<&str>, source: &str) -> bool {
+        if !keeps(self.filter.as_ref(), record) {
             return false;
         }
-        if let Some(key) = &record.dedupe_key
-            && let Some(held) = self.held.get_mut(key)
-        {
-            if let Some(held) = held {
-                merge_copies(&mut held.record, &record);
+        let key: Option<CopyKey> =
+            key.map(|key| (self.seeds[0].hash_one(key), self.seeds[1].hash_one(key)));
+        if let Some(copy) = key.and_then(|key| self.copies.get(&key)) {
+            if let Some(held) = copy.and_then(|nth| self.held.get_mut(nth.get() - 1)) {
+                held.billed.merge(&Billed::of(record));
             }
             return false;
         }
         let Some(slot) = self.slot(record.timestamp_ms) else {
             // The first copy claims its key even outside the window.
-            if let Some(key) = &record.dedupe_key {
-                self.held.insert(key.clone(), None);
+            if let Some(key) = key {
+                self.copies.insert(key, None);
             }
             return false;
         };
-        let mut record = record.into_owned();
-        let mapped = self.pricing.map_model(&mut record);
-        let bucket = self.place(slot, &record, source);
-        if !record.session_id.is_empty() {
-            self.buckets[bucket]
-                .1
-                .sessions
-                .insert(record.session_id.clone());
+        let mapped = self.pricing.mapped_model(&record.model);
+        let model = mapped.unwrap_or(&record.model);
+        let bucket = self.place(slot, record.provider, model, source);
+        let sessions = &mut self.buckets[bucket].1.sessions;
+        if !record.session_id.is_empty() && !sessions.contains(&record.session_id) {
+            sessions.insert(record.session_id.clone());
         }
-        match record.dedupe_key.clone() {
+        let held = Held {
+            billed: Billed::of(record),
+            bucket,
+            mapped: mapped.is_some(),
+        };
+        if let Some(key) = key {
             // Keyed usage is counted in `finish`, once all its copies are merged.
-            Some(key) => {
-                self.held.insert(
-                    key,
-                    Some(Held {
-                        record,
-                        mapped,
-                        bucket,
-                    }),
-                );
-            }
-            None => {
-                self.buckets[bucket]
-                    .1
-                    .accumulate(&record, self.pricing.price(&record, mapped));
-            }
+            self.held.push(held);
+            self.copies.insert(key, NonZeroUsize::new(self.held.len()));
+        } else {
+            self.count(&held);
         }
         true
+    }
+
+    /// Prices a record, its copies merged, and adds it to its bucket.
+    fn count(&mut self, held: &Held) {
+        let (key, bucket) = &mut self.buckets[held.bucket];
+        let priced = self
+            .pricing
+            .price(key.provider, &key.model, held.mapped, &held.billed);
+        bucket.accumulate(&held.billed, priced);
     }
 
     /// The day, and for an hourly summary the hour, an instant counts in; `None` outside the
@@ -302,14 +314,15 @@ impl<'a> Aggregator<'a> {
     fn place(
         &mut self,
         (day, hour_start): (String, Option<String>),
-        record: &Record,
+        provider: &'static str,
+        model: &str,
         source: &str,
     ) -> usize {
         let key = Key {
             day,
             hour_start,
-            provider: record.provider,
-            model: record.model.clone(),
+            provider,
+            model: model.to_owned(),
             source: source.to_owned(),
         };
         if let Some(index) = self.keys.get(&key) {
@@ -323,10 +336,8 @@ impl<'a> Aggregator<'a> {
 
     /// The buckets, ordered by day, hour, provider and model.
     pub fn finish(mut self) -> Vec<UsageBucket> {
-        for held in std::mem::take(&mut self.held).into_values().flatten() {
-            self.buckets[held.bucket]
-                .1
-                .accumulate(&held.record, self.pricing.price(&held.record, held.mapped));
+        for held in std::mem::take(&mut self.held) {
+            self.count(&held);
         }
         let mut buckets: Vec<UsageBucket> = self
             .buckets

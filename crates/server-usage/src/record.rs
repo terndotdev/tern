@@ -144,22 +144,51 @@ pub fn parse_instant(text: &str) -> Option<i64> {
         .map(|timestamp| timestamp.as_millisecond())
 }
 
-/// `mergeUsageCopies`: partial copies of one billed message keep each token channel's maximum
-/// and the larger reported cost, and the first copy's time, model, session and speed, so it
-/// stays in the bucket the first copy chose.
+/// What a request is billed by, besides its provider and model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Billed {
+    pub totals: UsageTokenTotals,
+    pub cache_creation_1h_tokens: u64,
+    pub reported_cost_usd: Option<f64>,
+    pub speed: Speed,
+}
+
+impl Billed {
+    pub fn of(record: &Record) -> Self {
+        Self {
+            totals: record.totals,
+            cache_creation_1h_tokens: record.cache_creation_1h_tokens,
+            reported_cost_usd: record.reported_cost_usd,
+            speed: record.speed,
+        }
+    }
+
+    /// `mergeUsageCopies`: partial copies of one billed message keep each token channel's
+    /// maximum and the larger reported cost, and the first copy's speed.
+    pub fn merge(&mut self, copy: &Self) {
+        let a = &mut self.totals;
+        let b = &copy.totals;
+        a.uncached_input_tokens = a.uncached_input_tokens.max(b.uncached_input_tokens);
+        a.cached_input_tokens = a.cached_input_tokens.max(b.cached_input_tokens);
+        a.cache_creation_tokens = a.cache_creation_tokens.max(b.cache_creation_tokens);
+        a.output_tokens = a.output_tokens.max(b.output_tokens);
+        a.reasoning_tokens = a.reasoning_tokens.max(b.reasoning_tokens);
+        self.cache_creation_1h_tokens = self
+            .cache_creation_1h_tokens
+            .max(copy.cache_creation_1h_tokens);
+        self.reported_cost_usd = match (self.reported_cost_usd, copy.reported_cost_usd) {
+            (Some(left), Some(right)) => Some(left.max(right)),
+            (left, right) => left.or(right),
+        };
+    }
+}
+
+/// [`Billed::merge`] for whole records: the first copy's time, model and session stay too, so
+/// it stays in the bucket the first copy chose.
 pub fn merge_copies(held: &mut Record, copy: &Record) {
-    let a = &mut held.totals;
-    let b = &copy.totals;
-    a.uncached_input_tokens = a.uncached_input_tokens.max(b.uncached_input_tokens);
-    a.cached_input_tokens = a.cached_input_tokens.max(b.cached_input_tokens);
-    a.cache_creation_tokens = a.cache_creation_tokens.max(b.cache_creation_tokens);
-    a.output_tokens = a.output_tokens.max(b.output_tokens);
-    a.reasoning_tokens = a.reasoning_tokens.max(b.reasoning_tokens);
-    held.cache_creation_1h_tokens = held
-        .cache_creation_1h_tokens
-        .max(copy.cache_creation_1h_tokens);
-    held.reported_cost_usd = match (held.reported_cost_usd, copy.reported_cost_usd) {
-        (Some(left), Some(right)) => Some(left.max(right)),
-        (left, right) => left.or(right),
-    };
+    let mut billed = Billed::of(held);
+    billed.merge(&Billed::of(copy));
+    held.totals = billed.totals;
+    held.cache_creation_1h_tokens = billed.cache_creation_1h_tokens;
+    held.reported_cost_usd = billed.reported_cost_usd;
 }
