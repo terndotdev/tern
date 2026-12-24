@@ -16,6 +16,7 @@ mod managed_codex_token;
 mod own;
 mod own_access;
 mod own_agent_tools;
+mod own_backup;
 mod own_claude_accounts;
 mod own_delegation;
 mod own_device_hub;

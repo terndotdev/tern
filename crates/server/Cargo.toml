@@ -40,6 +40,7 @@ tern-server-acp-adapter.workspace = true
 tern-server-acp-antigravity.workspace = true
 tern-server-assets.workspace = true
 tern-server-auth.workspace = true
+tern-server-backup.workspace = true
 tern-server-bridge.workspace = true
 tern-server-claude.workspace = true
 tern-server-codex.workspace = true

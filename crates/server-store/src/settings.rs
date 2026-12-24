@@ -810,7 +810,7 @@ fn google_profile_available(settings: &Path, id: &str) -> bool {
 }
 
 /// The file's settings, `{}` when it does not exist.
-fn read(path: &Path) -> Result<Map<String, Value>, String> {
+pub fn read(path: &Path) -> Result<Map<String, Value>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),

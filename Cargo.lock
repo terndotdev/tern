@@ -9586,6 +9586,7 @@ dependencies = [
  "tern-server-agent-tools",
  "tern-server-assets",
  "tern-server-auth",
+ "tern-server-backup",
  "tern-server-bridge",
  "tern-server-claude",
  "tern-server-codex",
@@ -9762,6 +9763,26 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "tern-server-backup"
+version = "1.20261219.1"
+dependencies = [
+ "flate2",
+ "jiff",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tar",
+ "tempfile",
+ "tern-protocol",
+ "tern-server-paths",
+ "tern-server-store",
+ "tern-server-wire",
+ "tracing",
 ]
 
 [[package]]

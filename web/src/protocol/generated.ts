@@ -7,6 +7,7 @@ export const usage$CONTRACT_VERSION = 6;
 
 export const PROTOCOL_TEXTS = [
   "\n\n[truncated]",
+  "BackupError",
   "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
   "antigravity",
   "cached",
@@ -132,6 +133,8 @@ export type ProtocolMethods = {
   "terminal.close": { input: terminal$CloseInput; result: void; };
   "terminal.resize": { input: terminal$ResizeInput; result: void; };
   "terminal.write": { input: terminal$WriteInput; result: void; };
+  "tern.backup.export": { input: backup$BackupExportInput; result: backup$BackupExported; };
+  "tern.backup.survey": { input: void; result: backup$BackupFolders | backup$BackupSurvey; };
   "tern.performance.subscribe": { input: performance$Mode; result: performance$Pressure | performance$Sample; };
   "tern.threadResources.subscribe": { input: thread_resources$SubscribeInput; result: thread_resources$Sample; };
   "vcs.createRef": { input: vcs$CreateRefInput; result: vcs$CreateRefResult; };
@@ -188,6 +191,38 @@ export type attachments$CreateUploadUrlInput = {
   "sizeBytes": number;
 };
 export type attachments$UploadUrl = { "attachmentId": string; "relativeUrl": string; };
+
+export type backup$BackupAgent = "claude" | "codex" | "gemini";
+export type backup$BackupAgentSize = { "agent": backup$BackupAgent; "size": backup$BackupSize; };
+export type backup$BackupError = {
+  "_tag": string;
+  "reason": backup$BackupErrorReason;
+  "message": string;
+  "paths": Array<string>;
+};
+export type backup$BackupErrorReason = "notAllowed" | "running" | "nothing" | "damaged" | "folder" | "disk";
+export type backup$BackupExportInput = {
+  "path": string;
+  "folders": backup$BackupFolders;
+  "sections": Array<backup$BackupSection>;
+  "agents": Array<backup$BackupAgent>;
+};
+export type backup$BackupExported = {
+  "path": string;
+  "bytes": number;
+  "leftOut": Array<backup$BackupLeftOut>;
+};
+export type backup$BackupFolders = { "config": string; "data": string; };
+export type backup$BackupLeftOut = { "path": string; "reason": backup$BackupLeftOutReason; };
+export type backup$BackupLeftOutReason = "credential" | "link" | "tooLarge" | "unreadable";
+export type backup$BackupSection = "app" | "server" | "chats";
+export type backup$BackupSectionSize = { "section": backup$BackupSection; "size": backup$BackupSize; };
+export type backup$BackupSize = { "files": number; "bytes": number; };
+export type backup$BackupSurvey = {
+  "sections": Array<backup$BackupSectionSize>;
+  "agents": Array<backup$BackupAgentSize>;
+  "runningThreads": number;
+};
 
 export type command$Command = ({ "type": "message.dispatch"; } & ({
   "commandId": ids$CommandId;

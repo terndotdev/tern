@@ -324,6 +324,9 @@ fn descriptor(list: &str) -> io::Result<Local> {
 /// the folder above it says.
 const PRIVATE_FOLDER: &str = "D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
+/// The same for a file.
+const PRIVATE_FILE: &str = "D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)";
+
 /// Makes a folder only the user may reach. It fails where there is one.
 pub fn make_private(folder: &Path) -> io::Result<()> {
     let descriptor = descriptor(PRIVATE_FOLDER)?;
@@ -335,14 +338,25 @@ pub fn make_private(folder: &Path) -> io::Result<()> {
 
 /// Lets only the user reach a folder that is there, and what is in it.
 pub fn keep_private(folder: &Path) -> io::Result<()> {
+    let_in_by(folder, PRIVATE_FOLDER)
+}
+
+/// Lets only the user reach a file of theirs. It is [`io::ErrorKind::Unsupported`] on a drive that
+/// keeps no owners, such as one in FAT.
+pub fn keep_file_private(file: &Path) -> io::Result<()> {
+    let_in_by(file, PRIVATE_FILE)
+}
+
+/// Gives a file or folder the access list `private`, unless it is the user's alone already.
+fn let_in_by(path: &Path, private: &str) -> io::Result<()> {
     let opened = OpenOptions::new()
         .access_mode(READ_CONTROL | WRITE_DAC)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(folder)?;
+        .open(path)?;
     if is_private(&opened)? {
         return Ok(());
     }
-    let descriptor = descriptor(PRIVATE_FOLDER)?;
+    let descriptor = descriptor(private)?;
     let (mut present, mut defaulted) = (0, 0);
     let mut list: *mut ACL = ptr::null_mut();
     // SAFETY: the descriptor is Windows' own, and the other pointers are to variables of ours.
@@ -354,7 +368,7 @@ pub fn keep_private(folder: &Path) -> io::Result<()> {
             &raw mut defaulted,
         )
     })?;
-    // SAFETY: the folder is open with the right to change its list, and the new one lives as long
+    // SAFETY: it is open with the right to change its list, and the new one lives as long
     // as the descriptor.
     let status = unsafe {
         SetSecurityInfo(
@@ -376,7 +390,7 @@ pub fn keep_private(folder: &Path) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             format!(
                 "Windows cannot keep {} from other users of this PC. Use a folder on a drive formatted with NTFS.",
-                folder.display()
+                path.display()
             ),
         ));
     }

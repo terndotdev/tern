@@ -17,6 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use jiff::Timestamp;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use tern_protocol::backup::{EXPORT_BACKUP, SURVEY_BACKUP};
 use tern_protocol::workflow;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, broadcast, mpsc};
@@ -33,6 +34,7 @@ use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
 
+mod backup;
 mod device;
 mod mac_app;
 mod preview;
@@ -794,6 +796,15 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             let method = tag.to_owned();
             start_unary(socket, id, |socket, id| async move {
                 device::call(&socket, &id, &method, input).await;
+            })
+            .await;
+        }
+        SURVEY_BACKUP | EXPORT_BACKUP => {
+            let input: Option<Value> =
+                payload.and_then(|payload| serde_json::from_str(payload.get()).ok());
+            let method = tag.to_owned();
+            start_unary(socket, id, |socket, id| async move {
+                backup::call(&socket, &id, &method, input).await;
             })
             .await;
         }
