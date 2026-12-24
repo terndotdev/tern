@@ -24,6 +24,7 @@ use crate::ClearTerminal;
 use tern_backend::Backend;
 use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
+use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 gpui_kit::actions!(
     terminal,
@@ -48,7 +49,7 @@ pub const CONTEXT: &str = "Terminal";
 /// The key context of a terminal's find bar.
 pub const FIND_CONTEXT: &str = "TerminalFind";
 
-const FIND_KEY: &str = if cfg!(target_os = "linux") {
+const FIND_KEY: &str = if PRIMARY_IS_CONTROL {
     "ctrl-shift-f"
 } else {
     "cmd-f"
@@ -62,13 +63,13 @@ const LINE_HEIGHT: f32 = 1.25;
 /// Binds the editing keys a terminal keeps for itself. They are not tern's
 /// commands, as a text field's are not, so the keyboard settings leave them.
 pub fn init(cx: &mut App) {
-    let [copy, paste, select_all] = if cfg!(target_os = "linux") {
+    let [copy, paste, select_all] = if PRIMARY_IS_CONTROL {
         ["ctrl-shift-c", "ctrl-shift-v", "ctrl-shift-a"]
     } else {
         ["cmd-c", "cmd-v", "cmd-a"]
     };
     cx.bind_keys([
-        // Ctrl+C goes to the shell as an interrupt on Linux.
+        // Ctrl+C goes to the shell as an interrupt on Ctrl desktops.
         KeyBinding::new(copy, TerminalCopy, Some(CONTEXT)),
         KeyBinding::new(paste, TerminalPaste, Some(CONTEXT)),
         KeyBinding::new(select_all, TerminalSelectAll, Some(CONTEXT)),
@@ -1254,6 +1255,53 @@ mod tests {
                     .any(|context| context.contains(super::CONTEXT)),
                 "the terminal's key context is on the focus path, so it keeps its find shortcut"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_desktops_keep_terminal_editing_chords_and_leave_ctrl_c_unbound(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{KeyContext, Keystroke};
+
+        if !super::PRIMARY_IS_CONTROL {
+            return;
+        }
+        cx.update(|cx| {
+            super::init(cx);
+            let terminal = [KeyContext::parse(super::CONTEXT).unwrap()];
+            let any = |key| {
+                let key = Keystroke::parse(key).unwrap();
+                cx.key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[key], &terminal)
+                    .0
+            };
+            assert!(
+                any("ctrl-shift-c")[0]
+                    .action()
+                    .as_any()
+                    .is::<super::TerminalCopy>()
+            );
+            assert!(
+                any("ctrl-shift-v")[0]
+                    .action()
+                    .as_any()
+                    .is::<super::TerminalPaste>()
+            );
+            assert!(
+                any("ctrl-shift-a")[0]
+                    .action()
+                    .as_any()
+                    .is::<super::TerminalSelectAll>()
+            );
+            assert!(
+                any("ctrl-shift-f")[0]
+                    .action()
+                    .as_any()
+                    .is::<super::TerminalFind>()
+            );
+            assert!(any("ctrl-c").is_empty());
         });
     }
 
