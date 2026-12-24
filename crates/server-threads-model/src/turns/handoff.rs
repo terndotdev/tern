@@ -160,6 +160,21 @@ impl HistoricalMessage {
     }
 }
 
+/// The types of the items a conversation's history is told by, which [`historical_message`]
+/// makes messages of.
+pub fn is_historical(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_message"
+            | "assistant_message"
+            | "command_execution"
+            | "error"
+            | "run_interrupt_result"
+            | "file_change"
+            | "proposed_plan"
+    )
+}
+
 /// `historicalMessage`.
 pub fn historical_message(item: &Map<String, Value>) -> Option<HistoricalMessage> {
     let field = |key: &str| item.get(key).and_then(Value::as_str);

@@ -215,7 +215,7 @@ fn invariant_a_projection_encodes_every_record_in_the_schemas_order() {
     let mut draw = Draw::new(0x5EED_3401);
     for _ in 0..CASES {
         let projection = projection(&mut draw, &small);
-        let value = projection_value(&projection);
+        let value = projection_value(projection.clone());
         let object = value.as_object().cloned().unwrap_or_default();
         assert_eq!(
             object.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -542,7 +542,7 @@ fn invariant_a_window_fits_its_budget_and_leaves_a_row_only_for_it() {
             visible_turn_items: Vec::new(),
             ..projection.clone()
         };
-        let control = stringify(&projection_value(&control)).len() as i64;
+        let control = stringify(&projection_value(control)).len() as i64;
         // The window keeps half the budget at least.
         let budget = (MAX_ENCODED_BYTES / 2 - reserve)
             .max(0)

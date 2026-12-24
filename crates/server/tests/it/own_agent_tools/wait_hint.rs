@@ -101,6 +101,28 @@ async fn check_requests(
         })?;
         assert_eq!(&wait(owner, input).await?, expected);
     }
+    // An approval is told with the run whose node asked for it.
+    let run = wait_run(own, child, 1, "running").await?;
+    let node = run["rootNodeId"].as_str().ok_or("the run has no root")?;
+    let approval = json!({
+        "id": "question", "nodeId": node, "kind": "command", "status": "pending",
+        "responseCapability": {"type": "live"}, "createdAt": "2026-01-01T00:00:00.000Z",
+    });
+    own.db.write::<_, rusqlite::Error>(|tx| {
+        tx.execute(
+            "UPDATE orchestration_v2_projection_runtime_requests SET node_id = ?1, kind = 'command',
+             payload_json = ?2 WHERE runtime_request_id = 'question'",
+            [node, &approval.to_string()],
+        )
+    })?;
+    let task = tern_server_provider::ids::delegated_task_node("child");
+    let status = owner
+        .invoke("task_status", json!({"taskId": task}), &[])
+        .await?;
+    assert_eq!(
+        success(&status)["pendingApproval"],
+        json!({"requestId": "question", "kind": "command", "runId": run["id"]})
+    );
     own.db.write::<_, rusqlite::Error>(|tx| {
         tx.execute("DELETE FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = 'question'", [])
     })?;

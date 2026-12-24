@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::projection::{RUNS, projection};
 use super::{CASES, Draw};
-use crate::history::index::{Index, IndexItem, IndexRow, Payloads, materialized, stored_items};
+use crate::history::index::{
+    Index, IndexItem, IndexRow, Payloads, materialized, stored, stored_items,
+};
 use crate::projection::{
     Projected, Projection, local_visible, run_ordinal, string_field, through_run, with_inherited,
 };
@@ -55,7 +57,7 @@ fn indexed(index: Index) -> Vec<Place> {
                 row.position,
                 row.visibility,
                 row.thread_id.to_string(),
-                row.item.id,
+                row.item.id.clone(),
             )
         })
         .collect()
@@ -165,12 +167,12 @@ fn invariant_a_pages_rows_are_its_stored_items_at_their_places() {
         );
         let index = index(&thread).forked(inherited, "s", "r0").numbered();
         let rows: Vec<&IndexRow> = index.iter().filter(|_| draw.below(3) > 0).collect();
-        let stored: Vec<(String, String)> = rows
+        let keys: Vec<(String, String)> = rows
             .iter()
             .filter(|row| !is_marker(row))
             .map(|row| (row.thread_id.to_string(), row.item.id.clone()))
             .collect();
-        let wanted: Vec<Value> = stored
+        let wanted: Vec<Value> = keys
             .iter()
             .map(|(thread, id)| json!({ "threadId": thread, "id": id }))
             .collect();
@@ -183,13 +185,14 @@ fn invariant_a_pages_rows_are_its_stored_items_at_their_places() {
                 .find(|item| item["id"] == json!(id));
             Value::Object((**item.unwrap()).clone())
         };
-        let mut payloads: Payloads = stored
+        let mut payloads: Payloads = keys
             .iter()
             .map(|key| (key.clone(), item(&key.1).to_string()))
             .collect();
         let read = materialized(&rows, &payloads).unwrap();
-        assert_eq!(read.len(), rows.len());
-        for (read, row) in read.iter().zip(&rows) {
+        let raw = stored(&rows, &payloads).unwrap();
+        assert_eq!((read.len(), raw.len()), (rows.len(), rows.len()));
+        for ((read, raw), row) in read.iter().zip(&raw).zip(&rows) {
             assert_eq!(read.position, row.position);
             assert_eq!(read.visibility, row.visibility);
             assert_eq!(read.source_thread_id, &*row.thread_id);
@@ -201,18 +204,24 @@ fn invariant_a_pages_rows_are_its_stored_items_at_their_places() {
                     _ => unreachable!(),
                 },
             };
+            // As stored, the item is whole; for the wire, its output is left out.
+            assert_eq!(raw.item, expected);
             assert_eq!(*read.item, project_turn_item((*expected).clone()));
             assert!(!read.item.contains_key("output"), "{:?}", read.item);
+            let place =
+                |row: &Projected| (row.position, row.visibility, row.source_item_id.clone());
+            assert_eq!(place(raw), place(read));
         }
         // An item that is gone or unreadable fails the page rather than leaving a hole.
-        if !stored.is_empty() {
-            let broken = draw.pick(&stored).clone();
+        if !keys.is_empty() {
+            let broken = draw.pick(&keys).clone();
             if draw.below(2) == 0 {
                 payloads.remove(&broken);
             } else {
                 payloads.insert(broken, "[]".to_owned());
             }
             assert!(materialized(&rows, &payloads).is_none());
+            assert!(stored(&rows, &payloads).is_none());
         }
     }
 }

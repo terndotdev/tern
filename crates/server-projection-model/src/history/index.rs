@@ -1,7 +1,7 @@
 //! A thread's timeline index (`readTimelineIndex` in `ProjectionStore.ts`), which the history
-//! route pages over: which of its items show, what a fork inherits of its source's index and
-//! the marker between them (`Index`), and the page's rows once their items are read
-//! (`stored_items`, `materialized`).
+//! route and the agent tools page over: which of its items show, what a fork inherits of its
+//! source's index and the marker between them (`Index`), and the page's rows once their items
+//! are read (`stored_items`, `stored`, `materialized`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,6 +20,7 @@ use crate::{visibility, wire};
 pub struct IndexItem {
     pub id: String,
     pub run_id: Option<String>,
+    /// Only visibility reads it, of a stop's result.
     pub node_id: Option<String>,
     pub kind: String,
     pub ordinal: i64,
@@ -45,14 +46,15 @@ impl HistoryItem for IndexItem {
     }
 }
 
-/// `IndexedTimelineRow`, whose position is its place in the visible index.
+/// `IndexedTimelineRow`, whose position is its place in the visible index. The lists of an index
+/// and of the forks that inherit it share their items, since a long thread has thousands.
 #[derive(Debug, Clone)]
 pub struct IndexRow {
     pub position: usize,
     /// The thread the row's item is stored in.
     pub thread_id: Arc<str>,
     pub visibility: &'static str,
-    pub item: IndexItem,
+    pub item: Arc<IndexItem>,
     /// A fork's marker row, which no thread stores.
     pub synthetic: Option<Arc<Record>>,
 }
@@ -123,7 +125,7 @@ impl Index {
                 position: 0,
                 thread_id: thread_key.clone(),
                 visibility: "local",
-                item,
+                item: Arc::new(item),
                 synthetic: None,
             })
             .collect();
@@ -177,7 +179,7 @@ impl Index {
             position: 0,
             thread_id: Arc::from(source_id),
             visibility: "synthetic",
-            item: IndexItem {
+            item: Arc::new(IndexItem {
                 id: text(&marker, "id").unwrap_or_default().to_owned(),
                 run_id: None,
                 node_id: None,
@@ -185,7 +187,7 @@ impl Index {
                 ordinal: 0,
                 input_intent: None,
                 created_by: None,
-            },
+            }),
             synthetic: Some(Arc::new(marker)),
         });
         visible.extend(self.visible);
@@ -220,9 +222,22 @@ pub fn stored_items(rows: &[&IndexRow]) -> Value {
 /// Stored items' payloads by their thread's id and their own.
 pub type Payloads = HashMap<(String, String), String>;
 
-/// `materializeHistoryRows`: each row's stored item, projected for the wire, at its place in the
-/// index, or `None` when an item is gone or is not a JSON object.
+/// Each row's item as stored, at its place in the index, or `None` when an item is gone or is
+/// not a JSON object.
+pub fn stored(rows: &[&IndexRow], payloads: &Payloads) -> Option<Vec<Projected>> {
+    placed(rows, payloads, |item| item)
+}
+
+/// `materializeHistoryRows`: [`stored`], each item projected for the wire.
 pub fn materialized(rows: &[&IndexRow], payloads: &Payloads) -> Option<Vec<Projected>> {
+    placed(rows, payloads, wire::project_turn_item)
+}
+
+fn placed(
+    rows: &[&IndexRow],
+    payloads: &Payloads,
+    shape: impl Fn(Record) -> Record,
+) -> Option<Vec<Projected>> {
     rows.iter()
         .map(|row| {
             let item = match &row.synthetic {
@@ -236,7 +251,7 @@ pub fn materialized(rows: &[&IndexRow], payloads: &Payloads) -> Option<Vec<Proje
                 visibility: row.visibility,
                 source_thread_id: row.thread_id.to_string(),
                 source_item_id: row.item.id.clone(),
-                item: Arc::new(wire::project_turn_item(item)),
+                item: Arc::new(shape(item)),
             })
         })
         .collect()
