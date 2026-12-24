@@ -50,6 +50,7 @@ pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
 use tern_server_auth::scopes;
+use tern_server_backup::Backup;
 pub use tern_server_projection::shell_reads as shell;
 use tern_server_scheduled::workflows::engine::Templates;
 use tern_server_store::secrets;
@@ -132,6 +133,8 @@ pub struct Own {
     pub workflow_worktrees: Arc<scheduled_tasks::workflows::workspace::Workspaces>,
     /// Token usage read from the providers' transcripts (`server.getUsageSummary`).
     pub usage: Arc<tern_server_usage::Usage>,
+    /// Exports to a backup file, for tern's app.
+    pub backup: Arc<Backup>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
     /// The `tern-server` program agents run for its subcommands, when it is not this process's.
@@ -357,7 +360,13 @@ impl Own {
         let usage = Arc::new(tern_server_usage::Usage::new(tern_server_usage::host_id(
             &base_dir, &hostname,
         )));
+        let backup = {
+            let state = state.clone();
+            let environment_id = move || environment::environment_id(&state);
+            Backup::new(base_dir.clone(), home.clone(), Box::new(environment_id))
+        };
         Ok(Arc::new(Self {
+            backup: Arc::new(backup),
             mcp_exposure: tern_server_agent_tools::Exposure::default(),
             base_dir,
             cwd,

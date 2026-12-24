@@ -539,6 +539,24 @@ impl Access {
         })
     }
 
+    /// Whether a session is the one tern's app got from the own mode it runs. One that cannot be
+    /// read is not.
+    pub fn is_app_session(&self, session_id: &str) -> bool {
+        let subject = self.db.snapshot(|transaction| {
+            transaction
+                .query_row(
+                    "SELECT subject FROM auth_sessions WHERE session_id = ?1 \
+                     AND revoked_at IS NULL",
+                    [session_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+        });
+        subject
+            .inspect_err(|error| tracing::warn!(%error, "could not read whose session asks"))
+            .is_ok_and(|subject| subject.as_deref() == Some(APP_SUBJECT))
+    }
+
     /// `clientSessionLabel`: what others read a client session is called: its label, or its browser
     /// and system. A session that cannot be read has no better name than what it is.
     pub fn client_name(&self, session_id: &str) -> String {

@@ -9586,6 +9586,7 @@ dependencies = [
  "tern-server-agent-tools",
  "tern-server-assets",
  "tern-server-auth",
+ "tern-server-backup",
  "tern-server-bridge",
  "tern-server-claude",
  "tern-server-codex",
