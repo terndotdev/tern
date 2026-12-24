@@ -35,8 +35,9 @@ url.workspace = true
 usvg.workspace = true
 
 [dev-dependencies]
-# The example's code block and file are colored as the app colors them.
-gpui-kit = { workspace = true, features = ["tree-sitter-rust"] }
+# The tests draw views in a test window. The example's code block and file are
+# colored as the app colors them.
+gpui-kit = { workspace = true, features = ["test-support", "tree-sitter-rust"] }
 # The conversation example reads its rows from the thread items it holds.
 serde_json.workspace = true
 tern-conversation = { workspace = true, features = ["testing"] }

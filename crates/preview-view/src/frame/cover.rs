@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use tern_preview::host::{Frame, Still};
+use tern_ui::textures::drop_image;
 
 use super::PageFrame;
 
@@ -52,7 +53,7 @@ impl Cover {
 
     pub(super) fn release(&mut self, cx: &mut App) {
         if let Some((_, image, _)) = self.picture.take() {
-            cx.drop_image(image, None);
+            drop_image(image, cx);
         }
     }
 

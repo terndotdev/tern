@@ -26,6 +26,7 @@ use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
 use tern_preview::page::{self, LIVE, Measured, News, ROOM, Room, Theme};
 use tern_preview::wheel::SharedWheel;
 use tern_ui::look::{self, Lucide};
+use tern_ui::textures::drop_image;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, PAGE_APPEARANCE, Storage};
@@ -141,9 +142,23 @@ impl Picture {
         .inset_0()
     }
 
-    /// Lets go of it in the window's memory too.
+    /// Lets go of it in the window's memory too, in the window's own events
+    /// as anywhere else.
     pub fn release(self, cx: &mut App) {
-        cx.drop_image(self.image, None);
+        drop_image(self.image, cx);
+    }
+}
+
+#[cfg(test)]
+impl Picture {
+    /// `image` as a picture of a page laid out as large as `size`, in the
+    /// theme tern shows now.
+    pub(crate) fn test(image: Arc<RenderImage>, size: Size<Pixels>, cx: &App) -> Self {
+        Self {
+            place: Bounds::new(Point::default(), size),
+            image,
+            theme: theme(cx),
+        }
     }
 }
 
