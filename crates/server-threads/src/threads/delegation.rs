@@ -20,6 +20,7 @@
 //! `tern-server-threads-model`'s `threads::delegation` from the records read here; this module
 //! reads them, decides the child's first message under a savepoint, and commits the result.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use jiff::Timestamp;
@@ -40,6 +41,7 @@ pub(crate) mod completion;
 mod follow;
 pub(crate) mod followup;
 
+use tern_server_threads_model::threads::agents::is_terminal;
 use tern_server_threads_model::threads::delegation::request::{
     self as requested, Ids, ParentReads, Refused, Request, RequestReads,
 };
@@ -513,7 +515,9 @@ impl Threads {
     /// A task `parent_thread_id` delegated, with its child thread records:
     /// `{ task, childThread, runs, transfers, requests, nodes, providerTurns, messages,
     /// userMessages }`, or
-    /// `None` when the thread has no such task.
+    /// `None` when the thread has no such task. `nodes` are those the pending `requests` came
+    /// from, and `messages` the last one with text of each settled run: a wait reads this again
+    /// on every commit, and a long child has thousands of both (#1391).
     pub fn delegated_task(
         &self,
         parent_thread_id: &str,
@@ -557,11 +561,12 @@ impl Threads {
                     "requests": all("SELECT payload_json FROM orchestration_v2_projection_runtime_requests \
                                      WHERE thread_id = ?1 AND status = 'pending'")?,
                     "nodes": all("SELECT payload_json FROM orchestration_v2_projection_nodes \
-                                  WHERE thread_id = ?1 AND run_id IS NOT NULL")?,
+                                  WHERE thread_id = ?1 AND run_id IS NOT NULL AND node_id IN \
+                                    (SELECT node_id FROM orchestration_v2_projection_runtime_requests \
+                                     WHERE thread_id = ?1 AND status = 'pending')")?,
                     "providerTurns": all("SELECT payload_json FROM orchestration_v2_projection_provider_turns \
                                           WHERE thread_id = ?1 ORDER BY ordinal ASC")?,
-                    "messages": all("SELECT payload_json FROM orchestration_v2_projection_messages \
-                                     WHERE thread_id = ?1 AND role = 'assistant' ORDER BY created_at ASC")?,
+                    "messages": [],
                 });
                 if let Some(thread) = thread {
                     let runs = completion::runs_of(transaction, &child)?;
@@ -576,6 +581,8 @@ impl Threads {
                         }
                     }
                     requested::scope_to_runs(&mut records, &child.runs);
+                    records["messages"] =
+                        json!(answers(transaction, child.thread.id(), &child.runs)?);
                     records["runs"] = json!(child.runs);
                     records["userMessages"] = json!(child.messages);
                 } else {
@@ -603,6 +610,42 @@ impl Threads {
             })
             .map_err(|error: rusqlite::Error| error.to_string())
     }
+}
+
+/// The last assistant message with text of each settled run, oldest first. The newest are read
+/// first and one at a time, so only the messages kept are held together.
+fn answers(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    runs: &[Record],
+) -> rusqlite::Result<Vec<Record>> {
+    let mut unanswered: HashSet<&str> = runs
+        .iter()
+        .filter(|run| text(run, "status").is_some_and(is_terminal))
+        .filter_map(|run| text(run, "id"))
+        .collect();
+    let mut statement = transaction.prepare_cached(
+        "SELECT run_id, payload_json FROM orchestration_v2_projection_messages \
+         WHERE thread_id = ?1 AND role = 'assistant' AND run_id IS NOT NULL \
+         ORDER BY created_at DESC, message_id DESC",
+    )?;
+    let mut rows = statement.query([thread_id])?;
+    let mut answers = Vec::new();
+    while !unanswered.is_empty()
+        && let Some(row) = rows.next()?
+    {
+        let run_id = row.get_ref(0)?.as_str()?;
+        if !unanswered.contains(run_id) {
+            continue;
+        }
+        let message: Record = serde_json::from_str(row.get_ref(1)?.as_str()?).unwrap_or_default();
+        if text(&message, "text").is_some_and(|text| !text.trim().is_empty()) {
+            unanswered.remove(run_id);
+            answers.push(message);
+        }
+    }
+    answers.reverse();
+    Ok(answers)
 }
 
 #[cfg(test)]
@@ -807,5 +850,50 @@ mod tests {
             .write(|transaction| write(transaction, &request("c3"), &off, &Claude))
             .unwrap();
         assert!(matches!(disabled, Err(DelegationError::Disabled(_))));
+    }
+
+    #[test]
+    fn a_task_reads_the_last_text_of_each_settled_run() {
+        let child = coordinator(steers(), "running", "running");
+        let run = |id: &str, status: &str| {
+            let run = json!({ "id": id, "status": status });
+            run.as_object().cloned().unwrap()
+        };
+        let runs = [
+            run("r1", "running"),
+            run("r2", "completed"),
+            run("r3", "interrupted"),
+            run("r4", "completed"),
+        ];
+        child
+            .db
+            .write::<_, rusqlite::Error>(|tx| {
+                for (at, (run_id, role, text)) in (0_i64..).zip([
+                    ("r2", "assistant", "Starting."),
+                    ("r2", "assistant", "All done."),
+                    ("r2", "assistant", " \u{a0}\n"),
+                    ("r3", "assistant", "Half done."),
+                    ("r3", "user", "Stop."),
+                    ("r4", "assistant", ""),
+                    ("r1", "assistant", "Going on."),
+                    ("of-another-task", "assistant", "Unrelated."),
+                ]) {
+                    let payload = json!({ "runId": run_id, "text": text }).to_string();
+                    tx.execute(
+                        "INSERT INTO orchestration_v2_projection_messages (message_id, \
+                         thread_id, run_id, role, streaming, created_at, updated_at, \
+                         payload_json) \
+                         VALUES (?1, ?2, ?3, ?4, 0, ?1, ?1, ?5)",
+                        rusqlite::params![format!("m-{at}"), COORDINATOR, run_id, role, payload],
+                    )?;
+                }
+                let texts: Vec<_> = answers(tx, COORDINATOR, &runs)?
+                    .iter()
+                    .map(|message| text(message, "text").unwrap().to_owned())
+                    .collect();
+                assert_eq!(texts, ["All done.", "Half done."]);
+                Ok(())
+            })
+            .unwrap();
     }
 }
