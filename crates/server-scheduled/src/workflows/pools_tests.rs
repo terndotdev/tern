@@ -135,7 +135,7 @@ fn the_smallest_limit_inside_applies_and_the_first_in_line_holds_back_the_rest()
         store
             .step_begun(run, "s", StepKind::Step, &pools, false)
             .unwrap()
-            .0
+            .begun
     };
     let complete = |run: &str| {
         store

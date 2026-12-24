@@ -40,8 +40,9 @@ use serde_json::{Map, Value};
 use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 
+use super::agents::{Agents, Assigned, Planned};
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
-use super::pools::{self, Begun};
+use super::pools::{self, Beginning, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
 use super::store::{StoreError, WorkflowStore};
 use super::templates;
@@ -150,6 +151,9 @@ pub struct StepCall {
     pub worktree: Option<String>,
     /// The thread an earlier attempt worked in, where a retry goes on.
     pub thread: Option<StepThread>,
+    /// The thread an earlier attempt worked in with another agent, which this one leaves
+    /// ([`super::agents`]).
+    pub left: Option<StepThread>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +303,18 @@ struct Doing {
     step: PlanStep,
     pools: Vec<Pool>,
     call: StepCall,
+    /// What the plan says of its agent.
+    agent: Planned,
+}
+
+/// A run as its records stand when the engine looks at it, with the plan it follows.
+struct Looked {
+    run: Run,
+    plan: Plan,
+    outputs: HashMap<String, Value>,
+    steps: Vec<Step>,
+    /// The agents a person gave its steps. Until a step begins, a person can still change its own.
+    assigned: Assigned,
 }
 
 /// The steps of a run under way. Dropped once the run has ended, it stops them.
@@ -823,10 +839,16 @@ impl Engine {
                 let Some(run) = store.run(&id)? else {
                     return Ok(None);
                 };
-                Ok(Some((run, store.checkpoints(&id)?, store.steps(&id)?)))
+                let steps = store.steps(&id)?;
+                Ok(Some((
+                    run,
+                    store.checkpoints(&id)?,
+                    steps,
+                    store.assigned(&id)?,
+                )))
             })
             .await?;
-        let Some((run, checkpoints, steps)) = found else {
+        let Some((run, checkpoints, steps, assigned)) = found else {
             return Ok(true);
         };
         let status = run.summary.status;
@@ -860,9 +882,16 @@ impl Engine {
             .into_iter()
             .map(|(step, checkpoint)| (step, checkpoint.output))
             .collect();
-        match plan.next(&outputs) {
+        let looked = Looked {
+            run,
+            plan,
+            outputs,
+            steps,
+            assigned,
+        };
+        match looked.plan.next(&looked.outputs) {
             Next::End(end) => {
-                self.end(&run, end, &outputs).await?;
+                self.end(&looked.run, end, &looked.outputs).await?;
                 Ok(true)
             }
             Next::Steps(ready) => {
@@ -871,16 +900,7 @@ impl Engine {
                     if under_way {
                         continue;
                     }
-                    let pools = pools::of(
-                        step,
-                        &run.summary.workflow,
-                        plan.agent_limit,
-                        self.agent_limit,
-                    );
-                    if !self
-                        .take_up(&run, step, pools, &outputs, &steps, work)
-                        .await?
-                    {
+                    if !self.take_up(&looked, step, work).await? {
                         break;
                     }
                 }
@@ -894,13 +914,13 @@ impl Engine {
     /// run paused instead.
     async fn take_up(
         self: &Arc<Self>,
-        run: &Run,
+        looked: &Looked,
         step: &PlanStep,
-        pools: Vec<Pool>,
-        outputs: &HashMap<String, Value>,
-        steps: &[Step],
         work: &mut Work,
     ) -> Result<bool, StoreError> {
+        let Looked {
+            run, plan, outputs, ..
+        } = looked;
         let run_id = &run.summary.id;
         let input = match inputs(step, &run.input, outputs) {
             Ok(input) => input,
@@ -915,12 +935,18 @@ impl Engine {
             }
         };
         if let Some(ask) = &step.ask {
-            return self.ask(run, step, ask, outputs, steps).await;
+            return self.ask(looked, step, ask).await;
         }
-        let record = steps.iter().find(|record| record.name == step.id);
+        let record = looked.steps.iter().find(|record| record.name == step.id);
         let doing = Doing {
             step: step.clone(),
-            pools,
+            pools: pools::of(
+                step,
+                &run.summary.workflow,
+                plan.agent_limit,
+                self.agent_limit,
+            ),
+            agent: Planned::of(plan, step, &run.input, outputs),
             call: StepCall {
                 run_id: run_id.clone(),
                 step: step.id.clone(),
@@ -930,6 +956,7 @@ impl Engine {
                 input,
                 worktree: step.worktree.clone(),
                 thread: record.and_then(|record| record.thread.clone()),
+                left: None,
             },
         };
         // An attempt that was running when the server stopped: a retryable step runs again, and
@@ -939,8 +966,9 @@ impl Engine {
     }
 
     /// Starts the step's next attempt, or asks about its `lost` one, once it has a place in each
-    /// of its pools; until then it waits in line, and is taken up again when it is given one.
-    /// `false` when the run was paused meanwhile.
+    /// of its pools; until then it waits in line, and is taken up again when it is given one. The
+    /// agent it works with is the one it has as it begins. `false` when the run was paused
+    /// meanwhile.
     async fn begin(
         self: &Arc<Self>,
         mut doing: Doing,
@@ -949,11 +977,18 @@ impl Engine {
     ) -> Result<bool, StoreError> {
         let (id, name) = (doing.call.run_id.clone(), doing.step.id.clone());
         let (kind, pools) = (doing.step.kind, doing.pools.clone());
-        let (begun, given) = self
+        let Beginning {
+            begun,
+            given,
+            agents,
+        } = self
             .store
             .blocking(move |store| store.step_begun(&id, &name, kind, &pools, lost))
             .await?;
         self.go_on(given);
+        if let Begun::Started(_) = begun {
+            agents.apply(&mut doing.call, &doing.agent);
+        }
         match begun {
             Begun::Paused => return Ok(false),
             Begun::Queued => {}
@@ -1001,14 +1036,18 @@ impl Engine {
     /// `false` when the run paused instead.
     async fn ask(
         self: &Arc<Self>,
-        run: &Run,
+        looked: &Looked,
         step: &PlanStep,
         ask: &Ask,
-        outputs: &HashMap<String, Value>,
-        steps: &[Step],
     ) -> Result<bool, StoreError> {
-        let run_id = &run.summary.id;
-        let request = match questions::request(ask, &run.input, outputs, steps) {
+        let run_id = &looked.run.summary.id;
+        let agents = Agents {
+            plan: &looked.plan,
+            input: &looked.run.input,
+            outputs: &looked.outputs,
+            assigned: &looked.assigned,
+        };
+        let request = match questions::request(ask, agents, &looked.steps) {
             Ok(request) => request,
             Err(why) => {
                 let detail = format!(

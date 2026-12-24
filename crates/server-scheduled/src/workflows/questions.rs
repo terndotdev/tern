@@ -23,13 +23,13 @@
 //! No template sets a deadline yet (#1174), so questions do not expire; one with a deadline ends
 //! unanswered once it passes.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
+use super::agents::Agents;
 use super::plan::{Ask, Choice, Source};
 use super::store::{
     Json, StoreError, WorkflowStore, complete_step, count, cut, end_run, live, start_step,
@@ -201,13 +201,10 @@ pub fn person(who: &Respondent) -> Result<&Person, QuestionError> {
 }
 
 /// The question an ask step puts, as it is kept: read from the run's input and the outputs of the
-/// steps before it, with the threads of the steps it refers to. `Err` says what is missing.
-pub(super) fn request(
-    ask: &Ask,
-    run_input: &Value,
-    outputs: &HashMap<String, Value>,
-    steps: &[Step],
-) -> Result<Value, String> {
+/// steps before it, with the models of the `agents` its choices name and the threads of the steps
+/// it refers to. `Err` says what is missing.
+pub(super) fn request(ask: &Ask, agents: Agents<'_>, steps: &[Step]) -> Result<Value, String> {
+    let (run_input, outputs) = (agents.input, agents.outputs);
     let text_of = |what: &str, source: &Source| match source.resolve(run_input, outputs)? {
         Value::String(text) if !text.trim().is_empty() => Ok(text),
         _ => Err(format!("its {what} is not text")),
@@ -224,7 +221,7 @@ pub(super) fn request(
         .map(|choice| {
             let mut kept = json!({
                 "value": choice.value,
-                "description": choice.description,
+                "description": choice.described(|step| agents.model(step)),
                 "requireReason": choice.require_reason,
             });
             if let Some(approved) = &choice.approves {
@@ -290,6 +287,7 @@ fn read_question(row: &Row<'_>) -> rusqlite::Result<Question> {
             Ok(Choice {
                 value: text(&choice["value"]).ok_or_else(unreadable)?,
                 description: text(&choice["description"]),
+                by: None,
                 require_reason: choice["requireReason"].as_bool().unwrap_or(false),
                 approves: choice.get("approves").cloned().map(Source::Value),
             })
@@ -424,7 +422,7 @@ fn asked(
     }
 }
 
-fn by(person: &Person) -> Value {
+pub(super) fn by(person: &Person) -> Value {
     json!({ "sessionId": person.session_id, "label": person.label })
 }
 

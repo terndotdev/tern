@@ -20,25 +20,26 @@ use tern_protocol::ids::{
 use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    WORKFLOW_HISTORY_PAGE, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
-    WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanQuestion,
-    WorkflowPlanStep, WorkflowQuestion, WorkflowReference, WorkflowRun, WorkflowRunDetail,
-    WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot, WorkflowSkipReason,
-    WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
-    WorkflowTemplate, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
+    WORKFLOW_HISTORY_PAGE, WorkflowAgentLock, WorkflowChoice, WorkflowDecision,
+    WorkflowDecisionOutcome, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath,
+    WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
+    WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot,
+    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepKind,
+    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
     WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree, WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
+use super::agents::{self, Agents, Lock};
 use super::engine::{Engine, Templates};
-use super::plan::{Ask, Choice, Plan, PlanStep, Target, Transition};
+use super::plan::{Ask, Choice, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
 use super::triggers::{self, SkipReason, Skipped, Trigger};
 use super::workspace::changes::PATCH;
 use super::workspace::{Worktree, worktrees};
 use super::{
-    RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, Subject, WorktreeState, agent,
+    RunStatus, RunSummary, Step, StepKind, StepStatus, StepThread, Subject, WorktreeState,
 };
 use crate::schedule::iso;
 use crate::zone_name;
@@ -109,7 +110,7 @@ impl Engine {
     /// The run with its plan, the steps it has come to and the worktrees it made.
     pub async fn detail(&self, run_id: &str) -> Result<WorkflowRunDetail, StoreError> {
         let id = run_id.to_owned();
-        let (revision, found, steps, checkpoints, made) = self
+        let (revision, found, steps, checkpoints, made, assigned) = self
             .store()
             .blocking(move |store| {
                 store.snapshot(|transaction| {
@@ -121,6 +122,7 @@ impl Engine {
                         store::steps(transaction, &id)?,
                         store::checkpoints(transaction, &id)?,
                         worktrees(transaction, &id)?,
+                        agents::read(transaction, &id)?,
                     ))
                 })
             })
@@ -141,10 +143,19 @@ impl Engine {
                 .collect()
         };
         let result = summary.result.take().filter(|result| !result.is_null());
+        let plan = plan.map(|plan| {
+            let agents = Agents {
+                plan: &plan,
+                input: &input,
+                outputs: &outputs,
+                assigned: &assigned,
+            };
+            view_plan(agents, Some((summary.status, &steps)))
+        });
         Ok(WorkflowRunDetail {
             revision,
             run: run(summary, current, self.templates()),
-            plan: plan.map(|plan| view_plan(&plan, &input, &outputs)),
+            plan,
             steps: steps
                 .into_iter()
                 .map(|record| step(record, &outputs))
@@ -470,10 +481,11 @@ fn without_sessions(value: &mut Value) {
     }
 }
 
-fn choice(choice: &Choice) -> WorkflowChoice {
+/// The choice as clients read it, with the model `named` gives for the step it goes by.
+fn choice(choice: &Choice, named: impl FnOnce(&str) -> Option<String>) -> WorkflowChoice {
     WorkflowChoice {
         value: choice.value.clone(),
-        description: choice.description.clone(),
+        description: choice.described(named),
         require_reason: choice.require_reason,
     }
 }
@@ -485,7 +497,12 @@ fn question(question: Question) -> WorkflowQuestion {
         question_id: WorkflowQuestionId(question.id),
         title: question.title,
         text: question.text,
-        choices: question.choices.iter().map(choice).collect(),
+        // An open question has the models in its words already.
+        choices: question
+            .choices
+            .iter()
+            .map(|has| choice(has, |_| None))
+            .collect(),
         references: question
             .references
             .into_iter()
@@ -499,21 +516,28 @@ fn question(question: Question) -> WorkflowQuestion {
     }
 }
 
-/// The plan's graph, with what its steps read filled in as far as the run's `input` and the
-/// `outputs` of its completed steps say.
-pub(super) fn view_plan(
-    plan: &Plan,
-    input: &Value,
-    outputs: &HashMap<String, Value>,
-) -> WorkflowPlan {
+/// The plan's graph, with what its steps read filled in as far as the run's inputs, the agents a
+/// person gave its steps and the outputs of its completed steps say. A run that follows it has its
+/// status and the records of its steps in `run`.
+pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -> WorkflowPlan {
+    let lock = |step: &PlanStep| {
+        let (status, records) = run.filter(|_| agents::has_agent(step))?;
+        let record = records.iter().find(|record| record.name == step.id);
+        Some(agents::lock(status, record))
+    };
     let step = |step: &PlanStep| WorkflowPlanStep {
         name: step.id.clone(),
         kind: kind(step.kind),
-        model_selection: model(step, input, outputs),
-        question: step
-            .ask
-            .as_ref()
-            .map(|ask| plan_question(ask, input, outputs)),
+        model_selection: model(step, agents),
+        agent_editable: lock(step) == Some(None),
+        agent_lock: lock(step).flatten().map(|lock| match lock {
+            Lock::Running => WorkflowAgentLock::Running,
+            Lock::Completed => WorkflowAgentLock::Completed,
+            Lock::Retrying => WorkflowAgentLock::Retrying,
+            Lock::Failed => WorkflowAgentLock::Failed,
+            Lock::Ended => WorkflowAgentLock::Ended,
+        }),
+        question: step.ask.as_ref().map(|ask| plan_question(ask, agents)),
         next: match &step.next {
             Transition::To(target) => vec![path(None, target)],
             Transition::Branch {
@@ -531,38 +555,25 @@ pub(super) fn view_plan(
         },
     };
     WorkflowPlan {
-        start: plan.start.steps().to_vec(),
-        steps: plan.steps.iter().map(step).collect(),
+        start: agents.plan.start.steps().to_vec(),
+        steps: agents.plan.steps.iter().map(step).collect(),
     }
 }
 
 /// What an agent step runs on, once that is known.
-fn model(
-    step: &PlanStep,
-    input: &Value,
-    outputs: &HashMap<String, Value>,
-) -> Option<ModelSelection> {
-    if step.kind != StepKind::Agent {
-        return None;
-    }
-    let from = &step
-        .inputs
-        .iter()
-        .find(|input| input.name == agent::MODEL_SELECTION)?
-        .from;
-    let selection = from.resolve(input, outputs).ok()?;
+fn model(step: &PlanStep, agents: Agents<'_>) -> Option<ModelSelection> {
+    let selection = agents.of(step)?;
     model_selection(Some(&selection)).ok().map(ModelSelection)
 }
 
-fn plan_question(
-    ask: &Ask,
-    input: &Value,
-    outputs: &HashMap<String, Value>,
-) -> WorkflowPlanQuestion {
-    let title = ask.title.resolve(input, outputs).ok();
+fn plan_question(ask: &Ask, agents: Agents<'_>) -> WorkflowPlanQuestion {
+    let title = ask.title.resolve(agents.input, agents.outputs).ok();
+    let choices = ask.choices.iter();
     WorkflowPlanQuestion {
         title: title.and_then(|title| title.as_str().map(str::to_owned)),
-        choices: ask.choices.iter().map(choice).collect(),
+        choices: choices
+            .map(|has| choice(has, |step| agents.model(step)))
+            .collect(),
     }
 }
 

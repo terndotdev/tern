@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Row, Transaction, params};
 
+use super::agents::{self, Assigned};
 use super::plan::{PlanStep, Pool};
 use super::store::{StoreError, WorkflowStore, count, live, queue_step, say_doing, start_step};
 use super::{QueuePosition, RunStatus, StepKind};
@@ -59,6 +60,17 @@ pub enum Begun {
     Queued,
     /// The run is paused, so nothing of it begins.
     Paused,
+}
+
+/// How a step that was to begin did.
+#[derive(Debug)]
+pub struct Beginning {
+    pub begun: Begun,
+    /// The steps given a place meanwhile, whose runs have to go on.
+    pub given: Vec<Given>,
+    /// The agents a person gave steps of the run, as they stood when it began. Nothing changes the
+    /// step's own from then on.
+    pub agents: Assigned,
 }
 
 /// A step given a place it waited for, by its run and its name.
@@ -242,8 +254,8 @@ pub(super) fn positions(
 impl WorkflowStore {
     /// Takes the step's places and starts its next attempt, in one transaction, or puts it in line
     /// for the first place it lacks. A step that is `lost`, running when the server stopped, takes
-    /// its places back and starts no attempt. Also returns the steps given a place while at it,
-    /// whose runs have to go on.
+    /// its places back and starts no attempt. The agents the run's steps were given are read in
+    /// the same transaction, so a step that begins has the one it keeps ([`agents`]).
     pub fn step_begun(
         &self,
         run_id: &str,
@@ -251,11 +263,15 @@ impl WorkflowStore {
         kind: StepKind,
         pools: &[Pool],
         lost: bool,
-    ) -> Result<(Begun, Vec<Given>), StoreError> {
+    ) -> Result<Beginning, StoreError> {
         let at = self.stamp();
         self.write(|transaction| {
             if live(transaction, run_id)? == RunStatus::Paused {
-                return Ok((Begun::Paused, Vec::new()));
+                return Ok(Beginning {
+                    begun: Begun::Paused,
+                    given: Vec::new(),
+                    agents: Assigned::default(),
+                });
             }
             if !lost && !pools.is_empty() {
                 queue_step(transaction, run_id, step, kind, &at)?;
@@ -272,7 +288,11 @@ impl WorkflowStore {
             } else {
                 Begun::Started(Some(start_step(transaction, run_id, step, kind, &at)?))
             };
-            Ok((begun, given))
+            Ok(Beginning {
+                begun,
+                given,
+                agents: agents::read(transaction, run_id)?,
+            })
         })
     }
 
