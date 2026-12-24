@@ -73,6 +73,12 @@ pub struct ServerConfig {
     /// (`reveal` in `crate::editor::LaunchEditorInput`).
     #[serde(default, rename = "shellRevealInFileManager")]
     pub reveal_in_file_manager: bool,
+    /// The folder of the server's No project, whose threads each work in a
+    /// folder of their own in it (`crate::project::ENSURE_SCRATCH`). `None` on a
+    /// server that cannot start threads without a project, such as an older one
+    /// or one whose data folder is inside a Git repository.
+    #[serde(default, rename = "scratchWorkspaceRoot")]
+    pub scratch_workspace_root: Option<String>,
 }
 
 impl ServerConfig {

@@ -1,14 +1,22 @@
-//! Own mode on a database copied from another base dir: its No project moves into this base's
-//! scratch when own mode opens, and a No project thread launched then works in a folder of its
-//! own there, never in the other base.
+//! The No project in own mode: clients get it from `projects.ensureScratch`, and its threads each
+//! work in a folder of their own in the base dir's `scratch`. On a database copied from another
+//! base dir it moves into this base's scratch when own mode opens, and a thread launched then
+//! works there, never in the other base.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
+use tern_protocol::project::ENSURE_SCRATCH;
+use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
 use tern_server::own::Own;
+use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
 use tern_server_wire::Answer;
 
-use crate::common::TestResult;
+use crate::common::{
+    Socket, Streamed, TestResult, call, collect, connect, recorded_git, serve_on_loopback,
+    start_stream,
+};
 
 fn exit(answer: Answer) -> TestResult<Value> {
     match answer {
@@ -111,5 +119,113 @@ async fn a_copied_no_project_launches_into_this_base() -> TestResult {
     }
     assert_eq!(std::fs::read_dir(&old)?.count(), 0);
     assert_eq!(std::fs::read_dir(&scratch)?.count(), 2);
+    Ok(())
+}
+
+/// A session on own mode with only `scopes`.
+async fn session(own: &Own, port: u16, scopes: &[&str]) -> TestResult<Socket> {
+    let scopes: Vec<String> = scopes.iter().map(|&scope| scope.to_owned()).collect();
+    let issued = own
+        .access
+        .issue(
+            &Issue {
+                subject: "cli-issued-session",
+                scopes: &scopes,
+                method: "bearer-access-token",
+                ttl_ms: SESSION_TTL_MS,
+                renewal_window_ms: None,
+                proof_key: None,
+                client: &Client::default(),
+            },
+            jiff::Timestamp::now().as_millisecond(),
+        )
+        .map_err(|error| format!("issue a session: {error:?}"))?;
+    connect(&format!("ws://127.0.0.1:{port}/ws"), &issued.token).await
+}
+
+/// `scratchWorkspaceRoot` in the config a new client reads.
+async fn advertised(own: &Own, port: u16) -> TestResult<Value> {
+    let mut socket = session(own, port, &["orchestration:read"]).await?;
+    start_stream(&mut socket, 1, SUBSCRIBE_SERVER_CONFIG, &json!({})).await?;
+    let mut config = Streamed::default();
+    let wait = Duration::from_secs(30);
+    collect(&mut socket, 1, &mut config, |items| !items.is_empty(), wait).await?;
+    let snapshot = config.items.first().ok_or("no config snapshot")?;
+    Ok(snapshot["config"]["scratchWorkspaceRoot"].clone())
+}
+
+fn projects(own: &Own) -> rusqlite::Result<Vec<String>> {
+    own.db.read(|tx| {
+        tx.prepare("SELECT project_id FROM projection_projects WHERE deleted_at IS NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clients_start_threads_without_a_project() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let base = tern_server_files::canonicalize(dir.path())?;
+    let own = Own::open(&base, &base)?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    let scratch = base.join("scratch");
+    assert_eq!(advertised(&own, port).await?, json!(scratch));
+
+    // Reading is not enough, and nothing is made for a client that may only read.
+    let mut reader = session(&own, port, &["orchestration:read"]).await?;
+    let refused = call(&mut reader, 2, ENSURE_SCRATCH, &json!({})).await?;
+    assert_eq!(refused["_tag"], "Failure", "{refused}");
+    assert_eq!(
+        refused["cause"][0]["error"]["requiredPermission"],
+        "orchestration:operate"
+    );
+    assert!(projects(&own)?.is_empty());
+    assert!(!scratch.exists());
+
+    // Two clients at once, then one again: the same project each time.
+    let operate = ["orchestration:operate"];
+    let mut left = session(&own, port, &operate).await?;
+    let mut right = session(&own, port, &operate).await?;
+    let none = json!({});
+    let (first, second) = tokio::join!(
+        call(&mut left, 3, ENSURE_SCRATCH, &none),
+        call(&mut right, 3, ENSURE_SCRATCH, &none),
+    );
+    let first = first?;
+    assert_eq!(first["_tag"], "Success", "{first}");
+    assert_eq!(second?, first);
+    assert_eq!(call(&mut left, 4, ENSURE_SCRATCH, &none).await?, first);
+    let project = first["value"]["projectId"].clone();
+    assert_eq!(json!(projects(&own)?), json!([project]));
+
+    let mut input = launch("l-scratch", json!({ "type": "root" }));
+    input["projectId"] = project;
+    let launched = call(&mut left, 5, "orchestration.launchThread", &input).await?;
+    assert_eq!(launched["_tag"], "Success", "{launched}");
+    let thread = launched["value"]["threadId"]
+        .as_str()
+        .ok_or("no thread id")?;
+    let folder = worktree_of(&own, thread)?;
+    assert_eq!(Path::new(&folder).parent(), Some(scratch.as_path()));
+    assert!(Path::new(&folder).is_dir());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_base_folder_in_a_repository_offers_no_threads_without_a_project() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let base = dir.path().join("data");
+    std::fs::create_dir(&base)?;
+    recorded_git(dir.path(), &["init", "--quiet"])?;
+    let own = Own::open(&base, &base)?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    assert_eq!(advertised(&own, port).await?, Value::Null);
+    let mut socket = session(&own, port, &["orchestration:operate"]).await?;
+    let refused = call(&mut socket, 2, ENSURE_SCRATCH, &json!({})).await?;
+    let error = &refused["cause"][0]["error"];
+    assert_eq!(error["_tag"], "OrchestrationDispatchCommandError");
+    assert!(error["message"].to_string().contains("Git repository"));
+    assert!(projects(&own)?.is_empty());
+    assert!(!base.join("scratch").exists());
     Ok(())
 }

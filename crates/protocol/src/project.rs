@@ -267,3 +267,15 @@ pub enum ProjectMutation {
         force: bool,
     },
 }
+
+/// Makes the server's No project and its folder unless they are there, and
+/// returns an [`EnsureScratchResult`]. Threads without a project belong to it,
+/// each working in a new folder of its own. Takes an empty object. Only a
+/// server whose config has a `scratchWorkspaceRoot` can.
+pub const ENSURE_SCRATCH: &str = "projects.ensureScratch";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnsureScratchResult {
+    pub project_id: ProjectId,
+}

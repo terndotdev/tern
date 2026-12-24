@@ -18,6 +18,28 @@ const DEFAULT_MAX_OUTPUT: usize = 1_000_000;
 /// A command upstream runs with no timeout, such as `worktree add`, still ends some day.
 pub(super) const NO_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// The command that finds the work tree a folder is in, which [`detected_root`] reads.
+const DETECT: &str = "GitVcsDriver.detectRepository";
+const DETECT_ARGS: &[&str] = &[
+    "rev-parse",
+    "--is-inside-work-tree",
+    "--show-toplevel",
+    "--git-common-dir",
+];
+const DETECT_MAX_OUTPUT: usize = 16_384;
+
+/// The work tree `DETECT_ARGS` printed, or `None` when it said there is none.
+fn detected_root(exit_code: i32, stdout: &str) -> Option<String> {
+    if exit_code != 0 {
+        return None;
+    }
+    let mut lines = stdout.strip_suffix('\n').unwrap_or(stdout).split('\n');
+    if lines.next().map(trim) != Some("true") {
+        return None;
+    }
+    lines.next().map(node::normalize)
+}
+
 /// A failure as upstream's tagged errors carry it: the tag, the error's own fields in its
 /// schema's order, and its message.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,29 +297,32 @@ impl Worktrees {
     pub(super) async fn repository_root(&self, cwd: &str) -> Result<Option<String>> {
         let out = self
             .git(
-                Call::new(
-                    "GitVcsDriver.detectRepository",
-                    cwd,
-                    &[
-                        "rev-parse",
-                        "--is-inside-work-tree",
-                        "--show-toplevel",
-                        "--git-common-dir",
-                    ],
-                )
-                .lenient()
-                .max_output(16_384),
+                Call::new(DETECT, cwd, DETECT_ARGS)
+                    .lenient()
+                    .max_output(DETECT_MAX_OUTPUT),
             )
             .await?;
-        if out.exit_code != 0 {
-            return Ok(None);
+        Ok(detected_root(out.exit_code, &out.stdout))
+    }
+
+    /// The work tree the server's own folder `folder` is in, or `None` outside one, which is
+    /// also the answer on a machine without Git. An error means Git did not say, so ask again
+    /// later. `folder` must exist. It waits for its turn behind the server's other Git commands,
+    /// so bound it where someone waits for the answer.
+    pub async fn enclosing_repository(
+        &self,
+        folder: &str,
+    ) -> std::result::Result<Option<String>, VcsError> {
+        let args = DETECT_ARGS.iter().map(|&arg| arg.to_owned()).collect();
+        let mut input = GitInput::new(DETECT, folder, args);
+        input.allow_non_zero_exit = true;
+        input.max_output_bytes = DETECT_MAX_OUTPUT;
+        input.output_mode = OutputMode::Truncate;
+        match self.process.run_git(input).await {
+            Ok(out) => Ok(detected_root(out.exit_code, &out.stdout)),
+            Err(error) if error.is_missing_executable() => Ok(None),
+            Err(error) => Err(error),
         }
-        let stdout = out.stdout.strip_suffix('\n').unwrap_or(&out.stdout);
-        let mut lines = stdout.split('\n');
-        if lines.next().map(trim) != Some("true") {
-            return Ok(None);
-        }
-        Ok(lines.next().map(node::normalize))
     }
 
     /// `readGitCommonDir`: the repository's common Git folder, real, or `None` outside Git.

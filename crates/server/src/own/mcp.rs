@@ -75,6 +75,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
     let browser_artifacts = own.state_dir().join("browser-artifacts");
     let paths = own.server_paths();
     let tools = AgentTools {
+        projects: &own.projects,
         threads: &own.threads,
         shell: &own.shell,
         caller,

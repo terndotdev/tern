@@ -9,6 +9,8 @@
 //! in one transaction, and a refused command leaves a rejected receipt, so a
 //! retry with the same command id gets the first outcome.
 //!
+//! `projects.ensureScratch` makes the No project (`scratch::ensure`).
+//!
 //! Only the fields tern sends are applied: a create's title and folder, a
 //! rename, new-thread defaults and a delete. Any other field upstream takes is refused with a
 //! `ProjectMutationError` and nothing is written. Deleting a project that
@@ -21,6 +23,7 @@ pub mod write_file;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -81,6 +84,8 @@ pub struct Projects {
     enrichment: Enrichment,
     /// When each project's folders may next be synced, in milliseconds.
     folder_sync_due: Mutex<HashMap<String, i64>>,
+    /// Whether Git said the base folder is in no repository (`scratch::ensure`).
+    outside_repository: AtomicBool,
 }
 
 /// A decoded `projects.mutate` input.
@@ -124,6 +129,8 @@ enum Command {
         title: String,
         workspace_root: String,
         tracked_folders: Vec<Folder>,
+        /// Only the server gives a project an icon (`scratch::ensure`); tern never sends one.
+        icon: Option<Value>,
     },
     MetaUpdate {
         command_id: String,
@@ -456,6 +463,7 @@ fn plan(
             title,
             workspace_root,
             tracked_folders,
+            icon,
             ..
         } => {
             if project.is_some() {
@@ -478,7 +486,7 @@ fn plan(
                 "workspaceRoot": workspace_root,
                 "defaultModelSelection": null,
                 "faviconPath": null,
-                "projectIcon": null,
+                "projectIcon": icon,
                 "scripts": [],
             });
             if !tracked_folders.is_empty() {
@@ -687,11 +695,15 @@ fn apply(transaction: &Transaction<'_>, event: &Event) -> rusqlite::Result<()> {
              default_model_selection_json, default_thread_env_mode, auto_pull, favicon_path, \
              project_icon_json, scripts_json, tracked_folders_json, pinned_at, archived_at, \
              created_at, updated_at, deleted_at) \
-             VALUES (?1, ?2, 0, ?3, NULL, NULL, 0, NULL, NULL, ?4, ?5, NULL, NULL, ?6, ?7, NULL)",
+             VALUES (?1, ?2, 0, ?3, NULL, NULL, 0, NULL, ?4, ?5, ?6, NULL, NULL, ?7, ?8, NULL)",
             params![
                 event.project_id,
                 text("title"),
                 text("workspaceRoot"),
+                payload
+                    .get("projectIcon")
+                    .filter(|icon| !icon.is_null())
+                    .map(Value::to_string),
                 payload["scripts"].to_string(),
                 folders.to_string(),
                 text("createdAt"),
@@ -799,6 +811,7 @@ impl Projects {
             threads,
             enrichment,
             folder_sync_due: Mutex::default(),
+            outside_repository: AtomicBool::default(),
         })
     }
 
@@ -892,6 +905,7 @@ impl Projects {
                         title: title.clone(),
                         workspace_root: root.clone(),
                         tracked_folders,
+                        icon: None,
                     },
                     None,
                 )?;

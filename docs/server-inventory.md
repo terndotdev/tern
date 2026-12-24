@@ -148,13 +148,13 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `assets.createUrl` | unary | `orchestration:read` † | tern (backend), web | Reads the asset signing key and, by resource, attachments, workspace files or app icons; signs a URL for `GET /api/assets/*` | Cutover | 9a-2 (own mode: attachments and media files by absolute path, done), #1280 (a thread's pages, done) |
 | `attachments.createUploadUrl` | unary | `orchestration:operate` | tern (backend), web, MCP: attachment (`tern_attachment_prepare_upload`) | Writes a pending attachment and signs a URL for `POST /api/attachments/upload/*` | Cutover | 9a-2 (own mode, done) |
 | `projects.mutate` | unary | `orchestration:operate` † | tern (backend), web, MCP: project | Writes project events and `projection_projects` (`ProjectStore`) | Cutover | 7a (own mode: create, rename and delete as tern sends them) |
+| `projects.ensureScratch` | unary | `orchestration:operate` | tern (backend), web, MCP: project (`tern_thread_launch` with `scratch`) | Writes the No project and its folder, `<base dir>/scratch`, unless they are there; refused when the base dir is inside a Git work tree | Rust | #1447 (done) |
 | `agentSessions.import` | unary | `orchestration:operate` | web | Writes imported threads | Not ported | — |
 | `agentSessions.scan` | unary | `orchestration:read` | web | Reads other agents' session files on disk | Not ported | — |
 | `assets.persistChatAttachments` | unary | `orchestration:operate` | web | Writes chat attachments into the attachments folder | Not ported | — |
 | `attachments.delete` | unary | `orchestration:operate` | web, MCP: attachment (`tern_attachment_discard`) | Deletes a pending attachment | Not ported | — |
 | `projects.createFromThread` | unary | `orchestration:operate` | web | Writes a project from a scratch thread and moves the thread | Not ported | — |
 | `projects.createNew` | unary | `orchestration:operate` | web, MCP: project (`tern_project_create`) | Writes a project and makes its folder | Not ported | — |
-| `projects.ensureScratch` | unary | `orchestration:operate` | web | Writes the scratch project and its folder | Not ported | — |
 | `projects.writeFile` | unary | `filesystem:write` | tern (app), web | Writes a file under `cwd` in a folder the server knows; refreshes its index for a new file | Rust | #421 (done) |
 | `shell.openInEditor` | unary | `orchestration:operate` | tern (app), web | Launches an editor or the file manager on the server's machine; reads no stored state (`crates/server/src/own/editors.rs`, which also fills the config's `availableEditors`) | Rust | #421 (done) |
 | `workspace.addTaskFolderRepository` | unary | `source-control:write` | web | Writes a task folder and a Git worktree | Not ported | — |
