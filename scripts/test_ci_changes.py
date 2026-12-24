@@ -288,6 +288,8 @@ class Rules(unittest.TestCase):
             "scripts/claude-cargo-guard.py",
             "scripts/seed-target.py",
             "scripts/measure-loop.py",
+            "scripts/benchmark.py",
+            "scripts/test_benchmark.py",
             ".claude/settings.json",
         ):
             self.assertEqual(ci_changes.needs_of(path), {"lint"})
