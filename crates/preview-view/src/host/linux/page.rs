@@ -333,7 +333,7 @@ impl PendingPage {
         let image = page.image.clone();
         let release = cx.on_release(move |_, cx| {
             if let Some(old) = image.take() {
-                cx.drop_image(old, None);
+                tern_ui::textures::drop_image(old, cx);
             }
         });
         (page, damage, [visibility, activation, release])
