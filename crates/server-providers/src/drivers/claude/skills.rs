@@ -4,16 +4,22 @@
 //! there, which every session runs.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tern_server_provider::{custom_hooks, custom_skills};
+
+/// Where the config folder `claude_home` keeps the user's own skills. An account folder links the
+/// user's (`docs/accounts.md`), so every account has the same.
+pub(super) fn folder(claude_home: &str) -> PathBuf {
+    Path::new(claude_home).join("skills")
+}
 
 /// The skills of the config folder `claude_home` and of tern's folder in the server's `userdata`
 /// folder `state_dir`, by name. Where both have a name, the config folder's is the one listed, as
 /// Claude reads its user skills first.
 pub(super) fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
-    let own = custom_skills::read(&Path::new(claude_home).join("skills"), "user");
+    let own = custom_skills::read(&folder(claude_home), "user");
     let tern = custom_skills::read(
         &custom_skills::skills_dir(&custom_skills::root(state_dir)),
         "user",

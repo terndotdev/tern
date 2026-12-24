@@ -289,6 +289,10 @@ impl Instance for ClaudeInstance {
         )
     }
 
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        vec![skills::folder(&self.shared.settings.claude_home)]
+    }
+
     fn close(&self) {
         if let Some(watch) = &self.watch {
             watch.abort();

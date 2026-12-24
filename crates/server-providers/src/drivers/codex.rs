@@ -21,7 +21,7 @@ pub use hooks::{AdapterHooks, adapter_hooks};
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use futures_util::future::BoxFuture;
@@ -457,6 +457,22 @@ impl Instance for CodexInstance {
             }
             Kind::Managed(_) | Kind::Shadow => Box::pin(async {}),
         }
+    }
+
+    /// The shared home's, which a shadow home links, then the user's `~/.agents/skills`. Codex
+    /// reads both (`roots_from_layer_stack` in its `host_roots.rs`), but only the first is its
+    /// alone: other agents read the second too, so a new skill does not go there.
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        let (layout, environment) = match &self.kind {
+            Kind::Existing(existing) => (&existing.resolved.layout, &existing.resolved.environment),
+            Kind::Managed(managed) => (&managed.layout, &managed.environment),
+            Kind::Shadow => return Vec::new(),
+        };
+        let mut folders = vec![layout.shared.join("skills")];
+        if let Some(home) = programs::home(environment) {
+            folders.push(Path::new(home).join(".agents").join("skills"));
+        }
+        folders
     }
 
     fn close(&self) {

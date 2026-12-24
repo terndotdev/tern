@@ -36,6 +36,9 @@ struct Presentation {
     /// Whether the server hands the driver's sessions the hooks written in its settings
     /// (`customHooks`), as `tern_protocol::hooks::AGENTS` lists it.
     receives_custom_hooks: bool,
+    /// Whether the instance says where its own global skills are
+    /// ([`Instance::skill_folders`]).
+    manages_global_skills: bool,
 }
 
 const PRESENTATION_KEYS: [&str; 2] = ["displayName", "accentColor"];
@@ -61,6 +64,9 @@ impl Presentation {
         }
         if self.receives_custom_hooks {
             object.insert("receivesCustomHooks".into(), Value::Bool(true));
+        }
+        if self.manages_global_skills {
+            object.insert("managesGlobalSkills".into(), Value::Bool(true));
         }
         for (index, key) in PRESENTATION_KEYS.iter().enumerate() {
             if self.current[index] == self.created[index] {
@@ -468,6 +474,7 @@ impl Registry {
                 .then_some(driver.metadata().display_name),
             receives_custom_skills: driver.metadata().receives_custom_skills,
             receives_custom_hooks: tern_protocol::hooks::agent(driver.kind()).is_some(),
+            manages_global_skills: !instance.skill_folders().is_empty(),
         }));
         // Followed before it starts, so its first check is not missed.
         let follow = tokio::spawn(follow_instance(

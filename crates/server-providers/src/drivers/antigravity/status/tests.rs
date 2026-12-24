@@ -242,3 +242,32 @@ fn folder_entries_keep_their_commands_and_stay_pending_until_scanned() {
     assert_eq!(entries.as_array().unwrap().len(), 1);
     assert_eq!(entries[0]["slashCommands"][0]["name"], "goal");
 }
+
+#[test]
+fn a_folder_nobody_scanned_yet_has_the_machines_skills() {
+    let status = Status::new(true, "oauth-personal", "Google account", None);
+    signed_in(&status);
+    let skills = |name: &str| vec![json!({ "name": name, "enabled": true })];
+    status.set_skills(skills("review"));
+    let commands = [json!({ "name": "goal" })];
+    assert!(status.available_commands(&commands, Some("/new")));
+    // The registry scanned this one.
+    let scanned = json!({ "cwd": "/scanned", "skills": skills("deploy") });
+    if let Some(entries) = status.lock().draft["workspaceSnapshots"].as_array_mut() {
+        entries.push(scanned);
+    }
+
+    for name in ["review", "notes"] {
+        status.set_skills(skills(name));
+        let draft = status.draft();
+        assert_eq!(draft["skills"], json!(skills(name)));
+        assert_eq!(
+            draft["workspaceSnapshots"][1]["skills"],
+            json!(skills("deploy"))
+        );
+        assert_eq!(
+            draft["workspaceSnapshots"][0]["skills"],
+            json!(skills(name))
+        );
+    }
+}

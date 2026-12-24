@@ -37,7 +37,7 @@ mod text;
 pub(crate) mod usage;
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -56,8 +56,9 @@ use settings::{Mode, Settings};
 use status::{Probe, Status};
 use tern_server_acp_antigravity::host::AntigravityHost;
 use tern_server_acp_antigravity::native::runtime_temp::retire_runtime_temp_dirs;
-use tern_server_acp_antigravity::profile::BrowserHelper;
+use tern_server_acp_antigravity::profile::{BrowserHelper, skill_folders};
 use tern_server_paths::programs;
+use tern_server_provider::custom_skills;
 
 pub use keychain::login_keychain;
 pub use probe::KeychainReader;
@@ -320,6 +321,29 @@ impl Core {
         } else {
             &self.settings.gemini_home
         }
+    }
+
+    /// The folders of the user's own global skills. A managed profile links the user's.
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        if self.managed() {
+            skill_folders(&self.settings.user_home.join(".gemini"))
+        } else {
+            skill_folders(&self.settings.gemini_home)
+        }
+    }
+
+    /// The skills agy finds for the machine: the user's own, then the ones written in tern. The
+    /// first of a name is the one listed.
+    fn global_skills(&self) -> Vec<Value> {
+        let tern = custom_skills::agents_skills_dir(&custom_skills::root(&self.host.state_dir));
+        let mut names = HashSet::new();
+        let folders = self.skill_folders().into_iter().chain([tern]);
+        let mut skills: Vec<Value> = folders
+            .flat_map(|folder| custom_skills::read(&folder, "user"))
+            .filter(|skill| names.insert(skill["name"].as_str().unwrap_or_default().to_owned()))
+            .collect();
+        skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+        skills
     }
 
     /// The model catalog's default chat model (`defaultModel`).
@@ -682,6 +706,7 @@ impl Core {
         let text_generation = matches!(probe, Probe::Ready { .. }) && self.text_generation();
         self.status
             .set_hooks(global_hooks(self.profile_directory()));
+        self.status.set_skills(self.global_skills());
         let draft = self
             .status
             .apply_check(before, &probe, text_generation, defer_failure);
@@ -806,6 +831,10 @@ impl Instance for AntigravityInstance {
 
     fn auth(&self) -> Option<Arc<AuthFlow>> {
         self.auth.clone()
+    }
+
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        self.core.skill_folders()
     }
 
     fn close(&self) {

@@ -389,17 +389,27 @@ fn write_profile(profile: &Profile, settings: &str, user_home: &Path) -> Result<
     Ok(())
 }
 
+/// Where agy reads the user's own global skills in its home, in its order
+/// (`antigravityUserSkillDirectories`).
+const SKILL_FOLDERS: [&str; 2] = ["config/skills", "antigravity-cli/skills"];
+
+/// [`SKILL_FOLDERS`] in `gemini_home`, the user's `~/.gemini` or what stands for it.
+pub fn skill_folders(gemini_home: &Path) -> Vec<PathBuf> {
+    SKILL_FOLDERS
+        .map(|folder| gemini_home.join(folder.split('/').collect::<PathBuf>()))
+        .to_vec()
+}
+
 /// `linkAntigravityUserConfig`: the private `GEMINI_HOME` keeps credentials, hooks and MCP
 /// servers apart, while the user's global skills and rules in the real `~/.gemini` link in. A
 /// link that cannot be made only warns.
 fn link_user_config(profile: &Path, user_home: &Path) {
     let user = user_home.join(".gemini");
-    let folders = ["config/skills", "antigravity-cli/skills"];
     let files = ["AGENTS.md", "GEMINI.md", "config/skills.json"];
     #[cfg(windows)]
     copies::refresh(profile, &user, &files);
     let linked = if cfg!(windows) { &[][..] } else { &files };
-    for relative in folders.iter().chain(linked) {
+    for relative in SKILL_FOLDERS.iter().chain(linked) {
         let (link, target) = (profile.join(relative), user.join(relative));
         if let Err(error) = link_one(&link, &target) {
             tracing::warn!(link = %link.display(), %error, "Antigravity user configuration is not linked into the profile.");
