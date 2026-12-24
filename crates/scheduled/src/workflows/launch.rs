@@ -1,5 +1,5 @@
 //! Having a workflow run: what it takes, which a person fills in, and what is
-//! sent to start it.
+//! sent to start it now or to save a schedule that does.
 //!
 //! - What it takes is read as the form opens
 //!   ([`super::server::startable`]), so it is that of the version a start
@@ -13,12 +13,13 @@
 use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value, json};
-use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::{ProjectId, WorkflowTriggerId};
+use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowDefinitionContent, WorkflowDefinitionStatus, WorkflowErrorReason, WorkflowInputKind,
     WorkflowPlan, WorkflowPlanStep, WorkflowStartInput, WorkflowStepKind, WorkflowTemplate,
-    WorkflowTemplateInput,
+    WorkflowTemplateInput, WorkflowTrigger, WorkflowTriggerSaveInput,
 };
 use tern_providers_interface::ModelChoice;
 use tern_providers_interface::modes;
@@ -33,6 +34,7 @@ pub struct Startable {
     template: WorkflowTemplate,
     /// The access modes of the steps each input names the agent of.
     modes: HashMap<String, BTreeSet<String>>,
+    publishes: bool,
 }
 
 /// Why there is nothing to fill in.
@@ -60,6 +62,12 @@ fn worked(plan: &WorkflowPlan) -> impl Iterator<Item = (&WorkflowPlanStep, &str)
     let steps = plan.steps.iter();
     let agents = steps.filter(|step| step.kind == WorkflowStepKind::Agent);
     agents.filter_map(|step| Some((step, step.access.as_ref()?.runtime_mode.as_deref()?)))
+}
+
+/// Whether an agent of `plan` may send something where others see it.
+fn publishes(plan: &WorkflowPlan) -> bool {
+    let mut access = plan.steps.iter().filter_map(|step| step.access.as_ref());
+    access.any(|access| access.publishes)
 }
 
 /// Whether both name the same model of the same provider.
@@ -98,6 +106,7 @@ impl Startable {
             }
         }
         Self {
+            publishes: publishes(&content.plan),
             template: content.template,
             modes,
         }
@@ -122,12 +131,19 @@ impl Startable {
         };
         Self {
             modes: agents(&template).filter_map(needs).collect(),
+            publishes: publishes(plan),
             template,
         }
     }
 
     pub fn template(&self) -> &WorkflowTemplate {
         &self.template
+    }
+
+    /// Whether an agent may push or post without asking. The server starts none
+    /// of it on a schedule.
+    pub fn publishes(&self) -> bool {
+        self.publishes
     }
 
     /// Those of `models` that can do what `input` names an agent for.
@@ -210,6 +226,25 @@ impl Filled {
             startable,
             project: None,
             agents: HashMap::new(),
+        }
+    }
+
+    /// What a saved schedule starts its runs with, as far as the version of now
+    /// takes the same.
+    pub fn of(startable: Startable, given: &Map<String, Value>) -> Self {
+        let inputs = startable.template.inputs.iter();
+        let project = inputs.clone().find_map(|input| {
+            let given = given.get(&input.name)?.as_str()?;
+            (input.kind == WorkflowInputKind::Project).then(|| ProjectId(given.to_owned()))
+        });
+        let agents = agents(&startable.template).filter_map(|input| {
+            let given = given.get(&input.name).filter(|given| given.is_object())?;
+            Some((input.name.clone(), ModelSelection(given.clone())))
+        });
+        Self {
+            project,
+            agents: agents.collect(),
+            startable,
         }
     }
 
@@ -358,6 +393,63 @@ impl Starts {
         };
         self.last = Some(start.clone());
         start
+    }
+}
+
+/// A schedule as a form writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scheduling {
+    trigger: WorkflowTriggerId,
+    /// The [`WorkflowTrigger::configuration_version`] an edit was made from.
+    made_from: Option<u32>,
+    enabled: bool,
+}
+
+impl Scheduling {
+    /// A new one, which is on.
+    pub fn new() -> Self {
+        Self {
+            trigger: WorkflowTriggerId(Uuid::new_v4().to_string()),
+            made_from: None,
+            enabled: true,
+        }
+    }
+
+    /// An edit of `trigger`, which stays on or off.
+    pub fn of(trigger: &WorkflowTrigger) -> Self {
+        Self {
+            trigger: trigger.trigger_id.clone(),
+            made_from: Some(trigger.configuration_version),
+            enabled: trigger.enabled,
+        }
+    }
+
+    /// What saves it, with runs that start as `filled` in with `input` and are
+    /// called `title`. An edit has it start the version of now.
+    pub fn save(
+        &self,
+        filled: &Filled,
+        input: Map<String, Value>,
+        title: &str,
+        schedule: Schedule,
+    ) -> WorkflowTriggerSaveInput {
+        let template = &filled.startable.template;
+        WorkflowTriggerSaveInput {
+            trigger_id: self.trigger.clone(),
+            configuration_version: self.made_from,
+            workflow: template.name.clone(),
+            version: template.version,
+            input,
+            title: Some(title.trim().to_owned()).filter(|title| !title.is_empty()),
+            schedule,
+            enabled: self.enabled,
+        }
+    }
+}
+
+impl Default for Scheduling {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

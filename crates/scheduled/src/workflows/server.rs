@@ -5,11 +5,12 @@ use tern_backend::{Backend, Session};
 use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN, PAUSE_WORKFLOW_RUN,
-    PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION, RESUME_WORKFLOW_RUN,
-    RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION,
-    WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlanInput,
-    WorkflowResumeResult,
+    ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN,
+    DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION,
+    REMOVE_WORKFLOW_DEFINITION, RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_TRIGGER,
+    SET_WORKFLOW_STEP_AGENTS, SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW,
+    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult,
+    WorkflowPlanInput, WorkflowResumeResult,
 };
 
 use super::launch::{Startable, Unready};
@@ -67,6 +68,13 @@ pub fn load_older(
 pub fn follow_definitions(workflows: &mut Workflows, backend: &Backend) {
     if workflows.reload_definitions() {
         backend.follow_workflow_definitions();
+    }
+}
+
+/// Asks for the schedules again, after the server failed to send them.
+pub fn follow_triggers(workflows: &mut Workflows, backend: &Backend) {
+    if workflows.reload_triggers() {
+        backend.follow_workflow_triggers();
     }
 }
 
@@ -213,6 +221,18 @@ async fn carry_out(session: &Session, command: Command) -> Result<Done, RpcError
         Command::Approve(input) => {
             let detail = session.call(APPROVE_WORKFLOW_DEFINITION, input).await?;
             Ok(Done::Approved(detail))
+        }
+        Command::SaveTrigger(input) => {
+            let trigger = session.call(SAVE_WORKFLOW_TRIGGER, input).await?;
+            Ok(Done::Scheduled(trigger))
+        }
+        Command::SwitchTrigger(input) => {
+            let trigger = session.call(SET_WORKFLOW_TRIGGER_ENABLED, input).await?;
+            Ok(Done::Scheduled(trigger))
+        }
+        Command::DeleteTrigger(input) => {
+            let _: serde_json::Value = session.call(DELETE_WORKFLOW_TRIGGER, input).await?;
+            Ok(Done::Unscheduled)
         }
         Command::RemoveDefinition(input) => {
             let _: serde_json::Value = session.call(REMOVE_WORKFLOW_DEFINITION, input).await?;

@@ -6,26 +6,28 @@
 //!   ([`state::Workflows::status`]), what the server can do
 //!   ([`state::Workflows::config`]) and what it sent
 //!   ([`state::Workflows::receive`]).
-//! - [`launch`] is what a user fills in to start a run, and the plan of one
-//!   before it starts. [`names`] has the words for tern's own workflows.
+//! - [`launch`] is what a user fills in to have a workflow run, now or on a
+//!   schedule. [`names`] has the words for tern's own workflows.
 //! - [`older`] holds the runs that ended before those the server sends by
 //!   itself.
 //! - [`steps`] says how far the steps of the open run are, [`layout`] where
 //!   each sits when they are drawn as a flow, and [`activity`] what has
 //!   happened in the run.
 //! - [`state::library`] is the workflows there are to start runs from, and
-//!   what the user reads of one before they approve it.
+//!   what the user reads of one before they approve it. [`state::schedules`]
+//!   is what starts them by itself.
 //! - [`server`] asks the server: for the run that is open, for the runs again
 //!   or for older ones, for a workflow, for a plan, and to carry out a
 //!   [`Command`].
 
 use tern_core::RpcError;
-use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowApproveInput, WorkflowCancelInput, WorkflowDecision,
     WorkflowDefinitionDetail, WorkflowDefinitionRef, WorkflowErrorReason, WorkflowQuestion,
     WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus, WorkflowStartInput,
-    WorkflowStartResult, WorkflowStepAgentsInput, WorkflowWait, WorkflowWithdrawInput,
+    WorkflowStartResult, WorkflowStepAgentsInput, WorkflowTrigger, WorkflowTriggerRef,
+    WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput, WorkflowWait, WorkflowWithdrawInput,
 };
 
 pub mod activity;
@@ -153,6 +155,12 @@ pub enum Command {
     Approve(WorkflowApproveInput),
     /// Deletes a definition's file and every approval of it.
     RemoveDefinition(WorkflowDefinitionRef),
+    /// Makes a schedule, or changes one. Sent again after it failed, it keeps
+    /// its id, so one the server saved after all is not made twice.
+    SaveTrigger(WorkflowTriggerSaveInput),
+    /// Turns a schedule on or off.
+    SwitchTrigger(WorkflowTriggerSwitchInput),
+    DeleteTrigger(WorkflowTriggerRef),
 }
 
 /// What a command acts on. Two that act on the same are not sent at once.
@@ -166,14 +174,16 @@ enum Target<'a> {
     Question(&'a WorkflowQuestionId),
     /// By its name.
     Definition(&'a str),
+    Trigger(&'a WorkflowTriggerId),
 }
 
 impl Command {
     /// The run it is about. `None` for a start, which makes one, and for what
-    /// is about a definition.
+    /// is about a definition or a schedule.
     pub fn run(&self) -> Option<&WorkflowRunId> {
         match self {
             Self::Start(_) | Self::Approve(_) | Self::RemoveDefinition(_) => None,
+            Self::SaveTrigger(_) | Self::SwitchTrigger(_) | Self::DeleteTrigger(_) => None,
             Self::Resume(input) | Self::Pause(input) => Some(&input.run_id),
             Self::SetAgents(input) | Self::RetryWithAgents(input) => Some(&input.run_id),
             Self::Cancel(input) => Some(&input.run_id),
@@ -194,6 +204,14 @@ impl Command {
     pub fn definition(&self) -> Option<&str> {
         match self.target() {
             Target::Definition(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The schedule it is about, if it is about one.
+    pub fn trigger(&self) -> Option<&WorkflowTriggerId> {
+        match self.target() {
+            Target::Trigger(trigger) => Some(trigger),
             _ => None,
         }
     }
@@ -226,6 +244,9 @@ impl Command {
             Self::Withdraw(input) => Target::Question(&input.question_id),
             Self::Approve(input) => Target::Definition(&input.name),
             Self::RemoveDefinition(input) => Target::Definition(&input.name),
+            Self::SaveTrigger(input) => Target::Trigger(&input.trigger_id),
+            Self::SwitchTrigger(input) => Target::Trigger(&input.trigger_id),
+            Self::DeleteTrigger(input) => Target::Trigger(&input.trigger_id),
         }
     }
 }
@@ -246,6 +267,9 @@ pub enum Done {
     /// With what the definition says now.
     Approved(Box<WorkflowDefinitionDetail>),
     Removed,
+    /// With the schedule as it was left.
+    Scheduled(Box<WorkflowTrigger>),
+    Unscheduled,
 }
 
 /// Why something asked of the server was not done, or may not have been.

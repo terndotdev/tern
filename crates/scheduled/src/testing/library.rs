@@ -18,7 +18,7 @@ use tern_protocol::workflow::{
     WorkflowErrorReason, WorkflowRequestError, WorkflowTemplate,
 };
 
-use super::{PROJECT, shaped_runs, shaped_workflows};
+use super::{PROJECT, shaped_runs, shaped_workflows, workflow_schedules};
 use crate::workflows::launch::{Startable, Unready};
 use crate::workflows::server::Answer;
 use crate::workflows::state::library::{Ask, Browsing, Reading, Said, Sample};
@@ -155,7 +155,8 @@ pub fn workflow_definition(name: &str, now: Timestamp) -> Option<WorkflowDefinit
     })
 }
 
-/// [`shaped_workflows`] on a server that keeps [`workflow_definitions`].
+/// [`shaped_workflows`] on a server that keeps [`workflow_definitions`], with
+/// [`workflow_schedules`].
 pub fn workflow_library(now: Timestamp) -> Workflows {
     let definitions = workflow_definitions(now);
     let mut runs = shaped_runs(now);
@@ -170,6 +171,8 @@ pub fn workflow_library(now: Timestamp) -> Workflows {
     keep_definitions(&mut workflows, true);
     workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
     workflows.receive(WorkflowEvent::Definitions(Box::new(definitions)));
+    let schedules = Box::new(workflow_schedules(now));
+    workflows.receive(WorkflowEvent::Triggers(schedules));
     workflows
 }
 

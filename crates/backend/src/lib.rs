@@ -359,6 +359,8 @@ enum Request {
     FollowWorkflows,
     /// Ask for the workflow definitions again.
     FollowWorkflowDefinitions,
+    /// Ask for the schedules that start workflows again.
+    FollowWorkflowTriggers,
 }
 
 /// A feature's call: sends itself on the connection and answers on its own.
@@ -1271,6 +1273,7 @@ async fn session(
                 }
                 Request::FollowWorkflows => workflows.follow(&connection),
                 Request::FollowWorkflowDefinitions => workflows.follow_definitions(&connection),
+                Request::FollowWorkflowTriggers => workflows.follow_triggers(&connection),
                 Request::FollowOutput(thread, item) => {
                     let input = SubscribeCommandOutputInput {
                         thread_id: thread.clone(),
