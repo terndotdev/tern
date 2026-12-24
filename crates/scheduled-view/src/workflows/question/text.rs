@@ -1,9 +1,12 @@
 //! What a person reads while they decide about a workflow run, in English and
 //! Korean. `docs/l10n.md` governs how it reads.
 
+use std::borrow::Cow;
+
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::{Command, Failure};
 
 /// The text in the language the window shows.
@@ -19,11 +22,6 @@ pub(super) struct Text {
     pub loading_result: &'static str,
     pub no_result: &'static str,
     pub results_unread: &'static str,
-    pub show_all: &'static str,
-    pub show_less: &'static str,
-    /// The two above for one step, as a screen reader says them.
-    pub show_all_of: fn(&str) -> String,
-    pub show_less_of: fn(&str) -> String,
     pub open_thread: fn(&str) -> String,
     pub reason_for: fn(&str) -> String,
     pub reason_placeholder: &'static str,
@@ -74,12 +72,12 @@ pub(super) struct Text {
 
 impl Text {
     /// How a question ended: the choice, or that there was none.
-    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision) -> &'a str {
+    pub fn outcome<'a>(&self, decision: &'a WorkflowDecision, names: Names) -> Cow<'a, str> {
         match (&decision.choice, decision.outcome) {
-            (Some(choice), _) => choice,
-            (None, WorkflowDecisionOutcome::Withdrawn) => self.withdrawn,
-            (None, WorkflowDecisionOutcome::Expired) => self.expired,
-            (None, _) => self.decided_elsewhere,
+            (Some(choice), _) => names.choice(choice),
+            (None, WorkflowDecisionOutcome::Withdrawn) => self.withdrawn.into(),
+            (None, WorkflowDecisionOutcome::Expired) => self.expired.into(),
+            (None, _) => self.decided_elsewhere.into(),
         }
     }
 
@@ -107,10 +105,6 @@ static EN: Text = Text {
     loading_result: "Loading what this step said",
     no_result: "This step left nothing to read.",
     results_unread: "Couldn't load what the steps said. You can still answer.",
-    show_all: "Show all",
-    show_less: "Show less",
-    show_all_of: |step| format!("Show all of {step}"),
-    show_less_of: |step| format!("Show less of {step}"),
     open_thread: |step| format!("Open the thread of {step}"),
     reason_for: |question| format!("Reason for your answer to {question}"),
     reason_placeholder: "Why, in a sentence. It goes with your answer.",
@@ -181,17 +175,13 @@ static KO: Text = Text {
     loading_result: "이 단계의 결과를 불러오는 중",
     no_result: "이 단계는 남긴 글이 없어요.",
     results_unread: "단계의 결과를 불러오지 못했어요. 답은 보낼 수 있어요.",
-    show_all: "모두 보기",
-    show_less: "접기",
-    show_all_of: |step| format!("{step} 결과 모두 보기"),
-    show_less_of: |step| format!("{step} 결과 접기"),
     open_thread: |step| format!("{step} 스레드 열기"),
     reason_for: |question| format!("{question} 이 질문에 답하는 이유"),
     reason_placeholder: "이유를 적으면 고른 답과 함께 보내요.",
-    needs_reason: |choice| format!("‘{choice}’ 답에는 이유가 필요해요."),
-    enter_sends: |choice| format!("Enter 키를 누르면 이 이유와 함께 ‘{choice}’ 답을 보내요."),
+    needs_reason: |choice| format!("‘{choice}’ 선택에는 이유가 필요해요."),
+    enter_sends: |choice| format!("Enter 키를 누르면 이 이유와 함께 ‘{choice}’ 선택을 보내요."),
     reason_too_long: "앞에서부터 2,000자까지만 저장돼요.",
-    sending: |choice| format!("‘{choice}’ 답을 보내는 중…"),
+    sending: |choice| format!("‘{choice}’ 선택을 보내는 중…"),
     cancelling: "실행을 끝내는 중…",
     offline: "서버와 연결이 끊겼어요. 다시 연결되면 답할 수 있어요.",
     updating: "새로 불러오는 중이에요. 잠시 뒤에 답할 수 있어요.",
@@ -200,7 +190,7 @@ static KO: Text = Text {
     decided_elsewhere: "다른 곳에서 결정했어요",
     withdrawn: "답 없이 닫음",
     expired: "기한이 지남",
-    answer_unused: |choice| format!("다른 답이 먼저 와서 ‘{choice}’ 답은 반영되지 않았어요."),
+    answer_unused: |choice| format!("다른 답이 먼저 와서 ‘{choice}’ 선택은 반영되지 않았어요."),
     run_ended: "답하기 전에 실행이 끝났어요.",
     closed: "닫힌 질문이에요. 결정한 내용을 불러오는 중…",
     not_sent: "서버와 연결되지 않아서 답을 보내지 못했어요. 다시 보내 주세요.",

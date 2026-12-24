@@ -1,7 +1,6 @@
 //! A question: what to go by, its choices and the reason for one, or how it
 //! was decided.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
@@ -9,6 +8,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Ago};
 use tern_protocol::workflow::{WorkflowDecision, WorkflowQuestion};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::decisions::{Evidence, Finding, Stage};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
@@ -16,6 +16,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape};
 
 use super::Decisions;
 use super::text::t;
+use crate::workflows::said::words;
 
 /// How much of a step's result shows until the user asks for all of it.
 const RESULT_LINES: usize = 4;
@@ -70,14 +71,15 @@ impl Decisions {
     ) -> AnyElement {
         let asks = matches!(stage, Stage::Open | Stage::Sent(_));
         let can_answer = stage == Stage::Open && workflows.can_decide();
+        let names = self.names(&question.run_id, cx);
         let card = match stage {
             Stage::Open => self.render_open(workflows, question, None, cx),
             Stage::Sent(command) => self.render_open(workflows, question, Some(command), cx),
             Stage::Decided { decision, own } => {
-                render_decided(workflows, question, decision, own, cx)
+                render_decided(workflows, question, decision, own, names, cx)
             }
-            Stage::RunEnded => render_closed(question, t(cx).run_ended, cx),
-            Stage::Closed => render_closed(question, t(cx).closed, cx),
+            Stage::RunEnded => render_closed(question, names, t(cx).run_ended, cx),
+            Stage::Closed => render_closed(question, names, t(cx).closed, cx),
         };
         let id = SharedString::from(format!("workflow-question-{}", question.question_id));
         let selector = id.to_string();
@@ -85,7 +87,7 @@ impl Decisions {
             .id(id)
             .debug_selector(|| selector)
             .role(Role::Group)
-            .aria_label(question.title.clone());
+            .aria_label(names.question(&question.title).into_owned());
         match asks {
             true => self.take_digits(card, question, can_answer, cx),
             false => card,
@@ -139,12 +141,13 @@ impl Decisions {
                         asked.map(|asked| div().text_color(theme.muted_foreground).child(asked)),
                     ),
             )
-            .child(title(question))
+            .child(title(question, self.names(&question.run_id, cx)))
             .children(question.text.as_ref().map(|body| {
                 let id = format!("workflow-question-text-{}", question.question_id);
-                let body = SharedString::from(body.clone());
-                let body = TextView::markdown(SharedString::from(id), body);
-                div().text_sm().child(web_links(body))
+                let names = self.names(&question.run_id, cx);
+                let body =
+                    TextView::markdown(SharedString::from(id), names.text(body).into_owned());
+                div().text_sm().child(words(body))
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))
@@ -171,17 +174,19 @@ impl Decisions {
         // What was sent stays as it was. Without a connection the user can go
         // on writing.
         let sent = workflows.is_deciding(id);
+        let names = self.names(&question.run_id, cx);
+        let choice = names.choice(picked);
         let note = if draft.is_too_long() {
             Some(text.reason_too_long.to_owned())
         } else if draft.unexplained().is_some() {
-            Some((text.needs_reason)(picked))
+            Some((text.needs_reason)(&choice))
         } else {
             let can_send = !sent && workflows.can_decide();
-            can_send.then(|| (text.enter_sends)(picked))
+            can_send.then(|| (text.enter_sends)(&choice))
         };
         let field = Input::new(&reason.input)
             .small()
-            .aria_label((text.reason_for)(&question.title))
+            .aria_label((text.reason_for)(&names.question(&question.title)))
             .disabled(sent);
         let focus = reason.input.focus_handle(cx);
         let field = self
@@ -207,7 +212,10 @@ impl Decisions {
         let text = t(cx);
         if let Some(sent) = sent {
             let line = match sent {
-                Command::Answer(answer) => (text.sending)(&answer.choice),
+                Command::Answer(answer) => {
+                    let names = self.names(&answer.run_id, cx);
+                    (text.sending)(&names.choice(&answer.choice))
+                }
                 _ => text.cancelling.to_owned(),
             };
             return Some(working(line, cx));
@@ -282,56 +290,38 @@ impl Decisions {
         let text = t(cx);
         let theme = cx.theme();
         let step = evidence.step;
+        let name = self.names(&question.run_id, cx).step(step);
         let id = |what: &str| {
             SharedString::from(format!("workflow-{what}-{}-{step}", question.question_id))
         };
         let thread = evidence.thread.cloned().map(|thread| {
             let app = self.app.clone();
-            let label = (text.open_thread)(step);
+            let label = (text.open_thread)(&name);
             let button = look::row_icon_button(id("thread"), Lucide::MessageCircle, label.clone())
                 .accessibility_label(label)
                 .on_click(move |_, window, cx| app.open_thread(thread.clone(), window, cx));
             self.stops.button(id("thread"), button, cx)
         });
         let key = (question.question_id.clone(), step.to_owned());
-        let whole = self.whole.contains(&key);
         let said = self
             .said
             .get(&key)
             .filter(|_| matches!(evidence.result, Finding::Text(_)));
-        let folds = said.is_some_and(|said| whole || said.view.read(cx).is_clamped());
-        let fold = folds.then(|| {
-            let (label, icon, of) = match whole {
-                true => (text.show_less, IconName::ChevronUp, text.show_less_of),
-                false => (text.show_all, IconName::ChevronDown, text.show_all_of),
-            };
-            let key = key.clone();
-            let button = Button::new(id("fold"))
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .label(label)
-                .accessibility_label(of(step))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if !view.whole.remove(&key) {
-                        view.whole.insert(key.clone());
-                    }
-                    cx.notify();
-                }));
-            self.stops.button(id("fold"), button, cx)
+        let fold = said.and_then(|said| said.fold(id("fold"), &name, cx));
+        let fold = fold.map(|fold| {
+            let fold = fold.on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(said) = view.said.get_mut(&key) {
+                    said.toggle();
+                }
+                cx.notify();
+            }));
+            self.stops.button(id("fold"), fold, cx)
         });
         let body = match (&evidence.result, said) {
             (Finding::Unread, _) if unread => None,
             (Finding::Unread, _) => Some(loading(text.loading_result, id("loading"), cx)),
             (Finding::Nothing, _) => Some(aside(text.no_result, cx).into_any_element()),
-            (Finding::Text(_), said) => said.map(|said| {
-                let view = web_links(TextView::new(&said.view));
-                match whole {
-                    true => view,
-                    false => view.max_lines(RESULT_LINES),
-                }
-                .into_any_element()
-            }),
+            (Finding::Text(_), said) => said.map(|said| said.text(RESULT_LINES).into_any_element()),
         };
         v_flex()
             .w_full()
@@ -353,7 +343,7 @@ impl Decisions {
                             .truncate()
                             .text_xs()
                             .font_medium()
-                            .child(step.to_owned()),
+                            .child(name.clone().into_owned()),
                     )
                     .children(thread),
             )
@@ -362,11 +352,11 @@ impl Decisions {
     }
 }
 
-fn title(question: &WorkflowQuestion) -> Div {
+fn title(question: &WorkflowQuestion, names: Names) -> Div {
     div()
         .text_sm()
         .font_semibold()
-        .child(question.title.clone())
+        .child(names.question(&question.title).into_owned())
 }
 
 fn working(line: String, cx: &App) -> AnyElement {
@@ -399,21 +389,13 @@ fn loading(label: &'static str, id: SharedString, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// Only opens a link to the web. A step names files of its server's machine,
-/// which its thread opens.
-fn web_links(view: TextView) -> TextView {
-    view.selectable(true).link(|link, _| {
-        let web = link.url.starts_with("https://") || link.url.starts_with("http://");
-        web.then(|| link.clone())
-    })
-}
-
 /// How a question ended, also when it was not here.
 fn render_decided(
     workflows: &Workflows,
     question: &WorkflowQuestion,
     decision: &WorkflowDecision,
     own: bool,
+    names: Names,
     cx: &App,
 ) -> Div {
     let text = t(cx);
@@ -435,15 +417,17 @@ fn render_decided(
             {
                 None
             }
-            (Command::Answer(answer), _) => Some((text.answer_unused)(&answer.choice)),
+            (Command::Answer(answer), _) => {
+                Some((text.answer_unused)(&names.choice(&answer.choice)))
+            }
             _ => None,
         });
-    let outcome = text.outcome(decision).to_owned();
+    let outcome = text.outcome(decision, names).into_owned();
     let told = match &who {
         Some(who) => format!("{outcome}. {who}"),
         None => outcome.clone(),
     };
-    closed(question, cx)
+    closed(question, names, cx)
         .child(
             h_flex()
                 .id("workflow-decision")
@@ -477,15 +461,15 @@ fn render_decided(
         .children(unused.map(|unused| aside(&unused, cx)))
 }
 
-fn render_closed(question: &WorkflowQuestion, line: &'static str, cx: &App) -> Div {
-    closed(question, cx).child(aside(line, cx))
+fn render_closed(question: &WorkflowQuestion, names: Names, line: &'static str, cx: &App) -> Div {
+    closed(question, names, cx).child(aside(line, cx))
 }
 
 /// The box of a question that takes no answer any more.
-fn closed(question: &WorkflowQuestion, cx: &App) -> Div {
+fn closed(question: &WorkflowQuestion, names: Names, cx: &App) -> Div {
     let theme = cx.theme();
     tinted(theme.foreground)
         .border_color(theme.border)
         .bg(theme.muted)
-        .child(title(question))
+        .child(title(question, names))
 }

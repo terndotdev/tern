@@ -11,14 +11,14 @@ use tern_scheduled::workflows::Listed;
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::steps::{self, Step};
 use tern_ui::look::{self, SkeletonShape::*};
-use tern_ui::redraw;
+use tern_ui::room::in_room_settled;
 
 use super::list::try_again;
 use super::question::cancel_button;
 use super::rows::{Move, Place};
 use super::steps::Shown;
 use super::text::t;
-use super::{WorkflowsPage, activity, marks};
+use super::{WorkflowsPage, activity, marks, names};
 use crate::host;
 
 /// The widest the run's lines go. A flow can be wider.
@@ -47,50 +47,13 @@ fn column(child: impl IntoElement) -> AnyElement {
 }
 
 impl WorkflowsPage {
-    /// `open`, with the way back to the list when it takes the list's place.
-    pub(super) fn render_run(
-        &mut self,
-        workflows: &Workflows,
-        open: &OpenRun,
-        back: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        // Each part is a child of the scrolled element, so the flow can be
-        // scrolled to.
-        let mut parts: Vec<AnyElement> = Vec::new();
-        if let Some(listed) = workflows.listed(open.id()) {
-            let cancel = cancel_button(self.app.clone(), cx);
-            let cancel = cancel.map(|cancel| self.stops.button("workflow-cancel", cancel, cx));
-            parts.push(column(render_heading(&listed, cancel, cx)));
-            parts.extend(render_notes(&listed, cx).into_iter().map(column));
-            parts.push(column(self.decisions.clone()));
-        }
-        if let Some(failure) = open.failure() {
-            let (text, theme) = (t(cx), cx.theme());
-            let id = open.id().clone();
-            let again = try_again(
-                "workflow-run-retry",
-                &self.app,
-                move |app, cx| app.open_run(Some(id.clone()), cx),
-                cx,
-            );
-            let failure = note(theme.danger, (text.run_unread)(&text.failure(failure)))
-                .debug_selector(|| "workflow-run-failure".into())
-                .child(again);
-            parts.push(column(failure));
-        }
-        match open.detail() {
-            Some(detail) => {
-                self.render_steps(detail, open, &mut parts, window, cx);
-                parts.push(column(activity::render(detail, cx)));
-            }
-            None if open.failure().is_none() && *workflows.standing() != Standing::Disconnected => {
-                parts.push(column(skeleton(t(cx).loading_run, cx)));
-            }
-            None => {}
-        }
+    /// The open run, with the way back to the list when it takes the list's
+    /// place.
+    pub(super) fn render_run(&self, back: bool, cx: &Context<Self>) -> AnyElement {
         let border = cx.theme().border;
+        let run = cx.processor(Self::render_open);
+        let page = cx.entity();
+        let run = in_room_settled(run, move |cx| page.read(cx).is_settled(cx));
         v_flex()
             .flex_1()
             .min_w_0()
@@ -115,26 +78,102 @@ impl WorkflowsPage {
                             }),
                     )
             }))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(redraw::measure(self.view.clone(), cx.entity_id()))
-                    .child(
-                        div()
-                            .id("workflow-run")
-                            .size_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.steps.scroll)
-                            // As `VIEW_PADDING` says.
-                            .px_6()
-                            .pt_4()
-                            .pb_6()
-                            .children(parts),
-                    ),
-            )
+            .child(div().flex_1().min_h_0().w_full().child(run))
             .into_any_element()
+    }
+
+    /// What there is of the open run, in the `room` it has.
+    fn render_open(
+        &mut self,
+        room: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.view = room;
+        self.follow_result(cx);
+        // Each part is a child of the scrolled element, so the flow can be
+        // scrolled to.
+        let mut parts: Vec<AnyElement> = Vec::new();
+        let app = self.app.clone();
+        let mut picked = None;
+        if let Some(workflows) = app.workflows(cx)
+            && let Some(open) = workflows.open_run()
+        {
+            self.render_parts(workflows, open, &mut parts, window, cx);
+            picked = open.detail().map(|_| open.step().map(str::to_owned));
+        }
+        // It may have been picked before the server sent the run.
+        if self.reveal
+            && let Some(picked) = picked
+        {
+            if let Some(step) = &picked {
+                self.steps.scroll_to(step);
+            }
+            // The keys go there once it is drawn. Until then, all that is made
+            // of this frame scrolls there.
+            cx.defer_in(window, move |page, window, cx| {
+                page.end_reveal(picked, window, cx)
+            });
+        }
+        div()
+            .id("workflow-run")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.steps.scroll)
+            // As `VIEW_PADDING` says.
+            .px_6()
+            .pt_4()
+            .pb_6()
+            .children(parts)
+    }
+
+    /// Whether all that can be cut was last drawn with a button for the rest.
+    fn is_settled(&self, cx: &App) -> bool {
+        let mut result = self.result.iter();
+        result.all(|(_, said)| said.is_settled(cx)) && self.decisions.read(cx).is_settled(cx)
+    }
+
+    /// Adds the `parts` of `open`: where it stands, what it asks, its steps and
+    /// what happened in it.
+    fn render_parts(
+        &mut self,
+        workflows: &Workflows,
+        open: &OpenRun,
+        parts: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        if let Some(listed) = workflows.listed(open.id()) {
+            let cancel = cancel_button(self.app.clone(), cx);
+            let cancel = cancel.map(|cancel| self.stops.button("workflow-cancel", cancel, cx));
+            parts.push(column(render_heading(&listed, cancel, cx)));
+            parts.extend(render_notes(&listed, cx).into_iter().map(column));
+            parts.push(column(self.decisions.clone()));
+        }
+        if let Some(failure) = open.failure() {
+            let (text, theme) = (t(cx), cx.theme());
+            let id = open.id().clone();
+            let again = try_again(
+                "workflow-run-retry",
+                &self.app,
+                move |app, cx| app.open_run(Some(id.clone()), cx),
+                cx,
+            );
+            let failure = note(theme.danger, (text.run_unread)(&text.failure(failure)))
+                .debug_selector(|| "workflow-run-failure".into())
+                .child(again);
+            parts.push(column(failure));
+        }
+        match open.detail() {
+            Some(detail) => {
+                self.render_steps(detail, open, parts, window, cx);
+                parts.push(column(activity::render(detail, cx)));
+            }
+            None if open.failure().is_none() && *workflows.standing() != Standing::Disconnected => {
+                parts.push(column(skeleton(t(cx).loading_run, cx)));
+            }
+            None => {}
+        }
     }
 
     /// Adds the steps to the `parts` of the run: their heading, then their flow
@@ -221,7 +260,7 @@ impl WorkflowsPage {
             return;
         }
         self.followed = Some(focus);
-        let view = self.view.get();
+        let view = self.view;
         let above = view.top() + REVEAL_MARGIN - at.top();
         let below = at.bottom() + REVEAL_MARGIN - view.bottom();
         let scroll = &self.steps.scroll;
@@ -246,38 +285,28 @@ impl WorkflowsPage {
         scroll.set_offset(point(offset.x, y.max(last).min(px(0.))));
     }
 
-    /// The step to show, picked before the server sent the run it is in. It
-    /// waits for that, and for the page to know how large the flow can be.
-    pub(super) fn take_revealed(&mut self, open: Option<&OpenRun>) -> Option<String> {
-        let open = open.filter(|open| open.detail().is_some())?;
-        if self.view.get().size.width == px(0.) {
-            return None;
-        }
-        std::mem::take(&mut self.reveal)
-            .then(|| open.step().map(str::to_owned))
-            .flatten()
-    }
-
-    /// Scrolls to the flow that `step` is in, and focuses the step unless the
-    /// user went elsewhere in the meantime.
-    pub(super) fn reveal(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let step = step.to_owned();
-        if self.focus.contains_focused(window, cx) {
+    /// Focuses the step that the page scrolled to, unless the user went
+    /// elsewhere in the meantime.
+    fn end_reveal(&mut self, step: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.reveal)
+            && let Some(step) = step
+            && self.focus.contains_focused(window, cx)
+        {
             self.steps.focus(&step, window, cx);
-        } else {
-            self.steps.scroll_to(&step);
+            cx.notify();
         }
-        cx.notify();
     }
 }
 
 fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement {
     let text = t(cx);
     let run = listed.run;
+    let names = names(&run.workflow, cx);
     let state = listed.state();
     let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
     let subject = run.subject.as_ref().map(|subject| subject.title.clone());
-    let current = (!run.current_steps.is_empty()).then(|| run.current_steps.join(", "));
+    let current = run.current_steps.iter().map(String::as_str);
+    let current = (!run.current_steps.is_empty()).then(|| names.steps(current));
     v_flex()
         .gap_3()
         .pb_4()
@@ -298,7 +327,7 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
                                 .text_lg()
                                 .font_semibold()
                                 .debug_selector(|| "workflow-run-title".into())
-                                .child(run.title.clone()),
+                                .child(names.title(run).to_owned()),
                         )
                         .children(cancel.map(|cancel| cancel.flex_none())),
                 )
@@ -316,7 +345,7 @@ fn render_heading(listed: &Listed, cancel: Option<Div>, cx: &App) -> AnyElement 
         )
         .child(facts(
             [
-                (text.workflow, Some(run.workflow.clone())),
+                (text.workflow, Some(names.workflow().to_owned())),
                 (text.subject, subject.filter(|title| !title.is_empty())),
                 (text.current_step, current),
                 (text.started, when(&run.started_at)),
@@ -338,10 +367,10 @@ fn render_notes(listed: &Listed, cx: &App) -> Vec<AnyElement> {
     if run.status == WorkflowRunStatus::Paused {
         return Vec::new();
     }
-    let detail = run
-        .detail
-        .as_ref()
-        .map(|detail| note(theme.muted_foreground, detail.clone()));
+    let detail = run.detail.as_deref().map(|detail| {
+        let detail = names(&run.workflow, cx).detail(detail);
+        note(theme.muted_foreground, detail.into_owned())
+    });
     let retired = run
         .retired
         .then(|| note(theme.warning, t(cx).retired.to_owned()));

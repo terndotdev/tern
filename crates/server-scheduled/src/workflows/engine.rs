@@ -233,8 +233,8 @@ impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Off => f.write_str(
-                "Workflows are off on this server. Turn them on with \"workflowsEnabled\": true \
-                 in its settings to start or resume runs.",
+                "Workflows are off on this server. Turn them on in tern's Settings > Labs to start \
+                 or resume runs.",
             ),
             Self::NotRegistered {
                 workflow,
@@ -1045,6 +1045,8 @@ impl Engine {
                     let pauses = store.run(&id)?.map_or(0, |run| {
                         usize::try_from(run.summary.pauses).unwrap_or(usize::MAX)
                     });
+                    // tern's app words these again in the user's language
+                    // (`tern_scheduled::workflows::names`), as it does those above.
                     let (detail, held) = match RESUME_AFTER.get(pauses) {
                         Some(rest) if retryable => (
                             format!(

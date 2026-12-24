@@ -383,21 +383,11 @@ pub(in crate::workflows) async fn results(
         let patch = changes
             .as_object_mut()
             .and_then(|fields| fields.shift_remove(PATCH));
-        let patch = patch.as_ref().and_then(Value::as_str).unwrap_or_default();
-        let (made, patch) = if changes["files"] == 0 {
-            (
-                "nothing changed".to_owned(),
-                "Nothing: its files are as they were at the commit both started from.",
-            )
-        } else {
-            (size(&changes), patch)
+        let patch = match changes["files"] == 0 {
+            true => "Nothing: its files are as they were at the commit both started from.",
+            false => patch.as_ref().and_then(Value::as_str).unwrap_or_default(),
         };
-        lines.push(format!(
-            "{}: {made}, on the branch {}. {}",
-            one.name,
-            changes["branch"].as_str().unwrap_or_default(),
-            told(checks)
-        ));
+        lines.push(line(one.name, &changes, checks));
         quotes.insert(one.result.to_owned(), json!(quote(patch, report, checks)));
         changes["verification"] = json!(checks);
         results.insert(one.result.to_owned(), changes);
@@ -405,6 +395,16 @@ pub(in crate::workflows) async fn results(
     results.insert("text".to_owned(), json!(lines.join("\n")));
     results.insert(PATCH.to_owned(), Value::Object(quotes));
     Ok(Value::Object(results))
+}
+
+/// What the person who decides reads of the implementation `name`.
+pub(super) fn line(name: &str, changes: &Value, checks: &str) -> String {
+    let made = match changes["files"] == 0 {
+        true => "nothing changed".to_owned(),
+        false => size(changes),
+    };
+    let branch = changes["branch"].as_str().unwrap_or_default();
+    format!("{name}: {made}, on the branch {branch}. {}", told(checks))
 }
 
 /// How the checks went, as the implementation's `report` ends.

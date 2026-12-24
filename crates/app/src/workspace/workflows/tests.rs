@@ -1,19 +1,24 @@
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{App, Entity, OwnedMenuItem, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
+use tern_l10n::Locale;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::testing::workflow_runs;
 use tern_scheduled::workflows::Failure;
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::Host as _;
+use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
+use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
-use crate::workspace::Workspace;
+use crate::OpenWorkflows;
 use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
+use crate::workspace::{Links, Workspace, install_listings, thread_title};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -27,7 +32,7 @@ fn step() -> WorkflowOrigin {
         environment_id: "home".into(),
         run_id: WorkflowRunId("run-1".into()),
         workflow: "second-opinion".into(),
-        step: "comparison".into(),
+        step: "compare".into(),
     }
 }
 
@@ -65,7 +70,7 @@ fn a_step_opens_its_run_and_leaving_lets_it_go() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn step_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
-    let opened = Some(("run-1".into(), Some("comparison".into())));
+    let opened = Some(("run-1".into(), Some("compare".into())));
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             assert!(this.render_workflows_section(cx).is_some());
@@ -88,6 +93,35 @@ fn step_in_scratch(cx: &mut TestAppContext) {
             });
             assert!(this.render_workflows_section(cx).is_none());
         });
+    });
+}
+
+#[test]
+fn a_steps_thread_goes_by_its_name_in_the_windows_language() {
+    run("named_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn named_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let id = ThreadId("a".into());
+    workspace.update(cx, |this, _| {
+        let server = this.servers.active_mut().unwrap();
+        server.shell.threads[0].title = "Is it slow?: compare".into();
+    });
+    cx.update(|_, cx| {
+        cx.set_global(Links(workspace.downgrade()));
+        install_listings(cx);
+        let linked = cx.global::<tern_listings_view::host::Host>().threads;
+        for (locale, title) in [
+            (Locale::English, "Comparison: Is it slow?"),
+            (Locale::Korean, "답변 비교: Is it slow?"),
+        ] {
+            cx.set_global(ChosenLocale(Some(locale)));
+            assert_eq!(thread_title(&id, cx).as_deref(), Some(title));
+            assert_eq!(linked(cx)[0].title, title);
+        }
     });
 }
 
@@ -215,5 +249,64 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(failed.failure(), Some(&Failure::Offline));
         let kept = workflows.draft(&question).unwrap();
         assert_eq!(kept.reason(), "It is simpler");
+    });
+}
+
+/// Has the active server say whether it runs workflows.
+fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
+    let settings = ServerSettings {
+        workflows_enabled: on,
+        ..ServerSettings::default()
+    };
+    workspace.update(cx, |this, cx| {
+        this.receive(&ServerKey(SERVER.into()), Event::Settings(settings), cx)
+    });
+}
+
+/// Whether the menu bar and the palette open the page.
+fn is_offered(workspace: &Entity<Workspace>, cx: &App) -> [bool; 2] {
+    let menus = cx.get_menus().unwrap();
+    let mut items = menus.iter().flat_map(|menu| &menu.items);
+    let in_menus = items.any(|item| match item {
+        OwnedMenuItem::Action { action, .. } => action.partial_eq(&OpenWorkflows),
+        _ => false,
+    });
+    let commands = workspace.read(cx).palette_commands(cx);
+    let mut commands = commands.iter();
+    [
+        in_menus,
+        commands.any(|command| command.action.partial_eq(&OpenWorkflows)),
+    ]
+}
+
+#[test]
+fn the_page_is_offered_only_where_the_server_runs_workflows() {
+    run("offered_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn offered_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let host = WorkspaceHost(workspace.downgrade());
+    cx.update(|window, cx| {
+        assert_eq!(is_offered(&workspace, cx), [false; 2]);
+        turn_workflows(true, &workspace, cx);
+        assert_eq!(is_offered(&workspace, cx), [true; 2]);
+        assert!(host.is_on(cx));
+
+        // The other server has not said.
+        workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
+        assert_eq!(is_offered(&workspace, cx), [false; 2]);
+        workspace.update(cx, |this, cx| this.switch_to(&ServerKey(SERVER.into()), cx));
+        assert_eq!(is_offered(&workspace, cx), [true; 2]);
+
+        // The page says so itself, with the way to the setting.
+        turn_workflows(false, &workspace, cx);
+        assert_eq!(is_offered(&workspace, cx), [false; 2]);
+        workspace.update(cx, |this, cx| this.show_workflow_step(step(), window, cx));
+        assert!(!host.is_on(cx));
+        host.open_setting(window, cx);
+        assert_eq!(workspace.read(cx).shown(), Shown::Settings);
     });
 }

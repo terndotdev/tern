@@ -8,7 +8,6 @@
 //! The list and the open run stand side by side. Where there is no room for
 //! both, the open run takes the list's place until the user goes back.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
@@ -19,12 +18,14 @@ use gpui_kit::*;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
 use tern_ui::look::{self, Lucide};
-use tern_ui::redraw;
+use tern_ui::room::in_room;
 
 use question::Decisions;
 use rows::{Move, Rows};
+use said::Said;
 use stops::Stops;
 use text::t;
 
@@ -36,6 +37,8 @@ pub(crate) mod marks;
 mod question;
 mod rows;
 mod run;
+mod said;
+pub mod setting;
 mod steps;
 mod stops;
 #[cfg(test)]
@@ -73,6 +76,11 @@ pub struct ServerChoice {
 pub trait Host {
     /// The active server's workflows. `None` without a server.
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
+    /// Whether the active server starts runs and goes on with them, which is
+    /// its setting ([`setting`]).
+    fn is_on(&self, cx: &App) -> bool;
+    /// Opens the settings where that is turned on.
+    fn open_setting(&self, window: &mut Window, cx: &mut App);
     /// The servers tern follows, in their order.
     fn servers(&self, cx: &App) -> Vec<ServerChoice>;
     /// Makes a server the active one.
@@ -120,15 +128,18 @@ pub struct WorkflowsPage {
     steps: Rows<String>,
     /// What the open run asks of the user.
     decisions: Entity<Decisions>,
+    /// What the picked step came to in words, and which step that is.
+    result: Option<((WorkflowRunId, String), Said)>,
     /// The open run's buttons and fields.
     stops: Rc<Stops>,
     /// The one of them that the run was scrolled to.
     followed: Option<FocusHandle>,
     /// Draws the page again when a time on it changes.
     clock: Option<Task<()>>,
-    bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where what is under the header is drawn. Empty before the first frame.
+    bounds: Bounds<Pixels>,
     /// Where the open run is drawn, below the way back to the list.
-    view: Rc<Cell<Bounds<Pixels>>>,
+    view: Bounds<Pixels>,
     _focus_lost: Subscription,
 }
 
@@ -153,11 +164,12 @@ impl WorkflowsPage {
             runs: Rows::default(),
             steps: Rows::default(),
             decisions,
+            result: None,
             stops,
             followed: None,
             clock: None,
-            bounds: Rc::default(),
-            view: Rc::default(),
+            bounds: Bounds::default(),
+            view: Bounds::default(),
             _focus_lost: focus_lost,
         }
     }
@@ -172,8 +184,7 @@ impl WorkflowsPage {
     }
 
     fn is_narrow(&self) -> bool {
-        let width = self.bounds.get().size.width;
-        width > px(0.) && width < px(NARROW)
+        !self.bounds.is_empty() && self.bounds.size.width < px(NARROW)
     }
 
     fn show(&mut self, filter: Filter, cx: &mut Context<Self>) {
@@ -290,6 +301,24 @@ impl WorkflowsPage {
             .children(menu)
     }
 
+    /// What the page shows under its header, in the `room` there.
+    fn render_body(
+        &mut self,
+        room: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.bounds = room;
+        let app = self.app.clone();
+        let content = match app.workflows(cx) {
+            Some(workflows) => self.render_workflows(workflows, window, cx),
+            None => {
+                look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
+            }
+        };
+        v_flex().size_full().child(content)
+    }
+
     /// What the page shows of `workflows` under its header.
     fn render_workflows(
         &mut self,
@@ -311,8 +340,8 @@ impl WorkflowsPage {
         };
         let narrow = self.is_narrow();
         let panes = h_flex().flex_1().min_h_0().w_full().items_stretch();
-        let panes = if narrow && let Some(open) = open {
-            panes.child(self.render_run(workflows, open, true, window, cx))
+        let panes = if narrow && open.is_some() {
+            panes.child(self.render_run(true, cx))
         } else {
             let list = match state {
                 Some(state) => state,
@@ -336,7 +365,7 @@ impl WorkflowsPage {
                 )
                 .children((!narrow).then(|| {
                     match open {
-                        Some(open) => self.render_run(workflows, open, false, window, cx),
+                        Some(_) => self.render_run(false, cx),
                         None => look::empty_state(Lucide::Workflow, t(cx).pick_run, None, cx)
                             .flex_1()
                             .into_any_element(),
@@ -353,6 +382,11 @@ impl WorkflowsPage {
     }
 }
 
+/// What `workflow` and its parts are called in the language the window shows.
+pub(crate) fn names<'a>(workflow: &'a str, cx: &App) -> Names<'a> {
+    Names::of(workflow, tern_ui::text::locale(cx))
+}
+
 impl Focusable for WorkflowsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -364,39 +398,24 @@ impl Render for WorkflowsPage {
         let app = self.app.clone();
         self.stops.start_frame();
         self.follow_focus(window);
-        let mut revealed = None;
-        let content = match app.workflows(cx) {
-            Some(workflows) => {
-                if self.filter.is_none() && workflows.has_runs() {
-                    self.filter = Some(workflows.opening_filter());
-                }
-                let open = workflows.open_run();
-                self.turn_to(open);
-                self.keep_time(open, cx);
-                revealed = self.take_revealed(open);
-                self.render_workflows(workflows, window, cx)
+        if let Some(workflows) = app.workflows(cx) {
+            if self.filter.is_none() && workflows.has_runs() {
+                self.filter = Some(workflows.opening_filter());
             }
-            None => {
-                look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
-            }
-        };
-        if let Some(step) = revealed {
-            // It has its place once this is drawn.
-            cx.defer_in(window, move |page, window, cx| {
-                page.reveal(&step, window, cx)
-            });
+            let open = workflows.open_run();
+            self.turn_to(open);
+            self.keep_time(open, cx);
         }
+        let body = cx.processor(Self::render_body);
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|page, _: &CloseWorkflows, window, cx| page.go_back(window, cx)))
             .on_key_down(cx.listener(Self::key_down))
-            .relative()
             .size_full()
             .min_w_0()
             .bg(cx.theme().background)
-            .child(redraw::measure(self.bounds.clone(), cx.entity_id()))
             .child(self.render_header(cx))
-            .child(content)
+            .child(div().flex_1().min_h_0().w_full().child(in_room(body)))
     }
 }

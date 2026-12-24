@@ -8,6 +8,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowStep};
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::{OpenRun, Sent, Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
 use tern_ui::look::{self, Lucide};
@@ -15,8 +16,8 @@ use tern_ui::look::{self, Lucide};
 use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
-use crate::workflows::Host;
 use crate::workflows::text::t as page;
+use crate::workflows::{Host, names};
 
 impl Decisions {
     /// Why the run stopped, what going on does, and the button for it.
@@ -32,9 +33,10 @@ impl Decisions {
         }
         let text = t(cx);
         let theme = cx.theme();
+        let names = self.names(open.id(), cx);
         let heading = match run.current_steps.is_empty() {
             true => text.paused.to_owned(),
-            false => (text.paused_at)(&run.current_steps.join(", ")),
+            false => (text.paused_at)(&names.steps(run.current_steps.iter().map(String::as_str))),
         };
         let goes_on = run.resumes_at.as_ref().and_then(|at| at.parse().ok());
         let waits = match goes_on {
@@ -43,7 +45,8 @@ impl Decisions {
             None => text.waits_for_you.to_owned(),
         };
         let resume = workflows.resume().map(|_| {
-            let steps = open.steps_to_rerun().as_deref().and_then(names);
+            let steps = open.steps_to_rerun();
+            let steps = steps.as_deref().and_then(|steps| listed(steps, names));
             let effect = match steps {
                 Some(steps) => (text.reruns)(&steps),
                 None => text.reruns_failed.to_owned(),
@@ -88,8 +91,8 @@ impl Decisions {
             )
             .children(
                 run.detail
-                    .as_ref()
-                    .map(|detail| div().text_sm().child(detail.clone())),
+                    .as_deref()
+                    .map(|detail| div().text_sm().child(names.detail(detail).into_owned())),
             )
             .child(aside(&waits, cx))
             .children(resume)
@@ -122,10 +125,13 @@ impl Decisions {
         };
         // What was written is not lost with the question it was for.
         let answer = match sent.command() {
-            Command::Answer(answer) => Some(match &answer.reason {
-                Some(reason) => format!("{}. {reason}", answer.choice),
-                None => answer.choice.clone(),
-            }),
+            Command::Answer(answer) => {
+                let choice = self.names(&answer.run_id, cx).choice(&answer.choice);
+                Some(match &answer.reason {
+                    Some(reason) => format!("{choice}. {reason}"),
+                    None => choice.into_owned(),
+                })
+            }
             _ => None,
         };
         let (app, command) = (self.app.clone(), sent.id());
@@ -160,9 +166,9 @@ impl Decisions {
 }
 
 /// The names of `steps` for a sentence. `None` when there are none.
-fn names(steps: &[&WorkflowStep]) -> Option<String> {
-    let names: Vec<_> = steps.iter().map(|step| step.name.as_str()).collect();
-    (!names.is_empty()).then(|| names.join(", "))
+fn listed(steps: &[&WorkflowStep], names: Names) -> Option<String> {
+    let steps = steps.iter().map(|step| step.name.as_str());
+    Some(names.steps(steps)).filter(|names| !names.is_empty())
 }
 
 /// Whether one of the commands on the open run that `which` picks is on its
@@ -200,9 +206,12 @@ fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
     let run = open_id(&*app, cx);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
-        let open = app.workflows(cx).and_then(Workflows::open_run);
+        let workflows = app.workflows(cx);
+        let open = workflows.and_then(Workflows::open_run);
+        let run_open = open.and_then(|open| workflows?.run(open.id()));
+        let names = names(run_open.map_or("", |run| &run.workflow), cx);
         let stops = match open.and_then(OpenRun::working_agents) {
-            Some(steps) => names(&steps)
+            Some(steps) => listed(&steps, names)
                 .map_or_else(|| text.stops_none.to_owned(), |steps| (text.stops)(&steps)),
             None => text.stops_unknown.to_owned(),
         };

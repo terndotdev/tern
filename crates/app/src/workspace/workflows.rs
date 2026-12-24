@@ -9,13 +9,30 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
-use tern_scheduled::workflows::{Command, server};
+use tern_scheduled::workflows::{Command, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 
 use super::*;
 
 #[cfg(test)]
 mod tests;
+
+/// Whether the active server runs workflows, as its settings say. It does not
+/// until it sent them, and an older server's never do. The ways to the page
+/// show only while it does, but for those from a run: an alert, and the thread
+/// of a step.
+pub(crate) fn are_on(cx: &App) -> bool {
+    let shown = cx.try_global::<ServerSettingsShown>();
+    let settings = shown.and_then(|shown| shown.0.as_ref());
+    settings.is_some_and(|settings| settings.workflows_enabled)
+}
+
+/// The title of `thread` in the language the window shows: a workflow's step
+/// goes by its name.
+pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
+    let title = names::thread_title(thread, tern_ui::text::locale(cx));
+    title.into_owned().into()
+}
 
 impl Workspace {
     /// Shows the active server's workflows in place of the conversation and
@@ -219,6 +236,19 @@ impl Host for WorkspaceHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         let server = self.0.upgrade()?.read(cx).servers.active()?;
         Some(&server.workflows)
+    }
+
+    fn is_on(&self, cx: &App) -> bool {
+        are_on(cx)
+    }
+
+    fn open_setting(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.open_settings(window, cx);
+            if let Some((page, _)) = &workspace.settings {
+                page.update(cx, |page, cx| page.show_labs(window, cx));
+            }
+        });
     }
 
     fn servers(&self, cx: &App) -> Vec<ServerChoice> {

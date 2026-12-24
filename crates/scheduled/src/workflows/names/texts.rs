@@ -1,0 +1,359 @@
+//! tern's own workflows as their server words them
+//! (`crates/server-scheduled/src/workflows/templates`), beside what tern calls
+//! each part. `said.json` has all that the templates say, so a test there and
+//! one here fail when one side misses something of the other.
+
+use crate::workflows::launch::SECOND_OPINION;
+
+/// In English and Korean, as `Locale` orders them.
+pub(super) type Words = [&'static str; 2];
+
+pub(super) struct Texts {
+    pub workflow: &'static str,
+    pub name: Words,
+    pub steps: &'static [(&'static str, Words)],
+    /// What the run asks a person.
+    pub question: Sentence,
+    /// What the server itself says of the steps before the question.
+    pub lines: &'static [Sentence],
+    pub choices: &'static [Choice],
+    /// Why a run ended.
+    pub endings: &'static [Sentence],
+}
+
+pub(super) struct Choice {
+    pub value: &'static str,
+    pub name: Words,
+    /// What picking it does.
+    pub means: Sentence,
+}
+
+/// What the server says and tern's words for it, with the same `{blanks}`.
+pub(super) struct Sentence {
+    pub said: &'static str,
+    pub words: Words,
+}
+
+/// A sentence that English shows as the server says it.
+const fn as_said(said: &'static str, korean: &'static str) -> Sentence {
+    Sentence {
+        said,
+        words: [said, korean],
+    }
+}
+
+const DECISION: Words = ["Decision", "결정"];
+// Numbered, so that they read the same however many answers a run asks for.
+const ANSWER_1: Words = ["Answer 1", "답변 1"];
+const ANSWER_2: Words = ["Answer 2", "답변 2"];
+
+/// What any number of can be in a run, by what comes before the number in the
+/// id of a step or a choice: `answer-3`.
+pub(super) static NUMBERED: &[(&str, Words)] = &[("answer", ["Answer", "답변"])];
+
+pub(super) static TEXTS: [Texts; 3] = [
+    Texts {
+        workflow: SECOND_OPINION,
+        name: ["Second opinion", "다른 의견 듣기"],
+        steps: &[
+            ("first-answer", ANSWER_1),
+            ("second-answer", ANSWER_2),
+            ("compare", ["Comparison", "답변 비교"]),
+            ("decide", DECISION),
+        ],
+        question: as_said("Which answer do you go with?", "어떤 답변으로 진행할까요?"),
+        // The question goes by what the user asked.
+        lines: &[],
+        choices: &[
+            Choice {
+                value: "first",
+                name: ANSWER_1,
+                means: Sentence {
+                    said: "The first answer, by {model}.",
+                    words: ["By {model}.", "{model}의 답변이에요."],
+                },
+            },
+            Choice {
+                value: "second",
+                name: ANSWER_2,
+                means: Sentence {
+                    said: "The second answer, by {model}.",
+                    words: ["By {model}.", "{model}의 답변이에요."],
+                },
+            },
+            Choice {
+                value: "synthesis",
+                name: ["Synthesis", "종합한 답변"],
+                means: as_said(
+                    "What the comparison makes of both answers.",
+                    "두 답변을 비교해서 하나로 정리한 답변이에요.",
+                ),
+            },
+            Choice {
+                value: "none",
+                name: ["None of them", "고르지 않음"],
+                means: Sentence {
+                    said: "None of them. The run ends here.",
+                    words: [
+                        "The run ends here.",
+                        "어떤 답변도 고르지 않고 실행을 끝내요.",
+                    ],
+                },
+            },
+        ],
+        endings: &[
+            as_said(
+                "None of the answers was chosen.",
+                "어떤 답변도 고르지 않았어요.",
+            ),
+            as_said(
+                "The question ended without a decision.",
+                "결정하지 않은 채 질문이 닫혔어요.",
+            ),
+        ],
+    },
+    Texts {
+        workflow: "implement-review",
+        name: ["Implement and review", "구현하고 리뷰하기"],
+        steps: &[
+            ("implement", ["Implementation", "구현"]),
+            ("changes", ["Changes", "변경 사항"]),
+            ("review", ["Review", "리뷰"]),
+            ("summary", ["Summary", "요약"]),
+            ("decide", DECISION),
+            ("fix", ["Fixes", "수정"]),
+        ],
+        question: as_said("Do you accept the changes?", "변경 사항을 받아들일까요?"),
+        lines: &[
+            as_said(
+                "Changes: {size}, on the branch {branch}.",
+                "변경 사항: {size}, 브랜치 {branch}",
+            ),
+            as_said(
+                "Verification: passed, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 통과했다고 해요.",
+            ),
+            as_said(
+                "Verification: failed, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 실패했다고 해요.",
+            ),
+            as_said(
+                "Verification: not run, says the agent that made the changes.",
+                "검증: 구현한 에이전트가 실행하지 않았다고 해요.",
+            ),
+            as_said(
+                "Verification: unknown, because the agent that made the changes did not say how it went.",
+                "검증: 구현한 에이전트가 결과를 말하지 않아서 알 수 없어요.",
+            ),
+            as_said(
+                "Review: the reviewer found nothing to fix.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 없다고 해요.",
+            ),
+            as_said(
+                "Review: the reviewer found something to fix.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 있다고 해요.",
+            ),
+            as_said(
+                "Review: the reviewer did not say whether something has to be fixed. Read what it says.",
+                "리뷰: 리뷰한 에이전트가 고칠 점이 있는지 분명히 말하지 않았어요. 리뷰 내용을 읽어 보세요.",
+            ),
+            as_said(
+                "This was the run's last round. To go on after it, end the run and work in its worktree.",
+                "이 실행의 마지막 차수예요. 더 고치려면 실행을 끝내고 워크트리에서 이어서 작업해 주세요.",
+            ),
+            as_said("The review:", "리뷰 내용:"),
+            as_said("On the changes:", "구현한 에이전트의 설명:"),
+        ],
+        choices: &[
+            Choice {
+                value: "accept",
+                name: ["Accept", "받아들이기"],
+                means: as_said(
+                    "Take the changes as they were reviewed. They stay in their worktree, and nothing is pushed.",
+                    "리뷰한 그대로 받아들여요. 변경 사항은 워크트리에 남고 푸시하지 않아요.",
+                ),
+            },
+            Choice {
+                value: "another-round",
+                name: ["Another round", "한 번 더 고치기"],
+                means: as_said(
+                    "Say what should change. The same agent works on it, and it is reviewed again.",
+                    "고칠 점을 적으면 같은 에이전트가 고치고 다시 리뷰해요.",
+                ),
+            },
+            Choice {
+                value: "stop",
+                name: ["Stop", "여기서 끝내기"],
+                means: as_said(
+                    "End the run. The changes stay in their worktree as is.",
+                    "실행을 끝내요. 변경 사항은 워크트리에 그대로 남아요.",
+                ),
+            },
+        ],
+        endings: &[
+            as_said(
+                "The changes were accepted. They are in the run's worktree.",
+                "변경 사항을 받아들였어요. 이 실행의 워크트리에 있어요.",
+            ),
+            as_said(
+                "The changes were not accepted. They are still in the run's worktree.",
+                "변경 사항을 받아들이지 않았어요. 이 실행의 워크트리에 그대로 있어요.",
+            ),
+            as_said(
+                "The question ended without a decision. The changes are still in the run's worktree.",
+                "결정하지 않은 채 질문이 닫혔어요. 변경 사항은 이 실행의 워크트리에 그대로 있어요.",
+            ),
+        ],
+    },
+    Texts {
+        workflow: "compare-implementations",
+        name: ["Compare implementations", "두 가지로 구현하고 비교하기"],
+        steps: &[
+            ("implement-a", ["Implementation A", "구현 A"]),
+            ("implement-b", ["Implementation B", "구현 B"]),
+            ("results", ["Results", "구현 결과"]),
+            ("compare", ["Comparison", "구현 비교"]),
+            ("decide", DECISION),
+        ],
+        question: as_said(
+            "Which implementation do you keep?",
+            "어떤 구현으로 진행할까요?",
+        ),
+        lines: &[
+            as_said(
+                "A: {size}, on the branch {branch}. {checks}",
+                "구현 A: {size}, 브랜치 {branch}. {checks}",
+            ),
+            as_said(
+                "B: {size}, on the branch {branch}. {checks}",
+                "구현 B: {size}, 브랜치 {branch}. {checks}",
+            ),
+        ],
+        choices: &[
+            Choice {
+                value: "keep-a",
+                name: ["Keep A", "구현 A"],
+                means: as_said(
+                    "Go on with A, by {model}. B stays in its worktree until you remove it.",
+                    "{model}의 구현으로 진행해요. 구현 B는 지울 때까지 워크트리에 남아요.",
+                ),
+            },
+            Choice {
+                value: "keep-b",
+                name: ["Keep B", "구현 B"],
+                means: as_said(
+                    "Go on with B, by {model}. A stays in its worktree until you remove it.",
+                    "{model}의 구현으로 진행해요. 구현 A는 지울 때까지 워크트리에 남아요.",
+                ),
+            },
+            Choice {
+                value: "keep-both",
+                name: ["Keep both", "둘 다"],
+                means: as_said(
+                    "Go on with both, each in its own worktree.",
+                    "두 구현을 각자의 워크트리에서 이어서 진행해요.",
+                ),
+            },
+        ],
+        endings: &[
+            as_said(
+                "A was kept. B is still in its worktree, until you remove it from the run.",
+                "구현 A를 골랐어요. 구현 B는 이 실행에서 지울 때까지 워크트리에 남아요.",
+            ),
+            as_said(
+                "B was kept. A is still in its worktree, until you remove it from the run.",
+                "구현 B를 골랐어요. 구현 A는 이 실행에서 지울 때까지 워크트리에 남아요.",
+            ),
+            as_said(
+                "Both were kept, each in its own worktree.",
+                "두 구현을 모두 골랐어요. 각자의 워크트리에 있어요.",
+            ),
+            as_said(
+                "The question ended without a decision. Both implementations are still in their worktrees.",
+                "결정하지 않은 채 질문이 닫혔어요. 두 구현은 각자의 워크트리에 그대로 있어요.",
+            ),
+        ],
+    },
+];
+
+/// What the server says in a blank of a longer sentence, by the blank.
+pub(super) static PARTS: &[(&str, &[Sentence])] = &[
+    (
+        "size",
+        &[
+            as_said("nothing changed", "바뀐 것 없음"),
+            as_said(
+                "+{added} −{deleted} lines in 1 file",
+                "파일 1개에서 +{added} −{deleted}줄",
+            ),
+            as_said(
+                "+{added} −{deleted} lines in {files} files",
+                "파일 {files}개에서 +{added} −{deleted}줄",
+            ),
+        ],
+    ),
+    (
+        "checks",
+        &[
+            as_said(
+                "Verification passed, says its agent.",
+                "에이전트가 검증을 통과했다고 해요.",
+            ),
+            as_said(
+                "Verification failed, says its agent.",
+                "에이전트가 검증에 실패했다고 해요.",
+            ),
+            as_said(
+                "Not verified: its agent says that it did not run every check.",
+                "에이전트가 검증을 다 하지 않았다고 해요.",
+            ),
+            as_said(
+                "Not verified: its agent did not say how the checks went.",
+                "에이전트가 검증 결과를 말하지 않았어요.",
+            ),
+        ],
+    ),
+];
+
+/// What the server's engine says of a run of any workflow that waits for a
+/// person or that one ended (`crates/server-scheduled/src/workflows/engine.rs`).
+/// The reason in it stays in the words of what failed.
+pub(super) static HELD: &[Sentence] = &[
+    Sentence {
+        said: "Step {step} failed: {reason} Resume the run to try it again, or cancel it.",
+        words: [
+            "{step} failed: {reason} Resume the run to try it again, or cancel it.",
+            "{step} 단계가 실패했어요. {reason} 다시 진행하거나 실행을 끝내 주세요.",
+        ],
+    },
+    Sentence {
+        said: "Step {step} failed: {reason} tern tries it again in {minutes} minutes.",
+        words: [
+            "{step} failed: {reason} tern tries it again in {minutes} minutes.",
+            "{step} 단계가 실패했어요. {reason} {minutes}분 뒤에 자동으로 다시 시도해요.",
+        ],
+    },
+    Sentence {
+        said: "Step {step} failed {times} times in a row: {reason} Resume the run to try it again, or cancel it.",
+        words: [
+            "{step} failed {times} times in a row: {reason} Resume the run to try it again, or cancel it.",
+            "{step} 단계가 {times}번 연속 실패했어요. {reason} 다시 진행하거나 실행을 끝내 주세요.",
+        ],
+    },
+    Sentence {
+        said: "Step {step} was interrupted: {reason} Check what it did, then resume the run to run it again, or cancel it.",
+        words: [
+            "{step} was interrupted: {reason} Check what it did, then resume the run to run it again, or cancel it.",
+            "{step} 단계가 중단됐어요. {reason} 어디까지 했는지 확인한 뒤 다시 진행하거나 실행을 끝내 주세요.",
+        ],
+    },
+    as_said(
+        "Workflows were turned off, so the run paused after the step it was running. Turn workflows on and resume the run to go on.",
+        "워크플로우가 꺼져서 하던 단계까지만 마치고 멈췄어요. 워크플로우를 켜고 다시 진행해 주세요.",
+    ),
+    as_said(
+        "Paused by you. Resume the run to go on.",
+        "직접 일시 중지했어요. 다시 진행하면 이어서 해요.",
+    ),
+    as_said("Cancelled by you.", "직접 끝낸 실행이에요."),
+];

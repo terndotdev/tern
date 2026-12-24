@@ -128,7 +128,7 @@ fn a_question_comes_with_what_the_steps_it_names_said() {
     };
     // The threads can be opened before the steps came.
     let unread = |step: &str| (step.to_owned(), true, None);
-    let steps = ["first-answer", "second-answer", "comparison"];
+    let steps = ["first-answer", "second-answer", "compare"];
     assert_eq!(found(&workflows), steps.map(unread));
 
     let mut detail = detail(10);
@@ -413,7 +413,7 @@ fn what_a_cancel_stops_and_a_resume_starts_again_is_known_only_from_a_fresh_read
     };
     let open = workflows.open_run().unwrap();
     assert_eq!(names(open.working_agents()), ["first-answer"]);
-    assert_eq!(names(open.steps_to_rerun()), ["comparison"]);
+    assert_eq!(names(open.steps_to_rerun()), ["compare"]);
 
     lose(&mut workflows);
     assert_eq!(workflows.open_run().unwrap().working_agents(), None);

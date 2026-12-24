@@ -103,7 +103,7 @@ fn the_keyboard_reads_the_results_and_answers(cx: &mut TestAppContext) {
     // The way back and the run's button, then what the three steps said, then
     // the choices.
     shown.press("tab tab tab enter tab tab enter");
-    assert_eq!(shown.asked(), ["thread-first-answer", "thread-comparison"]);
+    assert_eq!(shown.asked(), ["thread-first-answer", "thread-compare"]);
     shown.press("tab tab enter");
     assert_eq!(shown.answers(), [("second".into(), None)]);
 }
@@ -293,7 +293,7 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
     // Beside the list, and too low for the whole question.
     shown.cx.simulate_resize(size(px(1000.), px(320.)));
     shown.draw();
-    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view.get());
+    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view);
     let at = |shown: &mut Shown, what| shown.cx.debug_bounds(what).unwrap();
     assert!(at(&mut shown, NONE).top() > view(&mut shown).bottom());
 
@@ -314,8 +314,8 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
             None => {}
         }
     }
-    // The run's button, three threads and three choices.
-    assert_eq!(stops, 7);
+    // The run's button, three threads and four choices.
+    assert_eq!(stops, 8);
 
     shown.press("shift-tab");
     let list = shown.open_run();
@@ -340,10 +340,10 @@ fn the_digits_pick_a_choice_while_the_card_has_the_focus(cx: &mut TestAppContext
     let corner = shown.cx.debug_bounds(CARD).unwrap().origin + point(px(4.), px(4.));
     shown.cx.simulate_click(corner, Modifiers::default());
     shown.draw();
-    shown.press("0 4 cmd-1");
+    shown.press("0 5 cmd-1");
     assert!(shown.answers().is_empty());
     // The one that needs a reason goes to the field, where digits are text.
-    shown.press("3");
+    shown.press("4");
     assert_eq!(shown.reason().as_deref(), Some(""));
     shown.write("2 of 3 fail");
     shown.press("1");

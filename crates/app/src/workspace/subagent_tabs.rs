@@ -85,7 +85,7 @@ impl Workspace {
         let parent = (beside == Some(PanelTab::NewSubagent))
             .then(|| self.selected_thread())
             .flatten()
-            .map(|parent| (parent.id.clone(), SharedString::from(parent.title.clone())));
+            .map(|parent| (parent.id.clone(), workflows::shown_title(parent, cx)));
         self.beside_target = match (&beside, &parent) {
             (Some(PanelTab::Subagent(child)), _) => Some(Target::Thread(child.clone())),
             (_, Some((parent, _))) => Some(Target::NewSubagent(parent.clone())),

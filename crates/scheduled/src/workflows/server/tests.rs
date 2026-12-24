@@ -190,7 +190,7 @@ async fn a_decision_goes_on_its_own_connection_and_never_by_itself_on_the_next()
 
     let decision = Command::Answer(WorkflowAnswerInput {
         run_id: run("run-1"),
-        name: "decision".into(),
+        name: "decide".into(),
         question_id: WorkflowQuestionId("question-1".into()),
         choice: "first".into(),
         reason: None,

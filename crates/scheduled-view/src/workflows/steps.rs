@@ -2,18 +2,18 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Elapsed};
 use tern_protocol::workflow::{WorkflowDecision, WorkflowRun, WorkflowStepKind};
 use tern_providers_interface::ModelChoice;
-use tern_scheduled::workflows::steps::{Step, StepState};
+use tern_scheduled::workflows::steps::{self, Produced, Step, StepState};
 use tern_ui::look::{self, Lucide};
 
-use super::run::facts;
+use super::run::{fact, facts};
+use super::said::Said;
 use super::text::t;
-use super::{WorkflowsPage, marks};
+use super::{WorkflowsPage, marks, names};
 use crate::pickers;
 
 /// How far what stands under a step's name starts in: its icon and the gap
@@ -32,6 +32,11 @@ pub(super) struct Shown<'a> {
 }
 
 impl Shown<'_> {
+    /// What `step` is called.
+    pub(super) fn name(&self, step: &Step, cx: &App) -> String {
+        names(&self.run.workflow, cx).step(step.name).into_owned()
+    }
+
     /// How long `step` took, or has taken so far. `None` for one under way
     /// that may have ended since.
     pub(super) fn elapsed(&self, step: &Step) -> Option<Elapsed> {
@@ -69,7 +74,7 @@ impl Shown<'_> {
         let text = t(cx);
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         [
-            Some(step.name.to_owned()),
+            Some(self.name(step, cx)),
             Some((text.step_state)(step.state).to_owned()),
             Some((text.step_kind)(step.kind).to_owned()),
             self.model(step),
@@ -127,7 +132,12 @@ impl WorkflowsPage {
 
     /// What there is to say of the step picked in the flow, whose own card has
     /// no room for it.
-    pub(super) fn render_picked(&self, step: &Step, shown: &Shown, cx: &App) -> AnyElement {
+    pub(super) fn render_picked(
+        &self,
+        step: &Step,
+        shown: &Shown,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let thread = step.taken.and_then(|taken| taken.thread.clone());
         v_flex()
@@ -158,7 +168,7 @@ impl WorkflowsPage {
                             .text_sm()
                             .line_height(rems(1.25))
                             .font_medium()
-                            .child(step.name.to_owned()),
+                            .child(shown.name(step, cx)),
                     )
                     .child(h_flex().flex_none().h_6().child(render_state(step, cx)))
                     .children(thread.map(|thread| {
@@ -178,9 +188,67 @@ impl WorkflowsPage {
                     .pl(px(INDENT))
                     .gap_2()
                     .children(render_why(step, shown, cx))
-                    .child(render_facts(step, shown, cx)),
+                    .child(
+                        render_facts(step, shown, cx).children(self.render_result(step, shown, cx)),
+                    ),
             )
             .into_any_element()
+    }
+
+    /// Has [`Self::result`] be what the picked step came to in words.
+    pub(super) fn follow_result(&mut self, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let picked = app.workflows(cx).and_then(|workflows| {
+            let open = workflows.open_run()?;
+            let detail = open.detail()?;
+            let mut steps = steps::steps(detail).into_iter();
+            let step = steps.find(|step| Some(step.name) == open.step())?;
+            let Produced::Words(words) = step.result()? else {
+                return None;
+            };
+            let words = names(&detail.run.workflow, cx).text(words).into_owned();
+            Some(((open.id().clone(), step.name.to_owned()), words))
+        });
+        let before = self.result.take();
+        let Some((step, words)) = picked else {
+            return;
+        };
+        let before = before.filter(|(of, _)| *of == step).map(|(_, said)| said);
+        let said = match before {
+            Some(said) if said.source() == words => said,
+            before => Said::new(words, before.as_ref(), cx),
+        };
+        self.result = Some((step, said));
+    }
+
+    /// What `step` came to, as one more of its facts.
+    fn render_result(&self, step: &Step, shown: &Shown, cx: &Context<Self>) -> Option<Div> {
+        // The thread holds the whole of an agent's reply.
+        let lines = match step.kind {
+            WorkflowStepKind::Agent => 6,
+            _ => 20,
+        };
+        let result = match step.result()? {
+            Produced::Words(_) => {
+                let (_, said) = self.result.as_ref()?;
+                let fold = said.fold("workflow-result-fold", &shown.name(step, cx), cx);
+                let fold = fold.map(|fold| {
+                    fold.debug_selector(|| "workflow-result-fold".into())
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            if let Some((_, said)) = &mut page.result {
+                                said.toggle();
+                            }
+                            cx.notify();
+                        }))
+                });
+                v_flex()
+                    .gap_1()
+                    .child(said.text(lines))
+                    .children(fold.map(|fold| h_flex().child(fold)))
+            }
+            Produced::Data(data) => div().line_clamp(lines).text_ellipsis().child(data),
+        };
+        Some(fact(t(cx).result, result, cx))
     }
 }
 
@@ -208,13 +276,13 @@ fn render_facts(step: &Step, shown: &Shown, cx: &App) -> Div {
     let taken = step.taken;
     let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
     let decision = |decision: &WorkflowDecision| {
-        let line = text.decision_line(decision);
+        let line = text.decision_line(decision, names(&shown.run.workflow, cx));
         match &decision.reason {
             Some(reason) => format!("{line}\n{reason}"),
             None => line,
         }
     };
-    let facts = facts(
+    facts(
         [
             (text.kind, Some((text.step_kind)(step.kind).to_owned())),
             (text.model, shown.model(step)),
@@ -248,14 +316,5 @@ fn render_facts(step: &Step, shown: &Shown, cx: &App) -> Div {
             ),
         ],
         cx,
-    );
-    // The thread holds the whole of an agent's reply.
-    let lines = match step.kind {
-        WorkflowStepKind::Agent => 6,
-        _ => 20,
-    };
-    facts.when_some(step.result(), |facts, result| {
-        let result = div().line_clamp(lines).text_ellipsis().child(result);
-        facts.child(super::run::fact(text.result, result, cx))
-    })
+    )
 }

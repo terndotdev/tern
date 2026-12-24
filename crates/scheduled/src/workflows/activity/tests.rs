@@ -62,7 +62,7 @@ fn a_run_that_ended_ends_what_was_under_way_with_it() {
         told(&run)[..2],
         [
             (None, What::RunEnded(State::Completed)),
-            (Some("decision"), What::Decided(decision)),
+            (Some("decide"), What::Decided(decision)),
         ]
     );
     assert_eq!(

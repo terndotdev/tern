@@ -7,6 +7,7 @@ use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
 use tern_scheduled::workflows::activity::What;
+use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::steps::StepState;
 use tern_scheduled::workflows::{Failure, Filter, State};
 
@@ -29,6 +30,8 @@ pub struct Text {
     pub palette_open: &'static str,
     pub close: &'static str,
     pub palette_keywords: &'static str,
+    pub(super) setting_help: &'static str,
+    pub(super) setting_unknown: &'static str,
     pub(super) filters: &'static str,
     pub(super) filter: fn(Filter) -> &'static str,
     pub(super) nothing: fn(Filter) -> &'static str,
@@ -46,6 +49,10 @@ pub struct Text {
     pub(super) no_runs: &'static str,
     pub(super) no_runs_hint: &'static str,
     pub(super) no_templates: &'static str,
+    pub(super) off: &'static str,
+    pub(super) off_hint: &'static str,
+    pub(super) off_runs: &'static str,
+    pub(super) open_setting: &'static str,
     pub(super) stale: &'static str,
     pub(super) updating: &'static str,
     pub(super) stale_unread: fn(&str) -> String,
@@ -87,6 +94,11 @@ pub struct Text {
     pub(super) expired: &'static str,
     pub(super) decided: &'static str,
     pub(super) open_thread: &'static str,
+    pub(super) show_all: &'static str,
+    pub(super) show_less: &'static str,
+    /// The two above for what one step came to, as a screen reader says them.
+    pub(super) show_all_of: fn(&str) -> String,
+    pub(super) show_less_of: fn(&str) -> String,
     pub(crate) step_here: fn(&str) -> String,
     just_now: &'static str,
     minutes_ago: fn(i64) -> String,
@@ -115,14 +127,14 @@ impl Text {
         }
     }
 
-    /// How a question ended: the choice, which the template names, or that
-    /// there was none.
-    pub(super) fn decision_line(&self, decision: &WorkflowDecision) -> String {
+    /// How a question ended: the choice, or that there was none.
+    pub(super) fn decision_line(&self, decision: &WorkflowDecision, names: Names) -> String {
         match decision.outcome {
             WorkflowDecisionOutcome::Answered => decision
                 .choice
-                .clone()
-                .unwrap_or_else(|| self.decided.to_owned()),
+                .as_deref()
+                .map_or(self.decided.into(), |choice| names.choice(choice))
+                .into_owned(),
             WorkflowDecisionOutcome::Withdrawn => self.withdrawn.to_owned(),
             WorkflowDecisionOutcome::Expired => self.expired.to_owned(),
             WorkflowDecisionOutcome::Unknown => self.decided.to_owned(),
@@ -130,7 +142,7 @@ impl Text {
     }
 
     /// What happened to a step, beside its name, or to the run.
-    pub(super) fn happened(&self, what: &What) -> String {
+    pub(super) fn happened(&self, what: &What, names: Names) -> String {
         match what {
             What::RunStarted => self.run_started.to_owned(),
             What::RunEnded(state) => (self.run_ended)(*state).to_owned(),
@@ -141,9 +153,9 @@ impl Text {
             What::Asked => self.asked.to_owned(),
             What::Decided(decision) => match &decision.choice {
                 Some(choice) if decision.outcome == WorkflowDecisionOutcome::Answered => {
-                    (self.chose)(choice)
+                    (self.chose)(&names.choice(choice))
                 }
-                _ => self.decision_line(decision),
+                _ => self.decision_line(decision, names),
             },
             What::Completed => (self.step_state)(StepState::Completed).to_owned(),
             What::Failed => (self.step_state)(StepState::Failed).to_owned(),
@@ -157,6 +169,8 @@ static EN: Text = Text {
     palette_open: "Open Workflows",
     close: "Close Workflows",
     palette_keywords: "workflow workflows run runs step steps agents automation needs you",
+    setting_help: "Run several agents step by step and decide yourself where it counts. While this is off, runs that haven't ended wait until it's on again.",
+    setting_unknown: "Shown once the server sends its settings.",
     filters: "Which runs",
     filter: |filter| match filter {
         Filter::NeedsYou => "Needs you",
@@ -214,6 +228,10 @@ static EN: Text = Text {
     no_runs: "No workflow runs yet",
     no_runs_hint: "A workflow runs agents step by step and asks you when it needs a decision. Its runs show here.",
     no_templates: "This server has no workflows yet",
+    off: "Workflows are off on this server",
+    off_hint: "Turn them on in Settings > Labs.",
+    off_runs: "Workflows are off on this server. Runs that haven't ended wait until they're on again.",
+    open_setting: "Open Settings",
     stale: "Not connected to the server. These are the runs as they were last.",
     updating: "Updating the runs…",
     stale_unread: |reason| format!("Couldn't update the runs. {reason}"),
@@ -268,6 +286,10 @@ static EN: Text = Text {
     expired: "Ran out of time",
     decided: "Decided",
     open_thread: "Open thread",
+    show_all: "Show all",
+    show_less: "Show less",
+    show_all_of: |step| format!("Show all of {step}"),
+    show_less_of: |step| format!("Show less of {step}"),
     step_here: |step| format!("Step {step}"),
     just_now: "just now",
     minutes_ago: |count| format!("{count}m ago"),
@@ -280,6 +302,8 @@ static KO: Text = Text {
     palette_open: "워크플로우 열기",
     close: "워크플로우 닫기",
     palette_keywords: "워크플로우 실행 단계 에이전트 확인 필요 workflow workflows runs",
+    setting_help: "여러 에이전트에게 일을 단계별로 맡기고 중요한 결정은 직접 해요. 꺼 두면 끝나지 않은 실행은 다시 켤 때까지 기다려요.",
+    setting_unknown: "서버에서 설정을 받으면 표시돼요.",
     filters: "보여 줄 실행",
     filter: |filter| match filter {
         Filter::NeedsYou => "확인 필요",
@@ -337,6 +361,10 @@ static KO: Text = Text {
     no_runs: "아직 실행한 워크플로우가 없어요",
     no_runs_hint: "일을 단계별로 맡기면 결정이 필요할 때 물어봐요.\n실행하면 여기에 보여요.",
     no_templates: "이 서버에는 아직 워크플로우가 없어요",
+    off: "이 서버에서 워크플로우가 꺼져 있어요",
+    off_hint: "설정의 실험실에서 켤 수 있어요.",
+    off_runs: "이 서버에서 워크플로우가 꺼져 있어요. 끝나지 않은 실행은 다시 켤 때까지 기다려요.",
+    open_setting: "설정 열기",
     stale: "서버와 연결이 끊겼어요. 마지막으로 받은 상태예요.",
     updating: "새로 불러오는 중…",
     stale_unread: |reason| format!("새로 불러오지 못했어요. {reason}"),
@@ -388,6 +416,10 @@ static KO: Text = Text {
     expired: "기한이 지남",
     decided: "결정됨",
     open_thread: "스레드 열기",
+    show_all: "모두 보기",
+    show_less: "접기",
+    show_all_of: |step| format!("{step} 결과 모두 보기"),
+    show_less_of: |step| format!("{step} 결과 접기"),
     step_here: |step| format!("{step} 단계"),
     just_now: "방금",
     minutes_ago: |count| format!("{count}분 전"),

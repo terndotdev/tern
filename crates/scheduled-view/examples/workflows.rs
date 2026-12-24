@@ -28,7 +28,6 @@ use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowThread,
 };
-use tern_providers_interface::ModelChoice;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
@@ -38,27 +37,15 @@ use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
 use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
-const THREAD: &str = "thread-comparison";
+const THREAD: &str = "thread-compare";
 
 /// How long the server takes to answer.
 const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
 
 /// The models the fake runs' agents work on.
 fn task_choices(_: &App) -> TaskChoices {
-    let model = |slug: &str, name: &str| ModelChoice {
-        instance_id: "codex".into(),
-        provider: "Codex".into(),
-        driver: Some("codex".into()),
-        slug: slug.into(),
-        name: name.into(),
-        short_name: name.into(),
-        is_legacy: false,
-        runtime_modes: None,
-        plan_mode: true,
-        options: Vec::new(),
-    };
     TaskChoices {
-        models: vec![model("gpt-5", "GPT-5"), model("gpt-5-mini", "GPT-5 mini")],
+        models: testing::models(),
         ..Default::default()
     }
 }
@@ -69,6 +56,8 @@ enum Server {
     Connected,
     Loading,
     Empty,
+    /// Has runs, and workflows are turned off.
+    Off,
     Failed,
     Offline,
     Unsupported,
@@ -76,10 +65,11 @@ enum Server {
 }
 
 impl Server {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Connected,
         Self::Loading,
         Self::Empty,
+        Self::Off,
         Self::Failed,
         Self::Offline,
         Self::Unsupported,
@@ -90,7 +80,7 @@ impl Server {
         let now = Timestamp::now();
         let mut workflows = match self {
             Self::None => return None,
-            Self::Connected | Self::Offline => testing::shaped_workflows(now),
+            Self::Connected | Self::Offline | Self::Off => testing::shaped_workflows(now),
             _ => Workflows::default(),
         };
         match self {
@@ -305,6 +295,17 @@ impl Host for ExampleHost {
         self.0.upgrade()?.read(cx).workflows.as_ref()
     }
 
+    fn is_on(&self, cx: &App) -> bool {
+        let shown = self.0.upgrade().map(|example| example.read(cx).server);
+        shown != Some(Server::Off)
+    }
+
+    fn open_setting(&self, _: &mut Window, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.say("The app opens Labs in the settings.", cx)
+        });
+    }
+
     fn servers(&self, cx: &App) -> Vec<ServerChoice> {
         let shown = self.0.upgrade().map(|example| example.read(cx).server);
         let choice = |server: Server, name: &'static str| ServerChoice {
@@ -401,7 +402,7 @@ impl Render for Example {
             environment_id: "home".into(),
             run_id: WorkflowRunId("run-1".into()),
             workflow: "second-opinion".into(),
-            step: "comparison".into(),
+            step: "compare".into(),
         };
         let workflows = self.workflows.take();
         let step = workflows

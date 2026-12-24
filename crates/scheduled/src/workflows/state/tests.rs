@@ -93,7 +93,7 @@ fn asked(workflows: &Workflows) -> Vec<&str> {
 fn answer(choice: &str) -> Command {
     Command::Answer(WorkflowAnswerInput {
         run_id: id("run-1"),
-        name: "decision".into(),
+        name: "decide".into(),
         question_id: question("question-1"),
         choice: choice.into(),
         reason: None,
@@ -104,7 +104,7 @@ fn cancel(run: &str, asked: Option<&str>) -> Command {
     Command::Cancel(WorkflowCancelInput {
         run_id: id(run),
         question: asked.map(|asked| WorkflowQuestionRef {
-            name: "decision".into(),
+            name: "decide".into(),
             question_id: question(asked),
         }),
     })
@@ -230,14 +230,14 @@ fn a_step_stays_picked_until_another_run_is_opened() {
     };
     // The run is opened from its step's thread before the server is heard.
     workflows.open(Some(id("run-1")));
-    workflows.pick_step(Some("comparison".into()));
+    workflows.pick_step(Some("compare".into()));
     connect(&mut workflows, "home");
     receive_run(&mut workflows, detail(10));
     receive_run(&mut workflows, detail(11));
-    assert_eq!(picked(&workflows).as_deref(), Some("comparison"));
+    assert_eq!(picked(&workflows).as_deref(), Some("compare"));
     workflows.open(Some(id("run-1")));
     connect(&mut workflows, "another");
-    assert_eq!(picked(&workflows).as_deref(), Some("comparison"));
+    assert_eq!(picked(&workflows).as_deref(), Some("compare"));
 
     workflows.open(Some(id("run-2")));
     assert_eq!(picked(&workflows), None);
@@ -468,7 +468,7 @@ fn a_decision_is_on_its_way_once_and_then_its_question_is_gone() {
         workflows
             .begin(Command::Withdraw(WorkflowWithdrawInput {
                 run_id: id("run-1"),
-                name: "decision".into(),
+                name: "decide".into(),
                 question_id: question("question-1"),
                 reason: None,
             }))

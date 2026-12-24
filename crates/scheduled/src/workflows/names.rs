@@ -1,27 +1,264 @@
-//! What tern calls its own workflows and their steps, in words. The server
-//! names them by ids, and one this version of tern does not know shows by its
-//! id.
+//! What tern calls its own workflows, their steps and what they ask, in words.
+//! The server names steps, choices and models by ids and writes its sentences
+//! in English, as [`texts`] has them. What this version of tern does not know,
+//! such as a newer server's step, shows as the server sent it.
+
+use std::borrow::Cow;
 
 use tern_l10n::Locale;
+use tern_protocol::shell::ThreadShell;
+use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
+use tern_providers_interface::ModelChoice;
 
-use super::launch::SECOND_OPINION;
+use texts::{Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts, Words};
 
-pub fn workflow(name: &str, locale: Locale) -> &str {
-    let names = match name {
-        SECOND_OPINION => ["Second opinion", "다른 의견 듣기"],
-        _ => return name,
-    };
-    names[locale as usize]
+mod texts;
+
+/// Ends a line of Markdown that the next one does not continue.
+const LINE_BREAK: &str = "  ";
+
+/// The title of `thread` as tern shows it: one that works on a workflow's step
+/// says which by the step's name.
+pub fn thread_title(thread: &ThreadShell, locale: Locale) -> Cow<'_, str> {
+    match &thread.workflow_run {
+        Some(origin) => {
+            Names::of(&origin.workflow, locale).thread_title(&thread.title, &origin.step)
+        }
+        None => Cow::Borrowed(&thread.title),
+    }
 }
 
-/// The step named `step` of the workflow named `workflow`.
-pub fn step<'a>(workflow: &str, step: &'a str, locale: Locale) -> &'a str {
-    let names = match (workflow, step) {
-        (SECOND_OPINION, "first-answer") => ["First answer", "첫 번째 답변"],
-        (SECOND_OPINION, "second-answer") => ["Second answer", "두 번째 답변"],
-        (SECOND_OPINION, "compare") => ["Comparison", "답변 비교"],
-        (SECOND_OPINION, "decide") => ["Decision", "결정"],
-        _ => return step,
-    };
-    names[locale as usize]
+/// What one workflow's parts are called in the user's language.
+#[derive(Clone, Copy)]
+pub struct Names<'a> {
+    workflow: &'a str,
+    /// `None` for a workflow that is not one of tern's own.
+    texts: Option<&'static Texts>,
+    models: &'a [ModelChoice],
+    locale: Locale,
 }
+
+impl<'a> Names<'a> {
+    /// The names in `workflow`, by the id its server gives it.
+    pub fn of(workflow: &'a str, locale: Locale) -> Self {
+        Self {
+            workflow,
+            texts: TEXTS.iter().find(|texts| texts.workflow == workflow),
+            models: &[],
+            locale,
+        }
+    }
+
+    /// The same, with `models` by their names. One that is not among them goes
+    /// by its id.
+    pub fn with_models(self, models: &'a [ModelChoice]) -> Self {
+        Self { models, ..self }
+    }
+
+    fn pick(&self, words: Words) -> &'static str {
+        words[self.locale as usize]
+    }
+
+    pub fn workflow(&self) -> &'a str {
+        self.texts
+            .map_or(self.workflow, |texts| self.pick(texts.name))
+    }
+
+    /// The title of `run`. One started without a title goes by its workflow.
+    pub fn title<'s>(&self, run: &'s WorkflowRun) -> &'s str
+    where
+        'a: 's,
+    {
+        if run.title == self.workflow {
+            self.workflow()
+        } else {
+            &run.title
+        }
+    }
+
+    /// The `title` of the thread that works on `step`. The server makes it of
+    /// the run's title and the step's id, which is put first here so that a
+    /// long title leaves it to see. One that the user gave the thread stays.
+    fn thread_title<'s>(&self, title: &'s str, step: &str) -> Cow<'s, str> {
+        let name = self.step(step);
+        let run = title
+            .strip_suffix(step)
+            .and_then(|title| title.strip_suffix(": "))
+            .filter(|_| name != step);
+        match run {
+            Some(run) if run == self.workflow => format!("{name}: {}", self.workflow()).into(),
+            Some(run) => format!("{name}: {run}").into(),
+            None => title.into(),
+        }
+    }
+
+    pub fn step<'s>(&self, step: &'s str) -> Cow<'s, str> {
+        if let Some(name) = self.known_step(step) {
+            return name.into();
+        }
+        // A step that can run in several rounds has the later ones' number.
+        let round = number(step)
+            .filter(|(_, round)| *round > 1)
+            .and_then(|(step, round)| Some((self.known_step(step)?, round)));
+        match round {
+            Some((name, round)) => match self.locale {
+                Locale::English => format!("{name} (round {round})").into(),
+                Locale::Korean => format!("{round}차 {name}").into(),
+            },
+            None => self.numbered(step),
+        }
+    }
+
+    /// What goes by `id`, a step or a choice: by its number when it is one of
+    /// several of a kind, else by the id.
+    fn numbered<'s>(&self, id: &'s str) -> Cow<'s, str> {
+        let known = number(id).filter(|_| self.texts.is_some());
+        let named = known.and_then(|(kind, number)| {
+            let (_, name) = NUMBERED.iter().find(|(known, _)| *known == kind)?;
+            Some(format!("{} {number}", self.pick(*name)))
+        });
+        named.map_or(Cow::Borrowed(id), Cow::Owned)
+    }
+
+    fn known_step(&self, step: &str) -> Option<&'static str> {
+        let steps = self.texts?.steps;
+        let (_, name) = steps.iter().find(|(id, _)| *id == step)?;
+        Some(self.pick(*name))
+    }
+
+    /// The names of `steps` for a line or a sentence.
+    pub fn steps<'s>(&self, steps: impl IntoIterator<Item = &'s str>) -> String {
+        let names = steps.into_iter().map(|step| self.step(step));
+        names.collect::<Vec<_>>().join(", ")
+    }
+
+    /// What a question asks, whose title the server sent.
+    pub fn question<'s>(&self, title: &'s str) -> Cow<'s, str> {
+        let known = self
+            .texts
+            .map(|texts| std::slice::from_ref(&texts.question));
+        self.reworded(title, known.unwrap_or_default())
+    }
+
+    /// What a question goes by, or a step came to, which the server sent as
+    /// `text`: Markdown, in which each line that is the server's own stays one.
+    /// What an agent wrote in it stays as it is.
+    pub fn text<'s>(&self, text: &'s str) -> Cow<'s, str> {
+        let known = self.texts.map_or(&[][..], |texts| texts.lines);
+        if known.is_empty() {
+            return text.into();
+        }
+        let lines = text
+            .split('\n')
+            .map(|line| match self.reworded(line, known) {
+                Cow::Owned(words) => Cow::Owned(words + LINE_BREAK),
+                line => line,
+            });
+        lines.collect::<Vec<_>>().join("\n").into()
+    }
+
+    fn known_choice(&self, value: &str) -> Option<&'static Choice> {
+        let choices = self.texts?.choices;
+        choices.iter().find(|choice| choice.value == value)
+    }
+
+    /// The choice of a question that goes by `value`.
+    pub fn choice<'s>(&self, value: &'s str) -> Cow<'s, str> {
+        match self.known_choice(value) {
+            Some(choice) => self.pick(choice.name).into(),
+            None => self.numbered(value),
+        }
+    }
+
+    /// What picking `choice` does. `None` when that adds nothing to its name.
+    pub fn means<'s>(&self, choice: &'s WorkflowChoice) -> Option<Cow<'s, str>> {
+        let said = choice.description.as_deref()?.trim();
+        if said.is_empty() || said == choice.value.trim() {
+            return None;
+        }
+        let known = self.known_choice(&choice.value);
+        let known = known.map(|known| std::slice::from_ref(&known.means));
+        Some(self.reworded(said, known.unwrap_or_default()))
+    }
+
+    /// Why the run ended or waits, which the server sent as `detail`.
+    pub fn detail<'s>(&self, detail: &'s str) -> Cow<'s, str> {
+        let endings = self.texts.map_or(&[][..], |texts| texts.endings);
+        self.reworded(detail, endings.iter().chain(HELD))
+    }
+
+    /// `said` in tern's words, when it is one of the `known` sentences.
+    fn reworded<'s>(
+        &self,
+        said: &'s str,
+        known: impl IntoIterator<Item = &'static Sentence>,
+    ) -> Cow<'s, str> {
+        let mut known = known.into_iter();
+        let words = known.find_map(|known| {
+            let blanks = read(known.said, said)?;
+            Some(self.write(self.pick(known.words), &blanks))
+        });
+        words.map_or(Cow::Borrowed(said), Cow::Owned)
+    }
+
+    /// `sentence` with its blanks filled in: a step and a model by what they
+    /// are called, and what the server words itself in tern's words.
+    fn write(&self, sentence: &str, blanks: &[(&str, &str)]) -> String {
+        let mut text = String::new();
+        let mut rest = sentence;
+        while let Some((words, after)) = rest.split_once('{') {
+            let (blank, left) = after.split_once('}').unwrap_or((after, ""));
+            text.push_str(words);
+            if let Some((_, value)) = blanks.iter().find(|(name, _)| *name == blank) {
+                text.push_str(&match blank {
+                    "step" => self.step(value),
+                    "model" => self.model(value).into(),
+                    _ => {
+                        let part = PARTS.iter().find(|(name, _)| *name == blank);
+                        self.reworded(value, part.map_or(&[][..], |(_, known)| known))
+                    }
+                });
+            }
+            rest = left;
+        }
+        text + rest
+    }
+
+    /// What the model `slug` is called.
+    fn model<'s>(&self, slug: &'s str) -> &'s str
+    where
+        'a: 's,
+    {
+        let model = self.models.iter().find(|model| model.slug == slug);
+        model.map_or(slug, |model| &model.name)
+    }
+}
+
+/// `id` without the number at its end, and that number.
+fn number(id: &str) -> Option<(&str, u32)> {
+    let (rest, number) = id.rsplit_once('-')?;
+    Some((rest, number.parse().ok()?))
+}
+
+/// What `said` has in each `{blank}` of `sentence`. `None` when it is another
+/// sentence.
+fn read<'s>(sentence: &'static str, said: &'s str) -> Option<Vec<(&'static str, &'s str)>> {
+    let (start, mut rest) = sentence.split_once('{').unwrap_or((sentence, ""));
+    let mut left = said.strip_prefix(start)?;
+    let mut blanks = Vec::new();
+    while !rest.is_empty() {
+        let (blank, after) = rest.split_once('}')?;
+        let (words, next) = after.split_once('{').unwrap_or((after, ""));
+        // The last words end the sentence, also when a blank has them too.
+        let (value, after) = match next.is_empty() {
+            true => (left.strip_suffix(words)?, ""),
+            false => left.split_once(words)?,
+        };
+        blanks.push((blank, value));
+        (left, rest) = (after, next);
+    }
+    left.is_empty().then_some(blanks)
+}
+
+#[cfg(test)]
+mod tests;

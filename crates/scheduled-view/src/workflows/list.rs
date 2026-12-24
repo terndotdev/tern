@@ -14,7 +14,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, marks};
+use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
@@ -48,20 +48,39 @@ pub(super) fn state(
         Standing::Unsupported => (text.unsupported, text.unsupported_hint.into()),
         Standing::Disconnected => (text.offline, text.offline_hint.into()),
         Standing::Failed(failure) => (text.unread, text.failure(failure)),
+        Standing::Loaded if !app.is_on(cx) => (text.off, text.off_hint.into()),
         Standing::Loaded if workflows.templates().is_empty() => {
             (text.no_templates, text.no_runs_hint.into())
         }
         Standing::Loaded => (text.no_runs, text.no_runs_hint.into()),
     };
-    let failed = matches!(workflows.standing(), Standing::Failed(_));
+    let next = match workflows.standing() {
+        Standing::Failed(_) => Some(try_again(
+            "workflows-reload",
+            app,
+            |app, cx| app.reload(cx),
+            cx,
+        )),
+        Standing::Loaded if !app.is_on(cx) => Some(open_setting(app, cx)),
+        _ => None,
+    };
     Some(
         look::empty_state(Lucide::Workflow, title, Some(hint.into()), cx)
             .debug_selector(|| "workflows-state".into())
-            .children(
-                failed.then(|| try_again("workflows-reload", app, |app, cx| app.reload(cx), cx)),
-            )
+            .children(next)
             .into_any_element(),
     )
+}
+
+/// A button to the switch that turns workflows on.
+fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
+    let app = app.clone();
+    Button::new("workflows-setting")
+        .debug_selector(|| "workflows-setting".into())
+        .outline()
+        .small()
+        .label(t(cx).open_setting)
+        .on_click(move |_, window, cx| app.open_setting(window, cx))
 }
 
 /// A button that asks the server again.
@@ -103,14 +122,15 @@ fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
         }))
 }
 
-/// A line over runs that may have changed since: why they are not up to
-/// date.
+/// A line over runs that may have changed since, which says why they are not
+/// up to date, or over runs that wait for the server's switch.
 pub(super) fn notice(
     workflows: &Workflows,
     app: &Rc<dyn Host>,
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
-    if !workflows.is_stale() {
+    let waits = !app.is_on(cx) && !workflows.list(Filter::All).is_empty();
+    if !workflows.is_stale() && !waits {
         return None;
     }
     let text = t(cx);
@@ -140,10 +160,14 @@ pub(super) fn notice(
             ))
             .into_any_element(),
         Standing::Disconnected => warning(line, text.stale.into()).into_any_element(),
-        _ => line
+        _ if workflows.is_stale() => line
             .text_color(theme.muted_foreground)
             .child(look::Spinner::new().small())
             .child(text.updating)
+            .into_any_element(),
+        _ => line
+            .child(div().min_w_0().child(text.off_runs))
+            .child(open_setting(app, cx).xsmall())
             .into_any_element(),
     })
 }
@@ -268,23 +292,23 @@ impl WorkflowsPage {
         let text = t(cx);
         let theme = cx.theme();
         let run = listed.run;
+        let names = names(&run.workflow, cx);
         let state = listed.state();
         let word = (text.state)(state);
         let at = match run.current_steps.is_empty() {
             // Once it ended it says why, in as many lines as it takes.
-            true => run
-                .detail
-                .as_deref()
-                .and_then(|detail| detail.lines().next())
-                .unwrap_or_default()
-                .to_owned(),
-            false => run.current_steps.join(", "),
+            true => {
+                let detail = run.detail.as_deref().map(|detail| names.detail(detail));
+                let first = detail.as_deref().and_then(|detail| detail.lines().next());
+                first.unwrap_or_default().to_owned()
+            }
+            false => names.steps(run.current_steps.iter().map(String::as_str)),
         };
         let waiting = listed.questions.len();
         let waiting = (waiting > 0).then(|| (text.questions_waiting)(waiting));
         let label = format!(
             "{}. {word}. {}",
-            run.title,
+            names.title(run),
             waiting.as_deref().unwrap_or(&at)
         );
         let about = |icon: Lucide, name: &str| {
@@ -323,7 +347,7 @@ impl WorkflowsPage {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(run.title.clone()),
+                            .child(names.title(run).to_owned()),
                     )
                     .children(text.ago(&run.updated_at).map(|ago| {
                         div()
@@ -367,7 +391,7 @@ impl WorkflowsPage {
                     .when_some(subject.filter(|title| !title.is_empty()), |line, title| {
                         line.child(about(Lucide::FolderOpen, title))
                     })
-                    .child(about(Lucide::Workflow, &run.workflow)),
+                    .child(about(Lucide::Workflow, names.workflow())),
             )
             .on_click(move |_, window, cx| {
                 if narrow {
