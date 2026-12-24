@@ -60,6 +60,11 @@ method provider.install.start takes provider_setup::SetupInput gives provider_se
 method provider.install.subscribe takes provider_setup::SetupInput gives provider_setup::InstallState
 method provider.mcpSignIn.complete takes mcp::McpSignInCompleteInput gives mcp::McpSignInCompleteResult
 method provider.mcpSignIn.start takes mcp::McpSignInStartInput gives mcp::McpSignInStartResult
+method provider.skills.create takes global_skills::CreateGlobalSkillInput gives global_skills::GlobalSkills
+method provider.skills.delete takes global_skills::GlobalSkillInput gives global_skills::GlobalSkills
+method provider.skills.list takes global_skills::GlobalSkillsInput gives global_skills::GlobalSkills
+method provider.skills.read takes global_skills::GlobalSkillInput gives global_skills::GlobalSkillText
+method provider.skills.update takes global_skills::UpdateGlobalSkillInput gives global_skills::GlobalSkills
 method pullRequests.checks takes pull_request::PullRequestRef gives pull_request::PullRequestChecks
 method pullRequests.detail takes pull_request::PullRequestRef gives pull_request_list::PullRequestDetail
 method pullRequests.list takes pull_request_list::PullRequestListInput gives pull_request_list::PullRequestListResult
@@ -932,6 +937,66 @@ type git::StepStatus (read) = one of {
   "skipped_up_to_date"
   "skipped_not_requested"
   "other" and any other
+}
+type global_skills::CreateGlobalSkillInput (read and written) = {
+  instanceId: string
+  name: string
+  description: string
+  instructions: string
+}
+type global_skills::GlobalSkill (read and written) = {
+  name: string
+  description?: string | null (as read)
+  description?: string (as written)
+  access: global_skills::SkillAccess
+}
+type global_skills::GlobalSkillInput (read and written) = {
+  instanceId: string
+  folder: string
+  name: string
+}
+type global_skills::GlobalSkillText (read and written) = {
+  contents: string
+  revision: string
+}
+type global_skills::GlobalSkills (read and written) = {
+  folders: array<global_skills::GlobalSkillsFolder>
+}
+type global_skills::GlobalSkillsError (read and written) = {
+  reason: global_skills::GlobalSkillsProblem
+  detail: string
+}
+type global_skills::GlobalSkillsFolder (read and written) = {
+  path: string
+  access: global_skills::SkillAccess
+  skills: array<global_skills::GlobalSkill>
+}
+type global_skills::GlobalSkillsInput (read and written) = {
+  instanceId: string
+}
+type global_skills::GlobalSkillsProblem (read and written) = one of {
+  "unsupported"
+  "invalid"
+  "taken"
+  "missing"
+  "changed"
+  "linked"
+  "readOnly"
+  "unreadable"
+  "failed" and any other
+}
+type global_skills::SkillAccess (read and written) = one of {
+  "edit"
+  "readOnly"
+  "linked"
+  "unreadable" and any other
+}
+type global_skills::UpdateGlobalSkillInput (read and written) = {
+  instanceId: string
+  folder: string
+  name: string
+  contents: string
+  revision: string
 }
 type hooks::CustomHook (read and written) = {
   event: hooks::HookEvent
@@ -2231,6 +2296,7 @@ type server::EnvironmentCapabilities (read) = {
   usagePriceOverrides?: bool
   usageModelAliases?: bool
   customSkills?: bool
+  globalSkills?: bool
   customHooks?: bool
   workflows?: bool
   workflowDefinitions?: bool
@@ -2370,6 +2436,7 @@ type server::ServerProvider (read) = {
   availability?: string | null
   supportsTextGeneration?: bool | null
   receivesCustomSkills?: bool | null
+  managesGlobalSkills?: bool | null
   receivesCustomHooks?: bool | null
   usageLimits?: usage_limits::UsageLimits | null (read by `lenient`)
   models: array<server::ProviderModel>

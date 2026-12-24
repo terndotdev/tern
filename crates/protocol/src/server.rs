@@ -94,6 +94,12 @@ impl ServerConfig {
             .is_some_and(|environment| environment.capabilities.custom_skills)
     }
 
+    pub fn supports_global_skills(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.global_skills)
+    }
+
     pub fn supports_custom_hooks(&self) -> bool {
         self.environment
             .as_ref()
@@ -163,6 +169,11 @@ pub struct EnvironmentCapabilities {
     /// in its settings) and hands them to its agents.
     #[serde(default)]
     pub custom_skills: bool,
+    /// Whether it reads and changes its agents' own global skills
+    /// (`crate::global_skills`), those of the providers that say
+    /// `managesGlobalSkills`.
+    #[serde(default)]
+    pub global_skills: bool,
     /// Whether it keeps the hooks the user writes in tern (`customHooks` in
     /// its settings) and hands them to its agents.
     #[serde(default)]
@@ -455,6 +466,10 @@ pub struct ServerProvider {
     /// its settings (`customSkills`). Only tern's server says it.
     #[serde(default)]
     pub receives_custom_skills: Option<bool>,
+    /// `Some(true)` when the server reads and changes the provider's own
+    /// global skills (`crate::global_skills`). Only tern's server says it.
+    #[serde(default)]
+    pub manages_global_skills: Option<bool>,
     /// `Some(true)` when the server hands the provider the hooks written in
     /// its settings (`customHooks`), those of the events it has
     /// (`crate::hooks::AGENTS`). Only tern's server says it.

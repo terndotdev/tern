@@ -95,6 +95,11 @@ export type ProtocolMethods = {
   "provider.install.subscribe": { input: provider_setup$SetupInput; result: provider_setup$InstallState; };
   "provider.mcpSignIn.complete": { input: mcp$McpSignInCompleteInput; result: mcp$McpSignInCompleteResult; };
   "provider.mcpSignIn.start": { input: mcp$McpSignInStartInput; result: mcp$McpSignInStartResult; };
+  "provider.skills.create": { input: global_skills$CreateGlobalSkillInput; result: global_skills$GlobalSkills; };
+  "provider.skills.delete": { input: global_skills$GlobalSkillInput; result: global_skills$GlobalSkills; };
+  "provider.skills.list": { input: global_skills$GlobalSkillsInput; result: global_skills$GlobalSkills; };
+  "provider.skills.read": { input: global_skills$GlobalSkillInput; result: global_skills$GlobalSkillText; };
+  "provider.skills.update": { input: global_skills$UpdateGlobalSkillInput; result: global_skills$GlobalSkills; };
   "pullRequests.checks": { input: pull_request$PullRequestRef; result: pull_request$PullRequestChecks; };
   "pullRequests.detail": { input: pull_request$PullRequestRef; result: pull_request_list$PullRequestDetail; };
   "pullRequests.list": { input: pull_request_list$PullRequestListInput; result: pull_request_list$PullRequestListResult; };
@@ -583,6 +588,41 @@ export type git$RunStackedActionResult = {
 };
 export type git$StackedAction = "commit" | "push" | "create_pr" | "commit_push" | "commit_push_pr";
 export type git$StepStatus = "created" | "pushed" | "opened_existing" | "skipped_no_changes" | "skipped_up_to_date" | "skipped_not_requested" | "other" | string;
+
+export type global_skills$CreateGlobalSkillInput = {
+  "instanceId": string;
+  "name": string;
+  "description": string;
+  "instructions": string;
+};
+export type global_skills$GlobalSkill = {
+  "name": string;
+  "description"?: string;
+  "access": global_skills$SkillAccess;
+};
+export type global_skills$GlobalSkillInput = {
+  "instanceId": string;
+  "folder": string;
+  "name": string;
+};
+export type global_skills$GlobalSkillText = { "contents": string; "revision": string; };
+export type global_skills$GlobalSkills = { "folders": Array<global_skills$GlobalSkillsFolder>; };
+export type global_skills$GlobalSkillsError = { "reason": global_skills$GlobalSkillsProblem; "detail": string; };
+export type global_skills$GlobalSkillsFolder = {
+  "path": string;
+  "access": global_skills$SkillAccess;
+  "skills": Array<global_skills$GlobalSkill>;
+};
+export type global_skills$GlobalSkillsInput = { "instanceId": string; };
+export type global_skills$GlobalSkillsProblem = "unsupported" | "invalid" | "taken" | "missing" | "changed" | "linked" | "readOnly" | "unreadable" | "failed";
+export type global_skills$SkillAccess = "edit" | "readOnly" | "linked" | "unreadable";
+export type global_skills$UpdateGlobalSkillInput = {
+  "instanceId": string;
+  "folder": string;
+  "name": string;
+  "contents": string;
+  "revision": string;
+};
 
 export type hooks$CustomHook = {
   "event": hooks$HookEvent;
@@ -1340,6 +1380,7 @@ export type server$EnvironmentCapabilities = {
   "usagePriceOverrides"?: boolean;
   "usageModelAliases"?: boolean;
   "customSkills"?: boolean;
+  "globalSkills"?: boolean;
   "customHooks"?: boolean;
   "workflows"?: boolean;
   "workflowDefinitions"?: boolean;
@@ -1454,6 +1495,7 @@ export type server$ServerProvider = {
   "availability"?: string | null;
   "supportsTextGeneration"?: boolean | null;
   "receivesCustomSkills"?: boolean | null;
+  "managesGlobalSkills"?: boolean | null;
   "receivesCustomHooks"?: boolean | null;
   "usageLimits"?: usage_limits$UsageLimits | null;
   "models": Array<server$ProviderModel>;

@@ -20,7 +20,8 @@
 //!   [`model_options`] (a model selection against its options); [`js`] reads strings as
 //!   JavaScript does, and [`semver`] compares versions as upstream does.
 //! - [`custom_skills`]: the skills the user writes in tern, on disk where the agents read them;
-//!   [`custom_hooks`]: the hooks the user writes in tern, in each agent's format.
+//!   [`custom_hooks`]: the hooks the user writes in tern, in each agent's format;
+//!   [`global_skills`]: each agent's own global skills, which the settings read and change.
 //! - [`registry`]: which adapter runs each instance, and the one that refuses a driver tern does
 //!   not run.
 
@@ -33,6 +34,7 @@ pub mod custom_skills;
 pub mod error;
 pub mod event;
 pub mod failure;
+pub mod global_skills;
 pub mod grep_output;
 pub mod instance_environment;
 pub mod instructions;

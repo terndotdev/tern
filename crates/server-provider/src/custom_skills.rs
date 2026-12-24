@@ -50,7 +50,7 @@ pub fn has_skills(root: &Path) -> bool {
 
 /// Whether `name` can be a skill's folder in `skills_dir`: one plain path component. The settings
 /// hold names to the skill rules; this keeps a hand-edited file from reaching outside.
-fn is_folder_name(name: &str) -> bool {
+pub(crate) fn is_folder_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
         && !name.contains(['/', '\\', ':', '\0'])
@@ -159,8 +159,8 @@ pub fn read(folder: &Path, scope: &str) -> Vec<Value> {
 
 /// What a skill's frontmatter says that a provider's list shows.
 #[derive(Debug, Default, PartialEq)]
-struct Frontmatter {
-    description: Option<String>,
+pub(crate) struct Frontmatter {
+    pub(crate) description: Option<String>,
     /// `disable-model-invocation`: only a person can start it.
     user_invocation_only: bool,
     /// `user-invocable`: `Some(false)` when only the agent may start it.
@@ -170,7 +170,7 @@ struct Frontmatter {
 /// `parseSkillFrontmatter`, for the keys it reads: the block between the opening `---` and the
 /// next, as top-level `key: value` lines whose values may be quoted or a `|` or `>` block. A
 /// file without one has none of them.
-fn frontmatter(text: &str) -> Frontmatter {
+pub(crate) fn frontmatter(text: &str) -> Frontmatter {
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("---") {
         return Frontmatter::default();

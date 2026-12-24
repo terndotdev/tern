@@ -128,7 +128,9 @@ pub fn leads_to(link: &Path, target: &Path) -> io::Result<bool> {
         Err(error) => return missing(error),
     };
     if kind.is_symlink() {
-        return Ok(crate::plain(std::fs::read_link(link)?) == crate::plain(target.to_owned()));
+        // Windows keeps a link's path without `..`.
+        let target = crate::plain(std::path::absolute(target)?);
+        return Ok(crate::plain(std::fs::read_link(link)?) == target);
     }
     if !kind.is_file() {
         return Ok(false);
@@ -193,5 +195,23 @@ mod tests {
         assert!(file.exists());
         assert!(to_folder.symlink_metadata().is_err());
         assert!(to_file.symlink_metadata().is_err());
+    }
+
+    /// On Windows a path may hold `/` too, which a junction's own may not.
+    #[test]
+    fn a_link_leads_to_a_folder_however_its_path_is_written() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = crate::canonicalize(scratch.path()).unwrap();
+        let (folder, link) = (root.join("config/skills"), root.join("to folder"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("inside.txt"), "inside").unwrap();
+
+        make(&folder, &link).unwrap();
+        let inside = std::fs::read_to_string(link.join("inside.txt")).unwrap();
+        assert_eq!(inside, "inside");
+        assert!(leads_to(&link, &folder).unwrap());
+        assert!(leads_to(&link, &root.join("config").join("skills")).unwrap());
+        remove(&link).unwrap();
+        assert!(folder.join("inside.txt").exists());
     }
 }

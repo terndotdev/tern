@@ -63,10 +63,12 @@ pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 pub fn link_folder(target: &Path, link: &Path) -> std::io::Result<()> {
+    // `mklink` takes a `/` in a path for a switch.
+    let (target, link) = (std::path::absolute(target)?, std::path::absolute(link)?);
     let mut command = Command::new("cmd");
     command
         .args(["/d", "/c", "mklink", "/J"])
-        .args([link, target]);
+        .args([&link, &target]);
     run_bounded(command, &format!("mklink /J {}", link.display()))
 }
 

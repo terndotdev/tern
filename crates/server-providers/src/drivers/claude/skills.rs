@@ -4,16 +4,33 @@
 //! there, which every session runs.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use tern_server_provider::{custom_hooks, custom_skills};
 
+/// Where the config folder `claude_home` keeps the user's own skills. An account folder links the
+/// user's (`docs/accounts.md`), so every account has the same.
+pub(super) fn folder(claude_home: &str) -> PathBuf {
+    Path::new(claude_home).join("skills")
+}
+
+/// What [`discover`] and [`hooks`] find, read off the runtime.
+pub(super) async fn listed(claude_home: &str, state_dir: &Path) -> (Vec<Value>, Vec<Value>) {
+    let (home, state) = (claude_home.to_owned(), state_dir.to_path_buf());
+    tokio::task::spawn_blocking(move || (discover(&home, &state), hooks(&home)))
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Claude's skills and hooks were not read.");
+            Default::default()
+        })
+}
+
 /// The skills of the config folder `claude_home` and of tern's folder in the server's `userdata`
 /// folder `state_dir`, by name. Where both have a name, the config folder's is the one listed, as
 /// Claude reads its user skills first.
-pub(super) fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
-    let own = custom_skills::read(&Path::new(claude_home).join("skills"), "user");
+fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
+    let own = custom_skills::read(&folder(claude_home), "user");
     let tern = custom_skills::read(
         &custom_skills::skills_dir(&custom_skills::root(state_dir)),
         "user",
@@ -31,7 +48,7 @@ pub(super) fn discover(claude_home: &str, state_dir: &Path) -> Vec<Value> {
 /// The hooks of the user's settings in the config folder `claude_home` (`settings.json`), which
 /// Claude Code runs in every folder. An account folder links the user's own file
 /// (`docs/accounts.md`), so every account lists the same.
-pub(super) fn hooks(claude_home: &str) -> Vec<Value> {
+fn hooks(claude_home: &str) -> Vec<Value> {
     std::fs::read_to_string(Path::new(claude_home).join("settings.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())

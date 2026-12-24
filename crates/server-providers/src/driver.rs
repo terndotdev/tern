@@ -103,6 +103,12 @@ pub trait Instance: Send + Sync + 'static {
     fn cli_installed_since(&self) -> bool {
         false
     }
+    /// The folders its agent reads the user's own global skills from, in its order, for the
+    /// settings to read and change them (`tern_server_provider::global_skills`). A new skill goes
+    /// to the first. None when tern does not know them, or they are not the user's.
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
     /// Stops what the instance runs; called once it leaves the registry.
     fn close(&self) {}
     /// The instance as its driver's own type, for what only that driver serves.

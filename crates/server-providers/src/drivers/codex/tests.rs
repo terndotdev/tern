@@ -458,6 +458,31 @@ async fn a_managed_check_lists_the_accounts_chatgpt_catalog() {
     );
 }
 
+/// A home of the server's own links its skills to the user's, so a change is made there.
+#[tokio::test]
+async fn an_instances_global_skills_are_in_the_users_home() {
+    let fixture = Fixture::new();
+    let driver = fixture.driver("http://127.0.0.1:1");
+    let home = fixture.root.join("home");
+    let agents = home.join(".agents").join("skills");
+    let shared = fixture.root.join("codex-home");
+    for (config, first) in [
+        (json!({}), home.join(".codex")),
+        (
+            json!({ "homePath": shared.display().to_string() }),
+            shared.clone(),
+        ),
+        (json!({ "setupMode": "managed" }), home.join(".codex")),
+    ] {
+        let instance = fixture.create(&driver, "work", config).await;
+        assert_eq!(
+            instance.skill_folders(),
+            [first.join("skills"), agents.clone()]
+        );
+        instance.close();
+    }
+}
+
 #[tokio::test]
 async fn a_sign_in_change_stops_the_managed_app_servers() {
     let fixture = Fixture::new();
@@ -639,6 +664,7 @@ async fn shadow_requires_a_server_row_and_never_uses_a_personal_launch() {
     assert!(codex.prepare_existing().await.is_err());
     assert!(codex.prepare_managed("lease").await.is_err());
     assert!(codex.text_generation(&json!({})).await.is_err());
+    assert!(instance.skill_folders().is_empty());
     let row = instance.snapshot().refresh().await;
     assert_eq!(row["status"], "error");
     assert_eq!(

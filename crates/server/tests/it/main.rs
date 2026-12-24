@@ -21,6 +21,7 @@ mod own_delegation;
 mod own_device_hub;
 mod own_documents;
 mod own_git_actions;
+mod own_global_skills;
 mod own_legacy_import;
 mod own_mac_app;
 mod own_pages;

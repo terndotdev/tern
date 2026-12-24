@@ -46,12 +46,12 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
     payload
         .and_then(|payload| required(tag, payload))
         .or_else(|| RECORDED.methods.get(tag).map(|scope| vec![scope.clone()]))
-        .or_else(|| own(tag).map(|scope| vec![scope.to_owned()]))?
+        .or_else(|| own(tag).map(|scopes| scopes.iter().map(|&scope| scope.to_owned()).collect()))?
         .into_iter()
         .find(|scope| !held.contains(scope))
 }
 
-/// The scope of a method tern serves that upstream has not: the issues an
+/// The scopes of a method tern serves that upstream has not: the issues an
 /// older app's work board asked for read as a pull request reference does, and the Mac app tab's window is
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
@@ -59,9 +59,11 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// be reads as upstream's runs do, and starting one is acting on it, as are pausing it, giving its
 /// steps other agents and saving a schedule that starts them. So is approving a definition, from
 /// which runs then start, and saving a draft of one. Removing a worktree it made needs
-/// what upstream asks of one that removes any.
-fn own(tag: &str) -> Option<&'static str> {
-    match tag {
+/// what upstream asks of one that removes any. A provider's global skills are files of the user's
+/// own, and changing one changes what its agent is told to do, and may run by itself, in every
+/// session: that asks what a hook does.
+fn own(tag: &str) -> Option<&'static [&'static str]> {
+    Some(match tag {
         "workBoard.issues"
         | "macApp.status"
         | "tern.threadResources.subscribe"
@@ -71,7 +73,7 @@ fn own(tag: &str) -> Option<&'static str> {
         | "workflows.subscribeDefinitions"
         | "workflows.readDefinition"
         | "workflows.history"
-        | "workflows.plan" => Some(ORCHESTRATION_READ),
+        | "workflows.plan" => &[ORCHESTRATION_READ],
         "macApp.subscribeAgentRequests"
         | "macApp.share"
         | "macApp.respond"
@@ -86,17 +88,22 @@ fn own(tag: &str) -> Option<&'static str> {
         | "workflows.deleteTrigger"
         | "workflows.saveDraft"
         | "workflows.approveDefinition"
-        | "workflows.removeDefinition" => Some(ORCHESTRATION_OPERATE),
-        "workflows.removeWorktree" => Some(SOURCE_CONTROL_WRITE),
+        | "workflows.removeDefinition" => &[ORCHESTRATION_OPERATE],
+        "workflows.removeWorktree" => &[SOURCE_CONTROL_WRITE],
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
-        | "previewAutomation.respond" => Some(PREVIEW_OPERATE),
+        | "previewAutomation.respond" => &[PREVIEW_OPERATE],
         "server.checkClaudeAccount"
         | "provider.auth.selectAccount"
         | "provider.codex.shadowSupport"
-        | "provider.codex.createShadow" => Some(PROVIDERS_MANAGE),
-        _ => None,
-    }
+        | "provider.codex.createShadow"
+        | "provider.skills.list"
+        | "provider.skills.read" => &[PROVIDERS_MANAGE],
+        "provider.skills.create" | "provider.skills.update" | "provider.skills.delete" => {
+            &[PROVIDERS_MANAGE, ORCHESTRATION_OPERATE]
+        }
+        _ => return None,
+    })
 }
 
 /// Whether the scope `tag` needs depends on its payload, which the check then reads.
@@ -350,6 +357,36 @@ mod tests {
             Some(PROVIDERS_MANAGE.into())
         );
         assert_eq!(missing(tag, None, &held(&[PROVIDERS_MANAGE])), None);
+    }
+
+    #[test]
+    fn global_skills_are_read_by_who_manages_providers_and_changed_by_who_also_runs_agents() {
+        let everything_else = [
+            ORCHESTRATION_READ,
+            ORCHESTRATION_OPERATE,
+            SETTINGS_WRITE,
+            FILESYSTEM_READ,
+        ];
+        for tag in ["list", "read", "create", "update", "delete"] {
+            let tag = format!("provider.skills.{tag}");
+            assert_eq!(
+                missing(&tag, None, &held(&everything_else)),
+                Some(PROVIDERS_MANAGE.into())
+            );
+        }
+        let manager = held(&[PROVIDERS_MANAGE]);
+        for tag in ["provider.skills.list", "provider.skills.read"] {
+            assert_eq!(missing(tag, None, &manager), None);
+        }
+        for tag in ["create", "update", "delete"] {
+            let tag = format!("provider.skills.{tag}");
+            assert_eq!(
+                missing(&tag, None, &manager),
+                Some(ORCHESTRATION_OPERATE.into())
+            );
+            let both = held(&[PROVIDERS_MANAGE, ORCHESTRATION_OPERATE]);
+            assert_eq!(missing(&tag, None, &both), None);
+        }
     }
 
     #[test]

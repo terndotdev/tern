@@ -166,6 +166,22 @@ impl Status {
         }
     }
 
+    /// Lists `skills`, the ones agy finds for the machine, in the snapshots from now on, and in
+    /// those of the folders whose own were not scanned.
+    pub(crate) fn set_skills(&self, skills: Vec<Value>) {
+        let skills = Value::Array(skills);
+        let mut inner = self.lock();
+        for folder in inner.draft["workspaceSnapshots"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter(|folder| folder["slashCommandsPending"] == true)
+        {
+            folder["skills"] = skills.clone();
+        }
+        inner.draft["skills"] = skills;
+    }
+
     fn sign_in_message(&self) -> String {
         if self.uses_credentials {
             format!(
@@ -342,8 +358,8 @@ impl Status {
                 .filter(|commands| !commands.is_null())
                 .or_else(|| inner.workspace_commands.get(cwd).cloned())
                 .unwrap_or_else(|| object["slashCommands"].clone());
-            let previous_skills = workspace.map(|entry| entry["skills"].clone());
-            let entry = workspace_entry(cwd, &now, commands, skills, previous_skills);
+            let known = workspace.map_or(&object["skills"], |entry| &entry["skills"]);
+            let entry = workspace_entry(cwd, &now, commands, skills, known);
             object.insert(
                 "workspaceSnapshots".into(),
                 replace_workspace(&entries, cwd, entry),
@@ -391,9 +407,9 @@ impl Status {
         draft["slashCommands"] = commands.clone();
         if let Some(cwd) = cwd {
             let entries = draft["workspaceSnapshots"].clone();
-            let previous_skills =
-                find_workspace(&entries, cwd).map(|entry| entry["skills"].clone());
-            let entry = workspace_entry(cwd, &now(), commands, skills, previous_skills);
+            let known = find_workspace(&entries, cwd)
+                .map_or_else(|| draft["skills"].clone(), |entry| entry["skills"].clone());
+            let entry = workspace_entry(cwd, &now(), commands, skills, &known);
             draft["workspaceSnapshots"] = replace_workspace(&entries, cwd, entry);
         }
         true
@@ -642,17 +658,18 @@ fn find_workspace<'a>(entries: &'a Value, cwd: &str) -> Option<&'a Value> {
     entries.as_array()?.iter().find(|entry| entry["cwd"] == cwd)
 }
 
-/// A folder's entry. Without a skill scan of its own it stays pending, so the registry scans it.
+/// A folder's entry. Without a skill scan of its own it stays pending with the skills `known` for
+/// it, those it had or the machine's, so the registry scans it.
 fn workspace_entry(
     cwd: &str,
     now: &str,
     commands: Value,
     skills: Option<Value>,
-    previous_skills: Option<Value>,
+    known: &Value,
 ) -> Value {
     let pending = skills.is_none();
     let skills = skills
-        .or(previous_skills.filter(|skills| !skills.is_null()))
+        .or_else(|| known.is_array().then(|| known.clone()))
         .unwrap_or_else(|| json!([]));
     let mut entry =
         json!({ "cwd": cwd, "checkedAt": now, "slashCommands": commands, "skills": skills });

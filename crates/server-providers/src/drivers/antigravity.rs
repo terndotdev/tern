@@ -37,7 +37,7 @@ mod text;
 pub(crate) mod usage;
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -56,8 +56,9 @@ use settings::{Mode, Settings};
 use status::{Probe, Status};
 use tern_server_acp_antigravity::host::AntigravityHost;
 use tern_server_acp_antigravity::native::runtime_temp::retire_runtime_temp_dirs;
-use tern_server_acp_antigravity::profile::BrowserHelper;
+use tern_server_acp_antigravity::profile::{BrowserHelper, skill_folders};
 use tern_server_paths::programs;
+use tern_server_provider::custom_skills;
 
 pub use keychain::login_keychain;
 pub use probe::KeychainReader;
@@ -320,6 +321,37 @@ impl Core {
         } else {
             &self.settings.gemini_home
         }
+    }
+
+    /// The folders of the user's own global skills. A managed profile links the user's.
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        if self.managed() {
+            skill_folders(&self.settings.user_home.join(".gemini"))
+        } else {
+            skill_folders(&self.settings.gemini_home)
+        }
+    }
+
+    /// What a check reads of agy's configuration, off the runtime. `None` when the disk answers no
+    /// sooner than a probe may take.
+    async fn configured(&self) -> Option<Configured> {
+        let profile = self.profile_directory().to_path_buf();
+        let mut folders = self.skill_folders();
+        folders.push(custom_skills::agents_skills_dir(&custom_skills::root(
+            &self.host.state_dir,
+        )));
+        let read = tokio::task::spawn_blocking(move || Configured {
+            hooks: global_hooks(&profile),
+            skills: global_skills(&folders),
+            text_generation: text_generation_available(&profile),
+        });
+        let failure = match tokio::time::timeout(self.probe_timeout(), read).await {
+            Ok(Ok(configured)) => return Some(configured),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the disk took too long".to_owned(),
+        };
+        tracing::warn!(instance = %self.id, %failure, "Antigravity's hooks and skills were not read.");
+        None
     }
 
     /// The model catalog's default chat model (`defaultModel`).
@@ -679,9 +711,14 @@ impl Core {
             .unwrap_or(Probe::TimedOut {
                 seconds: timeout.as_secs(),
             });
-        let text_generation = matches!(probe, Probe::Ready { .. }) && self.text_generation();
-        self.status
-            .set_hooks(global_hooks(self.profile_directory()));
+        let configured = self.configured().await;
+        let text_generation = matches!(probe, Probe::Ready { .. })
+            && configured.as_ref().is_some_and(|read| read.text_generation);
+        // What was not read stays listed as it was.
+        if let Some(Configured { hooks, skills, .. }) = configured {
+            self.status.set_hooks(hooks);
+            self.status.set_skills(skills);
+        }
         let draft = self
             .status
             .apply_check(before, &probe, text_generation, defer_failure);
@@ -690,6 +727,27 @@ impl Core {
         }
         self.stamp(draft)
     }
+}
+
+/// What agy's configuration on disk says for the machine.
+struct Configured {
+    hooks: Vec<Value>,
+    skills: Vec<Value>,
+    /// [`text_generation_available`].
+    text_generation: bool,
+}
+
+/// The skills agy finds for the machine in `folders`: the user's own, then the ones written in
+/// tern. The first of a name is the one listed.
+fn global_skills(folders: &[PathBuf]) -> Vec<Value> {
+    let mut names = HashSet::new();
+    let mut skills: Vec<Value> = folders
+        .iter()
+        .flat_map(|folder| custom_skills::read(folder, "user"))
+        .filter(|skill| names.insert(skill["name"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    skills.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
+    skills
 }
 
 /// The hooks agy runs from the global `hooks.json` of `profile`, its `--gemini-dir`, in every
@@ -806,6 +864,10 @@ impl Instance for AntigravityInstance {
 
     fn auth(&self) -> Option<Arc<AuthFlow>> {
         self.auth.clone()
+    }
+
+    fn skill_folders(&self) -> Vec<PathBuf> {
+        self.core.skill_folders()
     }
 
     fn close(&self) {
