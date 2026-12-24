@@ -349,7 +349,8 @@ async fn checked(
     for parameter in &template.parameters {
         let mut value = given
             .shift_remove(&*parameter.name)
-            .filter(|value| !value.is_null());
+            .filter(|value| !value.is_null())
+            .or_else(|| parameter.default.clone());
         if value.is_none()
             && parameter.kind == ParameterKind::ProjectModel
             && let Some(project) = &subject
@@ -579,7 +580,9 @@ impl From<EngineError> for WorkflowRequestError {
         let reason = match error {
             EngineError::Off => WorkflowErrorReason::Off,
             EngineError::NotRegistered { .. } => WorkflowErrorReason::NotFound,
-            EngineError::Input { .. } => WorkflowErrorReason::Invalid,
+            EngineError::Input { .. } | EngineError::NotStartedSo { .. } => {
+                WorkflowErrorReason::Invalid
+            }
             EngineError::Plan { .. } => WorkflowErrorReason::Failed,
             EngineError::Store(error) => return error.into(),
         };

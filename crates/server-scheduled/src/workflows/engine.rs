@@ -42,6 +42,7 @@ use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
+use super::definitions::Defined;
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool};
 use super::pools::{self, Beginning, Begun};
 use super::questions::{self, Answer, Question, QuestionError, Respondent};
@@ -71,7 +72,8 @@ pub type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// them.
 pub type PlanOf = Arc<dyn Fn(&Value) -> Result<Plan, String> + Send + Sync>;
 
-/// One version of a workflow: what a person gives it, and what builds a run's plan from that.
+/// One version of a workflow, tern's own or a definition's: what a person gives it, and what builds
+/// a run's plan from that.
 #[derive(Clone)]
 pub struct Template {
     pub workflow: String,
@@ -80,9 +82,12 @@ pub struct Template {
     /// ([`super::requests`]).
     pub parameters: Vec<Parameter>,
     pub plan: PlanOf,
+    /// What the definition it was compiled from says of it; `None` for one of tern's own.
+    pub defined: Option<Defined>,
 }
 
 impl Template {
+    /// One of tern's own, which a person or a schedule can start.
     pub fn new(
         workflow: &str,
         version: u32,
@@ -94,6 +99,7 @@ impl Template {
             version,
             parameters: parameters.to_vec(),
             plan: Arc::new(plan),
+            defined: None,
         }
     }
 
@@ -110,6 +116,26 @@ impl Template {
         })?;
         Ok(plan)
     }
+
+    /// Whether `by` may start its runs, as its definition says.
+    pub(super) fn startable(&self, by: Start) -> Result<(), EngineError> {
+        match &self.defined {
+            Some(defined) if !defined.starts.contains(&by) => Err(EngineError::NotStartedSo {
+                workflow: self.workflow.clone(),
+                by,
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// What starts a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    /// Someone who asks for it.
+    Manual,
+    /// A schedule a person saved ([`super::triggers`]).
+    Schedule,
 }
 
 /// One of the inputs a person gives a template.
@@ -118,6 +144,10 @@ pub struct Parameter {
     pub name: Cow<'static, str>,
     pub kind: ParameterKind,
     pub required: bool,
+    /// What it is when a start leaves it out, such as the agent a definition gives a role.
+    pub default: Option<Value>,
+    /// For the person who fills it in.
+    pub description: Option<String>,
 }
 
 impl Parameter {
@@ -126,6 +156,8 @@ impl Parameter {
             name: Cow::Borrowed(name),
             kind,
             required,
+            default: None,
+            description: None,
         }
     }
 }
@@ -263,6 +295,11 @@ pub enum EngineError {
         /// The versions of the workflow this tern has.
         available: Vec<u32>,
     },
+    /// The workflow's definition does not let `by` start it.
+    NotStartedSo {
+        workflow: String,
+        by: Start,
+    },
     /// The template refused the run's inputs.
     Input {
         workflow: String,
@@ -307,6 +344,22 @@ impl std::fmt::Display for EngineError {
                     ),
                 }
             }
+            Self::NotStartedSo {
+                workflow,
+                by: Start::Manual,
+            } => write!(
+                f,
+                "Only a schedule starts the {workflow} workflow, as its definition says. Save a \
+                 schedule for it, or change its definition."
+            ),
+            Self::NotStartedSo {
+                workflow,
+                by: Start::Schedule,
+            } => write!(
+                f,
+                "No schedule starts the {workflow} workflow, as its definition says. Start it \
+                 yourself, or change its definition."
+            ),
             Self::Input { workflow, why } => {
                 write!(
                     f,
@@ -516,6 +569,7 @@ impl Engine {
             return Err(EngineError::Off);
         }
         let template = self.template(&run.workflow, run.version)?;
+        template.startable(Start::Manual)?;
         template.plan(&run.input)?;
         let (run, started) = self.store.blocking(move |store| store.start(&run)).await?;
         if started {

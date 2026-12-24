@@ -1,0 +1,996 @@
+//! The format of a workflow definition (`docs/workflow-definitions.md`), and the [`Plan`] one is
+//! compiled to.
+//!
+//! - A definition is data. Its steps are an agent's turn, a question to a person and tern's own
+//!   operations ([`Do`]), so nothing in one is run as a command or a script, and a field this
+//!   version does not know is refused rather than left out of what a person approves.
+//! - An agent's prompt is fixed words. What the run was started with and what earlier steps
+//!   produced is quoted after them, each in a tag, so whoever approves a definition reads all that
+//!   an agent is told besides the material it works on. Characters that show nothing of what they
+//!   say are refused for the same reason ([`is_hidden`]).
+//! - Everything a run relies on is checked here: the names of steps, roles and inputs, the fields
+//!   of outputs that steps read, and then the graph itself ([`Plan::validate`]).
+//! - The same definition compiles to the same plan for good, since runs that wait for a person for
+//!   months build it again. A change to what one means is a new [`FORMAT`].
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tern_server_threads::turns::intake::model_selection;
+
+use crate::workflows::StepKind;
+use crate::workflows::agent::{AgentStep, StepWorktree, continuing, quoting};
+use crate::workflows::builtin;
+use crate::workflows::engine::{Parameter, ParameterKind, Start};
+use crate::workflows::plan::{
+    Ask, Choice, End, Ending, Plan, PlanStep, Source, Target, Transition,
+};
+use crate::workflows::templates::implement_review;
+use crate::workflows::triggers::schedule_of;
+use crate::workflows::workspace::changes::REVISION;
+
+/// The format this version of tern reads.
+pub const FORMAT: u64 = 1;
+
+/// How long a definition may be, in bytes of its JSON, which keeps every prompt in it under the
+/// 120,000 UTF-16 units a message can have.
+const SIZE_LIMIT: usize = 100 * 1024;
+const STEPS_LIMIT: usize = 50;
+const NAME_LIMIT: usize = 40;
+const TITLE_LIMIT: usize = 200;
+/// How long the words a start gives an input may be, in UTF-16 units.
+const TEXT_LIMIT: usize = 20_000;
+const TIMEOUT_LIMIT: u32 = 24 * 60;
+
+/// The modes an agent can work in, and whether it can send something where others see it without
+/// anyone being asked.
+const ACCESS: [(&str, bool); 4] = [
+    ("approval-required", false),
+    ("auto-accept-edits", false),
+    ("auto", true),
+    ("full-access", true),
+];
+
+const UNANSWERED: &str = "The question ended without a decision.";
+
+/// A definition that a run could follow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Definition {
+    /// The whole of it as it was written.
+    pub content: Value,
+    /// Names exactly this content ([`hash`]).
+    pub hash: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub starts: Vec<Start>,
+    /// When it says a schedule could start it. It starts nothing: a person saves the schedule.
+    pub schedule: Option<Value>,
+    pub parameters: Vec<Parameter>,
+    /// The plan of a run that was given every input.
+    pub plan: Plan,
+}
+
+/// What names a definition's `content`, however its keys are ordered and its text is laid out.
+pub fn hash(content: &Value) -> String {
+    digest(&sorted(content).to_string())
+}
+
+/// What names `text`, such as that of a file that holds no definition.
+fn digest(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => {
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_by_key(|(name, _)| *name);
+            let fields = fields.into_iter();
+            Value::Object(
+                fields
+                    .map(|(name, value)| (name.clone(), sorted(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        value => value.clone(),
+    }
+}
+
+/// Whether `name` can name a definition, and so its file on every system.
+pub fn is_name(name: &str) -> bool {
+    // Windows keeps these for devices, whatever follows the first dot.
+    let device = ["con", "prn", "aux", "nul"].contains(&name)
+        || ["com", "lpt"].iter().any(|port| {
+            let number = name.strip_prefix(port);
+            number.is_some_and(|number| number.len() == 1 && number != "0")
+        });
+    is_slug(name) && !device
+}
+
+/// Lowercase letters, digits and hyphens, not starting with a hyphen.
+fn is_slug(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    (1..=NAME_LIMIT).contains(&text.len()) && !text.starts_with('-') && text.bytes().all(plain)
+}
+
+/// A letter, then letters, digits and what else `also` takes.
+fn is_word(text: &str, also: fn(u8) -> bool) -> bool {
+    text.len() <= NAME_LIMIT
+        && text.starts_with(|first: char| first.is_ascii_alphabetic())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || also(byte))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    name: String,
+    title: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    on: Vec<Value>,
+    #[serde(default)]
+    inputs: Vec<Value>,
+    #[serde(default)]
+    roles: Vec<Value>,
+    start: Value,
+    steps: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StartType {
+    Manual,
+    Schedule,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartPart {
+    r#type: StartType,
+    schedule: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum InputType {
+    Project,
+    Text,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct InputPart {
+    name: String,
+    r#type: InputType,
+    required: Option<bool>,
+    max_length: Option<usize>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RolePart {
+    name: String,
+    /// The agent it has when a start names no other: a provider instance, a model and its options.
+    agent: Option<Value>,
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepPart {
+    id: String,
+    agent: Option<Value>,
+    ask: Option<Value>,
+    r#do: Option<String>,
+    with: Option<Value>,
+    next: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AgentPart {
+    role: String,
+    access: String,
+    prompt: String,
+    worktree: Option<String>,
+    base: Option<From>,
+    #[serde(default)]
+    quotes: Vec<Quote>,
+    continues: Option<String>,
+    timeout_minutes: Option<u32>,
+    #[serde(default)]
+    publishes: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Quote {
+    tag: String,
+    from: From,
+}
+
+/// Where a value comes from: words the run was started with, or what an earlier step produced.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct From {
+    input: Option<String>,
+    step: Option<String>,
+    /// All the step produced without it.
+    field: Option<String>,
+    /// Only some of the paths here run the step.
+    #[serde(default)]
+    optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskPart {
+    title: String,
+    text: Option<Value>,
+    choices: Vec<ChoicePart>,
+    #[serde(default)]
+    references: Vec<String>,
+    unanswered: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ChoicePart {
+    value: String,
+    description: Option<String>,
+    #[serde(default)]
+    require_reason: bool,
+    /// The step that read the changes picking it approves.
+    approves: Option<String>,
+    next: Value,
+}
+
+/// One of tern's own operations, with what it is given.
+enum Do {
+    /// Reads what an agent's step changed in its worktree ([`builtin::CHANGES`]).
+    Changes(ChangesPart),
+    /// Says how a round of work, its changes and their review went ([`builtin::SUMMARIZE`]).
+    Summarize(SummaryPart),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangesPart {
+    step: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryPart {
+    work: String,
+    changes: String,
+    review: String,
+    #[serde(default)]
+    last: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BranchPart {
+    on: String,
+    cases: Vec<CasePart>,
+    otherwise: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CasePart {
+    is: String,
+    next: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkPart {
+    branches: Vec<String>,
+    join: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndPart {
+    end: EndType,
+    detail: Option<String>,
+    result: Option<From>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EndType {
+    Completed,
+    Stopped,
+    Skipped,
+}
+
+enum Work {
+    Agent(AgentPart),
+    Ask(AskPart),
+    Do(Do),
+}
+
+/// What a step reads in an output or an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Text,
+    /// Text, or nothing.
+    Maybe,
+    /// All an agent's step produced, which is quoted as what the agent answered.
+    Answer,
+    Other,
+}
+
+impl Work {
+    /// The fields of its output that other steps may read.
+    fn fields(&self) -> &'static [(&'static str, Holds)] {
+        match self {
+            Self::Agent(_) => &[("answer", Holds::Text), ("model", Holds::Text)],
+            Self::Ask(_) => &[("reason", Holds::Maybe)],
+            Self::Do(Do::Changes(_)) => &[
+                ("patch", Holds::Text),
+                ("branch", Holds::Text),
+                ("baseRef", Holds::Text),
+                ("baseCommit", Holds::Text),
+                ("files", Holds::Other),
+                ("added", Holds::Other),
+                ("deleted", Holds::Other),
+            ],
+            Self::Do(Do::Summarize(_)) => &[
+                ("result", Holds::Text),
+                ("verification", Holds::Text),
+                ("review", Holds::Text),
+                ("text", Holds::Text),
+            ],
+        }
+    }
+}
+
+/// `value` as a part of a definition, which `what` names for a person.
+fn part<T: DeserializeOwned>(what: &str, value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| format!("{what} cannot be read: {error}."))
+}
+
+fn listed<T: DeserializeOwned>(what: &str, values: Vec<Value>) -> Result<Vec<T>, String> {
+    let values = values.into_iter().enumerate();
+    values
+        .map(|(at, value)| part(&format!("{what} {}", at + 1), value))
+        .collect()
+}
+
+fn said(text: Option<String>) -> Option<String> {
+    let text = text.map(|text| text.trim().to_owned());
+    text.filter(|text| !text.is_empty())
+}
+
+/// The definition `content` is. `Err` says what is wrong with it, for whoever wrote it.
+pub fn read(content: Value) -> Result<Definition, String> {
+    let format = &content["format"];
+    if format.as_u64() != Some(FORMAT) {
+        return Err(match format.as_u64() {
+            Some(newer) if newer > FORMAT => format!(
+                "it is in format {newer}, and this version of tern reads format {FORMAT}. Update \
+                 tern to use it."
+            ),
+            _ => format!("it needs \"format\": {FORMAT}, which says how to read the rest."),
+        });
+    }
+    let size = content.to_string().len();
+    if size > SIZE_LIMIT {
+        return Err(format!(
+            "it is {size} bytes long, and can have at most {SIZE_LIMIT}."
+        ));
+    }
+    if let Some(text) = hiding(&content) {
+        let hidden = text.chars().find(|&letter| is_hidden(letter));
+        return Err(format!(
+            "it has the character {:?}, which no one reading it would see. Write the text without \
+             it.",
+            hidden.unwrap_or_default()
+        ));
+    }
+    let mut rest = content.clone();
+    if let Some(rest) = rest.as_object_mut() {
+        rest.shift_remove("format");
+    }
+    let document: Document = part("it", rest)?;
+    if !is_name(&document.name) {
+        return Err(format!(
+            "{:?} cannot name it. A name has at most {NAME_LIMIT} lowercase letters, digits and \
+             hyphens, and is no name that Windows keeps for a device.",
+            document.name
+        ));
+    }
+    let title = said(document.title);
+    let longer = |title: &String| title.chars().count() > TITLE_LIMIT;
+    if title.as_ref().is_some_and(longer) {
+        return Err(format!(
+            "its title is longer than {TITLE_LIMIT} characters."
+        ));
+    }
+    let (starts, schedule) = starts(document.on)?;
+    let inputs: Vec<InputPart> = listed("input", document.inputs)?;
+    let roles: Vec<RolePart> = listed("role", document.roles)?;
+    let parameters = parameters(inputs, roles)?;
+    if document.steps.len() > STEPS_LIMIT {
+        return Err(format!("it has more than {STEPS_LIMIT} steps."));
+    }
+    let steps = steps(document.steps)?;
+    let works = steps.iter().map(|step| (step.id.as_str(), &step.work));
+    let compiler = Compiler {
+        parameters: &parameters,
+        works: works.collect(),
+    };
+    let start = compiler.target("its start", document.start)?;
+    let steps = steps.iter().map(|step| compiler.step(step));
+    let plan = Plan::new(start, steps.collect::<Result<_, _>>()?);
+    plan.validate().map_err(|error| format!("{error}."))?;
+    Ok(Definition {
+        hash: hash(&content),
+        content,
+        name: document.name,
+        title,
+        description: said(document.description),
+        starts,
+        schedule,
+        parameters,
+        plan,
+    })
+}
+
+/// A text in `value` with something in it that a person would not see.
+fn hiding(value: &Value) -> Option<&str> {
+    let hides = |text: &&str| text.contains(is_hidden);
+    match value {
+        Value::String(text) => Some(text.as_str()).filter(hides),
+        Value::Array(items) => items.iter().find_map(hiding),
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(name, value)| Some(name.as_str()).filter(hides).or_else(|| hiding(value))),
+        _ => None,
+    }
+}
+
+/// Whether a screen shows nothing of `letter` while an agent reads it, or shows what is around it
+/// in another order: control characters, the ones that turn the direction of text, and the tags
+/// and variation selectors that can spell out whole sentences unseen. The joiners that emoji and
+/// some scripts are written with stay.
+fn is_hidden(letter: char) -> bool {
+    let control = letter.is_control() && !matches!(letter, '\n' | '\r' | '\t');
+    control
+        || matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(letter, '\u{2060}'..='\u{2064}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// What may start it, and the schedule it names. A person starts one that does not say.
+fn starts(on: Vec<Value>) -> Result<(Vec<Start>, Option<Value>), String> {
+    let (mut starts, mut suggested) = (Vec::new(), None);
+    for part in listed::<StartPart>("trigger", on)? {
+        let start = match part.r#type {
+            StartType::Manual => Start::Manual,
+            StartType::Schedule => Start::Schedule,
+        };
+        if starts.contains(&start) {
+            return Err("its \"on\" names one trigger twice.".to_owned());
+        }
+        starts.push(start);
+        if let Some(schedule) = part.schedule {
+            if start != Start::Schedule {
+                return Err("only a trigger of type schedule has a schedule.".to_owned());
+            }
+            let schedule = schedule_of(&schedule).ok_or(
+                "its schedule is neither an interval of a minute to a year nor a time of day.",
+            )?;
+            suggested = Some(schedule);
+        }
+    }
+    if starts.is_empty() {
+        starts.push(Start::Manual);
+    }
+    Ok((starts, suggested))
+}
+
+/// The inputs a start gives, the roles' agents last: one left out can be the project's own model,
+/// so the project comes first.
+fn parameters(inputs: Vec<InputPart>, roles: Vec<RolePart>) -> Result<Vec<Parameter>, String> {
+    let mut parameters: Vec<Parameter> = Vec::new();
+    for input in inputs {
+        let (name, required) = (&input.name, input.required.unwrap_or(true));
+        let kind = match input.r#type {
+            InputType::Text => {
+                let limit = input.max_length.unwrap_or(TEXT_LIMIT);
+                if !(1..=TEXT_LIMIT).contains(&limit) {
+                    return Err(format!(
+                        "the input {name} has a maxLength out of 1 to {TEXT_LIMIT}."
+                    ));
+                }
+                ParameterKind::Text { limit }
+            }
+            InputType::Project if input.max_length.is_some() || !required => {
+                return Err(format!(
+                    "the input {name} is a project, which has no maxLength and is always required."
+                ));
+            }
+            InputType::Project => ParameterKind::Project,
+        };
+        parameters.push(Parameter {
+            name: Cow::Owned(input.name),
+            kind,
+            required,
+            default: None,
+            description: said(input.description),
+        });
+    }
+    let projects = parameters
+        .iter()
+        .filter(|has| has.kind == ParameterKind::Project);
+    if projects.count() > 1 {
+        return Err("it has more than one input of type project.".to_owned());
+    }
+    parameters.sort_by_key(|has| has.kind != ParameterKind::Project);
+    for role in roles {
+        let default = role.agent.map(|agent| {
+            model_selection(Some(&agent)).map_err(|_| {
+                format!(
+                    "the agent of the role {} is not an instanceId and a model, with or without \
+                     options.",
+                    role.name
+                )
+            })
+        });
+        let default = default.transpose()?;
+        parameters.push(Parameter {
+            name: Cow::Owned(role.name),
+            kind: match default {
+                Some(_) => ParameterKind::Model,
+                None => ParameterKind::ProjectModel,
+            },
+            required: true,
+            default,
+            description: said(role.description),
+        });
+    }
+    let mut names = HashSet::new();
+    for Parameter { name, .. } in &parameters {
+        if !is_word(name, |_| false) {
+            return Err(format!(
+                "{name:?} cannot name an input or a role. A name is a letter and then letters and \
+                 digits, at most {NAME_LIMIT} in all."
+            ));
+        }
+        if !names.insert(name) {
+            return Err(format!("two of its inputs and roles are named {name}."));
+        }
+    }
+    Ok(parameters)
+}
+
+struct Step {
+    id: String,
+    work: Work,
+    next: Option<Value>,
+}
+
+fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
+    let mut read: Vec<Step> = Vec::new();
+    for (at, value) in steps.into_iter().enumerate() {
+        // Whoever wrote it finds a step by its id sooner than by its place.
+        let what = match value["id"].as_str() {
+            Some(id) if is_slug(id) => format!("step {id}"),
+            _ => format!("step {}", at + 1),
+        };
+        let step: StepPart = part(&what, value)?;
+        if !is_slug(&step.id) {
+            return Err(format!(
+                "{what} has the id {:?}. An id has at most {NAME_LIMIT} lowercase letters, digits \
+                 and hyphens.",
+                step.id
+            ));
+        }
+        // The rest is checked by looking steps up by their ids.
+        if read.iter().any(|known| known.id == step.id) {
+            return Err(format!("two steps have the id {}.", step.id));
+        }
+        if step.with.is_some() && step.r#do.is_none() {
+            return Err(format!(
+                "{what} has \"with\", which goes with \"do\" alone."
+            ));
+        }
+        let work = match (step.agent, step.ask, step.r#do) {
+            (Some(agent), None, None) => Work::Agent(part(&what, agent)?),
+            (None, Some(ask), None) => Work::Ask(part(&what, ask)?),
+            (None, None, Some(name)) => Work::Do(operation(&what, &name, step.with)?),
+            _ => {
+                return Err(format!(
+                    "{what} needs exactly one of \"agent\", \"ask\" and \"do\"."
+                ));
+            }
+        };
+        read.push(Step {
+            id: step.id,
+            work,
+            next: step.next,
+        });
+    }
+    Ok(read)
+}
+
+fn operation(what: &str, name: &str, with: Option<Value>) -> Result<Do, String> {
+    let with = with.unwrap_or_else(|| json!({}));
+    match name {
+        builtin::CHANGES => part(what, with).map(Do::Changes),
+        builtin::SUMMARIZE => part(what, with).map(Do::Summarize),
+        _ => Err(format!(
+            "{what} does {name:?}, which is none of tern's operations: {}, {}. A definition runs \
+             no command and no script.",
+            builtin::CHANGES,
+            builtin::SUMMARIZE
+        )),
+    }
+}
+
+/// Runs `step` after `of`, once.
+fn after(step: PlanStep, of: &str) -> PlanStep {
+    if step.after.iter().any(|known| known == of) {
+        step
+    } else {
+        step.after(of)
+    }
+}
+
+struct Compiler<'a> {
+    parameters: &'a [Parameter],
+    works: HashMap<&'a str, &'a Work>,
+}
+
+impl Compiler<'_> {
+    fn step(&self, step: &Step) -> Result<PlanStep, String> {
+        let (id, what) = (&step.id, format!("step {}", step.id));
+        let next = match &step.next {
+            Some(next) => self.transition(&what, &step.work, next.clone())?,
+            None => Transition::To(Target::End(End::new(Ending::Completed))),
+        };
+        match &step.work {
+            Work::Ask(_) if step.next.is_some() => Err(format!(
+                "{what} is a question, which goes on by its choices and has no \"next\"."
+            )),
+            Work::Ask(ask) => self.ask(id, &what, ask),
+            Work::Agent(agent) => Ok(self.agent(id, &what, agent)?.then(next)),
+            Work::Do(does) => Ok(self.does(id, &what, does)?.then(next)),
+        }
+    }
+
+    fn agent(&self, id: &str, what: &str, agent: &AgentPart) -> Result<PlanStep, String> {
+        let kind = |kind: ParameterKind| self.parameters.iter().find(|has| has.kind == kind);
+        let project = kind(ParameterKind::Project).ok_or_else(|| {
+            format!("{what} has an agent work, so the workflow needs an input of type project.")
+        })?;
+        let role = self.parameters.iter().find(|has| has.name == agent.role);
+        if !role.is_some_and(|role| is_role(role.kind)) {
+            return Err(format!(
+                "{what} is for the role {:?}, which the definition does not have.",
+                agent.role
+            ));
+        }
+        let access = ACCESS.iter().find(|(mode, _)| *mode == agent.access);
+        let Some((_, unasked)) = access else {
+            return Err(format!(
+                "{what} has the access {:?}, which is none of {}.",
+                agent.access,
+                ACCESS.map(|(mode, _)| mode).join(", ")
+            ));
+        };
+        if agent.prompt.trim().is_empty() {
+            return Err(format!("{what} asks its agent nothing."));
+        }
+        let minutes = agent.timeout_minutes;
+        if minutes.is_some_and(|minutes| !(1..=TIMEOUT_LIMIT).contains(&minutes)) {
+            return Err(format!(
+                "{what} has a timeoutMinutes out of 1 to {TIMEOUT_LIMIT}."
+            ));
+        }
+        let base = match &agent.base {
+            Some(_) if agent.worktree.is_none() => {
+                return Err(format!("{what} has a base without a worktree."));
+            }
+            Some(From { step: Some(_), .. }) => {
+                return Err(format!(
+                    "{what} takes its base from a step, not from an input."
+                ));
+            }
+            Some(from) => Some(self.source(what, from)?.0),
+            None => None,
+        };
+        let worktree = agent.worktree.clone();
+        let mut step = AgentStep {
+            project_id: Source::input(&format!("/{}", project.name)),
+            model_selection: Source::input(&format!("/{}", agent.role)),
+            runtime_mode: Source::Value(json!(agent.access)),
+            interaction_mode: Source::Value(json!("default")),
+            prompt: Source::Value(json!(agent.prompt)),
+            timeout_minutes: minutes.map(|minutes| Source::Value(json!(minutes))),
+            worktree: worktree.map(|name| StepWorktree { name, base }),
+        }
+        .plan(id);
+        if let Some(of) = &agent.continues {
+            let same = matches!(self.work(what, of)?, Work::Agent(earlier) if
+                (&earlier.role, &earlier.access, &earlier.worktree)
+                    == (&agent.role, &agent.access, &agent.worktree));
+            if !same {
+                return Err(format!(
+                    "{what} continues step {of}, which is not an agent's of the same role, access \
+                     and worktree."
+                ));
+            }
+            step = continuing(step, of);
+        }
+        for Quote { tag, from } in &agent.quotes {
+            if !is_word(tag, |byte| byte == b'_') {
+                return Err(format!(
+                    "{what} quotes in the tag {tag:?}. A tag is a letter and then letters, digits \
+                     and underscores."
+                ));
+            }
+            let (source, holds) = self.source(what, from)?;
+            if holds == Holds::Other {
+                return Err(format!("{what} quotes in the tag {tag} what is no text."));
+            }
+            step = quoting(step, tag, source);
+        }
+        step.publishes = *unasked || agent.publishes;
+        Ok(step)
+    }
+
+    fn does(&self, id: &str, what: &str, does: &Do) -> Result<PlanStep, String> {
+        match does {
+            Do::Changes(ChangesPart { step }) => match self.work(what, step)? {
+                Work::Agent(AgentPart {
+                    worktree: Some(worktree),
+                    ..
+                }) => Ok(builtin::changes(id, worktree).after(step)),
+                _ => Err(format!(
+                    "{what} reads what step {step} changed, which is not an agent's with a \
+                     worktree."
+                )),
+            },
+            Do::Summarize(SummaryPart {
+                work,
+                changes,
+                review,
+                last,
+            }) => {
+                let fits = matches!(self.work(what, work)?, Work::Agent(_))
+                    && matches!(self.work(what, changes)?, Work::Do(Do::Changes(_)))
+                    && matches!(self.work(what, review)?, Work::Agent(_));
+                if !fits {
+                    return Err(format!(
+                        "{what} needs an agent's step as its work and as its review, and a step \
+                         that does {} as its changes.",
+                        builtin::CHANGES
+                    ));
+                }
+                Ok(implement_review::summing(
+                    id,
+                    [work, changes, review],
+                    *last,
+                ))
+            }
+        }
+    }
+
+    fn ask(&self, id: &str, what: &str, ask: &AskPart) -> Result<PlanStep, String> {
+        if ask.title.trim().is_empty() {
+            return Err(format!("{what} has no title to ask."));
+        }
+        let mut choices = Vec::new();
+        let mut leads = Vec::new();
+        let mut read = ask.references.clone();
+        for part in &ask.choices {
+            let mut choice = Choice::new(&part.value);
+            choice.description.clone_from(&part.description);
+            choice.require_reason = part.require_reason;
+            if let Some(changes) = &part.approves {
+                if !matches!(self.work(what, changes)?, Work::Do(Do::Changes(_))) {
+                    return Err(format!(
+                        "{what} approves what step {changes} read, which does not do {}.",
+                        builtin::CHANGES
+                    ));
+                }
+                choice = choice.approves(Source::output(changes, &format!("/{REVISION}")));
+                read.push(changes.clone());
+            }
+            choices.push(choice);
+            leads.push((part.value.as_str(), self.target(what, part.next.clone())?));
+        }
+        let mut question = Ask::new(Source::Value(json!(ask.title)), choices);
+        question.references.clone_from(&ask.references);
+        question.text = match ask.text.clone() {
+            None => None,
+            Some(Value::String(text)) if text.trim().is_empty() => None,
+            Some(text @ Value::String(_)) => Some(Source::Value(text)),
+            Some(text) => {
+                let from: From = part(what, text)?;
+                let (source, holds) = self.source(what, &from)?;
+                if holds != Holds::Text || from.optional {
+                    return Err(format!(
+                        "{what} shows what is not always text. Name a field that is, such as the \
+                         answer of an agent's step."
+                    ));
+                }
+                read.extend(from.step);
+                Some(source)
+            }
+        };
+        let unanswered = match &ask.unanswered {
+            Some(next) => self.target(what, next.clone())?,
+            None => Target::End(End::new(Ending::Stopped).detail(UNANSWERED)),
+        };
+        let step = PlanStep::ask(id, question).then(Transition::choices(leads, unanswered));
+        Ok(read.iter().fold(step, |step, of| after(step, of)))
+    }
+
+    fn work(&self, what: &str, step: &str) -> Result<&Work, String> {
+        let work = self.works.get(step).copied();
+        work.ok_or_else(|| format!("{what} names step {step}, which the definition lacks."))
+    }
+
+    /// Where `from` reads, and what that holds.
+    fn source(&self, what: &str, from: &From) -> Result<(Source, Holds), String> {
+        match from {
+            From {
+                input: Some(name),
+                step: None,
+                field: None,
+                optional: false,
+            } => {
+                let input = self.parameters.iter().find(|has| has.name == *name);
+                match input.map(|input| input.kind) {
+                    Some(ParameterKind::Text { .. }) => {
+                        Ok((Source::input(&format!("/{name}")), Holds::Text))
+                    }
+                    _ => Err(format!(
+                        "{what} reads the input {name:?}, which is no input of type text."
+                    )),
+                }
+            }
+            From {
+                input: None,
+                step: Some(step),
+                field,
+                optional,
+            } => {
+                let work = self.work(what, step)?;
+                let (pointer, holds) = match field {
+                    None if matches!(work, Work::Agent(_)) => (String::new(), Holds::Answer),
+                    None => (String::new(), Holds::Other),
+                    Some(field) => {
+                        let known = work.fields().iter().find(|(name, _)| name == field);
+                        let Some((_, holds)) = known else {
+                            let known: Vec<_> =
+                                work.fields().iter().map(|(name, _)| *name).collect();
+                            return Err(format!(
+                                "{what} reads the field {field:?} of step {step}, which has {}.",
+                                known.join(", ")
+                            ));
+                        };
+                        (format!("/{field}"), *holds)
+                    }
+                };
+                let source = match optional {
+                    true => Source::maybe(step, &pointer),
+                    false => Source::output(step, &pointer),
+                };
+                Ok((source, holds))
+            }
+            _ => Err(format!(
+                "{what} reads something that is neither {{\"input\": …}} nor {{\"step\": …}}. A \
+                 step can have a \"field\" and be \"optional\"."
+            )),
+        }
+    }
+
+    fn transition(&self, what: &str, work: &Work, next: Value) -> Result<Transition, String> {
+        if next.get("on").is_none() {
+            return self.target(what, next).map(Transition::To);
+        }
+        let branch: BranchPart = part(what, next)?;
+        let field = work.fields().iter().find(|(name, _)| *name == branch.on);
+        if !field.is_some_and(|(_, holds)| *holds == Holds::Text) {
+            return Err(format!(
+                "{what} goes on by its field {:?}, which is no text it always has.",
+                branch.on
+            ));
+        }
+        let cases = branch.cases.into_iter();
+        let cases = cases.map(|case| Ok((json!(case.is), self.target(what, case.next)?)));
+        Ok(Transition::Branch {
+            on: format!("/{}", branch.on),
+            cases: cases.collect::<Result<_, String>>()?,
+            otherwise: self.target(what, branch.otherwise)?,
+        })
+    }
+
+    /// A step by its id, branches that join, or how the run ends.
+    fn target(&self, what: &str, target: Value) -> Result<Target, String> {
+        if let Value::String(step) = target {
+            return Ok(Target::Step(step));
+        }
+        if target.get("branches").is_some() {
+            let ForkPart { branches, join } = part(what, target)?;
+            let branches: Vec<&str> = branches.iter().map(String::as_str).collect();
+            return Ok(Target::fork(&branches, &join));
+        }
+        if target.get("end").is_none() {
+            return Err(format!(
+                "{what} leads to {target}, which is neither the id of a step, \
+                 {{\"branches\": …, \"join\": …}} nor {{\"end\": …}}."
+            ));
+        }
+        let EndPart {
+            end,
+            detail,
+            result,
+        } = part(what, target)?;
+        let mut end = End::new(match end {
+            EndType::Completed => Ending::Completed,
+            EndType::Stopped => Ending::Stopped,
+            EndType::Skipped => Ending::Skipped,
+        });
+        end.detail = said(detail);
+        if result.as_ref().is_some_and(|from| from.step.is_none()) {
+            return Err(format!(
+                "{what} ends the run with a result that is not from a step."
+            ));
+        }
+        let result = result.map(|from| self.source(what, &from));
+        end.result = result.transpose()?.map(|(source, _)| source);
+        Ok(Target::End(end))
+    }
+}
+
+fn is_role(kind: ParameterKind) -> bool {
+    matches!(kind, ParameterKind::Model | ParameterKind::ProjectModel)
+}
+
+/// The `plan` of a run started with `input`, without what reads an input the start left out.
+/// `Err` when that is one the definition requires.
+pub(super) fn given(plan: &Plan, parameters: &[Parameter], input: &Value) -> Result<Plan, String> {
+    let left_out = |name: &str| input[name].is_null();
+    let missing = |has: &&Parameter| has.required && left_out(&has.name);
+    if let Some(missing) = parameters.iter().find(missing) {
+        return Err(format!("the input {} is missing.", missing.name));
+    }
+    let reads = |source: &Source| match source {
+        Source::Input(pointer) => !left_out(pointer.trim_start_matches('/')),
+        _ => true,
+    };
+    let mut plan = plan.clone();
+    for step in &mut plan.steps {
+        // A question always has its choices, so only what it shows can be left out.
+        if let Some(ask) = &mut step.ask {
+            ask.text = ask.text.take().filter(reads);
+        }
+        if step.kind == StepKind::Agent {
+            step.inputs.retain(|input| reads(&input.from));
+        }
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+#[path = "format_tests.rs"]
+mod tests;

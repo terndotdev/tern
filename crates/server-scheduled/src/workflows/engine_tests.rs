@@ -247,6 +247,7 @@ fn templates(versions: &[u32]) -> Templates {
     all.push(Template::new("approval", 1, &[], question_tests::approval));
     all.push(Template::new("opinions", 1, &[], parallel_tests::opinions));
     all.push(Template::new("relay", 1, &[], agents_tests::relay));
+    all.extend(definitions_tests::templates());
     all.extend(pools_tests::templates());
     all.extend(triggers_tests::templates());
     Templates::new(all)
@@ -861,6 +862,8 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
 
 #[path = "agents_tests.rs"]
 mod agents_tests;
+#[path = "definitions_tests.rs"]
+mod definitions_tests;
 #[path = "parallel_tests.rs"]
 mod parallel_tests;
 #[path = "pools_tests.rs"]

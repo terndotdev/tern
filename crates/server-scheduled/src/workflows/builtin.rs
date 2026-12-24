@@ -12,9 +12,9 @@ use super::workspace::Workspaces;
 use super::{StepKind, sentence};
 
 /// Reads what the run changed in a worktree ([`Workspaces::changes`]).
-const CHANGES: &str = "worktree-changes";
+pub const CHANGES: &str = "worktree-changes";
 /// Says how a round of [`implement_review`] went.
-const SUMMARIZE: &str = "summarize-review";
+pub const SUMMARIZE: &str = "summarize-review";
 /// Reads what each of the [`compare_implementations`] changed, beside what its agent reported.
 const RESULTS: &str = "read-implementations";
 

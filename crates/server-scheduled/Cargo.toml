@@ -16,6 +16,7 @@ jiff.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 tern-protocol.workspace = true
 tern-server-mcp.workspace = true
 tern-server-projects.workspace = true
