@@ -59,7 +59,7 @@ The alert of a workflow run is a toast of the same kind, which stays until it is
 
 ## Permission
 
-On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut creates a temporary Start menu shortcut for itself when it first needs to send a toast and removes it when tern quits normally. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. Returning to tern clears its toasts and the taskbar overlay count.
+On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut prepares a temporary `tern` shortcut in its own Start menu folder at launch. On normal exit, tern removes the shortcut it created if it still owns it and its contents match. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. Returning to tern clears its toasts and the taskbar overlay count.
 
 - tern asks macOS for leave to show notifications and badge its Dock icon the first time it needs to: when the user picks a mode that shows notifications, or when the first notification is due. macOS asks the user only once; after that it answers with what the user chose then or since in System Settings.
 - A mode that shows notifications applies only once macOS allows them, as upstream's settings ask the browser first.

@@ -62,8 +62,6 @@ impl Toast {
 struct Toasts {
     notifier: ToastNotifier,
     shown: HashMap<String, Toast>,
-    // Drop last so WinRT and the shortcut remain live while clearing toasts.
-    _identity: identity::Registration,
 }
 
 impl Drop for Toasts {
@@ -79,6 +77,8 @@ struct State {
     clicks: mpsc::UnboundedSender<Click>,
     failures: mpsc::UnboundedSender<(String, Activation)>,
     serial: u64,
+    // Drop last so WinRT and the shortcut remain live while clearing toasts.
+    identity: Option<identity::Registration>,
 }
 
 struct WindowsNotifications(RefCell<State>);
@@ -111,6 +111,9 @@ pub(super) fn start(cx: &mut App) -> Option<mpsc::UnboundedReceiver<Click>> {
         clicks,
         failures,
         serial: 0,
+        // Give Windows time to pick up a portable shortcut before the first
+        // notification. If startup preparation fails, show will try again.
+        identity: identity::Registration::new().ok(),
     })));
     cx.spawn(async move |cx| {
         while let Some((key, activation)) = failed.recv().await {
@@ -177,7 +180,9 @@ impl State {
         open: &str,
     ) -> windows::core::Result<usize> {
         if self.toasts.is_none() {
-            let identity = identity::Registration::new()?;
+            if self.identity.is_none() {
+                self.identity = Some(identity::Registration::new()?);
+            }
             let notifier = checked(
                 "create toast notifier",
                 ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
@@ -187,7 +192,6 @@ impl State {
             self.toasts = Some(Toasts {
                 notifier,
                 shown: HashMap::new(),
-                _identity: identity,
             });
         }
         let toasts = self
