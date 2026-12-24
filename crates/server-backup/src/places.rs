@@ -136,7 +136,7 @@ pub fn is_portable(name: &str) -> bool {
 /// goes along, whatever is in it.
 pub fn is_private(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    const NAMES: [&str; 14] = [
+    const NAMES: [&str; 15] = [
         ".aws",
         ".ds_store",
         ".git",
@@ -145,6 +145,8 @@ pub fn is_private(name: &str) -> bool {
         ".npmrc",
         ".pypirc",
         ".ssh",
+        // Codex puts the skills it comes with in `skills/.system`.
+        ".system",
         ".venv",
         "__pycache__",
         "auth.json",
@@ -187,6 +189,7 @@ mod tests {
             ("agents/claude/skills/pdf/.env", None),
             ("agents/claude/projects/a/session.jsonl", None),
             ("agents/codex/auth.json", None),
+            ("agents/codex/skills/.system/a/SKILL.md", None),
             ("agents/gemini/oauth_creds.json", None),
             ("app/tokens.json", None),
             ("server/secrets/a.bin", None),

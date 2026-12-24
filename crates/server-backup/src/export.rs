@@ -260,11 +260,13 @@ fn leave_profiles(settings: &mut Value, folders: &BackupFolders) {
         .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
         .and_then(|list| list["defaultHome"].as_str().map(str::to_owned));
     let profiles: PathBuf = Path::new(&folders.data).join(PROFILES);
-    let Some(instances) = settings["providerInstances"].as_object_mut() else {
+    // `settings["…"]` would add the field where there is none.
+    let instances = settings.get_mut("providerInstances");
+    let Some(instances) = instances.and_then(Value::as_object_mut) else {
         return;
     };
     for instance in instances.values_mut() {
-        let Some(config) = instance["config"].as_object_mut() else {
+        let Some(config) = instance.get_mut("config").and_then(Value::as_object_mut) else {
             continue;
         };
         let in_profile = config

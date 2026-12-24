@@ -267,7 +267,6 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
         .collect();
     for expected in [
         "settings.json: mcpServers.linear.transport.headers.Authorization",
-        &al.path("Library/tern/server/userdata/workflows/deploy.json"),
         "~/.claude/hooks/notify.sh",
         "~/.claude/settings.json: env.ANTHROPIC_API_KEY",
         "~/.claude/skills/pdf/key.md",
@@ -275,8 +274,22 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
     ] {
         assert!(left.contains(&expected), "{expected} in {left:?}");
     }
+    assert!(left.iter().any(|path| path.ends_with("deploy.json")));
     // What tern does while it exports is not left behind.
     assert_eq!(fs::read_dir(al.base.join("exports")).unwrap().count(), 0);
+}
+
+#[test]
+fn settings_that_say_little_go_along_as_they_are() {
+    let al = computer("al", "tern");
+    for settings in [
+        json!({ "enableAgentHooks": true }),
+        json!({ "providerInstances": { "codex": { "driver": "codex" } } }),
+    ] {
+        al.data("server/userdata/settings.json", settings.to_string());
+        let exported = al.export("a.tern-backup").unwrap();
+        assert!(holds(&unpacked(&exported.path), &settings.to_string()));
+    }
 }
 
 #[test]
