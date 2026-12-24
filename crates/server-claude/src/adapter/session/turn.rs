@@ -11,6 +11,7 @@ use tern_server_provider::AdapterError;
 use tern_server_provider::adapter_error::{self, Cause, Tagged};
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::ids;
+use tern_server_provider::instructions::orchestration::keeps_native_subagents;
 use tern_server_provider::model_options::ModelSelection;
 use tern_server_provider::{custom_hooks, custom_skills};
 
@@ -678,6 +679,7 @@ impl Session {
             mcp_servers: overrides.mcp_servers.as_ref(),
             agent_feedback: input["agentFeedback"].as_str().or(Some("off")),
             device_tools_available: device_tools,
+            native_subagents: keeps_native_subagents(&input["appThread"]),
             tools: query_policy.tools.as_deref(),
             allowed_tools: overrides.allowed_tools.as_deref(),
             disallowed_tools: None,

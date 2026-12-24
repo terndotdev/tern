@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 use tern_server_provider::instructions::orchestration::{
-    TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, TERN_ORCHESTRATION_INSTRUCTIONS,
+    TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, tern_orchestration_instructions,
 };
 use tern_server_provider::instructions::runtime::{
     RuntimeInstructionsInput, build_runtime_instructions,
@@ -397,6 +397,8 @@ pub struct OptionsInput<'a> {
     pub agent_feedback: Option<&'a str>,
     /// The thread's tern MCP session holds the `device` capability.
     pub device_tools_available: bool,
+    /// `keeps_native_subagents` of the thread.
+    pub native_subagents: bool,
     /// The tools Claude may use; `None` is Claude Code's own set.
     pub tools: Option<&'a [String]>,
     pub allowed_tools: Option<&'a [String]>,
@@ -643,7 +645,7 @@ pub fn query_start(input: &OptionsInput<'_>) -> QueryStart {
         ..RuntimeInstructionsInput::default()
     });
     if has_tern_mcp {
-        append.push_str(&TERN_ORCHESTRATION_INSTRUCTIONS);
+        append.push_str(tern_orchestration_instructions(input.native_subagents));
         append.push_str(BACKGROUND_WAIT_INSTRUCTIONS);
         append.push_str(SEND_TO_USER_INSTRUCTIONS);
         if device_instructions {
@@ -776,6 +778,7 @@ mod tests {
             mcp_servers: None,
             agent_feedback: None,
             device_tools_available: false,
+            native_subagents: false,
             tools: None,
             allowed_tools: None,
             disallowed_tools: None,

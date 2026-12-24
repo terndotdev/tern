@@ -12,7 +12,7 @@ use tern_server_provider::attachment_prompt::{
     is_provider_native_image_attachment, provider_message_text_with_attachment_paths,
 };
 use tern_server_provider::instructions::orchestration::{
-    TernAcpInstructionState, tern_acp_prompt_with_instructions,
+    TernAcpInstructionState, keeps_native_subagents, tern_acp_prompt_with_instructions,
 };
 use tern_server_provider::instructions::runtime::{
     RuntimeInstructionsInput, build_runtime_instructions,
@@ -94,6 +94,7 @@ fn borrowed(state: &InstructionState) -> TernAcpInstructionState<'_> {
         interaction_mode: &state.interaction_mode,
         has_tern_mcp: state.has_tern_mcp,
         has_device_tools: state.has_device_tools,
+        native_subagents: state.native_subagents,
         tool_exposure: state.tool_exposure.map(|mode| mode.as_str()),
     }
 }
@@ -119,6 +120,7 @@ impl Session {
             has_device_tools: mcp
                 .as_ref()
                 .is_some_and(|mcp| mcp.capabilities.iter().any(|c| c == "device")),
+            native_subagents: keeps_native_subagents(&input["appThread"]),
             tool_exposure: self.flavor.defer_mcp_tools(),
         };
         let message = &input["message"];

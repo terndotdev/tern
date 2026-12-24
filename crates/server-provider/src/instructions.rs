@@ -14,8 +14,9 @@ pub mod runtime;
 pub use orchestration::{
     TERN_BROWSER_TOOL_INSTRUCTIONS, TERN_DEVICE_TOOL_INSTRUCTIONS,
     TERN_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, TERN_ORCHESTRATION_INSTRUCTIONS,
-    TernAcpInstructionState, TernOrchestrationPromptInput, tern_acp_prompt_with_instructions,
-    tern_orchestration_prompt, tern_orchestration_sections, tern_orchestration_system_prompt,
+    TernAcpInstructionState, TernOrchestrationPromptInput, keeps_native_subagents,
+    tern_acp_prompt_with_instructions, tern_orchestration_instructions, tern_orchestration_prompt,
+    tern_orchestration_sections, tern_orchestration_system_prompt,
 };
 pub use runtime::{
     PULL_REQUEST_LINKING_INSTRUCTIONS, RuntimeInstructionsInput, agent_feedback_instructions,

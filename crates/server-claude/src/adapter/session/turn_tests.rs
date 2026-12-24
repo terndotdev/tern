@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_provider::event::SessionEvent;
+use tern_server_provider::instructions::orchestration::tern_orchestration_instructions;
 use tokio::sync::mpsc;
 
-use super::tests::{Harness, harness};
+use super::tests::{Harness, harness, harness_with_tern_mcp};
 use crate::pipe::fake::Sent;
 use crate::pipe::{Control, QueryEnd, QueryFailure};
 
@@ -521,4 +522,17 @@ async fn a_resume_without_an_environment_reads_the_default_home() {
     let calls = harness.sdk.history_calls().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].1.config_dir, None);
+}
+
+#[tokio::test]
+async fn only_a_workflow_step_is_told_to_use_claudes_own_subagents() {
+    for (lineage, native) in [(json!({}), false), (json!({ "workflowStep": true }), true)] {
+        let harness = harness_with_tern_mcp();
+        let mut input = turn_input("a1", "fix it");
+        input["appThread"]["lineage"] = lineage;
+        harness.session.start_turn(input).await.unwrap();
+        let start = harness.sdk.query(0).unwrap().start().unwrap();
+        let append = start.options["systemPrompt"]["append"].as_str().unwrap();
+        assert!(append.contains(tern_orchestration_instructions(native)));
+    }
 }
