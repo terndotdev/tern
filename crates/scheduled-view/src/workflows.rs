@@ -39,7 +39,6 @@ use text::t;
 mod activity;
 mod agents;
 mod flow;
-pub mod launcher;
 mod library;
 mod list;
 pub(crate) mod marks;
