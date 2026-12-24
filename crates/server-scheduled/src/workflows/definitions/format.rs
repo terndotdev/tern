@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tern_server_threads::turns::intake::model_selection;
 
@@ -81,7 +81,7 @@ pub fn hash(content: &Value) -> String {
 }
 
 /// What names `text`, such as that of a file that holds no definition.
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     let digest = Sha256::digest(text.as_bytes());
     let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("sha256:{hex}")
@@ -964,6 +964,15 @@ impl Compiler<'_> {
 
 fn is_role(kind: ParameterKind) -> bool {
     matches!(kind, ParameterKind::Model | ParameterKind::ProjectModel)
+}
+
+/// What a start gives when it leaves everything out: the agents of the roles that have one.
+pub(super) fn defaults(parameters: &[Parameter]) -> Value {
+    let defaults = parameters.iter().filter_map(|has| {
+        let default = has.default.clone()?;
+        Some((has.name.clone().into_owned(), default))
+    });
+    Value::Object(defaults.collect::<Map<_, _>>())
 }
 
 /// The `plan` of a run started with `input`, without what reads an input the start left out.

@@ -3,7 +3,8 @@
 //!
 //! - A run is one template's name and version, started once per idempotency key, with the
 //!   inputs it keeps for its whole life and the title and subject it was started with.
-//! - A template is one of tern's own, or compiled from a JSON definition ([`definitions`]).
+//! - Beside tern's own templates are the ones people and agents write as JSON definitions
+//!   ([`definitions`]). A person approves each version, and a run keeps the one it started with.
 //! - A step records each attempt, its outcome and the thread an agent step works in. A
 //!   completed step keeps a [`Checkpoint`]: the whole output the steps after it read, which a
 //!   run resumed after a restart reads back instead of doing the step again.
@@ -230,6 +231,8 @@ pub struct RunSummary {
     pub started_at: String,
     pub updated_at: String,
     pub ended_at: Option<String>,
+    /// Names the content of the definition it follows; `None` for one of tern's own templates.
+    pub definition_hash: Option<String>,
 }
 
 /// A run with what it was started with.
@@ -237,6 +240,8 @@ pub struct RunSummary {
 pub struct Run {
     pub summary: RunSummary,
     pub input: Value,
+    /// The definition it follows; `None` for one of tern's own templates.
+    pub definition: Option<definitions::Kept>,
 }
 
 /// The thread an agent step works in.

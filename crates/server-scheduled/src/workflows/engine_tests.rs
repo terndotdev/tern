@@ -283,7 +283,7 @@ fn limited_life<T>(
     );
     let engine = Engine::with_agent_limit(
         store,
-        templates(versions),
+        templates(versions).with_definitions(dir.join("workflows")),
         fake.clone() as Arc<dyn Executor>,
         agent_limit,
     );

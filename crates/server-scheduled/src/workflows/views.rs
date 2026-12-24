@@ -24,14 +24,16 @@ use tern_protocol::workflow::{
     WorkflowDecisionOutcome, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath,
     WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
     WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot,
-    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepKind,
-    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
+    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepAccess,
+    WorkflowStepKind, WorkflowStepStatus, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
     WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree, WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
+use super::agent::RUNTIME_MODE;
 use super::agents::{self, Agents, Lock};
-use super::engine::{Engine, Templates};
+use super::definitions::{self, views::template};
+use super::engine::{Engine, Template, Templates};
 use super::plan::{Ask, Choice, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
@@ -56,20 +58,20 @@ impl Engine {
                         unfinished(transaction)?,
                         ended(transaction, None)?,
                         questions::open_questions(transaction)?,
+                        definitions::templates(transaction)?,
                     ))
                 })
             })
             .await?;
-        let (revision, unfinished, (ended, history), questions) = read;
+        let (revision, unfinished, (ended, history), questions, defined) = read;
         let templates = self.templates();
         Ok(WorkflowRunsSnapshot {
             revision,
             workflows: templates
                 .iter()
-                .map(|template| WorkflowTemplate {
-                    name: template.workflow.clone(),
-                    version: template.version,
-                })
+                .cloned()
+                .chain(defined)
+                .map(template)
                 .collect(),
             runs: unfinished
                 .into_iter()
@@ -131,8 +133,8 @@ impl Engine {
             .into_iter()
             .map(|(step, checkpoint)| (step, checkpoint.output))
             .collect();
+        let plan = self.plan(&found).ok();
         let (mut summary, input) = (found.summary, found.input);
-        let plan = self.plan(&summary.workflow, summary.version, &input).ok();
         let current = if summary.status.has_ended() {
             Vec::new()
         } else {
@@ -167,16 +169,22 @@ impl Engine {
 
     /// Every schedule that starts workflows, and the zone their times of day are in.
     pub async fn schedules(&self) -> Result<WorkflowTriggersSnapshot, StoreError> {
-        let (revision, saved, zone) = self
+        let (revision, saved, defined, zone) = self
             .store()
             .blocking(|store| {
                 let zone = zone_name(&store.time_zone());
                 store.snapshot(|transaction| {
-                    Ok::<_, StoreError>((revision(transaction)?, triggers::all(transaction)?, zone))
+                    Ok::<_, StoreError>((
+                        revision(transaction)?,
+                        triggers::all(transaction)?,
+                        definitions::templates(transaction)?,
+                        zone,
+                    ))
                 })
             })
             .await?;
-        let shown = |saved| trigger(saved, self.templates());
+        let offered: Vec<Template> = self.templates().iter().cloned().chain(defined).collect();
+        let shown = |saved| trigger(saved, &offered);
         Ok(WorkflowTriggersSnapshot {
             revision,
             triggers: saved.into_iter().map(shown).collect(),
@@ -266,7 +274,9 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
     };
     WorkflowRun {
         resumes_at: Engine::resumes_at(&summary).map(iso),
-        retired: retired(templates, &summary.workflow, summary.version),
+        retired: summary.definition_hash.is_none()
+            && templates.find(&summary.workflow, summary.version).is_none(),
+        definition_hash: summary.definition_hash,
         run_id: WorkflowRunId(summary.id),
         workflow: summary.workflow,
         version: summary.version,
@@ -283,13 +293,6 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
     }
 }
 
-/// Whether this server lacks the workflow at that version.
-fn retired(templates: &Templates, workflow: &str, version: u32) -> bool {
-    !templates
-        .iter()
-        .any(|template| template.workflow == workflow && template.version == version)
-}
-
 fn subject(subject: Subject) -> WorkflowRunSubject {
     WorkflowRunSubject {
         kind: subject.kind,
@@ -299,12 +302,16 @@ fn subject(subject: Subject) -> WorkflowRunSubject {
     }
 }
 
-pub(super) fn trigger(saved: Trigger, templates: &Templates) -> WorkflowTrigger {
+/// The schedule, on a server that has the templates `offered`.
+pub(super) fn trigger(saved: Trigger, offered: &[Template]) -> WorkflowTrigger {
     let kept = saved.configuration;
+    let has = |offered: &Template| {
+        (&offered.workflow, offered.version) == (&kept.workflow, kept.template_version)
+    };
     WorkflowTrigger {
         trigger_id: WorkflowTriggerId(saved.id),
         configuration_version: saved.version,
-        retired: retired(templates, &kept.workflow, kept.template_version),
+        retired: !offered.iter().any(has),
         workflow: kept.workflow,
         version: kept.template_version,
         title: kept.title,
@@ -529,6 +536,7 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
         name: step.id.clone(),
         kind: kind(step.kind),
         model_selection: model(step, agents),
+        access: (step.kind != StepKind::Ask).then(|| access(step, agents)),
         agent_editable: lock(step) == Some(None),
         agent_lock: lock(step).flatten().map(|lock| match lock {
             Lock::Running => WorkflowAgentLock::Running,
@@ -564,6 +572,17 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
 fn model(step: &PlanStep, agents: Agents<'_>) -> Option<ModelSelection> {
     let selection = agents.of(step)?;
     model_selection(Some(&selection)).ok().map(ModelSelection)
+}
+
+/// What the step may do.
+fn access(step: &PlanStep, agents: Agents<'_>) -> WorkflowStepAccess {
+    let mode = step.inputs.iter().find(|input| input.name == RUNTIME_MODE);
+    let mode = mode.and_then(|mode| mode.from.resolve(agents.input, agents.outputs).ok());
+    WorkflowStepAccess {
+        runtime_mode: mode.and_then(|mode| mode.as_str().map(str::to_owned)),
+        worktree: step.worktree.clone(),
+        publishes: step.publishes,
+    }
 }
 
 fn plan_question(ask: &Ask, agents: Agents<'_>) -> WorkflowPlanQuestion {

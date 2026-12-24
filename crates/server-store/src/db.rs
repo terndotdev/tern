@@ -249,14 +249,15 @@ fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> {
 
 /// tern's additions, installed after the baseline check so its recorded ledger stays intact: a
 /// project's defaults, a workflow step's checkpoint (`server-scheduled`'s `workflows::store`),
-/// what a workflow's schedule starts and when (`workflows::triggers`), and the agents a person gave
-/// a run's steps (`workflows::agents`).
-const TERN_COLUMNS: [(&str, &str); 5] = [
+/// what a workflow's schedule starts and when (`workflows::triggers`), the agents a person gave a
+/// run's steps (`workflows::agents`), and the definition a run keeps (`workflows::definitions`).
+const TERN_COLUMNS: [(&str, &str); 6] = [
     ("projection_projects", "tern_fallback_model_selection_json"),
     ("projection_projects", "tern_default_runtime_mode"),
     ("workflow_steps", "tern_checkpoint_json"),
     ("workflow_triggers", "tern_trigger_json"),
     ("workflow_runs", "tern_agents_json"),
+    ("workflow_runs", "tern_definition_json"),
 ];
 
 fn ensure_tern_columns(connection: &Connection) -> rusqlite::Result<()> {
@@ -370,12 +371,14 @@ mod tests {
     #[test]
     fn tern_columns_are_added_to_older_files_and_keep_their_data() {
         // A file from before tern's columns, one from before the workflow checkpoint, one from
-        // before workflow schedules, and one from before a run's steps could take other agents.
+        // before workflow schedules, one from before a run's steps could take other agents, and
+        // one from before a run kept a definition.
         for installed in [
             &TERN_COLUMNS[..0],
             &TERN_COLUMNS[..2],
             &TERN_COLUMNS[..3],
             &TERN_COLUMNS[..4],
+            &TERN_COLUMNS[..5],
         ] {
             let dir = tempfile::tempdir().unwrap();
             older_database(dir.path(), installed);
@@ -389,7 +392,8 @@ mod tests {
                              p.tern_fallback_model_selection_json, p.tern_default_runtime_mode, \
                              t.last_run_status, t.last_run_error, t.run_count, t.next_run_at, \
                              s.status, s.attempts, s.tern_checkpoint_json, \
-                             g.next_at, g.tern_trigger_json, r.status, r.tern_agents_json \
+                             g.next_at, g.tern_trigger_json, r.status, r.tern_agents_json, \
+                             r.tern_definition_json \
                              FROM projection_projects p, scheduled_tasks t, workflow_steps s, \
                                workflow_triggers g, workflow_runs r \
                              WHERE p.project_id = 'existing' AND t.task_id = 'task' \
@@ -398,7 +402,7 @@ mod tests {
                             [],
                             |row| {
                                 Ok(format!(
-                                    "{} {} {:?} {:?} {} {} {} {} {} {} {:?} {} {:?} {} {:?}",
+                                    "{} {} {:?} {:?} {} {} {} {} {} {} {:?} {} {:?} {} {:?} {:?}",
                                     row.get::<_, String>(0)?,
                                     row.get::<_, String>(1)?,
                                     row.get::<_, Option<String>>(2)?,
@@ -414,6 +418,7 @@ mod tests {
                                     row.get::<_, Option<String>>(12)?,
                                     row.get::<_, String>(13)?,
                                     row.get::<_, Option<String>>(14)?,
+                                    row.get::<_, Option<String>>(15)?,
                                 ))
                             },
                         )
@@ -421,7 +426,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     kept,
-                    r#"{"instanceId":"codex","model":"existing-model"} worktree None None failed Run was interrupted. 3 later completed 2 None soon None waiting None"#
+                    r#"{"instanceId":"codex","model":"existing-model"} worktree None None failed Run was interrupted. 3 later completed 2 None soon None waiting None None"#
                 );
             }
         }

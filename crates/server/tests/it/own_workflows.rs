@@ -1,7 +1,9 @@
 //! Workflows over the connection: what a client may ask for and what it is refused, how it follows
-//! a run through its decision, and what it holds after it was away. `schedules` has the schedules
-//! that start runs, and `worktrees` the worktrees a run made.
+//! a run through its decision, and what it holds after it was away. `definitions` has the workflows
+//! people define, `schedules` the schedules that start runs, and `worktrees` the worktrees a run
+//! made.
 
+mod definitions;
 mod schedules;
 mod worktrees;
 
@@ -387,11 +389,16 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
         "saveTrigger",
         "setTriggerEnabled",
         "deleteTrigger",
+        "saveDraft",
+        "approveDefinition",
+        "removeDefinition",
     ];
     let reads = [
         "subscribe",
         "subscribeRun",
         "subscribeTriggers",
+        "subscribeDefinitions",
+        "readDefinition",
         "history",
         "plan",
     ];

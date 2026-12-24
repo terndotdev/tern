@@ -160,6 +160,10 @@ pub struct EnvironmentCapabilities {
     /// Whether it runs workflows and answers their methods (`crate::workflow`).
     #[serde(default)]
     pub workflows: bool,
+    /// Whether people and agents can define workflows on it
+    /// (`crate::workflow::READ_WORKFLOW_DEFINITION`).
+    #[serde(default)]
+    pub workflow_definitions: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.

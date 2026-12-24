@@ -5,13 +5,14 @@
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
-use tern_protocol::workflow::{SUBSCRIBE_WORKFLOW_RUN, WorkflowRunRef, WorkflowWorktreeState};
+use tern_protocol::workflow::{
+    SUBSCRIBE_WORKFLOW_RUN, WorkflowRequestError, WorkflowRunRef, WorkflowWorktreeState,
+};
 use tokio::sync::mpsc;
 
 use super::{RequestKey, Socket, envelope};
 use crate::own::scheduled_tasks::workflows::questions::Person;
 use crate::own::scheduled_tasks::workflows::requests;
-use crate::own::scheduled_tasks::workflows::store::StoreError;
 
 pub(super) async fn call(
     socket: &Socket,
@@ -57,6 +58,17 @@ pub(super) async fn triggers(socket: &Socket, id: &RequestKey, acks: mpsc::Unbou
     stream(socket, id, acks, || workflows.schedules(), |_| false).await;
 }
 
+/// `workflows.subscribeDefinitions`: the workflows people and agents define, for as long as the
+/// client listens.
+pub(super) async fn definitions(
+    socket: &Socket,
+    id: &RequestKey,
+    acks: mpsc::UnboundedReceiver<()>,
+) {
+    let workflows = &socket.own.workflows;
+    stream(socket, id, acks, || workflows.definitions(), |_| false).await;
+}
+
 /// `workflows.subscribeRun`: one run, until it has ended and nothing is left of its worktrees.
 pub(super) async fn run(
     socket: &Socket,
@@ -85,7 +97,7 @@ pub(super) async fn run(
 
 /// Sends what `read` reads, then again whenever a write changed it, one chunk per ack with only
 /// the latest. Ends after the one that is the `last`.
-async fn stream<T, Read>(
+async fn stream<T, E, Read>(
     socket: &Socket,
     id: &RequestKey,
     mut acks: mpsc::UnboundedReceiver<()>,
@@ -93,7 +105,8 @@ async fn stream<T, Read>(
     last: impl Fn(&T) -> bool,
 ) where
     T: Serialize,
-    Read: Future<Output = Result<T, StoreError>>,
+    E: Into<WorkflowRequestError>,
+    Read: Future<Output = Result<T, E>>,
 {
     // Watched before the first read, so a write after it is not missed.
     let mut changes = socket.own.workflows.store().changes();

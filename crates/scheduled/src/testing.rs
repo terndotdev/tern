@@ -125,6 +125,7 @@ pub fn workflow_runs(now: Timestamp) -> WorkflowRunsSnapshot {
         workflows: vec![WorkflowTemplate {
             name: WORKFLOW.into(),
             version: 1,
+            ..WorkflowTemplate::default()
         }],
         runs: vec![
             WorkflowRun {
@@ -436,6 +437,7 @@ pub fn second_opinion_plan(asked: &WorkflowPlanInput) -> WorkflowPlan {
         name: name.into(),
         kind,
         model_selection: None,
+        access: None,
         agent_editable: false,
         agent_lock: None,
         question: None,
@@ -495,6 +497,7 @@ fn plan() -> WorkflowPlan {
         model_selection: Some(ModelSelection(
             json!({"instanceId": "codex", "model": model}),
         )),
+        access: None,
         agent_editable: false,
         agent_lock: None,
         question: None,
@@ -514,6 +517,7 @@ fn plan() -> WorkflowPlan {
                 name: "decide".into(),
                 kind: WorkflowStepKind::Ask,
                 model_selection: None,
+                access: None,
                 agent_editable: false,
                 agent_lock: None,
                 question: Some(WorkflowPlanQuestion {
@@ -554,6 +558,7 @@ fn run(id: &str, title: &str, started_at: String, updated_at: String) -> Workflo
         run_id: WorkflowRunId(id.into()),
         workflow: WORKFLOW.into(),
         version: 1,
+        definition_hash: None,
         title: title.into(),
         subject: Some(WorkflowRunSubject {
             kind: "project".into(),

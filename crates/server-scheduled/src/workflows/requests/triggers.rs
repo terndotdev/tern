@@ -11,7 +11,7 @@ use tern_protocol::workflow::{
 use tern_server_threads::threads::Threads;
 use tern_server_wire::schema::js_trim;
 
-use super::{Asked, KEY_LIMIT, checked, invalid, longer, refused, title};
+use super::{Asked, Checked, KEY_LIMIT, checked, invalid, longer, refused, title};
 use crate::workflows::engine::Engine;
 use crate::workflows::triggers::{Configuration, TriggerError};
 use crate::workflows::views::{by_name, trigger};
@@ -28,10 +28,13 @@ pub(super) async fn save(
              again does not make a second one."
         )));
     }
-    let (inputs, subject) =
-        checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    let Checked {
+        template,
+        inputs,
+        subject,
+    } = checked(engine, threads, &input.workflow, input.version, input.input).await?;
     let configuration = Configuration {
-        title: title(input.title.as_deref(), subject.as_ref(), &input.workflow),
+        title: title(input.title.as_deref(), subject.as_ref(), &template),
         workflow: input.workflow,
         template_version: input.version,
         input: inputs,
@@ -47,7 +50,7 @@ pub(super) async fn save(
             configuration,
         )
         .await?;
-    Ok(trigger(saved, engine.templates()))
+    Ok(trigger(saved, &engine.offered().await?))
 }
 
 /// Turns a schedule off, or on when its runs could start now, as when its project is still there.
@@ -76,7 +79,7 @@ pub(super) async fn switch(
         .await?;
     }
     let left = engine.switch_trigger(id, input.enabled).await?;
-    Ok(trigger(left, engine.templates()))
+    Ok(trigger(left, &engine.offered().await?))
 }
 
 pub(super) async fn delete(engine: &Arc<Engine>, input: WorkflowTriggerRef) -> Asked<()> {

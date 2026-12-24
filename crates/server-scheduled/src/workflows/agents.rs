@@ -506,7 +506,7 @@ impl Engine {
         let id = run_id.to_owned();
         let run = self.store().blocking(move |store| store.run(&id)).await?;
         let run = run.ok_or_else(|| StoreError::NoRun(run_id.to_owned()))?;
-        self.plan(&run.summary.workflow, run.summary.version, &run.input)
+        self.plan(&run)
     }
 
     /// Checks `changes` of a run's agents without making them, and returns what the step of each

@@ -100,19 +100,24 @@ method vcs.refreshStatus takes vcs::StatusInput gives vcs::VcsStatus
 method vcs.switchRef takes vcs::SwitchRefInput gives vcs::SwitchRefResult
 method workBoard.issues takes work_board::WorkBoardIssuesInput gives work_board::WorkBoardIssues, work_board::WorkBoardIssuesFailure
 method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::WorkflowDecision
+method workflows.approveDefinition takes workflow::definitions::WorkflowApproveInput gives workflow::definitions::WorkflowDefinitionDetail
 method workflows.cancel takes workflow::WorkflowCancelInput
 method workflows.deleteTrigger takes workflow::triggers::WorkflowTriggerRef
 method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
 method workflows.pause takes workflow::WorkflowRunRef gives workflow::WorkflowPauseResult
 method workflows.plan takes workflow::WorkflowPlanInput gives workflow::WorkflowPlan
+method workflows.readDefinition takes workflow::definitions::WorkflowDefinitionRef gives workflow::definitions::WorkflowDefinitionDetail
+method workflows.removeDefinition takes workflow::definitions::WorkflowDefinitionRef
 method workflows.removeWorktree takes workflow::WorkflowWorktreeRef gives workflow::WorkflowWorktree
 method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
 method workflows.retryWithAgents takes workflow::agents::WorkflowStepAgentsInput
+method workflows.saveDraft takes workflow::definitions::WorkflowDraftInput gives workflow::definitions::WorkflowDefinitionDetail
 method workflows.saveTrigger takes workflow::triggers::WorkflowTriggerSaveInput gives workflow::triggers::WorkflowTrigger
 method workflows.setStepAgents takes workflow::agents::WorkflowStepAgentsInput
 method workflows.setTriggerEnabled takes workflow::triggers::WorkflowTriggerSwitchInput gives workflow::triggers::WorkflowTrigger
 method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
 method workflows.subscribe gives workflow::WorkflowRunsSnapshot
+method workflows.subscribeDefinitions gives workflow::definitions::WorkflowDefinitionsSnapshot
 method workflows.subscribeRun takes workflow::WorkflowRunRef gives workflow::WorkflowRunDetail
 method workflows.subscribeTriggers gives workflow::triggers::WorkflowTriggersSnapshot
 method workflows.withdraw takes workflow::WorkflowWithdrawInput gives workflow::WorkflowDecision
@@ -2228,6 +2233,7 @@ type server::EnvironmentCapabilities (read) = {
   customSkills?: bool
   customHooks?: bool
   workflows?: bool
+  workflowDefinitions?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string
@@ -3708,6 +3714,13 @@ type workflow::WorkflowHistoryPage (read and written) = {
   next?: workflow::WorkflowHistoryCursor | null (as read)
   next: workflow::WorkflowHistoryCursor | null (as written)
 }
+type workflow::WorkflowInputKind (read and written) = one of {
+  "project"
+  "text"
+  "model"
+  "project_model"
+  "unknown" and any other
+}
 type workflow::WorkflowPath (read and written) = {
   when?: string | null (as read)
   when: string | null (as written)
@@ -3737,6 +3750,8 @@ type workflow::WorkflowPlanStep (read and written) = {
   kind: workflow::WorkflowStepKind
   modelSelection?: shell::ModelSelection | null (as read)
   modelSelection: shell::ModelSelection | null (as written)
+  access?: workflow::WorkflowStepAccess | null (as read)
+  access: workflow::WorkflowStepAccess | null (as written)
   agentEditable?: bool (as read)
   agentEditable: bool (as written)
   agentLock?: workflow::agents::WorkflowAgentLock | null (as read)
@@ -3797,6 +3812,8 @@ type workflow::WorkflowRun (read and written) = {
   currentSteps: array<string>
   pauses: u32
   retired: bool
+  definitionHash?: string | null (as read)
+  definitionHash: string | null (as written)
   resumesAt?: string | null (as read)
   resumesAt: string | null (as written)
   startedAt: string
@@ -3851,6 +3868,11 @@ type workflow::WorkflowStartInput (read and written) = {
   title?: string | null (as read)
   title?: string (as written)
 }
+type workflow::WorkflowStartKind (read and written) = one of {
+  "manual"
+  "schedule"
+  "unknown" and any other
+}
 type workflow::WorkflowStartResult (read and written) = {
   runId: ids::WorkflowRunId
   started: bool
@@ -3876,6 +3898,13 @@ type workflow::WorkflowStep (read and written) = {
   endedAt?: string | null (as read)
   endedAt: string | null (as written)
 }
+type workflow::WorkflowStepAccess (read and written) = {
+  runtimeMode?: string | null (as read)
+  runtimeMode: string | null (as written)
+  worktree?: string | null (as read)
+  worktree: string | null (as written)
+  publishes: bool
+}
 type workflow::WorkflowStepKind (read and written) = one of {
   "step"
   "wait"
@@ -3896,6 +3925,29 @@ type workflow::WorkflowStepStatus (read and written) = one of {
 type workflow::WorkflowTemplate (read and written) = {
   name: string
   version: u32
+  title?: string | null (as read)
+  title: string | null (as written)
+  description?: string | null (as read)
+  description: string | null (as written)
+  definitionHash?: string | null (as read)
+  definitionHash: string | null (as written)
+  inputs?: array<workflow::WorkflowTemplateInput> (as read)
+  inputs: array<workflow::WorkflowTemplateInput> (as written)
+  starts?: array<workflow::WorkflowStartKind> (as read)
+  starts: array<workflow::WorkflowStartKind> (as written)
+  schedule?: scheduled_task::Schedule | null (as read)
+  schedule: scheduled_task::Schedule | null (as written)
+}
+type workflow::WorkflowTemplateInput (read and written) = {
+  name: string
+  kind: workflow::WorkflowInputKind
+  required: bool
+  maxLength?: u32 | null (as read)
+  maxLength: u32 | null (as written)
+  defaultModel?: shell::ModelSelection | null (as read)
+  defaultModel: shell::ModelSelection | null (as written)
+  description?: string | null (as read)
+  description: string | null (as written)
 }
 type workflow::WorkflowThread (read and written) = {
   threadId: ids::ThreadId
@@ -3953,6 +4005,69 @@ type workflow::agents::WorkflowStepAgentChange (read and written) = {
 type workflow::agents::WorkflowStepAgentsInput (read and written) = {
   runId: ids::WorkflowRunId
   changes: array<workflow::agents::WorkflowStepAgentChange>
+}
+type workflow::definitions::WorkflowApproval (read and written) = {
+  version: u32
+  hash: string
+  mark: workflow::definitions::WorkflowDefinitionMark
+}
+type workflow::definitions::WorkflowApproveInput (read and written) = {
+  name: string
+  hash: string
+}
+type workflow::definitions::WorkflowDefinition (read and written) = {
+  name: string
+  workflow: string
+  title?: string | null (as read)
+  title: string | null (as written)
+  status: workflow::definitions::WorkflowDefinitionStatus
+  problem?: string | null (as read)
+  problem: string | null (as written)
+  hash?: string | null (as read)
+  hash: string | null (as written)
+  saved?: workflow::definitions::WorkflowDefinitionMark | null (as read)
+  saved: workflow::definitions::WorkflowDefinitionMark | null (as written)
+  approved?: workflow::definitions::WorkflowApproval | null (as read)
+  approved: workflow::definitions::WorkflowApproval | null (as written)
+}
+type workflow::definitions::WorkflowDefinitionContent (read and written) = {
+  content: map<string, json>
+  template: workflow::WorkflowTemplate
+  plan: workflow::WorkflowPlan
+}
+type workflow::definitions::WorkflowDefinitionDetail (read and written) = {
+  revision: u64
+  definition: workflow::definitions::WorkflowDefinition
+  draft?: workflow::definitions::WorkflowDefinitionContent | null (as read)
+  draft: workflow::definitions::WorkflowDefinitionContent | null (as written)
+  approved?: workflow::definitions::WorkflowDefinitionContent | null (as read)
+  approved: workflow::definitions::WorkflowDefinitionContent | null (as written)
+}
+type workflow::definitions::WorkflowDefinitionMark (read and written) = {
+  by?: string | null (as read)
+  by: string | null (as written)
+  threadId?: ids::ThreadId | null (as read)
+  threadId: ids::ThreadId | null (as written)
+  at: string
+}
+type workflow::definitions::WorkflowDefinitionRef (read and written) = {
+  name: string
+}
+type workflow::definitions::WorkflowDefinitionStatus (read and written) = one of {
+  "draft"
+  "approved"
+  "invalid"
+  "missing"
+  "unknown" and any other
+}
+type workflow::definitions::WorkflowDefinitionsSnapshot (read and written) = {
+  revision: u64
+  definitions: array<workflow::definitions::WorkflowDefinition>
+}
+type workflow::definitions::WorkflowDraftInput (read and written) = {
+  content: map<string, json>
+  madeFrom?: string | null (as read)
+  madeFrom?: string (as written)
 }
 type workflow::triggers::WorkflowSkipReason (read and written) = one of {
   "missed"

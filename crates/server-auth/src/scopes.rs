@@ -57,7 +57,8 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
 /// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
 /// be reads as upstream's runs do, and starting one is acting on it, as are pausing it, giving its
-/// steps other agents and saving a schedule that starts them. Removing a worktree it made needs
+/// steps other agents and saving a schedule that starts them. So is approving a definition, from
+/// which runs then start, and saving a draft of one. Removing a worktree it made needs
 /// what upstream asks of one that removes any.
 fn own(tag: &str) -> Option<&'static str> {
     match tag {
@@ -67,6 +68,8 @@ fn own(tag: &str) -> Option<&'static str> {
         | "tern.performance.subscribe"
         | "workflows.subscribeRun"
         | "workflows.subscribeTriggers"
+        | "workflows.subscribeDefinitions"
+        | "workflows.readDefinition"
         | "workflows.history"
         | "workflows.plan" => Some(ORCHESTRATION_READ),
         "macApp.subscribeAgentRequests"
@@ -80,7 +83,10 @@ fn own(tag: &str) -> Option<&'static str> {
         | "workflows.withdraw"
         | "workflows.saveTrigger"
         | "workflows.setTriggerEnabled"
-        | "workflows.deleteTrigger" => Some(ORCHESTRATION_OPERATE),
+        | "workflows.deleteTrigger"
+        | "workflows.saveDraft"
+        | "workflows.approveDefinition"
+        | "workflows.removeDefinition" => Some(ORCHESTRATION_OPERATE),
         "workflows.removeWorktree" => Some(SOURCE_CONTROL_WRITE),
         "previewAutomation.subscribeRequests"
         | "previewAutomation.report"
@@ -388,6 +394,8 @@ mod tests {
             "subscribe",
             "subscribeRun",
             "subscribeTriggers",
+            "subscribeDefinitions",
+            "readDefinition",
             "history",
             "plan",
         ] {
@@ -407,6 +415,9 @@ mod tests {
             "saveTrigger",
             "setTriggerEnabled",
             "deleteTrigger",
+            "saveDraft",
+            "approveDefinition",
+            "removeDefinition",
         ] {
             let tag = format!("workflows.{tag}");
             let refused = Some(ORCHESTRATION_OPERATE.into());

@@ -6,7 +6,22 @@ A definition is data. Its steps are an agent's turn, a question to a person, or 
 
 [`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json) is a whole one, and tern's tests compile it. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
 
-The server does not load definitions yet (#1421).
+## Drafts and approval
+
+- **Where it is.** `userdata/workflows/<name>.json` in the server's base folder ([Where tern keeps its files](server.md#where-tern-keeps-its-files)). A definition is saved over the connection, or its file is written by hand.
+- **A file is only ever a draft**, whoever wrote it. No run and no schedule starts from it.
+- **A person approves one by its hash.** `workflows.readDefinition` shows the whole content, its steps with what each agent may do, and the hash. `workflows.approveDefinition` names that hash, and is refused as `stale` when the draft has another one by then. So what is approved is what was read.
+- **Who may.** Saving, approving and removing need `orchestration:operate`, as starting a run does. For an agent (`Respondent::Agent`), the engine saves and changes drafts, and refuses to approve or remove anything. The tools that let agents ask for that are #1413's.
+- **An approved version is kept whole in the database** (`workflow_store`, under `tern/definitions/`), with who approved it and when. Its number goes up with each approval, and a number is never used again, also after the definition was removed. A later draft leaves the versions before it in use.
+- **The hash** is `sha256:` and the SHA-256 of the JSON with its keys sorted and no spaces between, so laying the file out again changes nothing, and changing one letter of a prompt does. A version whose content no longer has its hash is not started.
+
+What this does not guard against is a program that can already write to the server's database, which an agent with full access to your account can. The approval keeps definitions, and what agents write through tern, from starting anything by themselves.
+
+## Runs
+
+A run keeps the definition it started with, and its hash, in tern's column `tern_definition_json` of `workflow_runs`. It is written in the transaction that starts the run and reads the approval. The run builds its plan from that alone, so it goes on as it started, also after a restart, when the definition was changed, approved again or removed meanwhile. When what the run keeps no longer has its hash, the run pauses and says so.
+
+A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule starts only what publishes nothing, and a person can give steps other agents.
 
 ## The file
 

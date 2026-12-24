@@ -21,6 +21,7 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::definitions::{self, Kept};
 use super::pools;
 use super::{
     Checkpoint, Clock, NewRun, Outcome, Run, RunStatus, RunSummary, Step, StepKind, StepStatus,
@@ -46,7 +47,8 @@ pub(super) const TITLE_KEPT: usize = 200;
 const REVISION_KEY: &str = "tern/revision";
 
 pub(super) const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
-     subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at";
+     subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at, \
+     json_extract(tern_definition_json, '$.hash')";
 
 /// Why an operation changed nothing.
 #[derive(Debug)]
@@ -66,6 +68,11 @@ pub enum StoreError {
     },
     /// The run has not ended, so it is still needed.
     Unfinished(String),
+    /// No person approved that version of the definition, or the approval was taken back.
+    NotApproved {
+        workflow: String,
+        version: u32,
+    },
     /// The step completed, and a completed step is not run again.
     StepCompleted {
         run_id: String,
@@ -104,6 +111,11 @@ impl fmt::Display for StoreError {
             Self::Unfinished(run_id) => write!(
                 f,
                 "Workflow run {run_id} has not ended. Cancel it before deleting it."
+            ),
+            Self::NotApproved { workflow, version } => write!(
+                f,
+                "No approved version {version} of the workflow {workflow} is on this server. \
+                 Approve its definition, or pick a version that is approved."
             ),
             Self::StepCompleted { run_id, step } => write!(
                 f,
@@ -245,6 +257,7 @@ pub(super) fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
         started_at: row.get(12)?,
         updated_at: row.get(13)?,
         ended_at: row.get(14)?,
+        definition_hash: row.get(15)?,
     })
 }
 
@@ -253,8 +266,11 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<Run> {
         summary: read_summary(row)?,
         // A run started before inputs were kept has none to recover.
         input: row
-            .get::<_, Option<Json>>(15)?
+            .get::<_, Option<Json>>(16)?
             .map_or(Value::Null, |Json(value)| value),
+        definition: row
+            .get::<_, Option<Json>>(17)?
+            .map(|Json(kept)| Kept::read(kept)),
     })
 }
 
@@ -625,7 +641,7 @@ pub(super) fn checkpoints(
 pub(super) fn run(transaction: &Transaction<'_>, run_id: &str) -> Result<Option<Run>, StoreError> {
     Ok(transaction
         .prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs WHERE run_id = ?1"
+            "SELECT {SUMMARY_COLUMNS}, input_json, tern_definition_json FROM workflow_runs WHERE run_id = ?1"
         ))?
         .query_row([run_id], read_run)
         .optional()?)
@@ -639,14 +655,15 @@ pub(super) fn run_by_key(
 ) -> Result<Option<Run>, StoreError> {
     Ok(transaction
         .prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
+            "SELECT {SUMMARY_COLUMNS}, input_json, tern_definition_json FROM workflow_runs \
              WHERE workflow = ?1 AND idempotency_key = ?2"
         ))?
         .query_row([workflow, key], read_run)
         .optional()?)
 }
 
-/// Starts a run in `transaction`; see [`WorkflowStore::start`].
+/// Starts a run in `transaction`; see [`WorkflowStore::start`]. One of a definition keeps what was
+/// approved as it stands in the same transaction.
 pub(super) fn start_run(
     transaction: &Transaction<'_>,
     run: &NewRun,
@@ -658,12 +675,13 @@ pub(super) fn start_run(
         run.title.clone()
     };
     let subject = run.subject.as_ref();
+    let definition = definitions::kept(transaction, &run.workflow, run.version)?;
     let started = transaction
         .prepare_cached(
             "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, \
              idempotency_key, title, status, input_json, subject_kind, subject_key, \
-             subject_url, subject_json, started_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?12) \
+             subject_url, subject_json, started_at, updated_at, tern_definition_json) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13) \
              ON CONFLICT (workflow, idempotency_key) DO NOTHING",
         )?
         .execute(params![
@@ -679,6 +697,7 @@ pub(super) fn start_run(
             subject.and_then(|subject| subject.url.as_ref()),
             subject.map(subject_json),
             at,
+            definition.map(|definition| definition.encode()),
         ])?
         == 1;
     let kept = run_by_key(transaction, &run.workflow, &run.idempotency_key)?
@@ -825,7 +844,7 @@ impl WorkflowStore {
         self.snapshot(|transaction| {
             Ok(transaction
                 .prepare_cached(&format!(
-                    "SELECT {SUMMARY_COLUMNS}, input_json FROM workflow_runs \
+                    "SELECT {SUMMARY_COLUMNS}, input_json, tern_definition_json FROM workflow_runs \
                      WHERE ended_at IS NULL ORDER BY started_at, rowid"
                 ))?
                 .query_map([], read_run)?
