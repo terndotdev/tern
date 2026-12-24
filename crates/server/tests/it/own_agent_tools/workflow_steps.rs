@@ -93,6 +93,19 @@ async fn a_step_that_answers_cannot_read_the_other_answer_or_change_anything() -
     let read = person.invoke("tern_thread_read", named, &[]).await?;
     assert!(success(&read).to_string().contains(ANSWER), "{read}");
 
+    // Nor does it read the run, which has both answers.
+    for (tool, input) in [
+        ("list_workflow_runs", json!({ "allThreads": true })),
+        (
+            "start_workflow",
+            json!({ "workflow": second_opinion::WORKFLOW }),
+        ),
+    ] {
+        let refused = refusal(&step.invoke(tool, input, &[]).await?)?;
+        let message = refused["message"].as_str().unwrap_or_default();
+        assert!(message.contains("nor start workflow runs"), "{message}");
+    }
+
     // What goes out or changes something is refused before it is tried, a deferred call too.
     let rename = json!({ "action": "rename", "title": "Mine" });
     let comment = json!({ "url": "https://github.com/a/b/issues/1", "body": "Use cobalt." });
