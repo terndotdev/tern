@@ -20,6 +20,7 @@ use super::viewport::fit;
 use super::*;
 
 const CLOSED: &str = "The tab was closed before this finished.";
+const STARTUP_TIMEOUT: &str = "The preview browser did not finish starting in time.";
 const DIALOG: &str = "The page has a dialog open and does nothing until it is answered. Read it with preview_status and answer it with preview_dialog.";
 /// A page busy in a script of its own may not answer at all.
 const BUSY: &str = "The page did not answer in time.";
@@ -73,14 +74,14 @@ impl PreviewPanel {
             return Task::ready(Err(why.to_owned()));
         }
         let Some(target) = target else {
-            return Task::ready(Ok(()));
+            return wait_for_host(readiness, deadline, cx);
         };
         self.sync_appearance(cx);
         let asked = target.address();
         let within = self.session.borrow().moves_within(&target);
         self.open(target, window, cx);
         if until == Until::None {
-            return Task::ready(Ok(()));
+            return wait_for_host(readiness, deadline, cx);
         }
         cx.spawn(async move |this, cx| load(&this, &asked, within, until, deadline, cx).await)
     }
@@ -321,6 +322,34 @@ fn unavailable(readiness: Readiness) -> Option<&'static str> {
         Readiness::WebView2Missing => Some(text.webview2_missing),
         Readiness::Starting | Readiness::Ready => None,
     }
+}
+
+fn wait_for_host(
+    readiness: Readiness,
+    deadline: Instant,
+    cx: &mut Context<PreviewPanel>,
+) -> Task<Result<(), String>> {
+    if readiness == Readiness::Ready {
+        return Task::ready(Ok(()));
+    }
+    cx.spawn(async move |this, cx| {
+        loop {
+            let readiness = this
+                .read_with(cx, |this, _| this.session.borrow().readiness())
+                .map_err(|_| CLOSED)?;
+            if let Some(why) = unavailable(readiness) {
+                return Err(why.to_owned());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(STARTUP_TIMEOUT.to_owned());
+            }
+            if readiness == Readiness::Ready {
+                return Ok(());
+            }
+            cx.background_executor().timer(POLL.min(remaining)).await;
+        }
+    })
 }
 
 /// Why a page did not load, for an agent, which reads English.

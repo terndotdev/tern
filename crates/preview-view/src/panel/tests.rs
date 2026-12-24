@@ -3,7 +3,7 @@ use std::pin::pin;
 use std::task::{Context as PollContext, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_preview::address::Target;
 use tern_preview::host::HostEvent;
 use tern_preview::testing::{Calls, FakeWebView};
@@ -58,45 +58,107 @@ fn opening_an_address_and_closing_find_return_focus_to_a_child_view(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn open_and_navigation_distinguish_startup_from_a_missing_engine(cx: &mut TestAppContext) {
+fn open_and_navigation_report_an_engine_that_is_already_unavailable(cx: &mut TestAppContext) {
     init(cx);
-    for unavailable in [
-        None,
-        Some(HostEvent::WebView2Missing),
-        Some(HostEvent::Unavailable),
+    let text = crate::text::text(tern_l10n::Locale::English);
+    for (event, reason) in [
+        (HostEvent::WebView2Missing, text.webview2_missing),
+        (HostEvent::Unavailable, text.unavailable_hint),
     ] {
-        let text = crate::text::text(tern_l10n::Locale::English);
-        let expected = match &unavailable {
-            Some(HostEvent::WebView2Missing) => Err(text.webview2_missing.to_owned()),
-            Some(_) => Err(text.unavailable_hint.to_owned()),
-            None => Ok(()),
-        };
-        let (panel, calls, cx) = fixture(cx, unavailable);
+        let (panel, calls, cx) = fixture(cx, Some(event));
         panel.update_in(cx, |panel, window, cx| {
             let deadline = Instant::now() + Duration::from_secs(1);
-            let poll = |task: gpui_kit::Task<Result<(), String>>| {
-                pin!(task).poll(&mut PollContext::from_waker(Waker::noop()))
-            };
-            for _ in 0..2 {
-                let opened = panel.agent_navigate(None, Readiness::Load, deadline, window, cx);
-                assert_eq!(poll(opened), Poll::Ready(expected.clone()));
-                assert!(panel.session.borrow().is_blank());
-            }
-            let task = panel.agent_navigate(Some(target()), Readiness::None, deadline, window, cx);
-            let loaded = || calls.borrow().iter().any(|call| call.starts_with("load "));
-            let rejected = expected.is_err();
-            assert_eq!(poll(task), Poll::Ready(expected));
-            assert!(!loaded());
-            assert_eq!(panel.session.borrow().is_blank(), rejected);
-            if !rejected {
-                panel.receive(HostEvent::Ready, window, cx);
-                assert!(
-                    calls
-                        .borrow()
-                        .iter()
-                        .any(|call| call == "load http://localhost:1/")
+            for (address, until) in [(None, Readiness::Load), (Some(target()), Readiness::None)] {
+                let task = panel.agent_navigate(address, until, deadline, window, cx);
+                assert_eq!(
+                    pin!(task).poll(&mut PollContext::from_waker(Waker::noop())),
+                    Poll::Ready(Err(reason.to_owned()))
                 );
             }
+            assert!(panel.session.borrow().is_blank());
+            assert!(!calls.borrow().iter().any(|call| call.starts_with("load ")));
         });
     }
+}
+
+#[gpui_kit::test]
+fn agent_open_waits_for_the_browser_to_start_or_fail(cx: &mut TestAppContext) {
+    init(cx);
+    let text = crate::text::text(tern_l10n::Locale::English);
+    for (event, expected) in [
+        (HostEvent::Ready, Ok(())),
+        (
+            HostEvent::Unavailable,
+            Err(text.unavailable_hint.to_owned()),
+        ),
+        (
+            HostEvent::WebView2Missing,
+            Err(text.webview2_missing.to_owned()),
+        ),
+    ] {
+        let (panel, calls, cx) = fixture(cx, None);
+        let (opened, navigated) = panel.update_in(cx, |panel, window, cx| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let opened = panel.agent_navigate(None, Readiness::Load, deadline, window, cx);
+            assert!(panel.session.borrow().is_blank());
+            let navigated =
+                panel.agent_navigate(Some(target()), Readiness::None, deadline, window, cx);
+            (opened, navigated)
+        });
+        let (mut opened, mut navigated) = (pin!(opened), pin!(navigated));
+        let mut poll = PollContext::from_waker(Waker::noop());
+        cx.run_until_parked();
+        assert_eq!(opened.as_mut().poll(&mut poll), Poll::Pending);
+        assert_eq!(navigated.as_mut().poll(&mut poll), Poll::Pending);
+        assert!(!calls.borrow().iter().any(|call| call.starts_with("load ")));
+
+        panel.update_in(cx, |panel, window, cx| panel.receive(event, window, cx));
+        cx.executor().advance_clock(tern_preview::automation::POLL);
+        cx.run_until_parked();
+        assert_eq!(opened.poll(&mut poll), Poll::Ready(expected.clone()));
+        assert_eq!(navigated.poll(&mut poll), Poll::Ready(expected.clone()));
+        assert_eq!(
+            calls
+                .borrow()
+                .iter()
+                .any(|call| call == "load http://localhost:1/"),
+            expected.is_ok(),
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn agent_open_reports_a_startup_deadline_or_a_closed_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, _, cx) = fixture(cx, None);
+    let timed_out = panel.update_in(cx, |panel, window, cx| {
+        panel.agent_navigate(None, Readiness::Load, Instant::now(), window, cx)
+    });
+    cx.run_until_parked();
+    let mut poll = PollContext::from_waker(Waker::noop());
+    assert_eq!(
+        pin!(timed_out).poll(&mut poll),
+        Poll::Ready(Err(
+            "The preview browser did not finish starting in time.".into()
+        ))
+    );
+
+    let (tab, closed) = panel.update_in(cx, |_, window, cx| {
+        let (view, _) = FakeWebView::new();
+        let (_, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let tab = cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx));
+        let closed = tab.update(cx, |panel, cx| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            panel.agent_navigate(None, Readiness::Load, deadline, window, cx)
+        });
+        (tab, closed)
+    });
+    cx.run_until_parked();
+    drop(tab);
+    cx.executor().advance_clock(tern_preview::automation::POLL);
+    cx.run_until_parked();
+    assert_eq!(
+        pin!(closed).poll(&mut poll),
+        Poll::Ready(Err("The tab was closed before this finished.".into()))
+    );
 }
