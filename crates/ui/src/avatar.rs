@@ -17,6 +17,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::pictures::cover;
+
 #[cfg(test)]
 mod tests;
 
@@ -98,7 +100,7 @@ impl RenderOnce for Avatar {
             })
             .child(match picture {
                 // A picture that does not decode shows the letter too.
-                Some(image) => img(image)
+                Some(image) => img(cover(&image, gpui_kit::size(size, size)))
                     .size_full()
                     .rounded_full()
                     .object_fit(ObjectFit::Cover)
