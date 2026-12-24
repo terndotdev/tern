@@ -138,6 +138,7 @@ mod subagent_tabs;
 mod terminals;
 #[cfg(test)]
 mod test_support;
+mod text_selection;
 mod thread_panel;
 mod threads;
 mod title_bar;
@@ -1781,6 +1782,7 @@ impl Render for Workspace {
                 |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
             .child(self.presence.pointer_listener())
+            .child(text_selection::release_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &file_panel::CopyFilePath, _, cx| {
                 this.file_action(FileAction::CopyPath, cx)

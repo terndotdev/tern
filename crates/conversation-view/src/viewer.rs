@@ -596,6 +596,7 @@ impl<V: ImageHost> Render for ImageViewer<V> {
         anchored().position(point(px(0.), px(0.))).child(
             div()
                 .id("image-viewer")
+                .debug_selector(|| "image-viewer".into())
                 .key_context(CONTEXT)
                 .track_focus(&self.focus)
                 .occlude()
