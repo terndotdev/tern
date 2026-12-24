@@ -11,7 +11,7 @@ use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowAgentLock, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
     WorkflowErrorReason, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan,
-    WorkflowPlanInput, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
+    WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
     WorkflowRequestError, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject,
     WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus, WorkflowThread,
     WorkflowWait,
@@ -27,7 +27,7 @@ mod library;
 mod shapes;
 
 pub use library::{
-    browse_workflows, keep_definitions, take_definition_command, workflow_definition,
+    browse_workflows, keep_definitions, startable, take_definition_command, workflow_definition,
     workflow_definitions, workflow_library, workflow_templates,
 };
 pub use shapes::{
@@ -493,67 +493,6 @@ fn known_run(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
         result: None,
         worktrees: Vec::new(),
     })
-}
-
-/// The plan a server makes of a second opinion that `asked` for one, as its
-/// template builds it.
-pub fn second_opinion_plan(asked: &WorkflowPlanInput) -> WorkflowPlan {
-    let step = |name: &str, kind, next| WorkflowPlanStep {
-        name: name.into(),
-        kind,
-        model_selection: None,
-        access: None,
-        agent_editable: false,
-        agent_lock: None,
-        fan_out: None,
-        question: None,
-        next,
-    };
-    let agent = |name: &str, model: &str, then: &str| WorkflowPlanStep {
-        model_selection: asked.input.get(model).cloned().map(ModelSelection),
-        ..step(
-            name,
-            WorkflowStepKind::Agent,
-            vec![WorkflowPath {
-                when: None,
-                steps: vec![then.into()],
-                ends: None,
-            }],
-        )
-    };
-    let choices = ["first", "second", "synthesis", "none"];
-    let ends = |when: Option<&str>, ends| WorkflowPath {
-        when: when.map(str::to_owned),
-        steps: Vec::new(),
-        ends: Some(ends),
-    };
-    let decided = choices.map(|choice| ends(Some(choice), WorkflowRunStatus::Completed));
-    let undecided = ends(None, WorkflowRunStatus::Stopped);
-    WorkflowPlan {
-        start: vec!["first-answer".into(), "second-answer".into()],
-        steps: vec![
-            agent("first-answer", "firstModel", "compare"),
-            agent("second-answer", "secondModel", "compare"),
-            agent("compare", "comparisonModel", "decide"),
-            WorkflowPlanStep {
-                question: Some(WorkflowPlanQuestion {
-                    title: Some("Which answer do you go with?".into()),
-                    choices: choices
-                        .map(|value| WorkflowChoice {
-                            value: value.into(),
-                            description: None,
-                            require_reason: false,
-                        })
-                        .into(),
-                }),
-                ..step(
-                    "decide",
-                    WorkflowStepKind::Ask,
-                    decided.into_iter().chain([undecided]).collect(),
-                )
-            },
-        ],
-    }
 }
 
 fn plan() -> WorkflowPlan {

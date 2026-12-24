@@ -186,15 +186,15 @@ impl Workspace {
         .detach();
     }
 
-    /// A project of the active server with the model a new thread there starts
-    /// with, which the plans of tern's own workflows are asked with.
+    /// A project of the active server with the models that can run there, which
+    /// the plans of tern's own workflows are asked with.
     fn workflow_sample(&self) -> Option<Sample> {
         let mut projects = self.shell().projects.iter();
         let project = projects.find(|project| project.archived_at.is_none())?;
-        let (model, _, _) = self.draft_settings(&project.id, &new_thread::Overrides::default())?;
-        Some(Sample {
+        let models: Vec<_> = self.models.iter().map(ModelChoice::selection).collect();
+        (!models.is_empty()).then(|| Sample {
             project: project.id.clone(),
-            model,
+            models,
         })
     }
 

@@ -4,7 +4,6 @@ use tern_protocol::shell::WorkflowOrigin;
 
 use super::*;
 use crate::testing;
-use crate::workflows::launch::SECOND_OPINION;
 
 /// What the server's own templates say to a person. `tern-server-scheduled`'s
 /// tests keep it as they are.

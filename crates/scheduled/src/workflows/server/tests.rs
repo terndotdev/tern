@@ -9,9 +9,8 @@ use serde_json::{Value, json};
 use tern_backend::{Event, Route};
 use tern_core::Endpoint;
 use tern_core::activity::Presence;
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId};
+use tern_protocol::ids::WorkflowQuestionId;
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
-use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowErrorReason, WorkflowRunRef,
@@ -23,14 +22,15 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::*;
 use crate::testing::{
-    older_workflow_runs, second_opinion_plan, workflow_definition, workflow_definitions,
-    workflow_run, workflow_runs,
+    older_workflow_runs, workflow_definition, workflow_definitions, workflow_run, workflow_runs,
 };
 use crate::workflows::Filter;
-use crate::workflows::launch::Setup;
 use crate::workflows::state::Standing;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// One of the definitions, whose file changed since it was approved.
+const NIGHTLY: &str = "custom/nightly-check";
 
 /// The app's side: a backend, and the state kept from what it sends.
 struct Client {
@@ -339,37 +339,45 @@ async fn older_runs_are_asked_for_behind_the_last_one() {
 }
 
 #[tokio::test]
-async fn a_plan_is_asked_for_only_with_a_connection_that_lasts() {
-    let asked = || {
-        let model = || ModelSelection(json!({"instanceId": "codex", "model": "gpt-5"}));
-        let setup = Setup {
-            project: ProjectId("project-1".into()),
-            first: model(),
-            second: model(),
-            comparison: model(),
-        };
-        setup.plan()
-    };
+async fn what_a_workflow_takes_is_read_only_with_a_connection_that_lasts() {
     let listener = listen().await;
-    let client = Client::start(&listener);
+    let mut client = Client::start(&listener);
+    let read = |client: &Client, workflow: &str| {
+        startable(&client.workflows, &client.backend, workflow, None)
+    };
+    let offline = Err(Unready::Failed(Failure::Offline));
+    assert_eq!(read(&client, NIGHTLY).await, offline, "nothing is up yet");
+
+    let now = Timestamp::UNIX_EPOCH;
+    let mut server = Server::accept_with(
+        &listener,
+        json!({"workflows": true, "workflowDefinitions": true}),
+    )
+    .await;
+    let runs = server.ask(SUBSCRIBE_WORKFLOWS).await;
+    server.chunk(&runs, json!(workflow_runs(now))).await;
+    let definitions = server.ask(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
+    let known = json!(workflow_definitions(now));
+    server.chunk(&definitions, known).await;
+    client.until(Workflows::has_offers).await;
     assert_eq!(
-        plan(&client.backend, asked()).await,
-        Err(Failure::Offline),
-        "nothing is up yet"
+        read(&client, "second-opinion").await,
+        Err(Unready::NeedsProject)
     );
+    assert_eq!(read(&client, "custom/other").await, Err(Unready::Gone));
 
-    let mut server = Server::accept(&listener, true).await;
-    server.ask(SUBSCRIBE_WORKFLOWS).await;
-    let planned = tokio::spawn(plan(&client.backend, asked()));
-    let id = server.ask(PLAN_WORKFLOW).await;
-    let whole = second_opinion_plan(&asked());
-    server.succeed(&id, json!(whole)).await;
-    assert_eq!(planned.await.unwrap(), Ok(whole));
+    // The file has something else by now. What starts is what was approved.
+    let reading = tokio::spawn(read(&client, NIGHTLY));
+    let id = server.ask(READ_WORKFLOW_DEFINITION).await;
+    let detail = workflow_definition("nightly-check", now).unwrap();
+    server.succeed(&id, json!(detail)).await;
+    let startable = reading.await.unwrap().unwrap();
+    assert_eq!(startable.template().version, 2);
 
-    let lost = tokio::spawn(plan(&client.backend, asked()));
-    server.ask(PLAN_WORKFLOW).await;
+    let lost = tokio::spawn(read(&client, NIGHTLY));
+    server.ask(READ_WORKFLOW_DEFINITION).await;
     drop(server);
-    assert_eq!(lost.await.unwrap(), Err(Failure::Offline));
+    assert_eq!(lost.await.unwrap(), offline);
 }
 
 #[tokio::test]

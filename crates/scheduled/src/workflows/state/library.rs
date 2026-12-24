@@ -18,11 +18,12 @@ use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowApproveInput, WorkflowDefinition, WorkflowDefinitionContent, WorkflowDefinitionDetail,
     WorkflowDefinitionRef, WorkflowDefinitionStatus, WorkflowDefinitionsSnapshot,
-    WorkflowErrorReason, WorkflowInputKind, WorkflowPlan, WorkflowPlanInput, WorkflowRunsSnapshot,
+    WorkflowErrorReason, WorkflowInputKind, WorkflowPlan, WorkflowRunsSnapshot, WorkflowStartKind,
     WorkflowStepKind, WorkflowTemplate, supersedes,
 };
 
 use super::{Command, Failure, Sent, Standing, Workflows};
+use crate::workflows::launch::Unready;
 
 /// What a plan is asked with for an input that is text, before there is any.
 const NO_TEXT_YET: &str = "?";
@@ -152,20 +153,23 @@ pub enum Side {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sample {
     pub project: ProjectId,
-    pub model: ModelSelection,
+    /// At least one. Where there are enough, each input that names an agent
+    /// gets another, so that the plan tells which steps it does.
+    pub models: Vec<ModelSelection>,
 }
 
 impl Sample {
     /// What `template` takes, but for what a start can leave out.
     fn input(&self, template: &WorkflowTemplate) -> Map<String, Value> {
         let required = template.inputs.iter().filter(|input| input.required);
+        let mut models = self.models.iter().cycle();
         required
             .filter_map(|input| {
                 let value = match input.kind {
                     WorkflowInputKind::Project => json!(self.project),
                     WorkflowInputKind::Text => json!(NO_TEXT_YET),
                     WorkflowInputKind::Model | WorkflowInputKind::ProjectModel => {
-                        json!(self.model)
+                        json!(models.next()?)
                     }
                     // The server says what it is missing.
                     WorkflowInputKind::Unknown => return None,
@@ -180,11 +184,12 @@ impl Sample {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReadId(u64);
 
-/// What the server is asked for a workflow that opened.
+/// What the server is asked for a workflow.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Ask {
     Definition(WorkflowDefinitionRef),
-    Plan(WorkflowPlanInput),
+    /// The plan of one of tern's own, with what a start could give it.
+    Plan(Box<WorkflowTemplate>, Map<String, Value>),
 }
 
 /// What a workflow says.
@@ -538,42 +543,60 @@ impl Workflows {
         }
     }
 
+    /// The version of `workflow` a start names now: of a definition, the one
+    /// approved last.
+    pub fn offered(&self, workflow: &str) -> Option<&WorkflowTemplate> {
+        let templates = self.templates().iter();
+        let versions = templates.filter(|template| template.name == workflow);
+        versions.max_by_key(|template| template.version)
+    }
+
+    /// Whether `workflow` can start now in the way `start` says.
+    pub fn can_start(&self, workflow: &str, start: WorkflowStartKind) -> bool {
+        self.standing == Standing::Loaded
+            && self
+                .offered(workflow)
+                .is_some_and(|template| template.starts.contains(&start))
+    }
+
+    /// What to ask the server for `workflow`. `None` before the server said that
+    /// it has it on this connection, which can be another server's.
+    pub(crate) fn ask(
+        &self,
+        workflow: &str,
+        sample: Option<&Sample>,
+    ) -> Option<Result<Ask, Unready>> {
+        let library = self.library.as_ref()?;
+        let loaded = library.standing == Standing::Loaded;
+        let mut definitions = library.definitions().iter().filter(|_| loaded);
+        if let Some(definition) = definitions.find(|known| known.workflow == workflow) {
+            let name = definition.name.clone();
+            return Some(Ok(Ask::Definition(WorkflowDefinitionRef { name })));
+        }
+        let runs = self.runs.as_ref();
+        let runs = runs.filter(|_| self.standing == Standing::Loaded);
+        let mut templates = built_in(runs).into_iter();
+        let template = templates.find(|template| template.name == workflow)?;
+        let Some(sample) = sample else {
+            return Some(Err(Unready::NeedsProject));
+        };
+        let input = sample.input(template);
+        Some(Ok(Ask::Plan(Box::new(template.clone()), input)))
+    }
+
     /// Takes the open workflow as being read and says what to ask for it.
-    /// `None` when there is nothing to ask, and before the server said that it
-    /// has it on this connection, which can be another server's.
+    /// `None` when there is nothing to ask.
     pub(crate) fn begin_read(&mut self, sample: Option<&Sample>) -> Option<(ReadId, Ask)> {
-        let library = self.library.as_mut()?;
-        let open = library.open.as_mut()?;
+        let open = self.library.as_ref()?.open.as_ref()?;
         if !matches!(open.read, Read::Wanted | Read::NoSample) {
             return None;
         }
-        let definitions = library.definitions.as_ref();
-        let definition = definitions
-            .filter(|_| library.standing == Standing::Loaded)
-            .into_iter()
-            .flat_map(|held| &held.definitions)
-            .find(|definition| definition.workflow == open.workflow);
-        let ask = match definition {
-            Some(definition) => Ask::Definition(WorkflowDefinitionRef {
-                name: definition.name.clone(),
-            }),
-            None => {
-                let runs = self
-                    .runs
-                    .as_ref()
-                    .filter(|_| self.standing == Standing::Loaded);
-                let mut templates = built_in(runs).into_iter();
-                let template = templates.find(|template| template.name == open.workflow)?;
-                let Some(sample) = sample else {
-                    open.read = Read::NoSample;
-                    return None;
-                };
-                Ask::Plan(WorkflowPlanInput {
-                    workflow: template.name.clone(),
-                    version: template.version,
-                    input: sample.input(template),
-                })
-            }
+        let ask = self.ask(&open.workflow, sample)?;
+        let library = self.library.as_mut()?;
+        let open = library.open.as_mut()?;
+        let Ok(ask) = ask else {
+            open.read = Read::NoSample;
+            return None;
         };
         library.last_read += 1;
         let id = ReadId(library.last_read);
@@ -651,6 +674,11 @@ impl Workflows {
     pub fn can_remove(&self) -> bool {
         let library = self.library.as_ref();
         library.is_some_and(|library| library.standing == Standing::Loaded)
+    }
+
+    /// Whether the server said on this connection all that it has to start.
+    pub(crate) fn has_offers(&self) -> bool {
+        self.standing == Standing::Loaded && self.can_remove()
     }
 
     /// Removes the definition `name`: its file and every approval.

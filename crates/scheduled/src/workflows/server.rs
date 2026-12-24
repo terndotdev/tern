@@ -8,10 +8,11 @@ use tern_protocol::workflow::{
     ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN, PAUSE_WORKFLOW_RUN,
     PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION, RESUME_WORKFLOW_RUN,
     RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION,
-    WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan, WorkflowPlanInput,
+    WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlanInput,
     WorkflowResumeResult,
 };
 
+use super::launch::{Startable, Unready};
 use super::older::OlderPage;
 use super::state::library::{Ask, Browsing, Reading, Said, Sample};
 use super::state::{CommandId, Workflows};
@@ -93,18 +94,30 @@ pub fn read(
     let session = backend.session()?;
     let (id, ask) = workflows.begin_read(sample)?;
     Some(async move {
-        let said = match ask {
-            Ask::Definition(definition) => {
-                let detail = session.call(READ_WORKFLOW_DEFINITION, definition).await;
-                detail.map(Said::Definition)
-            }
-            Ask::Plan(input) => session.call(PLAN_WORKFLOW, input).await.map(Said::Plan),
-        };
-        Reading {
-            id,
-            result: said.map_err(|error| unread(&error)),
-        }
+        let result = say(&session, &ask).await;
+        Reading { id, result }
     })
+}
+
+/// What the server says of a workflow.
+async fn say(session: &Session, ask: &Ask) -> Result<Said, Failure> {
+    let said = match ask {
+        Ask::Definition(definition) => {
+            let detail = session
+                .call(READ_WORKFLOW_DEFINITION, definition.clone())
+                .await;
+            detail.map(Said::Definition)
+        }
+        Ask::Plan(template, input) => {
+            let input = WorkflowPlanInput {
+                workflow: template.name.clone(),
+                version: template.version,
+                input: input.clone(),
+            };
+            session.call(PLAN_WORKFLOW, input).await.map(Said::Plan)
+        }
+    };
+    said.map_err(|error| unread(&error))
 }
 
 /// Why something was not read. Asking again does no harm, so an answer that
@@ -116,16 +129,25 @@ fn unread(error: &RpcError) -> Failure {
     }
 }
 
-/// The plan a run started with `input` would follow, before anything starts.
-pub fn plan(
+/// Asks what `workflow` takes, for a form to fill in, once the answer is
+/// awaited. One of tern's own needs a `sample`, as [`read`] does.
+pub fn startable(
+    workflows: &Workflows,
     backend: &Backend,
-    input: WorkflowPlanInput,
-) -> impl Future<Output = Result<WorkflowPlan, Failure>> + use<> {
+    workflow: &str,
+    sample: Option<&Sample>,
+) -> impl Future<Output = Result<Startable, Unready>> + use<> {
     let session = backend.session();
+    let ask = workflows.ask(workflow, sample);
+    let missing = match workflows.has_offers() {
+        true => Unready::Gone,
+        false => Unready::Failed(Failure::Offline),
+    };
     async move {
-        let session = session.ok_or(Failure::Offline)?;
-        let plan = session.call(PLAN_WORKFLOW, input).await;
-        plan.map_err(|error| unread(&error))
+        let session = session.ok_or(Unready::Failed(Failure::Offline))?;
+        let ask = ask.ok_or(missing)??;
+        let said = say(&session, &ask).await?;
+        Startable::of(ask, said).ok_or(Unready::Gone)
     }
 }
 

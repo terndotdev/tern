@@ -3,8 +3,6 @@
 //! each part. `said.json` has all that the templates say, so a test there and
 //! one here fail when one side misses something of the other.
 
-use crate::workflows::launch::SECOND_OPINION;
-
 /// In English and Korean, as `Locale` orders them.
 pub(super) type Words = [&'static str; 2];
 
@@ -60,7 +58,7 @@ pub(super) static NUMBERED: &[(&str, Words)] = &[("answer", ["Answer", "답변"]
 
 pub(super) static TEXTS: [Texts; 3] = [
     Texts {
-        workflow: SECOND_OPINION,
+        workflow: super::SECOND_OPINION,
         name: ["Second opinion", "다른 의견 듣기"],
         about: [
             "Two models answer the same question without seeing each other's answer. Then the answers are compared, and you decide.",
