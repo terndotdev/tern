@@ -154,6 +154,43 @@ async fn a_temporary_branch_gets_a_worktree_that_records_its_base() {
     worktrees.remove(&root, &flat.path, None).await.unwrap();
 }
 
+/// The other worktree's `commondir` is there and still empty as Git first reads it: a pipe stands
+/// in for it, which ends without a word, and what belongs there is in its place by then.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worktree_is_made_while_another_git_is_half_way_through_one() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = repository(scratch.path(), "main");
+    let other = scratch.path().join("other").display().to_string();
+    git(
+        Path::new(&root),
+        &["worktree", "add", "-q", "-b", "other", &other],
+    );
+    let commondir = Path::new(&root).join(".git/worktrees/other/commondir");
+    let written = commondir.with_extension("written");
+    std::fs::rename(&commondir, &written).unwrap();
+    let piped = Command::new("mkfifo").arg(&commondir).status().unwrap();
+    assert!(piped.success());
+    let pipe = commondir.clone();
+    std::thread::spawn(move || {
+        // Opens once Git reads it.
+        let empty = std::fs::File::options().write(true).open(&pipe).unwrap();
+        std::fs::rename(&written, &pipe).unwrap();
+        drop(empty);
+    });
+
+    let created = worktrees(scratch.path())
+        .create(
+            &project(&root),
+            &base("main", Some("fix"), false),
+            &json!({ "worktreesDirectory": "" }),
+        )
+        .await
+        .unwrap();
+    assert!(Path::new(&created.path).join("README.md").exists());
+    assert!(commondir.is_file(), "Git never read the pipe");
+}
+
 /// New worktrees go to the server's folder (`~/.tern/worktrees` in own mode) while
 /// `worktreesDirectory` is empty, and to the folder the setting names otherwise, `~` there
 /// naming the home.

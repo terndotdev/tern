@@ -55,16 +55,20 @@ pub struct Output {
     pub stdout_truncated: bool,
 }
 
-/// How often a command is tried again when its config could not be opened, and
-/// how long after.
-pub const CONFIG_RETRIES: usize = 5;
-pub const CONFIG_RETRY_GAP: Duration = Duration::from_millis(20);
+/// How often a command that met another Git at work ([`met_another_git`]) is
+/// tried again, and how long after.
+pub const RETRIES: usize = 5;
+pub const RETRY_GAP: Duration = Duration::from_millis(20);
 
-/// Whether a command that failed says only that Git could not open its config,
-/// so it did nothing. Windows opens no file for the moment another Git puts a
-/// new one in its place, and the command is worth another try there. Anywhere
-/// else the user may not read the file at all.
-pub fn is_config_being_replaced(stderr: &str) -> bool {
+/// Whether a command that failed says only that it read a file while another Git
+/// was changing it, so it did nothing and is worth another try.
+pub fn met_another_git(stderr: &str) -> bool {
+    is_config_being_replaced(stderr) || says_only_worktree_was_half_made(stderr)
+}
+
+/// Windows opens no file for the moment another Git puts a new one in its
+/// place. Anywhere else the user may not read the config at all.
+fn is_config_being_replaced(stderr: &str) -> bool {
     cfg!(windows) && says_only_config_was_refused(stderr)
 }
 
@@ -79,15 +83,31 @@ fn says_only_config_was_refused(stderr: &str) -> bool {
         })
 }
 
+/// Git reads what the repository keeps of all its worktrees to make, list or
+/// remove one, and stops at one whose `commondir` another Git has made and not
+/// yet written, or is deleting. `git worktree add` stops there before it makes
+/// anything, unless it says it made a branch.
+fn says_only_worktree_was_half_made(stderr: &str) -> bool {
+    let is_plan = |line: &str| {
+        line.starts_with("Preparing worktree (checking out '")
+            || line.starts_with("Preparing worktree (detached HEAD ")
+    };
+    let is_stop = |line: &str| {
+        line.strip_prefix("fatal: failed to read ")
+            .is_some_and(|rest| rest.contains("/worktrees/") && rest.contains("/commondir: "))
+    };
+    stderr.lines().any(is_stop) && stderr.lines().all(|line| is_plan(line) || is_stop(line))
+}
+
 /// `None` when Git could not run, timed out, was killed, or exited non-zero
 /// without `allow_non_zero_exit`: every case upstream treats as a failure.
 pub fn run(input: Run<'_>) -> Option<Output> {
     let mut output = run_once(&input)?;
-    for _ in 0..CONFIG_RETRIES {
-        if output.exit_code == 0 || !is_config_being_replaced(&output.stderr) {
+    for _ in 0..RETRIES {
+        if output.exit_code == 0 || !met_another_git(&output.stderr) {
             break;
         }
-        std::thread::sleep(CONFIG_RETRY_GAP);
+        std::thread::sleep(RETRY_GAP);
         output = run_once(&input)?;
     }
     (output.exit_code == 0 || input.allow_non_zero_exit).then_some(output)
@@ -267,6 +287,34 @@ mod tests {
             &[WARNING, "fatal: not a git repository\n"].concat(),
         ] {
             assert!(!says_only_config_was_refused(stderr), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_half_made_is_told_from_what_failed_later() {
+        const STOP: &str = "fatal: failed to read .git/worktrees/b/commondir: Undefined error: 0\n";
+        const STOP_IN_A_WORKTREE: &str =
+            "fatal: failed to read C:/r/.git/worktrees/b b/commondir: No such file or directory\n";
+        const PLAN: &str = "Preparing worktree (checking out 'a')\n";
+        const DETACHED: &str = "Preparing worktree (detached HEAD 0a1b2c3)\n";
+        for stderr in [
+            STOP,
+            STOP_IN_A_WORKTREE,
+            &[PLAN, STOP].concat(),
+            &[DETACHED, STOP].concat(),
+        ] {
+            assert!(met_another_git(stderr), "{stderr}");
+        }
+        for stderr in [
+            "",
+            PLAN,
+            // The branch is there by then, so another try would find it taken.
+            &["Preparing worktree (new branch 'a')\n", STOP].concat(),
+            &["Switched to a new branch 'a'\n", STOP].concat(),
+            "fatal: failed to read .git/worktrees/b/HEAD: Undefined error: 0\n",
+            "fatal: '/r/a' already exists\n",
+        ] {
+            assert!(!met_another_git(stderr), "{stderr}");
         }
     }
 

@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
-use tern_server_files::git::{CONFIG_RETRIES, CONFIG_RETRY_GAP, is_config_being_replaced};
+use tern_server_files::git::{RETRIES, RETRY_GAP, met_another_git};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Semaphore;
@@ -347,11 +347,11 @@ impl VcsProcess {
 
     async fn run_unbounded(&self, mut input: GitInput<'_>) -> Result<VcsOutput, VcsError> {
         let mut result = self.spawn_once(&mut input).await?;
-        for _ in 0..CONFIG_RETRIES {
-            if result.exit_code == 0 || !is_config_being_replaced(&result.stderr) {
+        for _ in 0..RETRIES {
+            if result.exit_code == 0 || !met_another_git(&result.stderr) {
                 break;
             }
-            tokio::time::sleep(CONFIG_RETRY_GAP).await;
+            tokio::time::sleep(RETRY_GAP).await;
             result = self.spawn_once(&mut input).await?;
         }
 
