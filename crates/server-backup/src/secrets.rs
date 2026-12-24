@@ -2,53 +2,28 @@
 //! its name and by the shape of its value, and what was taken out is reported by where it was,
 //! never by what it was.
 
+mod text;
+
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex, bytes};
+use regex::{Captures, Regex};
 use serde_json::{Map, Value, json};
 use tern_server_store::settings_secrets::{self, Mapped};
 
-/// Keys and tokens services hand out, by the forms they document.
-const TOKENS: &str = concat!(
-    r"sk-[A-Za-z0-9_-]{20,}",
-    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}",
-    r"|xox[abeprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}",
-    r"|ya29\.[A-Za-z0-9_-]{20,}|1//0[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}",
-    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----",
-);
+use text::scrubbed;
+pub use text::{holds_credential, holds_token};
 
+/// A TOML field with a string: its name, then the string in any of its forms.
 #[expect(
     clippy::expect_used,
-    reason = "every pattern is a constant that the tests below compile"
+    reason = "a constant pattern that the tests below compile"
 )]
-fn compiled(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a constant pattern")
-}
-
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| compiled(TOKENS));
-#[expect(clippy::expect_used, reason = "the same constant TOKEN compiles")]
-static TOKEN_BYTES: LazyLock<bytes::Regex> =
-    LazyLock::new(|| bytes::Regex::new(TOKENS).expect("a constant pattern"));
-/// `Bearer <token>`, `--api-key <key>`, `API_KEY=<key>` and `?token=<token>` in a command or a URL.
-static NAMED: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(
-        r#"(?i)(\b(?:bearer|basic)\s+|(?:^|[\s"'?&;-])[\w-]*(?:api[_-]?key|access[_-]?key|token|secret|passw(?:or)?d)[\w-]*(?:=|\s+)["']?)([^\s"'&;=][^\s"'&;]*)"#,
-    )
-});
-/// The user and password in a URL.
-static USER: LazyLock<Regex> = LazyLock::new(|| compiled(r"://[^/\s:@]+:[^/\s@]+@"));
-/// A TOML field with a string: its name, then the string in any of its forms.
 static TOML_FIELD: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(
+    Regex::new(
         r#"((?:"[^"\n]+"|'[^'\n]+'|[\w-]+))(\s*=\s*)("""(?s:.*?)"""|'''(?s:.*?)'''|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')"#,
     )
+    .expect("a constant pattern")
 });
-
-/// Whether bytes hold something that looks like a credential.
-pub fn holds_token(text: &[u8]) -> bool {
-    TOKEN_BYTES.is_match(text)
-}
 
 /// Whether a field of this name holds a credential, rather than a count, a file, a variable's
 /// name or a program that gives one.
@@ -72,9 +47,9 @@ fn names_credential(name: &str) -> bool {
         "secret",
         "token",
     ];
-    const NOT: [&str; 13] = [
-        "command", "dir", "enabled", "envkey", "envvar", "export", "file", "helper", "limit",
-        "mode", "path", "refresh", "url",
+    const NOT: [&str; 18] = [
+        "command", "count", "dir", "enabled", "envkey", "envvar", "export", "file", "helper",
+        "length", "limit", "mode", "name", "path", "refresh", "type", "url", "usage",
     ];
     NAMED.iter().any(|part| name.contains(part)) && !NOT.iter().any(|end| name.ends_with(end))
 }
@@ -88,21 +63,6 @@ fn is_literal(value: &str) -> bool {
         || ["true", "false"].contains(&value)
         || value.starts_with(['$', '<', '{', '%'])
         || value.contains("${"))
-}
-
-/// `text` without the credentials in it, `None` when it holds none.
-fn scrubbed(text: &str) -> Option<String> {
-    let clean = TOKEN.replace_all(text, "");
-    let clean = USER.replace_all(&clean, "://");
-    let clean = NAMED.replace_all(&clean, |found: &Captures<'_>| {
-        let value = if is_literal(&found[2]) && !found[2].starts_with("--") {
-            ""
-        } else {
-            &found[2]
-        };
-        format!("{}{value}", &found[1])
-    });
-    (clean != text).then(|| clean.into_owned())
 }
 
 /// Takes the credentials out of `value`, adding where each was, under `at`, to `removed`.
@@ -304,13 +264,5 @@ mod tests {
             env = { API_KEY = \"\", LANG = 'ko' }\n\"Authorization\" = \"\"\n"
         );
         assert_eq!(removed.len(), 3, "{removed:?}");
-    }
-
-    #[test]
-    fn a_token_is_known_by_its_shape() {
-        assert!(holds_token(KEY.as_bytes()));
-        assert!(holds_token(b"\xff ghp_aaaaaaaaaaaaaaaaaaaaaaaa"));
-        assert!(holds_token(b"-----BEGIN OPENSSH PRIVATE KEY-----"));
-        assert!(!holds_token(b"set sk-ant-... or ghp_xxx in your shell"));
     }
 }

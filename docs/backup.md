@@ -19,7 +19,7 @@ tern writes what the user chose to one file, `<name>.tern-backup`, to take it to
 
 Each of these is named to the user after an export, by its path or its setting and never by its value (`leftOut`):
 
-- **Credentials.** `userdata/secrets`, the keyring, `tokens.json`, the accounts' folders and the CLIs' sign-ins are not read. A setting that holds one is blanked or dropped, by its name and by the shape of its value (`secrets.rs`), and any other file with one in it stays whole. A reference to a password manager's item goes along, since it is no secret.
+- **Credentials.** `userdata/secrets`, the keyring, `tokens.json`, the accounts' folders and the CLIs' sign-ins are not read. A setting that holds one is blanked or dropped, by its name and by the shape of its value (`secrets.rs`). Any other file with one in it stays whole, such as a hook with `Authorization: Bearer …` or a workflow that runs `--token …`: `secrets/text.rs` lists what a credential is written next to. A placeholder or a variable there is no credential. A reference to a password manager's item goes along, since it is no secret.
 - **What lets a client in**: pairing links, sessions, linked devices and servers, webhook tokens and deliveries, workflow hooks and approved commands are deleted from the database's copy, which is then written anew (`VACUUM`), so nothing deleted is left in its pages.
 - **Links** that lead out of the home folder. One within it is followed, since dotfiles are often kept elsewhere and linked in place.
 - **Files over 10 MB** in a CLI's folder, and names that not every OS can hold.
@@ -30,6 +30,6 @@ Usage caches, logs, worktrees and the folders of threads without a project stay 
 
 ## The file
 
-A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it.
+A gzipped tar. Its first entry, `manifest.json`, has the format's version, tern's version, the last migration of the database, the folders of the computer it was made on, and each file with its size and SHA-256. The file appears whole or not at all, and only the user can read it. It goes nowhere in tern's own folders, also not through a link to one, where it could take the place of the settings or the database.
 
 The database is copied with SQLite's online backup, so the server goes on meanwhile. An export of the chats waits for agents to finish (`running`): a turn cut in the middle could not go on elsewhere.

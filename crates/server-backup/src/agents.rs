@@ -147,7 +147,8 @@ fn cleaned(names: &[String], content: Vec<u8>, removed: &mut Vec<String>) -> Res
             let text = String::from_utf8(content).map_err(|_| Why::Unreadable)?;
             secrets::toml(&text, removed).into_bytes()
         }
-        _ => content,
+        _ if secrets::holds_credential(&content) => return Err(Why::Credential),
+        _ => return Ok(content),
     };
     if secrets::holds_token(&clean) {
         return Err(Why::Credential);

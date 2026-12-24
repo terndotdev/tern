@@ -137,6 +137,8 @@ fn als() -> Computer {
         .to_string(),
     );
     al.data("server/userdata/workflows/ship.json", r#"{"name":"ship"}"#);
+    let deploy = json!({ "name": "deploy", "command": format!("tool --token {SECRET}") });
+    al.data("server/userdata/workflows/deploy.json", deploy.to_string());
     al.data("server/userdata/attachments/t1/shot.png", [0x89, 1, 2, 3]);
     al.write(".claude/CLAUDE.md", format!("Notes are in {home}/notes.\n"));
     al.write(
@@ -145,6 +147,14 @@ fn als() -> Computer {
     );
     al.write(".claude/skills/pdf/SKILL.md", "Read PDFs.");
     al.write(".claude/skills/pdf/key.md", format!("It is {KEY}"));
+    al.write(
+        ".claude/hooks/notify.sh",
+        format!("curl -H 'Authorization: Bearer {SECRET}' https://x\n"),
+    );
+    al.write(
+        ".claude/hooks/lint.sh",
+        "curl -H \"X-Api-Key: $KEY\" https://x\n",
+    );
     al.write(".claude/.credentials.json", SECRET);
     al.write(".claude/projects/x/session.jsonl", SECRET);
     al.write(".claude.json", SECRET);
@@ -246,7 +256,9 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
     let al = als();
     let exported = al.export("a.tern-backup").unwrap();
     let content = unpacked(&exported.path);
-    assert!(holds(&content, "Look in "));
+    for expected in ["Look in ", "X-Api-Key: $KEY", r#"{"name":"ship"}"#] {
+        assert!(holds(&content, expected), "{expected}");
+    }
     assert!(!holds(&content, SECRET) && !holds(&content, KEY));
     let left: Vec<&str> = exported
         .left_out
@@ -255,6 +267,8 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
         .collect();
     for expected in [
         "settings.json: mcpServers.linear.transport.headers.Authorization",
+        &al.path("Library/tern/server/userdata/workflows/deploy.json"),
+        "~/.claude/hooks/notify.sh",
         "~/.claude/settings.json: env.ANTHROPIC_API_KEY",
         "~/.claude/skills/pdf/key.md",
         "~/.codex/config.toml: notify_token",
@@ -290,6 +304,29 @@ fn an_export_writes_nowhere_among_terns_own_files() {
     assert_eq!(refused.reason, BackupErrorReason::Folder);
     let settings = fs::read(al.home.join("Library/tern/settings.json")).unwrap();
     assert!(settings.starts_with(b"{"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_export_through_a_link_writes_nowhere_among_terns_own_files() {
+    let al = als();
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(al.home.join(to), al.home.join(at)).unwrap();
+    };
+    link("Library/tern", "alias");
+    link("Library/tern/server/userdata", "state");
+    fs::create_dir(al.home.join("backups")).unwrap();
+    link("backups", "elsewhere");
+    for path in ["alias/settings.json", "state/statev2.sqlite"] {
+        let before = fs::read(al.home.join(path)).unwrap();
+        let refused = al.export(path).unwrap_err();
+        assert_eq!(refused.reason, BackupErrorReason::Folder, "{path}");
+        assert_eq!(fs::read(al.home.join(path)).unwrap(), before, "{path}");
+    }
+    // Any other link leads where the user meant it to.
+    let exported = al.export("elsewhere/a.tern-backup").unwrap();
+    assert_eq!(exported.path, al.path("elsewhere/a.tern-backup"));
+    assert!(al.home.join("backups/a.tern-backup").is_file());
 }
 
 #[cfg(unix)]

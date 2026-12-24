@@ -68,13 +68,11 @@ impl Backup {
         let folders = &input.folders;
         let own = [
             self.base.as_path(),
+            &self.state(),
             folders.config.as_ref(),
             folders.data.as_ref(),
         ];
-        if own.iter().any(|own| to.starts_with(own)) {
-            let message = "Choose a folder outside of tern's own.";
-            return Err(Failure::new(Reason::Folder, message).about([input.path.clone()]));
-        }
+        let to = destination(to, &own)?;
         let _one = self.lock();
         let mut sections = input.sections.clone();
         sections.sort();
@@ -123,7 +121,7 @@ impl Backup {
             left_out: found.left_out.clone(),
             files: Vec::new(),
         };
-        let bytes = archive::write(to, manifest, &found.items)?;
+        let bytes = archive::write(&to, manifest, &found.items)?;
         Ok(BackupExported {
             path: input.path.clone(),
             bytes,
@@ -163,7 +161,7 @@ impl Backup {
                 continue;
             }
             match fs::read(&from) {
-                Ok(text) if secrets::holds_token(&text) => {
+                Ok(text) if holds_credential(&text) => {
                     found.leave(from.display().to_string(), Why::Credential);
                 }
                 Ok(text) => found.items.push(Item::bytes(path, text)),
@@ -192,6 +190,51 @@ impl Backup {
             }
         }
     }
+}
+
+/// Whether a workflow's definition holds a credential, in a command or in a field of its own.
+fn holds_credential(definition: &[u8]) -> bool {
+    let mut removed = Vec::new();
+    if let Ok(mut value) = serde_json::from_slice(definition) {
+        secrets::json(&mut value, "", &mut removed);
+    }
+    !removed.is_empty() || secrets::holds_credential(definition)
+}
+
+/// Where `to` really is, its folder's links followed, unless that is in one of tern's `own`
+/// folders: the file would take the place of whatever has its name there.
+fn destination(to: &Path, own: &[&Path]) -> Result<PathBuf, Failure> {
+    let shown = to.display().to_string();
+    let refused = |message| Failure::new(Reason::Folder, message).about([shown.clone()]);
+    let (Some(folder), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(refused("Choose a name for the file."));
+    };
+    let folder = tern_server_paths::canonicalize(folder).map_err(disk(folder))?;
+    if own.iter().any(|own| is_in(&folder, own)) {
+        return Err(refused("Choose a folder outside of tern's own."));
+    }
+    Ok(folder.join(name))
+}
+
+/// Whether `folder`, a real path, is `own` or in it.
+fn is_in(folder: &Path, own: &Path) -> bool {
+    // One that is not there holds nothing yet.
+    tern_server_paths::canonicalize(own)
+        .is_ok_and(|own| folder.ancestors().any(|above| is_same(above, &own)))
+}
+
+/// Whether two real paths are one folder. A mount gives a folder a second path that no link
+/// shows, such as macOS's `/System/Volumes/Data/Users`.
+#[cfg(unix)]
+fn is_same(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let id = |path| fs::metadata(path).map(|metadata| (metadata.dev(), metadata.ino()));
+    a == b || matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(windows)]
+fn is_same(a: &Path, b: &Path) -> bool {
+    a == b
 }
 
 fn is_file(path: &Path) -> bool {
