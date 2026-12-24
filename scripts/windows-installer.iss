@@ -43,10 +43,12 @@ const
   ShareReadWriteDelete = 7;
   OpenExisting = 3;
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppIdentifier}_is1';
+  OwnershipError = 'The Start menu shortcut ownership could not be saved. Run Setup again to retry.';
 
 var
   LegacyShortcutLog: Cardinal;
   ShortcutHash: String;
+  ShortcutError: String;
 
 function FileAttributes(Path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -90,6 +92,10 @@ procedure PublishShortcut;
 var
   Staged, Hash: String;
 begin
+  // A retry after a missing shortcut must not mistake this install for a legacy one.
+  if not RegWriteDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) then
+    RaiseException(OwnershipError);
+
   // Never write through an existing path. A user may have created it after preflight.
   if FileAttributes(ShortcutPath) = InvalidAttributes then
   begin
@@ -102,9 +108,8 @@ begin
       RaiseException('The Start menu shortcut could not be created. Run Setup again to retry.');
   end;
 
-  if not RegWriteDWordValue(HKCU64, UninstallKey, 'LegacyShortcutLog', LegacyShortcutLog) or
-     not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
-    RaiseException('The Start menu shortcut ownership could not be saved. Run Setup again to retry.');
+  if not RegWriteStringValue(HKCU64, UninstallKey, 'ShortcutHash', ShortcutHash) then
+    RaiseException(OwnershipError);
 end;
 
 function ContainsLink(Dir: String): Boolean;
@@ -213,7 +218,31 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
-    PublishShortcut;
+  begin
+    // Setup has committed the install. An exception here alone still exits with success.
+    try
+      PublishShortcut;
+    except
+      ShortcutError := GetExceptionMessage;
+      Log(ShortcutError);
+    end;
+  end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if ShortcutError <> '' then
+    Result := 10;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpFinished) and (ShortcutError <> '') then
+  begin
+    WizardForm.FinishedHeadingLabel.Caption := 'tern setup is incomplete';
+    WizardForm.FinishedLabel.Caption := ShortcutError;
+  end;
 end;
 
 function OwnsShortcut: Boolean;

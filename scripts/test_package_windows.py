@@ -1,5 +1,6 @@
 """Cross-platform checks for the input to the Windows installer compiler."""
 
+import hashlib
 import os
 import re
 import runpy
@@ -78,6 +79,21 @@ class PackageWindows(unittest.TestCase):
         check(shortcut, b"user shortcut")
         with self.assertRaisesRegex(RuntimeError, "changed the user's Start menu shortcut"):
             check(shortcut, b"different shortcut")
+
+    def test_installer_smoke_requires_a_published_and_owned_shortcut(self):
+        smoke = runpy.run_path(str(Path(__file__).with_name("smoke-windows-installer.py")))
+        check = smoke["check_shortcut_ownership"]
+        shortcut = self.scratch / "tern.lnk"
+        digest = hashlib.sha256(b"installed shortcut").hexdigest().upper()
+        account = {"LegacyShortcutLog": 0, "ShortcutHash": digest}
+        with self.assertRaisesRegex(RuntimeError, "shortcut is missing"):
+            check(shortcut, account)
+        shortcut.write_bytes(b"installed shortcut")
+        check(shortcut, account)
+        for invalid in ({}, {"LegacyShortcutLog": 0}, account | {"LegacyShortcutLog": 1},
+                        account | {"ShortcutHash": "0" * 64}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "ownership"):
+                check(shortcut, invalid)
 
     def test_requires_the_adapter_and_all_licenses(self):
         for name in ("bridge/dist/bin.js", "licenses/LUCIDE.txt"):

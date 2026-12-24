@@ -2,8 +2,10 @@
 """Exercise install, upgrade and uninstall on a fresh, disposable Windows profile."""
 
 import argparse
+import contextlib
 import ctypes
 import filecmp
+import hashlib
 import json
 import os
 import runpy
@@ -35,10 +37,14 @@ def registration(hive, view):
     except FileNotFoundError:
         return None
     with key:
-        return {
+        values = {
             name: winreg.QueryValueEx(key, name)[0]
             for name in ("DisplayVersion", "InstallLocation")
         }
+        for name in ("LegacyShortcutLog", "ShortcutHash"):
+            with contextlib.suppress(FileNotFoundError):
+                values[name] = winreg.QueryValueEx(key, name)[0]
+        return values
 
 
 def install(exe, log, *options, succeeds=True):
@@ -61,6 +67,14 @@ def check_shortcut_contents(shortcut, expected):
         raise RuntimeError("setup changed the user's Start menu shortcut")
 
 
+def check_shortcut_ownership(shortcut, account):
+    if not shortcut.is_file():
+        raise RuntimeError("the current user's Start menu shortcut is missing")
+    digest = hashlib.sha256(shortcut.read_bytes()).hexdigest()
+    if account.get("LegacyShortcutLog") != 0 or account.get("ShortcutHash", "").lower() != digest:
+        raise RuntimeError("Setup did not record ownership of the Start menu shortcut")
+
+
 def check_payload(bundle, installed):
     for source in bundle.rglob("*"):
         relative = source.relative_to(bundle)
@@ -79,8 +93,7 @@ def check_registration(installed, shortcut):
     if any(registration(winreg.HKEY_LOCAL_MACHINE, view) for view in
            (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY)):
         raise RuntimeError("an all-users Installed apps entry exists")
-    if not shortcut.is_file():
-        raise RuntimeError("the current user's Start menu shortcut is missing")
+    check_shortcut_ownership(shortcut, account)
 
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     command = (

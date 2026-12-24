@@ -41,6 +41,11 @@ Some earlier development installers logged unconditional shortcut removal. After
 upgrading one of those builds, rename any remaining unverified `tern` shortcut
 before removing the app.
 
+If Setup cannot create the Start menu shortcut or save its ownership, it
+reports an incomplete installation and exits with code `10`. The files and
+Installed apps entry are already in place. Run Setup again to retry, or use
+Installed apps to remove tern.
+
 Use a disposable Windows 11 x86_64 VM or runner with a fresh profile for the
 unattended check. Give it two versions of the installer with shortcut ownership
 tracking and their original bundles. Install Node first. Keep any provider
@@ -62,3 +67,9 @@ The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifi
 It leaves the fake data and logs for inspection. Also try the interactive
 installer from a standard-user account on Windows 11, confirm the UAC and
 SmartScreen behavior and verify that launching tern leaves no console window.
+
+To test a shortcut failure in a disposable profile, build a second installer
+from a scratch copy of the script with the `[Icons]` entry omitted. Run it with
+`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and check for exit code `10` and
+no Start menu shortcut. Run the unmodified installer over it. Check for exit
+code `0`, a working shortcut and removal of that shortcut on uninstall.
