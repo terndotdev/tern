@@ -254,14 +254,14 @@ mod tests {
         let terminal = layout.inner.unwrap();
         assert_eq!(
             (tools.surface, tools.dock, tools.extent),
-            (Surface::Tools, Dock::Right, 520.)
+            (Surface::Tools, Dock::Right, 360.)
         );
         assert_eq!(
             (terminal.surface, terminal.dock, terminal.extent),
             (Surface::Terminal, Dock::Bottom, 300.)
         );
-        assert_eq!(terminal.width, 400.);
-        assert_eq!(layout.title_tabs_width(), Some(px(520.)));
+        assert_eq!(terminal.width, 560.);
+        assert_eq!(layout.title_tabs_width(), Some(px(360.)));
     }
 
     #[test]
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(narrow.title_tabs_width(), None);
         assert_eq!(
             split_layout(1200., 800., prefs).title_tabs_width(),
-            Some(px(520.))
+            Some(px(360.))
         );
     }
 
@@ -296,7 +296,7 @@ mod tests {
         panels.set_mode(Surface::Terminal, PanelMode::Maximized);
         let layout = split_layout(1600., 800., panels);
         assert_eq!(layout.fill, Some(Surface::Terminal));
-        assert_eq!(layout.title_tabs_width(), Some(px(520.)));
+        assert_eq!(layout.title_tabs_width(), Some(px(360.)));
 
         panels.set_mode(Surface::Terminal, PanelMode::Expanded);
         let layout = split_layout(1600., 800., panels);
@@ -320,8 +320,10 @@ mod tests {
         );
         assert_eq!(layout.fill, None);
         let tools = layout.split(Surface::Tools).unwrap();
-        assert_eq!((tools.dock, tools.extent), (Dock::Right, 520.));
+        assert_eq!((tools.dock, tools.extent), (Dock::Right, 360.));
 
+        // A wider panel gives way to the list in a narrower window.
+        panels.resize(Surface::Tools, Dock::Right, 520.);
         let narrower = Layout::new(
             size(px(1200.), px(800.)),
             280.,
