@@ -991,8 +991,12 @@ impl Engine {
             }
             return Ok(false);
         }
+        let mut outputs: HashMap<String, Value> = checkpoints
+            .into_iter()
+            .map(|(step, checkpoint)| (step, checkpoint.output))
+            .collect();
         let plan = match self.plan(&run) {
-            Ok(plan) => plan,
+            Ok(plan) => plan.unfolded(&mut outputs),
             Err(error) => {
                 let detail = match error {
                     EngineError::NotRegistered { .. } => format!(
@@ -1004,10 +1008,6 @@ impl Engine {
                 return Ok(false);
             }
         };
-        let outputs: HashMap<String, Value> = checkpoints
-            .into_iter()
-            .map(|(step, checkpoint)| (step, checkpoint.output))
-            .collect();
         let looked = Looked {
             run,
             plan,

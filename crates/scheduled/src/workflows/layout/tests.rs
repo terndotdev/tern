@@ -41,6 +41,7 @@ fn planned(steps: &[(&str, &[&[&str]])]) -> WorkflowRunDetail {
                 access: None,
                 agent_editable: false,
                 agent_lock: None,
+                fan_out: None,
                 question: None,
                 next: paths
                     .iter()

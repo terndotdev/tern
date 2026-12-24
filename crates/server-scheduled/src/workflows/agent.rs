@@ -47,7 +47,7 @@ use tern_server_threads::turns::selection::selections_equal;
 
 use self::turn::{End, Turn};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
-use super::plan::{InputKind, PlanStep, Source};
+use super::plan::{InputKind, PlanStep, Source, WORKERS};
 use super::returns::{RETURNS, Returns};
 use super::store::{StoreError, WorkflowStore, cut};
 use super::workspace::{Workspaces, Worktree};
@@ -236,7 +236,7 @@ impl Asked {
             } else if let Some(tag) = name.strip_prefix(QUOTED_DATA)
                 && !output.is_null()
             {
-                prompt.push_str(&quote(tag, &format!("{output:#}")));
+                prompt.push_str(&quote(tag, &format!("{output:#}"), QUOTED_LIMIT));
             }
         }
         // Last, so nothing quoted comes after how the answer has to end.
@@ -264,17 +264,31 @@ impl Asked {
     }
 }
 
-/// What a prompt quotes in `tag`: `from` itself, or what an agent step answered when it is one's
-/// output.
+/// What a prompt quotes in `tag`: `from` itself, what an agent step answered when it is one's
+/// output, or what each worker answered when it is the output of a step that worked through a list,
+/// in tags with their numbers.
 fn quoted(tag: &str, from: &Value) -> Result<String, String> {
     if from.is_null() {
         return Ok(String::new());
     }
+    if let Some(workers) = from[WORKERS].as_array() {
+        // Together they are as long as one quote can be.
+        let limit = QUOTED_LIMIT / workers.len().max(1);
+        let workers = workers.iter().enumerate();
+        return workers
+            .map(|(nth, worker)| answered(&format!("{tag}-{}", nth + 1), worker, limit))
+            .collect();
+    }
+    answered(tag, from, QUOTED_LIMIT)
+}
+
+/// `from` in `tag` as [`quoted`] has it, for one text or one agent's answer.
+fn answered(tag: &str, from: &Value, limit: usize) -> Result<String, String> {
     let answer = from
         .as_str()
         .or_else(|| from["answer"].as_str())
         .ok_or_else(|| format!("its input {QUOTED}{tag} holds no answer."))?;
-    let mut quote = quote(tag, answer);
+    let mut quote = quote(tag, answer, limit);
     if let Some(notice) = from["notice"].as_str() {
         quote.push_str(&format!(
             "\n\nThe provider ended {tag} early, so it may stop short: {}",
@@ -284,9 +298,9 @@ fn quoted(tag: &str, from: &Value) -> Result<String, String> {
     Ok(quote)
 }
 
-/// `text` in `tag`. An agent that gets only part of it is told so.
-fn quote(tag: &str, text: &str) -> String {
-    let start = cut(text, QUOTED_LIMIT);
+/// `text` in `tag`, up to `limit` UTF-16 units of it. An agent that gets only part is told so.
+fn quote(tag: &str, text: &str, limit: usize) -> String {
+    let start = cut(text, limit);
     let mut quote = format!("\n\n<{tag}>\n{start}\n</{tag}>");
     if start.len() < text.len() {
         quote.push_str(&format!(
@@ -1146,15 +1160,32 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_quotes_data_as_it_is() {
-        let mut asked = input();
-        // A field of its own named as an agent's answer is no answer.
-        asked.insert("quoted-data:task".to_owned(), json!({ "answer": 1 }));
-        asked.insert("quoted-data:note".to_owned(), Value::Null);
+    fn a_prompt_quotes_each_worker_by_its_number_and_data_as_it_is() {
+        let quote = |name: &str, value: Value| {
+            let mut asked = input();
+            asked.insert(name.to_owned(), value);
+            Asked::read(&asked).unwrap().prompt
+        };
+        let long = "a".repeat(QUOTED_LIMIT);
+        let workers = json!({ "workers": [{ "answer": "One." }, { "answer": long }] });
+        let half = "a".repeat(QUOTED_LIMIT / 2);
         assert_eq!(
-            Asked::read(&asked).unwrap().prompt,
+            quote("quoted:reports", workers),
+            format!(
+                "Review it.\n\n<reports-1>\nOne.\n</reports-1>\n\n<reports-2>\n{half}\n</reports-2>\
+                 \n\nOnly the start of reports-2 is quoted, because it is too long."
+            )
+        );
+        assert_eq!(
+            quote("quoted:reports", json!({ "workers": [] })),
+            "Review it."
+        );
+        // A field of its own named as an agent's answer is no answer.
+        assert_eq!(
+            quote("quoted-data:task", json!({ "answer": 1 })),
             "Review it.\n\n<task>\n{\n  \"answer\": 1\n}\n</task>"
         );
+        assert_eq!(quote("quoted-data:note", Value::Null), "Review it.");
     }
 
     #[test]

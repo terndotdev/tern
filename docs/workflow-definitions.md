@@ -4,7 +4,7 @@ A workflow definition is a JSON file that says which agents work on something, i
 
 A definition is data. Its steps are an agent's turn, a question to a person, or one of two operations tern has. None is a shell command, a Node program or a script, and a field tern does not know is refused.
 
-[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json) is a whole one, and tern's tests compile it. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
+[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json) and [`split.json`](../crates/server-scheduled/src/workflows/definitions/split.json), which has one agent split the work and one make each part, are whole ones, and tern's tests compile them. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
 
 ## Drafts and approval
 
@@ -34,7 +34,7 @@ A start names the workflow as `custom/<name>` with an approved version, so a def
 | `inputs` | What a start gives: `name`, `type` (`project` or `text`), `required`, `maxLength` and `description`. A definition with an agent has one `project`. |
 | `roles` | The agents, by `name`, with a `description`. `agent` is the one the role has when a start names no other (`instanceId`, `model` and `options`); a role without it takes the project's own model. A start gives a role another agent as an input of its name. |
 | `start` | The first step, or branches (see [Next](#next)) |
-| `steps` | At most 50, each with an `id` and exactly one of `agent`, `ask` and `do` |
+| `steps` | At most 50, each with an `id` and exactly one of `agent`, `ask` and `do`. One with `agent` can have [`forEach`](#foreach). |
 
 A definition is at most 100 KiB long. It has nothing in it that an agent reads and a person would not see, so control characters, the characters that turn the direction of text and Unicode's invisible tags are refused.
 
@@ -76,13 +76,38 @@ The shape of one JSON object that the agent ends its last message with, as a JSO
 - Other steps read it as the field `returns`, or a part of it by its path, such as `returns.verdict`. Only what is `required` can be read, since nothing else is always there. A quote of a text is that text, and a quote of anything else is its JSON.
 - The step's `next` can go on by a text in it. When that has an `enum`, a case can only be one of its values.
 
+### `forEach`
+
+A step with `forEach` beside its `agent` has one agent work on each item of a list that an earlier one returned:
+
+```json
+{
+  "id": "worker",
+  "forEach": { "step": "split", "field": "returns.tasks" },
+  "max": 3,
+  "agent": {
+    "role": "worker", "access": "auto-accept-edits", "worktree": "own",
+    "prompt": "Make the part that is described below.",
+    "quotes": [{ "tag": "title", "from": { "item": true, "field": "title" } }]
+  },
+  "next": "merge"
+}
+```
+
+- The list has a `maxItems` of at most 20, so whoever approves the definition knows how many agents it can start. Once it is there, the run has the steps `worker-1`, `worker-2` and so on, one for each item in its order. No other step or worktree can have such a name.
+- `max` is how many work at once, up to 20. The server lets two agents work at once in all, so a higher `max` waits for that.
+- Each agent is told its item by a quote from `{ "item": true }`, or from a `field` of it. At least one quote has to be.
+- `"worktree": "own"` gives each a worktree to itself. They work side by side, so no other name is taken here. Without it they share the project's folder, which is for agents that only read.
+- `next` is the one step that waits for all of them. A list with nothing in it goes straight there. `minItems` keeps that from happening.
+- A step after them that quotes `{ "step": "worker" }` gets every answer, in the tags `<tag>-1`, `<tag>-2` and so on, which share the length one quote can have. The field `returns` is the list of what each returned. `worktree-changes` of the step reads all of their worktrees, and says which branch each part is on for an agent to merge. A question whose `references` name it links all of their threads.
+
 ### `ask`
 
 A question to a person. It has a `title`, a `text` (words, or where they are from), `references` to steps whose threads it links, and `choices`. A choice has a `value`, a `description`, `requireReason`, its own `next`, and `approves`: the `worktree-changes` step whose changes it approves, so it is refused when they changed since. `unanswered` is where the run goes when the question is withdrawn; it stops without one.
 
 ### `do`
 
-- `worktree-changes` with `{ "step": … }` reads what that agent's worktree holds: `patch`, `files`, `added`, `deleted`, `branch`, `baseRef` and `baseCommit`.
+- `worktree-changes` with `{ "step": … }` reads what that agent's worktree holds: `patch`, `files`, `added`, `deleted`, `branch`, `baseRef` and `baseCommit`. Of a step with `forEach` it has the first four, for all the worktrees together, and no question can approve it: have an agent merge them first.
 - `summarize-review` with `{ "work": …, "changes": …, "review": …, "last": false }` says how a round of work and its review went, as [Implement and review](server-orchestration.md#the-implement-and-review-workflow) does. It reads the last lines of the two agents, `Verification: passed`, `failed` or `not run` and `Review: clean` or `findings`, so their prompts ask for them. An agent whose step `returns` something says it there instead, in a required text `verification` or `review` whose `enum` has only those words. Its fields are `result` (`to-fix`, `clean` or `unclear`), `verification`, `review` and `text`, which is what a person reads. With `last`, the text says that no round follows.
 
 ### Next

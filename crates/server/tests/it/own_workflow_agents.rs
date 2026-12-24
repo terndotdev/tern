@@ -2,11 +2,12 @@
 //! link to, the failures that pause a run, stopping one step's turn, and what a restart leaves.
 //! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion`,
 //! `implement_review` and `compare_implementations` tern's templates of those names.
-//! `changed_agents` has the steps a person gives another agent, and `returns` those whose agent
-//! returns data beside its words.
+//! `changed_agents` has the steps a person gives another agent, `returns` those whose agent returns
+//! data beside its words, and `fan_out` those that work through a list one agent returned.
 
 mod changed_agents;
 mod compare_implementations;
+mod fan_out;
 mod implement_review;
 mod returns;
 mod second_opinion;
@@ -110,7 +111,7 @@ impl Server {
         let mut templates = templates::builtin();
         templates.push(template(WORKFLOW, plan));
         templates.push(template(worktrees::WORKFLOW, worktrees::plan));
-        templates.push(returns::template()?);
+        templates.extend([returns::template()?, fan_out::template()?]);
         Ok(Self {
             engine: Engine::new(store, Templates::new(templates), Arc::new(steps)),
             worktrees,

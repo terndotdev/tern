@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Workspaces, Worktree, at_work};
 use crate::outcome::read_until;
+use crate::workflows::plan::WORKTREES;
 use crate::workflows::store::cut;
 use crate::workflows::{WorktreeState, sentence};
 
@@ -50,6 +51,48 @@ impl Workspaces {
             ));
         }
         Ok(changes)
+    }
+
+    /// The same of each of the run's worktrees `names`, with one patch that has the start of what
+    /// was changed in each, and how much that is in all. `Err` when nothing changed in any of them.
+    pub(in crate::workflows) async fn changes_in_all(
+        &self,
+        run_id: &str,
+        names: &[&str],
+    ) -> Result<Value, String> {
+        let limit = PATCH_LIMIT / names.len().max(1);
+        let (mut read, mut patches) = (Vec::new(), Vec::new());
+        for name in names {
+            let mut changes = self
+                .changed(run_id, name, limit)
+                .await
+                .map_err(|why| format!("tern cannot tell what was changed in {name}: {why}"))?;
+            let patch = changes
+                .as_object_mut()
+                .and_then(|fields| fields.shift_remove(PATCH));
+            let branch = changes["branch"].as_str().unwrap_or_default();
+            patches.push(format!(
+                "In the worktree {name}, on the branch {branch}: {}",
+                match changes["files"] == 0 {
+                    true => "no changes.",
+                    false => patch.as_ref().and_then(Value::as_str).unwrap_or_default(),
+                }
+            ));
+            read.push(changes);
+        }
+        let sum = |key: &str| read.iter().filter_map(|one| one[key].as_u64()).sum::<u64>();
+        let (files, added, deleted) = (sum("files"), sum("added"), sum("deleted"));
+        if files == 0 && !names.is_empty() {
+            return Err(format!(
+                "the worktrees {} have no changes. Read in the threads of the steps before it why, \
+                 and ask the agents there to go on if they should.",
+                names.join(", ")
+            ));
+        }
+        Ok(json!({
+            WORKTREES: read, "files": files, "added": added, "deleted": deleted,
+            PATCH: patches.join("\n\n"),
+        }))
     }
 
     /// What the run changed in its worktree `name` since the commit it started from, which can be

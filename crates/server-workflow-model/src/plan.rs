@@ -21,6 +21,9 @@
 //! An agent step can work in a worktree the run owns instead of the project's own folder. The plan
 //! only names it, and steps that name the same one share it, one after the other.
 //!
+//! An agent step can work through a list that an earlier step produces ([`Each`]). It becomes one
+//! step for each item once the list is there.
+//!
 //! An ask step puts a question to a person and goes on by the choice they make. Its transition
 //! names a step or an end for every choice, and one more for a question that ends unanswered,
 //! withdrawn or expired, so not answering never takes a path a choice takes. A choice can say what
@@ -31,13 +34,17 @@
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
 //! step that reads a step that may not have run before it, branches that are not independent or do
 //! not join, a step that would wait for a pool it already holds, branches that would work in one
-//! worktree at the same time, or a question whose choices its transition does not each lead from.
+//! worktree at the same time, a list that could be worked through in no way or by steps whose names
+//! others have, or a question whose choices its transition does not each lead from.
+
+mod fan_out;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde_json::Value;
 
+pub use self::fan_out::{Each, WORKERS, WORKERS_MAX, WORKTREES, Worker};
 use crate::{Outcome, RunStatus, StepKind};
 
 /// The plan format this version of tern carries out.
@@ -82,6 +89,10 @@ pub struct PlanStep {
     pub worktree: Option<String>,
     /// The question an ask step puts to a person; `None` for every other kind.
     pub ask: Option<Ask>,
+    /// The list the step works through, one step for each item.
+    pub each: Option<Each>,
+    /// Set on one of the steps such a step became.
+    pub worker: Option<Worker>,
     /// Whether the step sends something where others see it, such as a push, a pull request or a
     /// comment. A person confirms each start of a run that does, so no schedule starts one.
     pub publishes: bool,
@@ -101,6 +112,8 @@ impl PlanStep {
             pools: Vec::new(),
             worktree: None,
             ask: None,
+            each: None,
+            worker: None,
             publishes: false,
             next: Transition::To(Target::End(End::new(Ending::Completed))),
         }
@@ -360,6 +373,8 @@ pub enum Source {
         step: String,
         pointer: String,
     },
+    /// Part of the item a step works on, of the list it works through ([`PlanStep::each`]).
+    Item(String),
 }
 
 impl Source {
@@ -384,9 +399,10 @@ impl Source {
     fn pointer(&self) -> Option<&str> {
         match self {
             Self::Value(_) => None,
-            Self::Input(pointer) | Self::Output { pointer, .. } | Self::Maybe { pointer, .. } => {
-                Some(pointer)
-            }
+            Self::Input(pointer)
+            | Self::Output { pointer, .. }
+            | Self::Maybe { pointer, .. }
+            | Self::Item(pointer) => Some(pointer),
         }
     }
 
@@ -403,6 +419,7 @@ impl Source {
                 .pointer(pointer)
                 .cloned()
                 .ok_or_else(|| format!("the run's input has nothing at {pointer:?}")),
+            Self::Item(_) => Err("the list the step works through is not there".to_owned()),
             Self::Maybe { step, .. } if !outputs.contains_key(step) => Ok(Value::Null),
             Self::Output { step, pointer } | Self::Maybe { step, pointer } => outputs
                 .get(step)
@@ -514,7 +531,8 @@ pub struct Fork {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Next<'a> {
     /// The steps under way or to start, one for each branch that still has some, in the order the
-    /// plan names the branches. A branch waiting at its join has none.
+    /// plan names the branches, or as many as work through a list at once. A branch waiting at its
+    /// join has none.
     Steps(Vec<&'a PlanStep>),
     End(&'a End),
 }
@@ -673,6 +691,18 @@ pub enum PlanError {
         step: String,
         after: String,
     },
+    /// The step cannot work through a list, and why.
+    BadList {
+        step: String,
+        why: &'static str,
+    },
+    /// A step or a worktree has the `name` that one of the workers of `step` can get.
+    WorkerName {
+        name: String,
+        step: String,
+    },
+    /// `what` reads an item, but works through no list.
+    NoItem(String),
 }
 
 impl fmt::Display for PlanError {
@@ -780,6 +810,18 @@ impl fmt::Display for PlanError {
                 f,
                 "step {step} runs after step {after}, but a path reaches it without step {after}"
             ),
+            Self::BadList { step, why } => {
+                write!(f, "step {step} cannot work through a list, because {why}")
+            }
+            Self::WorkerName { name, step } => write!(
+                f,
+                "a step or a worktree is named {name}, as one of the steps that work through the \
+                 list of step {step} can be; give it another name"
+            ),
+            Self::NoItem(what) => write!(
+                f,
+                "{what} reads an item of a list, but the step works through none"
+            ),
         }
     }
 }
@@ -842,7 +884,10 @@ impl Plan {
                 return Reached::Step;
             };
             let Some(output) = outputs.get(step) else {
-                steps.push(at);
+                match at.each.as_ref().and_then(|each| each.open(outputs)) {
+                    Some(open) => steps.extend(open.iter().filter_map(|worker| self.step(worker))),
+                    None => steps.push(at),
+                }
                 return Reached::Step;
             };
             step = match self.lead(at.next.target(output), outputs, steps) {
@@ -911,6 +956,7 @@ impl Plan {
         for step in &self.steps {
             self.check_step(step, &known)?;
         }
+        self.check_lists()?;
         self.check_order()
     }
 
@@ -922,6 +968,9 @@ impl Plan {
         let id = &step.id;
         // What the step reads is checked, and was produced by a step it runs after.
         let reads = |what: &str, source: &Source| {
+            if let (Source::Item(pointer), Some(_)) = (source, &step.each) {
+                return check_pointer(what, pointer);
+            }
             check_source(what, source, known)?;
             match source {
                 Source::Output { step: read, .. } if !step.after.contains(read) => {
@@ -954,6 +1003,9 @@ impl Plan {
                 });
             }
             reads(&format!("step {id}'s input {}", input.name), &input.from)?;
+        }
+        if let Some(Each { step, pointer, .. }) = &step.each {
+            reads(&format!("step {id}'s list"), &Source::output(step, pointer))?;
         }
         check_pools(step)?;
         check_worktree(step)?;
@@ -1325,6 +1377,9 @@ fn check_source(
 ) -> Result<(), PlanError> {
     if let Source::Output { step, .. } | Source::Maybe { step, .. } = source {
         known(what.to_owned(), step)?;
+    }
+    if let Source::Item(_) = source {
+        return Err(PlanError::NoItem(what.to_owned()));
     }
     match source.pointer() {
         Some(pointer) => check_pointer(what, pointer),

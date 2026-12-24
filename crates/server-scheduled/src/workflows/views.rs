@@ -21,12 +21,13 @@ use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WORKFLOW_HISTORY_PAGE, WorkflowAgentLock, WorkflowChoice, WorkflowDecision,
-    WorkflowDecisionOutcome, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath,
-    WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
-    WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot,
-    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepAccess,
-    WorkflowStepKind, WorkflowStepStatus, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
-    WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree, WorkflowWorktreeState,
+    WorkflowDecisionOutcome, WorkflowFanOut, WorkflowHistoryCursor, WorkflowHistoryPage,
+    WorkflowPath, WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion,
+    WorkflowReference, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject,
+    WorkflowRunsSnapshot, WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep,
+    WorkflowStepAccess, WorkflowStepKind, WorkflowStepStatus, WorkflowThread, WorkflowTrigger,
+    WorkflowTriggerRun, WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree,
+    WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
@@ -34,7 +35,7 @@ use super::agent::RUNTIME_MODE;
 use super::agents::{self, Agents, Lock};
 use super::definitions::{self, views::template};
 use super::engine::{Engine, Template, Templates};
-use super::plan::{Ask, Choice, PlanStep, Target, Transition};
+use super::plan::{Ask, Choice, Each, Plan, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::returns::RETURNS;
 use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
@@ -130,11 +131,12 @@ impl Engine {
                 })
             })
             .await?;
-        let outputs: HashMap<String, Value> = checkpoints
+        let mut outputs: HashMap<String, Value> = checkpoints
             .into_iter()
             .map(|(step, checkpoint)| (step, checkpoint.output))
             .collect();
         let plan = self.plan(&found).ok();
+        let plan = plan.map(|plan| plan.unfolded(&mut outputs));
         let (mut summary, input) = (found.summary, found.input);
         let current = if summary.status.has_ended() {
             Vec::new()
@@ -533,7 +535,8 @@ fn question(question: Question) -> WorkflowQuestion {
 
 /// The plan's graph, with what its steps read filled in as far as the run's inputs, the agents a
 /// person gave its steps and the outputs of its completed steps say. A run that follows it has its
-/// status and the records of its steps in `run`.
+/// status and the records of its steps in `run`. A step that works through a list is shown until
+/// the list is there, and its workers from then on.
 pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -> WorkflowPlan {
     let lock = |step: &PlanStep| {
         let (status, records) = run.filter(|_| agents::has_agent(step))?;
@@ -554,8 +557,9 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
             Lock::Ended => WorkflowAgentLock::Ended,
         }),
         question: step.ask.as_ref().map(|ask| plan_question(ask, agents)),
+        fan_out: fan_out(step, agents.plan),
         next: match &step.next {
-            Transition::To(target) => vec![path(None, target)],
+            Transition::To(target) => vec![path(None, target, agents.plan)],
             Transition::Branch {
                 cases, otherwise, ..
             } => cases
@@ -564,16 +568,38 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
                     let value = value
                         .as_str()
                         .map_or_else(|| value.to_string(), str::to_owned);
-                    path(Some(value), target)
+                    path(Some(value), target, agents.plan)
                 })
-                .chain([path(None, otherwise)])
+                .chain([path(None, otherwise, agents.plan)])
                 .collect(),
         },
     };
+    let stood_for = |step: &&PlanStep| {
+        step.each
+            .as_ref()
+            .is_some_and(|each| each.workers.is_some())
+    };
+    let steps = agents.plan.steps.iter().filter(|step| !stood_for(step));
     WorkflowPlan {
-        start: agents.plan.start.steps().to_vec(),
-        steps: agents.plan.steps.iter().map(step).collect(),
+        start: agents.plan.leads(&agents.plan.start),
+        steps: steps.map(step).collect(),
     }
+}
+
+/// The list the step works through, or the part of it that it does as a worker.
+fn fan_out(step: &PlanStep, plan: &Plan) -> Option<WorkflowFanOut> {
+    let shown = |of: &PlanStep, each: &Each, worker| WorkflowFanOut {
+        step: of.id.clone(),
+        worker,
+        most: each.most,
+        at_once: each.at_once,
+    };
+    if let Some(each) = &step.each {
+        return Some(shown(step, each, None));
+    }
+    let worker = step.worker.as_ref()?;
+    let of = plan.step(&worker.of)?;
+    Some(shown(of, of.each.as_ref()?, Some(worker.number)))
 }
 
 /// What an agent step runs on, once that is known.
@@ -588,7 +614,10 @@ fn access(step: &PlanStep, agents: Agents<'_>) -> WorkflowStepAccess {
     let mode = mode.and_then(|mode| mode.from.resolve(agents.input, agents.outputs).ok());
     WorkflowStepAccess {
         runtime_mode: mode.and_then(|mode| mode.as_str().map(str::to_owned)),
-        worktree: step.worktree.clone(),
+        worktree: step.worktree.clone().or_else(|| {
+            let own = step.each.as_ref().filter(|each| each.own_worktrees);
+            own.map(|_| step.id.clone())
+        }),
         publishes: step.publishes,
     }
 }
@@ -604,10 +633,10 @@ fn plan_question(ask: &Ask, agents: Agents<'_>) -> WorkflowPlanQuestion {
     }
 }
 
-fn path(when: Option<String>, target: &Target) -> WorkflowPath {
+fn path(when: Option<String>, target: &Target, plan: &Plan) -> WorkflowPath {
     WorkflowPath {
         when,
-        steps: target.steps().to_vec(),
+        steps: plan.leads(target),
         ends: match target {
             Target::End(end) => Some(status(end.ending.status())),
             Target::Step(_) | Target::Fork(_) => None,
