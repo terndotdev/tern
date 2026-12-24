@@ -19,6 +19,7 @@ use tern_composer::composer_menu;
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
 use tern_ui::look::{Lucide, Spinner};
+use tern_ui::pictures::cover;
 
 use crate::intake::Preview;
 
@@ -55,12 +56,15 @@ pub fn attachment_chip(
         Some(ChipView {
             preview: Some(preview),
             ..
-        }) => img(preview.clone())
-            .flex_none()
-            .size(rems(0.8125))
-            .rounded_sm()
-            .object_fit(ObjectFit::Cover)
-            .into_any_element(),
+        }) => img(cover(
+            preview,
+            size(token.line_height(), token.line_height()),
+        ))
+        .flex_none()
+        .size(rems(0.8125))
+        .rounded_sm()
+        .object_fit(ObjectFit::Cover)
+        .into_any_element(),
         Some(view) => Icon::new(icon(view.kind))
             .size(rems(0.8125))
             .flex_none()
