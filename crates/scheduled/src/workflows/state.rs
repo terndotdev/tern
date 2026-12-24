@@ -11,7 +11,7 @@
 //! - What a person writes for a question, and how the open run's questions
 //!   end, are kept in [`decisions`], and the agent they pick for one of its
 //!   steps in [`agents`]. The workflows there are to start are in
-//!   [`library`].
+//!   [`library`], and what starts them by itself in [`schedules`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,7 +20,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
     WorkflowHistoryCursor, WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot,
-    WorkflowStepStatus, WorkflowTemplate, supersedes,
+    WorkflowStepStatus, WorkflowTemplate, WorkflowTriggersSnapshot, supersedes,
 };
 
 use super::older::{Older, OlderPage, PageId};
@@ -34,6 +34,7 @@ use library::Library;
 pub mod agents;
 pub mod decisions;
 pub mod library;
+pub mod schedules;
 
 /// Where tern stands with a server's workflows.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -63,6 +64,70 @@ impl Standing {
                 Self::Disconnected
             }
         };
+    }
+}
+
+/// What a server sends whole each time it changes, and where tern stands with
+/// it.
+#[derive(Debug)]
+pub struct Followed<T> {
+    standing: Standing,
+    held: Option<T>,
+}
+
+impl<T> Default for Followed<T> {
+    fn default() -> Self {
+        Self {
+            standing: Standing::default(),
+            held: None,
+        }
+    }
+}
+
+impl<T> Followed<T> {
+    pub fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// What came last, if anything did.
+    pub fn held(&self) -> Option<&T> {
+        self.held.as_ref()
+    }
+
+    /// Whether it is as the server has it now.
+    pub fn is_current(&self) -> bool {
+        self.standing == Standing::Loaded
+    }
+
+    /// Whether there is some from before that may have changed since.
+    pub fn is_stale(&self) -> bool {
+        self.held.is_some() && !self.is_current()
+    }
+
+    fn failed(&mut self, failure: Failure) {
+        self.standing = Standing::Failed(failure);
+    }
+
+    /// Whether to ask for it again. It stays as it is until it comes.
+    fn reload(&mut self) -> bool {
+        match self.standing {
+            Standing::Failed(_) => self.standing = Standing::Loading,
+            Standing::Loaded => {}
+            // It comes by itself, or there is no one to ask.
+            _ => return false,
+        }
+        true
+    }
+
+    /// Takes in what the server `sent`, unless it read what is held later.
+    /// `false` when it did.
+    fn receive(&mut self, sent: T, revision: impl Fn(&T) -> u64) -> bool {
+        let newer = supersedes(revision(&sent), self.held.as_ref().map(&revision));
+        if newer {
+            self.standing = Standing::Loaded;
+            self.held = Some(sent);
+        }
+        newer
     }
 }
 
@@ -165,6 +230,8 @@ pub struct Workflows {
     open: Option<OpenRun>,
     /// `None` on a server that keeps no definitions.
     library: Option<Library>,
+    /// The schedules that start workflows, on a server that keeps definitions.
+    schedules: Option<Followed<WorkflowTriggersSnapshot>>,
     /// The questions the server said are decided, while `runs` still has
     /// them.
     settled: HashSet<WorkflowQuestionId>,
@@ -181,6 +248,9 @@ impl Workflows {
         self.standing.follow(status);
         if let Some(library) = &mut self.library {
             library.status(status);
+        }
+        if let Some(schedules) = &mut self.schedules {
+            schedules.standing.follow(status);
         }
         if let Some(open) = &mut self.open {
             open.fresh = false;
@@ -212,8 +282,10 @@ impl Workflows {
         }
         if config.supports_workflow_definitions() {
             self.library.get_or_insert_default();
+            self.schedules.get_or_insert_default();
         } else {
             self.library = None;
+            self.schedules = None;
         }
     }
 
@@ -226,6 +298,7 @@ impl Workflows {
         self.drafts.clear();
         self.commands.clear();
         self.library = None;
+        self.schedules = None;
         if let Some(open) = &mut self.open {
             *open = OpenRun {
                 step: open.step.take(),
@@ -262,6 +335,12 @@ impl Workflows {
             WorkflowEvent::DefinitionsFailed(error) => {
                 if let Some(library) = &mut self.library {
                     library.failed(Failure::said(&error));
+                }
+            }
+            WorkflowEvent::Triggers(triggers) => self.receive_triggers(*triggers),
+            WorkflowEvent::TriggersFailed(error) => {
+                if let Some(schedules) = &mut self.schedules {
+                    schedules.failed(Failure::said(&error));
                 }
             }
         }
@@ -471,6 +550,12 @@ impl Workflows {
                     Done::Removed => {
                         if let Some(name) = sent.command.definition() {
                             self.removed(name);
+                        }
+                    }
+                    Done::Scheduled(trigger) => self.scheduled(trigger.clone()),
+                    Done::Unscheduled => {
+                        if let Some(trigger) = sent.command.trigger() {
+                            self.unscheduled(trigger);
                         }
                     }
                     _ => {}

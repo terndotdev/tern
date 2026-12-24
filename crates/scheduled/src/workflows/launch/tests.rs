@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 
 use super::*;
-use crate::testing::{startable, workflow_library};
+use crate::testing::{PROJECT, startable, workflow_library};
 
 fn model(driver: &str, slug: &str) -> ModelChoice {
     ModelChoice {
@@ -206,4 +206,29 @@ fn a_start_sent_again_unchanged_keeps_its_key_and_a_changed_one_does_not() {
         start("Fix the cache.").idempotency_key,
         first.idempotency_key
     );
+}
+
+#[test]
+fn an_edited_schedule_keeps_what_it_has_and_takes_the_version_of_now() {
+    let now = Timestamp::UNIX_EPOCH;
+    let workflows = workflow_library(now);
+    let trigger = workflows.triggers()[2].clone();
+    assert_eq!((trigger.version, trigger.enabled), (2, false));
+    let startable = startable(&workflows, &trigger.workflow, now).unwrap();
+    let filled = Filled::of(startable, &trigger.input);
+    // Its own agents, not those the definition or the project would give it.
+    let opus = model("claudeAgent", "opus");
+    assert_eq!(
+        picked(&filled, std::slice::from_ref(&opus), Some(&opus)),
+        ["gpt-5", "gpt-5"]
+    );
+    let listed = [ProjectId("other".into()), ProjectId(PROJECT.into())];
+    assert_eq!(filled.project(listed.iter(), None), Some(&listed[1]));
+
+    let input = input(&filled, &[("brief", "Look again.")]).unwrap();
+    let save = Scheduling::of(&trigger).save(&filled, input, " ", trigger.schedule.clone());
+    assert_eq!(save.trigger_id, trigger.trigger_id);
+    assert_eq!(save.configuration_version, Some(3));
+    assert_eq!((save.version, save.enabled), (3, false));
+    assert_eq!(save.title, None, "the server names its runs");
 }

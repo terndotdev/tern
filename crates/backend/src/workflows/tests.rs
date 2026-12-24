@@ -226,12 +226,13 @@ async fn a_lost_connection_is_left_to_the_session_to_report() {
 }
 
 #[tokio::test]
-async fn definitions_are_followed_only_where_the_server_has_them() {
+async fn definitions_and_schedules_are_followed_only_where_the_server_has_them() {
     let (connection, mut server) = connected().await;
     let mut streams = WorkflowStreams::default();
     streams.start(&connection, &config(&["workflows"]), None);
     server.asked(SUBSCRIBE_WORKFLOWS).await;
     streams.follow_definitions(&connection);
+    streams.follow_triggers(&connection);
     quiet(&mut streams, &connection, &mut server).await;
 
     // The server was updated under the connection's config stream.
@@ -244,19 +245,34 @@ async fn definitions_are_followed_only_where_the_server_has_them() {
         next(&mut streams).await,
         WorkflowEvent::Definitions(definitions) if definitions.revision == 4
     ));
+    let schedules = server.asked(SUBSCRIBE_WORKFLOW_TRIGGERS).await;
+    let triggers = json!({"revision": 7, "triggers": [], "timeZone": "Asia/Seoul"});
+    server.chunk(&schedules, triggers).await;
+    assert!(matches!(
+        next(&mut streams).await,
+        WorkflowEvent::Triggers(triggers) if triggers.revision == 7
+    ));
 
     // Asked for again, they come from the new stream alone.
-    streams.follow_definitions(&connection);
-    let second = server.asked(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
-    assert_eq!(server.heard().await["requestId"], first);
     let refusal = json!({
         "_tag": "WorkflowRequestError", "message": "Try again.", "reason": "failed",
     });
     let failure = json!({"_tag": "Failure", "cause": [{"_tag": "Fail", "error": refusal}]});
-    server.exit(&second, failure).await;
+    streams.follow_definitions(&connection);
+    let second = server.asked(SUBSCRIBE_WORKFLOW_DEFINITIONS).await;
+    assert_eq!(server.heard().await["requestId"], first);
+    server.exit(&second, failure.clone()).await;
     assert!(matches!(
         next(&mut streams).await,
         WorkflowEvent::DefinitionsFailed(RpcError::Failed(error)) if error == refusal
+    ));
+    streams.follow_triggers(&connection);
+    let second = server.asked(SUBSCRIBE_WORKFLOW_TRIGGERS).await;
+    assert_eq!(server.heard().await["requestId"], schedules);
+    server.exit(&second, failure).await;
+    assert!(matches!(
+        next(&mut streams).await,
+        WorkflowEvent::TriggersFailed(RpcError::Failed(error)) if error == refusal
     ));
     quiet(&mut streams, &connection, &mut server).await;
 }

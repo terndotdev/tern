@@ -24,12 +24,14 @@ use crate::workflows::state::{CommandId, Workflows};
 use crate::workflows::{Command, Done, Failure};
 
 mod library;
+mod schedules;
 mod shapes;
 
 pub use library::{
     browse_workflows, keep_definitions, startable, take_definition_command, workflow_definition,
     workflow_definitions, workflow_library, workflow_templates,
 };
+pub use schedules::{take_schedule_command, workflow_schedules};
 pub use shapes::{
     WORKER, branching_run, joined_run, rounds_run, sequential_run, split, split_run, splitting_run,
 };

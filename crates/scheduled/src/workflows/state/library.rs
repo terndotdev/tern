@@ -19,10 +19,10 @@ use tern_protocol::workflow::{
     WorkflowApproveInput, WorkflowDefinition, WorkflowDefinitionContent, WorkflowDefinitionDetail,
     WorkflowDefinitionRef, WorkflowDefinitionStatus, WorkflowDefinitionsSnapshot,
     WorkflowErrorReason, WorkflowInputKind, WorkflowPlan, WorkflowRunsSnapshot, WorkflowStartKind,
-    WorkflowStepKind, WorkflowTemplate, supersedes,
+    WorkflowStepKind, WorkflowTemplate,
 };
 
-use super::{Command, Failure, Sent, Standing, Workflows};
+use super::{Command, Failure, Followed, Sent, Standing, Workflows};
 use crate::workflows::launch::Unready;
 
 /// What a plan is asked with for an input that is text, before there is any.
@@ -354,8 +354,7 @@ impl OpenEntry {
 /// What a server said of its definitions, and the workflow that is open.
 #[derive(Debug, Default)]
 pub struct Library {
-    standing: Standing,
-    definitions: Option<WorkflowDefinitionsSnapshot>,
+    definitions: Followed<WorkflowDefinitionsSnapshot>,
     open: Option<OpenEntry>,
     /// The number of the last read.
     last_read: u64,
@@ -364,22 +363,22 @@ pub struct Library {
 impl Library {
     /// How the definitions stand. The built-in workflows come with the runs.
     pub fn standing(&self) -> &Standing {
-        &self.standing
+        self.definitions.standing()
     }
 
     /// Whether the server said which definitions it has, if any.
     pub fn has_definitions(&self) -> bool {
-        self.definitions.is_some()
+        self.definitions.held().is_some()
     }
 
     /// Whether there are definitions from before that may have changed since.
     pub fn is_stale(&self) -> bool {
-        self.definitions.is_some() && self.standing != Standing::Loaded
+        self.definitions.is_stale()
     }
 
     /// By name.
     pub fn definitions(&self) -> &[WorkflowDefinition] {
-        let held = self.definitions.as_ref();
+        let held = self.definitions.held();
         held.map_or(&[], |held| &held.definitions)
     }
 
@@ -389,7 +388,7 @@ impl Library {
     }
 
     pub(super) fn status(&mut self, status: &ConnectionStatus) {
-        self.standing.follow(status);
+        self.definitions.standing.follow(status);
         if let Some(open) = &mut self.open
             && let Read::Asked(_) = open.read
         {
@@ -398,32 +397,23 @@ impl Library {
     }
 
     pub(super) fn failed(&mut self, failure: Failure) {
-        self.standing = Standing::Failed(failure);
+        self.definitions.failed(failure);
     }
 
     /// Whether to ask for the definitions again.
     pub(super) fn reload(&mut self) -> bool {
-        match self.standing {
-            Standing::Failed(_) => self.standing = Standing::Loading,
-            Standing::Loaded => {}
-            // They come by themselves, or there is no one to ask.
-            _ => return false,
-        }
-        true
+        self.definitions.reload()
     }
 
     fn receive(&mut self, definitions: WorkflowDefinitionsSnapshot) {
-        let held = self.definitions.as_ref().map(|held| held.revision);
-        if !supersedes(definitions.revision, held) {
+        let revision = definitions.revision;
+        if !self.definitions.receive(definitions, |sent| sent.revision) {
             return;
         }
-        self.standing = Standing::Loaded;
         let read = self.open.as_ref().and_then(OpenEntry::detail);
         // A file edited by hand raises no revision, so of two reads at the same
         // one the last counts.
-        let newer = read.is_none_or(|read| definitions.revision >= read.revision);
-        self.definitions = Some(definitions);
-        if newer {
+        if read.is_none_or(|read| revision >= read.revision) {
             self.compare();
         }
     }
@@ -431,7 +421,8 @@ impl Library {
     /// Checks what is on screen against the definitions, which were read later.
     fn compare(&mut self) {
         let Some(open) = &mut self.open else { return };
-        let listed = self.definitions.iter().flat_map(|held| &held.definitions);
+        let held = self.definitions.held();
+        let listed = held.iter().flat_map(|held| &held.definitions);
         let listed = listed
             .into_iter()
             .find(|listed| listed.workflow == open.workflow);
@@ -455,7 +446,7 @@ impl Library {
             Said::Plan(_) => None,
         };
         open.take(said);
-        let (Some((revision, definition)), Some(held)) = (read, &mut self.definitions) else {
+        let (Some((revision, definition)), Some(held)) = (read, &mut self.definitions.held) else {
             return;
         };
         if revision < held.revision {
@@ -567,7 +558,7 @@ impl Workflows {
         sample: Option<&Sample>,
     ) -> Option<Result<Ask, Unready>> {
         let library = self.library.as_ref()?;
-        let loaded = library.standing == Standing::Loaded;
+        let loaded = library.definitions.is_current();
         let mut definitions = library.definitions().iter().filter(|_| loaded);
         if let Some(definition) = definitions.find(|known| known.workflow == workflow) {
             let name = definition.name.clone();
@@ -652,8 +643,7 @@ impl Workflows {
     /// Whether the user can approve what they see of the open definition now.
     pub fn can_approve(&self) -> bool {
         self.library.as_ref().is_some_and(|library| {
-            library.standing == Standing::Loaded
-                && library.open().is_some_and(OpenEntry::is_open_draft)
+            library.definitions.is_current() && library.open().is_some_and(OpenEntry::is_open_draft)
         })
     }
 
@@ -673,7 +663,7 @@ impl Workflows {
     /// Whether the server can remove a definition now.
     pub fn can_remove(&self) -> bool {
         let library = self.library.as_ref();
-        library.is_some_and(|library| library.standing == Standing::Loaded)
+        library.is_some_and(|library| library.definitions.is_current())
     }
 
     /// Whether the server said on this connection all that it has to start.

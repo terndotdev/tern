@@ -1,14 +1,16 @@
-//! The workflow streams of a session: the server's runs and the definitions
-//! people and agents keep there, followed on every connection to a server that
-//! has them, and one run's steps, followed while the UI has that run open.
+//! The workflow streams of a session: the server's runs, the definitions people
+//! and agents keep there and the schedules that start them, followed on every
+//! connection to a server that has them, and one run's steps, followed while the
+//! UI has that run open.
 //! What the UI makes of them is the scheduled feature's
 //! (`tern_scheduled::workflows`).
 
 use super::*;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
-    WorkflowDefinitionsSnapshot, WorkflowRunDetail, WorkflowRunRef, WorkflowRunsSnapshot,
+    SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOW_TRIGGERS,
+    SUBSCRIBE_WORKFLOWS, WorkflowDefinitionsSnapshot, WorkflowRunDetail, WorkflowRunRef,
+    WorkflowRunsSnapshot, WorkflowTriggersSnapshot,
 };
 
 /// What a server that has workflows sends of them. One without any
@@ -34,6 +36,12 @@ pub enum WorkflowEvent {
     /// As [`Self::RunsFailed`], for the definitions.
     /// [`Backend::follow_workflow_definitions`] asks again.
     DefinitionsFailed(RpcError),
+    /// The schedules that start workflows, whole, as [`Self::Runs`]. They came
+    /// before the definitions, so a server that has those has these.
+    Triggers(Box<WorkflowTriggersSnapshot>),
+    /// As [`Self::RunsFailed`], for the schedules.
+    /// [`Backend::follow_workflow_triggers`] asks again.
+    TriggersFailed(RpcError),
 }
 
 impl Backend {
@@ -56,6 +64,12 @@ impl Backend {
     pub fn follow_workflow_definitions(&self) {
         let _ = self.requests.send(Request::FollowWorkflowDefinitions);
     }
+
+    /// Asks for the schedules again, as after [`WorkflowEvent::TriggersFailed`].
+    /// Each connection asks on its own.
+    pub fn follow_workflow_triggers(&self) {
+        let _ = self.requests.send(Request::FollowWorkflowTriggers);
+    }
 }
 
 /// The workflow streams of one connection. Dropping them ends them on the
@@ -64,10 +78,11 @@ impl Backend {
 pub(super) struct WorkflowStreams {
     /// Whether the server said it has workflows.
     supported: bool,
-    /// Whether it said it has definitions.
+    /// Whether it said it has definitions, and so schedules.
     defines: bool,
     runs: Option<Subscription<WorkflowRunsSnapshot>>,
     definitions: Option<Subscription<WorkflowDefinitionsSnapshot>>,
+    triggers: Option<Subscription<WorkflowTriggersSnapshot>>,
     open: Option<OpenRun>,
 }
 
@@ -82,8 +97,8 @@ struct OpenRun {
 // Opening a stream fails only once the connection is gone, and then the
 // session ends with the reason, so `ok()` below hides nothing.
 impl WorkflowStreams {
-    /// Follows the runs, the definitions and `open`, as far as the `config`
-    /// says that the server has them. One it sends again changes nothing.
+    /// Follows the runs, the definitions, the schedules and `open`, as far as the
+    /// `config` says that the server has them. One it sends again changes nothing.
     pub(super) fn start(
         &mut self,
         connection: &Connection,
@@ -98,6 +113,7 @@ impl WorkflowStreams {
         if !self.defines && config.supports_workflow_definitions() {
             self.defines = true;
             self.follow_definitions(connection);
+            self.follow_triggers(connection);
         }
     }
 
@@ -115,6 +131,15 @@ impl WorkflowStreams {
         if self.defines {
             self.definitions = connection
                 .subscribe(SUBSCRIBE_WORKFLOW_DEFINITIONS, serde_json::json!({}))
+                .ok();
+        }
+    }
+
+    /// Follows the schedules in place of the stream followed so far.
+    pub(super) fn follow_triggers(&mut self, connection: &Connection) {
+        if self.defines {
+            self.triggers = connection
+                .subscribe(SUBSCRIBE_WORKFLOW_TRIGGERS, serde_json::json!({}))
                 .ok();
         }
     }
@@ -148,6 +173,13 @@ impl WorkflowStreams {
                     definitions.map(|definitions| match definitions {
                         Ok(definitions) => WorkflowEvent::Definitions(definitions),
                         Err(error) => WorkflowEvent::DefinitionsFailed(error),
+                    })
+                }
+                item = next_item(self.triggers.as_mut()) => {
+                    let triggers = whole(&mut self.triggers, item);
+                    triggers.map(|triggers| match triggers {
+                        Ok(triggers) => WorkflowEvent::Triggers(triggers),
+                        Err(error) => WorkflowEvent::TriggersFailed(error),
                     })
                 }
                 item = next_item(open) => self.open_item(item),

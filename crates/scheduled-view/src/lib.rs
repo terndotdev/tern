@@ -5,6 +5,7 @@
 
 pub mod host;
 mod pickers;
+mod schedule_editor;
 pub mod scheduled_tasks;
 pub mod text;
 pub mod thread_panel;
