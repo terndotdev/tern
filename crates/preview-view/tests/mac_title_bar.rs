@@ -1,0 +1,105 @@
+//! A page scrolled up under an opaque title bar, as the window has in full
+//! screen on macOS, moves with its frame (#1416).
+//!
+//! AppKit's views live on the main thread, where the test harness runs no
+//! test, so this one has no harness and answers cargo and cargo-nextest
+//! itself. Its window is never shown.
+//!
+//! AppKit and WebKit are Objective-C APIs, so this needs `unsafe`. Every
+//! block says what it relies on.
+#![cfg_attr(target_os = "macos", allow(unsafe_code))]
+
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), &'static str> {
+    let asked = |flag: &str| std::env::args().any(|arg| arg == flag);
+    if asked("--list") {
+        if !asked("--ignored") {
+            println!("page_under_an_opaque_title_bar_moves_with_its_frame: test");
+        }
+        return Ok(());
+    }
+    mac::page_under_an_opaque_title_bar_moves_with_its_frame()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::time::{Duration, Instant};
+
+    use objc2::rc::Retained;
+    use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
+    use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
+    use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+    use tern_preview_view::host::page_view;
+
+    /// How far WebKit pushed the page down in its view.
+    fn pushed_down(view: &WKWebView) -> f64 {
+        // SAFETY: a WKWebView property that is a CGFloat, on the main thread.
+        unsafe { msg_send![view, _topContentInset] }
+    }
+
+    fn full_screen_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+        let room = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView;
+        // SAFETY: NSWindow's designated initializer, on the main thread. The
+        // window must not release itself as it closes, as `Retained` does.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                room,
+                style,
+                NSBackingStoreType::Buffered,
+                true,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setTitlebarAppearsTransparent(false);
+        window
+    }
+
+    pub fn page_under_an_opaque_title_bar_moves_with_its_frame() -> Result<(), &'static str> {
+        let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
+        // A window needs the application first.
+        let _app = NSApplication::sharedApplication(mtm);
+        let window = full_screen_window(mtm);
+        let content = window
+            .contentView()
+            .ok_or("the window has no content view")?;
+        // SAFETY: WKWebView's designated initializer with a new
+        // configuration, on the main thread.
+        let plain = unsafe {
+            let configuration = WKWebViewConfiguration::new(mtm);
+            WKWebView::initWithFrame_configuration(
+                WKWebView::alloc(mtm),
+                NSRect::ZERO,
+                &configuration,
+            )
+        };
+        let page = page_view(mtm);
+        // Both reach 400 points over the window's top, as a page does once
+        // the conversation scrolled by as much.
+        let scrolled = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 1000.));
+        for view in [&plain, &page] {
+            content.addSubview(view);
+            view.setFrame(scrolled);
+        }
+
+        // WebKit pushes a page down in a later turn of the run loop. The plain
+        // web view says when, and shows that a page here would be.
+        let waited = Instant::now();
+        while pushed_down(&plain) == 0. {
+            assert!(
+                waited.elapsed() < Duration::from_secs(10),
+                "WebKit left a plain web view alone, so this checks nothing"
+            );
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05));
+        }
+        assert!(pushed_down(&plain) >= 400.);
+        assert_eq!(pushed_down(&page), 0.);
+        Ok(())
+    }
+}
