@@ -1,6 +1,6 @@
-//! What takes the focus in the open run beside its steps: the buttons, the
-//! choices, the fields and the cards around them. The page scrolls to the one
-//! that focus came to.
+//! What takes the focus in the open run, or in the open workflow of the
+//! library, beside its steps: the buttons, the choices, the fields and the
+//! cards around them. The page scrolls to the one that focus came to.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -10,10 +10,15 @@ use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use tern_ui::redraw;
 
+/// How far from the edge of its view what has focus is scrolled.
+const REVEAL_MARGIN: Pixels = px(16.);
+
 /// The buttons and fields of the last frame, by their ids.
 pub(super) struct Stops {
     page: EntityId,
     held: RefCell<HashMap<SharedString, Stop>>,
+    /// The one that was scrolled to.
+    followed: RefCell<Option<FocusHandle>>,
 }
 
 struct Stop {
@@ -32,6 +37,7 @@ impl Stops {
         Rc::new(Self {
             page,
             held: RefCell::default(),
+            followed: RefCell::default(),
         })
     }
 
@@ -124,6 +130,35 @@ impl Stops {
         };
         held.insert(id, stop);
         bounds
+    }
+
+    /// Scrolls what is in `view` by `scroll` to the button or the field that
+    /// focus came to.
+    pub(super) fn follow_focus(
+        &self,
+        scroll: &ScrollHandle,
+        view: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) {
+        let mut followed = self.followed.borrow_mut();
+        let Some((focus, at)) = self.focused(window, cx) else {
+            *followed = None;
+            return;
+        };
+        // A new one has its place once it was drawn.
+        if at.is_empty() || followed.as_ref() == Some(&focus) {
+            return;
+        }
+        *followed = Some(focus);
+        let above = view.top() + REVEAL_MARGIN - at.top();
+        let below = at.bottom() + REVEAL_MARGIN - view.bottom();
+        let offset = scroll.offset();
+        if above > px(0.) {
+            scroll.set_offset(point(offset.x, (offset.y + above).min(px(0.))));
+        } else if below > px(0.) {
+            scroll.set_offset(point(offset.x, offset.y - below));
+        }
     }
 
     /// The one that has focus, and where the last frame drew it.

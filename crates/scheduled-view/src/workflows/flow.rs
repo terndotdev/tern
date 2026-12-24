@@ -1,6 +1,7 @@
-//! The open run's steps as a flow from left to right, as GitHub Actions draws
-//! one: a card for each step, with lines for the ways between them. Where each
-//! sits, `tern_scheduled::workflows::layout` says.
+//! The steps of the open run, or of a workflow in the library, as a flow from
+//! left to right, as GitHub Actions draws one: a card for each step, with lines
+//! for the ways between them. Where each sits,
+//! `tern_scheduled::workflows::layout` says.
 //!
 //! All of it shows at once: a flow with no room at its full size is drawn
 //! smaller, its text with it, and grows back with the page. What a card then
@@ -22,7 +23,7 @@ use super::{WorkflowsPage, agents, marks};
 
 /// A flow at its full size, with 16px text. Three columns fit in the width of
 /// the run's lines.
-const METRICS: Metrics = Metrics {
+pub(super) const METRICS: Metrics = Metrics {
     step_width: 200.,
     step_height: 78.,
     column_gap: 40.,
@@ -38,10 +39,8 @@ const BORDERS: Pixels = px(2.);
 /// How round a line turns.
 const TURN: f32 = 8.;
 
-/// The step that an arrow, `key`, leads to in the flow of `detail` from the one
-/// named `from`.
-pub(super) fn beside(detail: &WorkflowRunDetail, from: &str, key: &str) -> Option<String> {
-    let flow = Flow::new(detail, &METRICS);
+/// The step that an arrow, `key`, leads to in `flow` from the one named `from`.
+pub(super) fn beside(flow: &Flow, from: &str, key: &str) -> Option<String> {
     let at = flow.nodes.iter().position(|node| node.step.name == from)?;
     let to = match key {
         "left" => flow.left_of(at)?,
@@ -59,6 +58,132 @@ fn fit(full: gpui_kit::Size<Pixels>, room: gpui_kit::Size<Pixels>) -> f32 {
     of(room.width, full.width)
         .min(of(room.height, full.height))
         .min(1.)
+}
+
+/// `flow` in its box, with one of `cards` for each of its steps, where `view`
+/// is the room of the page around it.
+pub(super) fn render_box(
+    flow: &Flow,
+    cards: impl IntoIterator<Item = Stateful<Div>>,
+    view: gpui_kit::Size<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let rem = window.rem_size();
+    let zoom = zoom(flow, view, rem);
+    let at = |length: f32| rem * (length / 16. * zoom);
+    let theme = cx.theme();
+    div()
+        .id("workflow-flow")
+        .debug_selector(|| "workflow-flow".into())
+        .role(Role::List)
+        .aria_label(t(cx).steps)
+        .w_full()
+        .max_w((at(flow.width + 2. * PADDING) + BORDERS).max(px(WIDTH)))
+        .mx_auto()
+        .p(at(PADDING))
+        .flex()
+        .justify_center()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted)
+        .child(zoomed(
+            at(16.),
+            div()
+                .relative()
+                .flex_none()
+                .w(at(flow.width))
+                .h(at(flow.height))
+                .child(lines(flow, at(1.), cx))
+                .children(flow.nodes.iter().zip(cards).map(|(node, card)| {
+                    card.rounded(theme.radius_lg * zoom)
+                        .absolute()
+                        .left(at(node.x))
+                        .top(at(node.y))
+                        .w(at(METRICS.step_width))
+                        .h(at(METRICS.step_height))
+                })),
+        ))
+        .into_any_element()
+}
+
+/// How much of its full size `flow` is drawn at, where one rem is `rem`.
+fn zoom(flow: &Flow, view: gpui_kit::Size<Pixels>, rem: Pixels) -> f32 {
+    let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
+    let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
+    fit(
+        size(full(flow.width), full(flow.height)),
+        size(view.width - around[0], view.height - around[1]),
+    )
+}
+
+/// The base of a step's card.
+pub(super) fn card() -> Div {
+    v_flex().px_2p5().py_2().gap_0p5()
+}
+
+/// `card` with the look all cards share: `border` is what the step's state asks
+/// for, or else says whether it is picked.
+pub(super) fn frame(
+    card: Stateful<Div>,
+    picked: bool,
+    border: Option<Hsla>,
+    tooltip: SharedString,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let border = border.unwrap_or(match picked {
+        true => theme.ring,
+        false => theme.border,
+    });
+    // As strong as the sidebar's picked row, whose own fill is a card's white in
+    // light.
+    let fill = match (picked, theme.is_dark()) {
+        (false, _) => theme.popover,
+        (true, false) => theme.popover.blend(theme.accent),
+        (true, true) => theme.popover.blend(theme.sidebar_accent),
+    };
+    // Outside the border, which tells the picked step and its state.
+    let ring = BoxShadow {
+        color: theme.ring.opacity(0.6),
+        offset: Point::default(),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    };
+    card.border_1()
+        .border_color(border)
+        .bg(fill)
+        .focus_visible(move |style| style.shadow(vec![ring]))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+}
+
+/// The first line of a card: an icon and the step's name in `color`.
+pub(super) fn headline(icon: AnyElement, name: String, color: Hsla) -> Div {
+    h_flex().flex_none().h_6().gap_2().child(icon).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_sm()
+            .font_medium()
+            .text_color(color)
+            .child(name),
+    )
+}
+
+/// A further line of a card. The rows keep their heights when the borders,
+/// which never shrink, take a part of the padding below: those of all cards
+/// stay in line.
+pub(super) fn line(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .h_4()
+        .pl(rems(INDENT / 16.))
+        .gap_2()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
 }
 
 impl WorkflowsPage {
@@ -85,55 +210,11 @@ impl WorkflowsPage {
         let focuses = self
             .steps
             .draw(names, Place::In(before), picked.as_ref(), window, cx);
-        let rem = window.rem_size();
-        let zoom = self.zoom(&flow, rem);
-        let at = |length: f32| rem * (length / 16. * zoom);
-        let theme = cx.theme();
-        div()
-            .id("workflow-flow")
-            .debug_selector(|| "workflow-flow".into())
-            .role(Role::List)
-            .aria_label(t(cx).steps)
-            .w_full()
-            .max_w((at(flow.width + 2. * PADDING) + BORDERS).max(px(WIDTH)))
-            .mx_auto()
-            .p(at(PADDING))
-            .flex()
-            .justify_center()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .child(zoomed(
-                at(16.),
-                div()
-                    .relative()
-                    .flex_none()
-                    .w(at(flow.width))
-                    .h(at(flow.height))
-                    .child(lines(&flow, at(1.), cx))
-                    .children(flow.nodes.iter().zip(focuses).map(|(node, focus)| {
-                        self.render_card(node, shown, focus, cx)
-                            .rounded(theme.radius_lg * zoom)
-                            .absolute()
-                            .left(at(node.x))
-                            .top(at(node.y))
-                            .w(at(METRICS.step_width))
-                            .h(at(METRICS.step_height))
-                    })),
-            ))
-            .into_any_element()
-    }
-
-    /// How much of its full size `flow` is drawn at, where one rem is `rem`.
-    fn zoom(&self, flow: &Flow, rem: Pixels) -> f32 {
-        let view = self.view.size;
-        let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
-        let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
-        fit(
-            size(full(flow.width), full(flow.height)),
-            size(view.width - around[0], view.height - around[1]),
-        )
+        let cards = flow.nodes.iter().zip(focuses);
+        let cards: Vec<_> = cards
+            .map(|(node, focus)| self.render_card(node, shown, focus, cx))
+            .collect();
+        render_box(&flow, cards, self.view.size, window, cx)
     }
 
     /// A step: its name and the thread it works in, then how far it is and
@@ -149,19 +230,14 @@ impl WorkflowsPage {
         let text = t(cx);
         let theme = cx.theme();
         let step = &node.step;
-        let picked = shown.picked == Some(step.name);
         let border = match step.state {
-            StepState::NeedsYou | StepState::Interrupted => theme.warning.opacity(0.6),
-            StepState::Failed => theme.danger.opacity(0.6),
-            _ if picked => theme.ring,
-            _ => theme.border,
+            StepState::NeedsYou | StepState::Interrupted => Some(theme.warning.opacity(0.6)),
+            StepState::Failed => Some(theme.danger.opacity(0.6)),
+            _ => None,
         };
-        // As strong as the sidebar's picked row, whose own fill is a card's
-        // white in light.
-        let fill = match (picked, theme.is_dark()) {
-            (false, _) => theme.popover,
-            (true, false) => theme.popover.blend(theme.accent),
-            (true, true) => theme.popover.blend(theme.sidebar_accent),
+        let name = match step.state {
+            StepState::NeverRan => theme.muted_foreground,
+            _ => theme.foreground,
         };
         let attempts = step.taken.map_or(0, |taken| taken.attempts);
         let model = shown.model(step);
@@ -170,56 +246,15 @@ impl WorkflowsPage {
         let agent = agents::mark(shown.agent(step), shown);
         // The card may cut some of it, or be too small to read.
         let tooltip = SharedString::from(shown.said_of(step, cx).join("\n"));
-        // Outside the border, which tells the picked step and its state.
-        let ring = BoxShadow {
-            color: theme.ring.opacity(0.6),
-            offset: Point::default(),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        };
-        let muted = theme.muted_foreground;
-        // The rows keep their heights when the borders, which never shrink,
-        // take a part of the padding below: those of all cards stay in line.
-        let line = || {
-            h_flex()
-                .flex_none()
-                .h_4()
-                .pl(rems(INDENT / 16.))
-                .gap_2()
-                .text_xs()
-                .text_color(muted)
-        };
-        let card = v_flex().px_2p5().py_2().gap_0p5();
-        self.step(card, step, shown, focus, cx)
-            .border_1()
-            .border_color(border)
-            .bg(fill)
-            .focus_visible(move |style| style.shadow(vec![ring]))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        let picked = shown.picked == Some(step.name);
+        let card = self.step(card(), step, shown, focus, cx);
+        frame(card, picked, border, tooltip, cx)
             .child(
-                h_flex()
-                    .flex_none()
-                    .h_6()
-                    .gap_2()
-                    .child(marks::step_icon(step.state, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_medium()
-                            .text_color(match step.state {
-                                StepState::NeverRan => muted,
-                                _ => theme.foreground,
-                            })
-                            .child(shown.name(step, cx)),
-                    )
+                headline(marks::step_icon(step.state, cx), shown.name(step, cx), name)
                     .children(self.thread_button(step, cx)),
             )
             .child(
-                line().child(render_state(step, cx).flex_1()).children(
+                line(cx).child(render_state(step, cx).flex_1()).children(
                     shown
                         .elapsed(step)
                         .map(text.elapsed)
@@ -228,7 +263,7 @@ impl WorkflowsPage {
                 ),
             )
             .child(
-                line()
+                line(cx)
                     .gap_1p5()
                     .child(Icon::new(marks::kind_icon(step.kind)).size_3().flex_none())
                     .child(div().flex_1().min_w_0().truncate().child(kind))

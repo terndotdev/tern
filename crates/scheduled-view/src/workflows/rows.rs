@@ -20,7 +20,17 @@ pub(super) enum Place {
     After(usize),
     /// All of the rows are in this one, which shows as a whole.
     In(usize),
+    /// Each is one of its own, in two groups: after `before` others come the
+    /// `first` rows, and after `between` more the rest.
+    Groups {
+        before: usize,
+        first: usize,
+        between: usize,
+    },
 }
+
+/// How far an arrow key scrolls.
+const KEY_SCROLL: Pixels = px(48.);
 
 /// Where a key moves to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +50,18 @@ impl Move {
             "end" => Self::Last,
             _ => return None,
         })
+    }
+
+    /// Scrolls by a key, where there are no rows for it to move among.
+    pub(super) fn scroll(self, scroll: &ScrollHandle) {
+        let (offset, last) = (scroll.offset(), -scroll.max_offset().y);
+        let y = match self {
+            Self::Up => offset.y + KEY_SCROLL,
+            Self::Down => offset.y - KEY_SCROLL,
+            Self::First => px(0.),
+            Self::Last => last,
+        };
+        scroll.set_offset(point(offset.x, y.max(last).min(px(0.))));
     }
 
     /// The row to go to among `count`, from the row at `from`, or from
@@ -158,6 +180,11 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.scroll.scroll_to_item(match self.place {
             Place::After(before) => before + index,
             Place::In(child) => child,
+            Place::Groups {
+                before,
+                first,
+                between,
+            } => before + index + if index < first { 0 } else { between },
         });
     }
 }

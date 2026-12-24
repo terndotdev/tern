@@ -21,6 +21,15 @@ use crate::pickers;
 /// after it.
 pub(super) const INDENT: f32 = 22.;
 
+/// How many agents `step` of `plan` stands for while the list that they work
+/// through is not there yet.
+pub(super) fn stands_for(step: &Step, plan: &WorkflowPlan, cx: &App) -> Option<String> {
+    match step.workers(plan)? {
+        (Workers::UpTo(most), _) => Some((t(cx).up_to)(most)),
+        (Workers::InAll(_), _) => None,
+    }
+}
+
 /// What the steps of a run are drawn from besides themselves.
 pub(super) struct Shown<'a> {
     pub(super) run: &'a WorkflowRun,
@@ -49,13 +58,9 @@ impl Shown<'_> {
         Some(Elapsed::between(since, until))
     }
 
-    /// How many agents `step` stands for while the list that they work through
-    /// is not there yet.
+    /// How many agents `step` stands for.
     pub(super) fn stands_for(&self, step: &Step, cx: &App) -> Option<String> {
-        match step.workers(self.plan?)? {
-            (Workers::UpTo(most), _) => Some((t(cx).up_to)(most)),
-            (Workers::InAll(_), _) => None,
-        }
+        stands_for(step, self.plan?, cx)
     }
 
     /// The provider and model `step` runs on, once that is decided.
@@ -71,14 +76,7 @@ impl Shown<'_> {
     /// The provider and model of `selection`. A model that is not among those
     /// the server can run now goes by its id alone.
     pub(super) fn model_name(&self, selection: &ModelSelection) -> Option<String> {
-        let name = pickers::model_name(&self.models, selection);
-        let choice = self.models.iter().find(|choice| choice.is(selection));
-        let provider = choice.map(|choice| choice.provider.as_str());
-        match provider {
-            // "Claude Opus 5.5" names Claude already.
-            Some(provider) if !name.starts_with(provider) => Some(format!("{provider} {name}")),
-            _ => Some(name).filter(|name| !name.is_empty()),
-        }
+        pickers::agent_name(&self.models, selection)
     }
 
     /// Why `step` failed, or what is off about it. One that ended with the run

@@ -82,6 +82,19 @@ pub(crate) fn model(
         .into_any_element()
 }
 
+/// The provider and model of `selection`, as [`model_name`]. `None` when it
+/// names neither.
+pub(crate) fn agent_name(models: &[ModelChoice], selection: &ModelSelection) -> Option<String> {
+    let name = model_name(models, selection);
+    let choice = models.iter().find(|choice| choice.is(selection));
+    let provider = choice.map(|choice| choice.provider.as_str());
+    match provider {
+        // "Claude Opus 5.5" names Claude already.
+        Some(provider) if !name.starts_with(provider) => Some(format!("{provider} {name}")),
+        _ => Some(name).filter(|name| !name.is_empty()),
+    }
+}
+
 /// What the model `selection` names is called. One whose provider cannot run
 /// now goes by its slug.
 pub(crate) fn model_name(models: &[ModelChoice], selection: &ModelSelection) -> String {

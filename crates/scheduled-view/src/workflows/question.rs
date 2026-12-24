@@ -30,7 +30,7 @@ mod course;
 mod text;
 
 pub(super) use card::{aside, complaint, tinted};
-pub(super) use course::{cancel_button, pause_button};
+pub(super) use course::{cancel_button, failure_card, pause_button};
 
 /// The field a reason is written in.
 struct Reason {

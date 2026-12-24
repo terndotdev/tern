@@ -17,6 +17,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::agents::AgentEditing;
+use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 
@@ -26,6 +27,7 @@ mod agents;
 mod fan_out;
 mod first_frame;
 mod flow;
+mod library;
 mod question;
 
 /// The app's side of the page.
@@ -166,6 +168,26 @@ impl Host for FakeHost {
 
     fn dismiss(&self, command: CommandId, cx: &mut App) {
         self.change(cx, |workflows| workflows.dismiss(command));
+    }
+
+    fn browse(&self, browsing: Browsing, cx: &mut App) {
+        self.change(cx, |workflows| {
+            testing::browse_workflows(workflows, browsing, Timestamp::now())
+        });
+    }
+
+    fn follow_definitions(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push("definitions".into()));
+    }
+
+    fn approve(&self, hash: &str, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.approve(hash)));
+    }
+
+    fn remove_definition(&self, name: &str, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.send(|workflows| workflows.remove_definition(name))
+        });
     }
 }
 

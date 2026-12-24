@@ -5,7 +5,8 @@
 //! The server has a run of each shape and in each state. The buttons along the
 //! top put it in each state the page has words for, and change the theme and
 //! the language. Those below them say how the server answers what the user
-//! decides, which takes it a moment. The thread panel's section opens the run
+//! decides, which takes it a moment. Its library has a definition at every
+//! point of its way to an approval. The thread panel's section opens the run
 //! at the step its thread works for. What would leave the page, such as
 //! opening a step's thread, says so along the top instead.
 
@@ -32,6 +33,7 @@ use tern_protocol::workflow::{
 };
 use tern_scheduled::testing;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
+use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices};
@@ -83,7 +85,7 @@ impl Server {
         let now = Timestamp::now();
         let mut workflows = match self {
             Self::None => return None,
-            Self::Connected | Self::Offline | Self::Off => testing::shaped_workflows(now),
+            Self::Connected | Self::Offline | Self::Off => testing::workflow_library(now),
             _ => Workflows::default(),
         };
         match self {
@@ -158,6 +160,11 @@ impl Reply {
             Self::AnotherWasFirst if command.agents().is_some() => Err(refused(
                 WorkflowErrorReason::Started,
                 "The step already started.",
+                None,
+            )),
+            Self::AnotherWasFirst if command.definition().is_some() => Err(refused(
+                WorkflowErrorReason::Stale,
+                "The definition was changed since you read it.",
                 None,
             )),
             Self::AnotherWasFirst => Err(refused(
@@ -238,17 +245,24 @@ impl Example {
         let sent = self.workflows.as_mut().and_then(|workflows| {
             let command = decide(workflows)?;
             let id = testing::send_workflow_command(workflows, command.clone())?;
-            Some((id, self.reply.to(&command)))
+            Some((id, self.reply.to(&command), command.definition().is_some()))
         });
         self.drawn(cx);
-        let Some((id, result)) = sent else { return };
+        let Some((id, result, on_definition)) = sent else {
+            return;
+        };
         cx.spawn(async move |example, cx| {
             cx.background_executor().timer(ANSWERS_AFTER).await;
             // The window can have closed meanwhile.
             let _ = example.update(cx, |example, cx| {
                 example.change(
-                    |workflows| {
-                        testing::answer_workflow_command(workflows, id, result);
+                    |workflows| match result {
+                        Ok(_) if on_definition => {
+                            testing::take_definition_command(workflows, id, Timestamp::now());
+                        }
+                        result => {
+                            testing::answer_workflow_command(workflows, id, result);
+                        }
                     },
                     cx,
                 );
@@ -450,6 +464,29 @@ impl Host for ExampleHost {
     fn dismiss(&self, command: CommandId, cx: &mut App) {
         self.update(cx, |example, cx| {
             example.change(|workflows| workflows.dismiss(command), cx);
+        });
+    }
+
+    fn browse(&self, browsing: Browsing, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            let browse = |workflows: &mut Workflows| {
+                testing::browse_workflows(workflows, browsing, Timestamp::now());
+            };
+            example.change(browse, cx);
+        });
+    }
+
+    fn follow_definitions(&self, _: &mut App) {}
+
+    fn approve(&self, hash: &str, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.approve(hash), cx);
+        });
+    }
+
+    fn remove_definition(&self, name: &str, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.remove_definition(name), cx);
         });
     }
 }

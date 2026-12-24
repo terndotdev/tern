@@ -125,6 +125,7 @@ impl Workspace {
                     if changed && project_change {
                         self.apply_draft_workspace_default();
                         self.sync_draft_refs(cx);
+                        self.read_workflow(cx);
                         if let Some((page, _)) = &self.settings {
                             page.update(cx, SettingsPage::project_thread_defaults_changed);
                         }
@@ -179,6 +180,7 @@ impl Workspace {
                 self.sidebar_epoch += 1;
                 if active {
                     self.apply_config(cx);
+                    self.read_workflow(cx);
                     self.draw_workflows(cx);
                 }
                 // The server's name may have come with it.
@@ -282,6 +284,7 @@ impl Workspace {
                 // Any server's runs can notify, as the page shows one's.
                 self.tell_of_workflows(from, cx);
                 if active {
+                    self.read_workflow(cx);
                     self.draw_workflows(cx);
                     // The thread panel says how the thread's run stands.
                     cx.notify();

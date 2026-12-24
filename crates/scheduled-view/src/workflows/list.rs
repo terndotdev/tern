@@ -14,13 +14,13 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names};
+use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names, tabs};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
 /// How far a row's second line starts in, under its title: the icon and the
 /// gap after it.
-const INDENT: f32 = 22.;
+pub(super) const INDENT: f32 = 22.;
 
 /// The filter an arrow leads to from `filter`.
 pub(super) fn beside(filter: Filter, key: &str) -> Option<Filter> {
@@ -98,7 +98,8 @@ pub(super) fn try_again(
         .on_click(move |_, _, cx| ask(&*app, cx))
 }
 
-fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
+/// Stands for the rows of a list while they load.
+pub(super) fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
     v_flex()
         .id("workflows-loading")
         .role(Role::ProgressIndicator)
@@ -122,6 +123,21 @@ fn skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
         }))
 }
 
+/// A line over the page's lists.
+pub(super) fn notice_line(cx: &App) -> Div {
+    h_flex()
+        .debug_selector(|| "workflows-notice".into())
+        .flex_none()
+        .w_full()
+        .min_h(px(36.))
+        .px_3()
+        .py_1()
+        .gap_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .text_xs()
+}
+
 /// A line over runs that may have changed since, which says why they are not
 /// up to date, or over runs that wait for the server's switch.
 pub(super) fn notice(
@@ -135,17 +151,7 @@ pub(super) fn notice(
     }
     let text = t(cx);
     let theme = cx.theme();
-    let line = h_flex()
-        .debug_selector(|| "workflows-notice".into())
-        .flex_none()
-        .w_full()
-        .min_h(px(36.))
-        .px_3()
-        .py_1()
-        .gap_2()
-        .border_b_1()
-        .border_color(theme.border)
-        .text_xs();
+    let line = notice_line(cx);
     let warning = |line: Div, message: String| {
         line.bg(theme.warning.opacity(0.08))
             .child(div().min_w_0().child(message))
@@ -230,53 +236,24 @@ impl WorkflowsPage {
     /// Upstream's tabs over the list.
     fn render_filters(&self, current: Filter, cx: &Context<Self>) -> impl IntoElement {
         let text = t(cx);
-        let theme = cx.theme();
-        let (muted, foreground, accent, ring) = (
-            theme.muted_foreground,
-            theme.foreground,
-            theme.accent,
-            theme.ring,
+        let tab = |filter| {
+            (
+                filter,
+                (text.filter)(filter),
+                format!("workflow-filter-{filter:?}"),
+            )
+        };
+        let page = cx.entity();
+        let tabs = tabs::tabs(
+            "workflow-filters",
+            text.filters,
+            FILTERS.map(tab),
+            current,
+            true,
+            move |filter, _, cx| page.update(cx, |page, cx| page.show(filter, cx)),
+            cx,
         );
-        div().flex_none().p_2().child(
-            h_flex()
-                .id("workflow-filters")
-                .role(Role::TabList)
-                .aria_label(text.filters)
-                .w_full()
-                .p_0p5()
-                .gap_0p5()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .children(FILTERS.map(|filter| {
-                    let chosen = filter == current;
-                    let label = (text.filter)(filter);
-                    h_flex()
-                        .id(label)
-                        .debug_selector(move || format!("workflow-filter-{filter:?}"))
-                        .role(Role::Tab)
-                        .aria_label(label)
-                        .aria_selected(chosen)
-                        .tab_index(0)
-                        .flex_1()
-                        .h_6()
-                        .justify_center()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(transparent_black())
-                        .focus_visible(move |style| style.border_color(ring))
-                        .text_xs()
-                        .cursor_pointer()
-                        .map(|tab| match chosen {
-                            true => tab.bg(accent).font_medium().text_color(foreground),
-                            false => tab
-                                .text_color(muted)
-                                .hover(move |style| style.text_color(foreground)),
-                        })
-                        .on_click(cx.listener(move |page, _, _, cx| page.show(filter, cx)))
-                        .child(label)
-                })),
-        )
+        div().flex_none().p_2().child(tabs.w_full())
     }
 
     /// A run: its title and last update, then its state, what it is at and the
