@@ -348,7 +348,7 @@ fn decision(
         choices.push(
             Choice::new(ANOTHER)
                 .description(
-                    "Say what should change. The same agent works on it, and it is reviewed again.",
+                    "Say what should change. An agent works on it, and it is reviewed again.",
                 )
                 .require_reason(),
         );
