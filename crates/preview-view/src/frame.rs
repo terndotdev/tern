@@ -518,6 +518,7 @@ impl PageFrame {
             HostEvent::Dialog(_) => self.view.borrow_mut().answer_dialog(false, None),
             HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), cx),
             HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), cx),
+            HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), cx),
             HostEvent::Navigation(_)
             | HostEvent::OpenElsewhere(_)
             | HostEvent::Found(_)

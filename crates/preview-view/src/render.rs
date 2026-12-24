@@ -50,6 +50,11 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<Rendered, String>> {
+    if crate::host::SUPPORTED && !crate::host::COMPOSITED {
+        return Task::ready(Err(
+            "This platform can show browser tabs but cannot render a page offscreen.".into(),
+        ));
+    }
     let (sender, mut events) = mpsc::unbounded_channel();
     let html = page::to_look_at(html, theme);
     let dark = theme.dark;
@@ -121,6 +126,11 @@ async fn wait(
 ) -> Result<(), String> {
     loop {
         match by(events.recv(), deadline, cx).await? {
+            Some(HostEvent::WebView2Missing) => {
+                return Err(crate::text::text(Locale::English)
+                    .webview2_missing
+                    .to_owned());
+            }
             None | Some(HostEvent::Unavailable) => {
                 return Err(crate::text::text(Locale::English)
                     .unavailable_hint

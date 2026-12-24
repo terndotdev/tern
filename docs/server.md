@@ -55,6 +55,12 @@ For isolated development and tests, `TERN_KEYCHAIN=off` explicitly selects `toke
 
 `tern-server` stores credentials from its settings in `<base>/userdata/secrets/`, beside the redacted `<base>/userdata/settings.json`. The desktop-launched server uses `server` in tern's folder as its base. For a standalone server, the base is the directory passed to `--own`. This file store works without Secret Service or a desktop login.
 
+### Credential storage on Windows
+
+The desktop app saves connection tokens in the current user's Windows Credential Manager. It removes an older token from `tokens.json` only after reading back the saved credential. When Credential Manager is unavailable, tern reports the error and keeps the old token for a later retry.
+
+For isolated tests, use `TERN_KEYCHAIN=off` with scratch `HOME`, `USERPROFILE` and `LOCALAPPDATA` to use `tokens.json` alone.
+
 ## Pages of a thread on another computer
 
 An agent's HTML file opens in the browser tab of the user's computer (`docs/ui.md`, "An agent's file"). When the thread's server runs on another computer, the tab cannot read the file, so the app asks that server for a URL with `assets.createUrl` and a `workspace-file` resource (`threadId`, `path`), and opens it as a web page. The kind is upstream's (`assets/AssetAccess.ts`); the code is `crates/server-assets/src/workspace.rs`.

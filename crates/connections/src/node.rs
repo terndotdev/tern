@@ -199,6 +199,13 @@ pub fn check(path: &Path) -> Result<String, NodeError> {
 
 /// Runs `command` to its end, or kills it after `timeout`.
 pub(crate) fn run(mut command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

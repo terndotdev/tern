@@ -25,6 +25,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
@@ -52,6 +53,17 @@ pub const CONTEXT: &str = "PreviewPanel";
 
 /// The key context of the page while it has the keys.
 pub const PAGE_CONTEXT: &str = "PreviewPage";
+
+/// The browser controls that take precedence over input to the page.
+pub(crate) fn is_browser_chord(key: &Keystroke) -> bool {
+    tern_ui::shortcut::primary_only(key.modifiers)
+        && !key.modifiers.alt
+        && !key.modifiers.shift
+        && matches!(key.key.as_str(), "f" | "l" | "r" | "[" | "]")
+}
+
+const WEBVIEW2_DOWNLOAD: &str =
+    "https://developer.microsoft.com/microsoft-edge/webview2/#download-section";
 
 gpui_kit::actions!(
     preview,
@@ -214,6 +226,9 @@ impl PreviewPanel {
                 this.session.borrow_mut().blur()
             }),
         ];
+        // A host can already know it is unavailable when it is constructed.
+        // Apply those initial events before the tab can accept an agent call.
+        let initial: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = receiver.recv().await {
                 let applied =
@@ -223,7 +238,7 @@ impl PreviewPanel {
                 }
             }
         });
-        Self {
+        let mut panel = Self {
             session: Rc::new(RefCell::new(Session::new(view))),
             focus,
             address,
@@ -250,7 +265,11 @@ impl PreviewPanel {
             locale,
             _events: events,
             _subscriptions: subscriptions,
+        };
+        for event in initial {
+            panel.receive(event, window, cx);
         }
+        panel
     }
 
     /// What the tab is called: the page's title, else its host or file,
@@ -362,7 +381,10 @@ impl PreviewPanel {
         }
         match &self.page {
             Some(page) => window.focus(&page.focus_handle(cx), cx),
-            None => window.focus(&self.focus, cx),
+            None => {
+                window.focus(&self.focus, cx);
+                self.session.borrow_mut().focus();
+            }
         }
     }
 
@@ -484,7 +506,7 @@ impl PreviewPanel {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
-        if tern_ui::shortcut::primary_only(modifiers) && !modifiers.alt && !modifiers.shift {
+        if is_browser_chord(keystroke) {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
                 "l" => self.focus_address_bar(window, cx),
@@ -598,6 +620,20 @@ impl PreviewPanel {
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
+        if session.readiness() == Readiness::WebView2Missing {
+            return look::empty_state(
+                Lucide::Globe,
+                t.unavailable,
+                Some(t.webview2_missing.into()),
+                cx,
+            )
+            .child(
+                Button::new("webview2-download")
+                    .label(t.webview2_install)
+                    .on_click(|_, _, cx| cx.open_url(WEBVIEW2_DOWNLOAD)),
+            )
+            .into_any_element();
+        }
         if session.readiness() == Readiness::Unavailable {
             return look::empty_state(
                 Lucide::Globe,
@@ -715,3 +751,6 @@ fn listed(
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests;
+
+#[cfg(test)]
+mod tests;

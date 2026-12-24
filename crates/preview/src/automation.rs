@@ -206,6 +206,7 @@ pub fn target(asked: &Address, reach: Reach<'_>) -> Result<Target, String> {
 fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
     let target = address::open_file(path, place).map_err(|error| match error {
         AddressError::FilesElsewhere => FILE_ELSEWHERE.to_owned(),
+        AddressError::UnsupportedLocalPath => "Windows previews only open files on local drives. Pass a local drive path inside the thread’s folder.".to_owned(),
         AddressError::Folder(folder) => format!(
             "{} is a folder. Pass the HTML file in it, such as {}.",
             folder.display(),
@@ -222,7 +223,7 @@ fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
     })?;
     let folder = place
         .folder
-        .and_then(|folder| std::fs::canonicalize(folder).ok());
+        .and_then(|folder| address::canonical_preview_path(folder).ok());
     match (&target, folder) {
         // `open_file` lets the page read the thread's folder only when the
         // file is inside it.

@@ -1281,9 +1281,8 @@ mod tests {
             Root::new(files, window, cx)
         });
         let files = made.unwrap();
-        // Cmd+F on macOS and Ctrl+F on Linux; the other platform's chord
-        // leaves the rows focused.
-        let (primary, other) = if cfg!(target_os = "linux") {
+        // The other platform's chord leaves the rows focused.
+        let (primary, other) = if tern_ui::shortcut::PRIMARY_IS_CONTROL {
             ("ctrl-f", "cmd-f")
         } else {
             ("cmd-f", "ctrl-f")

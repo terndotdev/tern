@@ -24,7 +24,7 @@ impl Shortcut {
         // for every binding it already shows as Settings does.
         let modifiers = self.0.modifiers;
         (modifiers.platform || modifiers.function)
-            .then(|| tern_ui::shortcut::linux_label(modifiers, &self.0.key))
+            .then(|| tern_ui::shortcut::named_label(modifiers, &self.0.key))
     }
 }
 

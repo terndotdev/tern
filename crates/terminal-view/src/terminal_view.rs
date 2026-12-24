@@ -24,6 +24,7 @@ use crate::ClearTerminal;
 use tern_backend::Backend;
 use tern_ui::find_bar;
 use tern_ui::look::{self, Lucide};
+use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 gpui_kit::actions!(
     terminal,
@@ -32,6 +33,8 @@ gpui_kit::actions!(
         TerminalCopy,
         /// Types the clipboard's text into the terminal.
         TerminalPaste,
+        /// Sends Ctrl+C to the shell.
+        TerminalInterrupt,
         /// Selects the terminal's screen and history.
         TerminalSelectAll,
         /// Finds text in the terminal's screen and history.
@@ -48,7 +51,7 @@ pub const CONTEXT: &str = "Terminal";
 /// The key context of a terminal's find bar.
 pub const FIND_CONTEXT: &str = "TerminalFind";
 
-const FIND_KEY: &str = if cfg!(target_os = "linux") {
+const FIND_KEY: &str = if PRIMARY_IS_CONTROL {
     "ctrl-shift-f"
 } else {
     "cmd-f"
@@ -62,13 +65,16 @@ const LINE_HEIGHT: f32 = 1.25;
 /// Binds the editing keys a terminal keeps for itself. They are not tern's
 /// commands, as a text field's are not, so the keyboard settings leave them.
 pub fn init(cx: &mut App) {
-    let [copy, paste, select_all] = if cfg!(target_os = "linux") {
+    let [copy, paste, select_all] = if PRIMARY_IS_CONTROL {
         ["ctrl-shift-c", "ctrl-shift-v", "ctrl-shift-a"]
     } else {
         ["cmd-c", "cmd-v", "cmd-a"]
     };
+    if PRIMARY_IS_CONTROL {
+        // Keep the shell's interrupt ahead of the root's Copy action.
+        cx.bind_keys([KeyBinding::new("ctrl-c", TerminalInterrupt, Some(CONTEXT))]);
+    }
     cx.bind_keys([
-        // Ctrl+C goes to the shell as an interrupt on Linux.
         KeyBinding::new(copy, TerminalCopy, Some(CONTEXT)),
         KeyBinding::new(paste, TerminalPaste, Some(CONTEXT)),
         KeyBinding::new(select_all, TerminalSelectAll, Some(CONTEXT)),
@@ -896,6 +902,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::clear))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|this, _: &TerminalInterrupt, _, cx| this.write("\x03", cx)))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(|this, _: &TerminalTab, _, cx| this.send_tab(false, cx)))
             .on_action(cx.listener(|this, _: &TerminalBackTab, _, cx| this.send_tab(true, cx)))
@@ -1254,6 +1261,40 @@ mod tests {
                     .any(|context| context.contains(super::CONTEXT)),
                 "the terminal's key context is on the focus path, so it keeps its find shortcut"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_desktops_keep_terminal_editing_chords_and_the_shell_interrupt(cx: &mut TestAppContext) {
+        use gpui_kit::{Action, KeyContext, Keystroke};
+
+        if !super::PRIMARY_IS_CONTROL {
+            return;
+        }
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            super::init(cx);
+            let terminal = [
+                KeyContext::parse("Root").unwrap(),
+                KeyContext::parse(super::CONTEXT).unwrap(),
+            ];
+            for (key, action) in [
+                ("ctrl-shift-c", super::TerminalCopy.name()),
+                ("ctrl-shift-v", super::TerminalPaste.name()),
+                ("ctrl-shift-a", super::TerminalSelectAll.name()),
+                ("ctrl-shift-f", super::TerminalFind.name()),
+                ("ctrl-c", super::TerminalInterrupt.name()),
+            ] {
+                let key = Keystroke::parse(key).unwrap();
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(&[key], &terminal);
+                assert_eq!(
+                    bindings.first().map(|binding| binding.action().name()),
+                    Some(action)
+                );
+            }
         });
     }
 

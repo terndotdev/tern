@@ -20,6 +20,7 @@ use super::viewport::fit;
 use super::*;
 
 const CLOSED: &str = "The tab was closed before this finished.";
+const STARTUP_TIMEOUT: &str = "The preview browser did not finish starting in time.";
 const DIALOG: &str = "The page has a dialog open and does nothing until it is answered. Read it with preview_status and answer it with preview_dialog.";
 /// A page busy in a script of its own may not answer at all.
 const BUSY: &str = "The page did not answer in time.";
@@ -59,22 +60,28 @@ impl PreviewPanel {
         }
     }
 
-    /// Loads `target` and waits as far as `until` says. A page that does
-    /// not load is an error.
+    /// Checks an open tab and, with a target, loads it as far as `until` says.
     pub fn agent_navigate(
         &mut self,
-        target: Target,
+        target: Option<Target>,
         until: Until,
         deadline: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
+        }
+        let Some(target) = target else {
+            return wait_for_host(readiness, deadline, cx);
+        };
         self.sync_appearance(cx);
         let asked = target.address();
         let within = self.session.borrow().moves_within(&target);
         self.open(target, window, cx);
         if until == Until::None {
-            return Task::ready(Ok(()));
+            return wait_for_host(readiness, deadline, cx);
         }
         cx.spawn(async move |this, cx| load(&this, &asked, within, until, deadline, cx).await)
     }
@@ -269,10 +276,7 @@ impl PreviewPanel {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
-            return Err(
-                "On Linux every browser tab has the appearance of tern itself, so one page cannot have its own. Nothing was changed."
-                    .to_owned(),
-            );
+            return Err("The browser engine on this platform uses one shared color scheme. This tab cannot use a separate appearance.".to_owned());
         }
         self.set_color_scheme(scheme, cx);
         Ok(())
@@ -295,10 +299,8 @@ impl PreviewPanel {
 
     fn has_page(&self) -> Result<(), String> {
         let session = self.session.borrow();
-        if session.readiness() == Readiness::Unavailable {
-            return Err(crate::text::text(Locale::English)
-                .unavailable_hint
-                .to_owned());
+        if let Some(why) = unavailable(session.readiness()) {
+            return Err(why.to_owned());
         }
         if let Some((url, failure)) = session.failure() {
             return Err(format!("{url} did not load: {}", said(failure)));
@@ -311,6 +313,43 @@ impl PreviewPanel {
         }
         Ok(())
     }
+}
+
+fn unavailable(readiness: Readiness) -> Option<&'static str> {
+    let text = crate::text::text(Locale::English);
+    match readiness {
+        Readiness::Unavailable => Some(text.unavailable_hint),
+        Readiness::WebView2Missing => Some(text.webview2_missing),
+        Readiness::Starting | Readiness::Ready => None,
+    }
+}
+
+fn wait_for_host(
+    readiness: Readiness,
+    deadline: Instant,
+    cx: &mut Context<PreviewPanel>,
+) -> Task<Result<(), String>> {
+    if readiness == Readiness::Ready {
+        return Task::ready(Ok(()));
+    }
+    cx.spawn(async move |this, cx| {
+        loop {
+            let readiness = this
+                .read_with(cx, |this, _| this.session.borrow().readiness())
+                .map_err(|_| CLOSED)?;
+            if let Some(why) = unavailable(readiness) {
+                return Err(why.to_owned());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(STARTUP_TIMEOUT.to_owned());
+            }
+            if readiness == Readiness::Ready {
+                return Ok(());
+            }
+            cx.background_executor().timer(POLL.min(remaining)).await;
+        }
+    })
 }
 
 /// Why a page did not load, for an agent, which reads English.
@@ -328,11 +367,16 @@ async fn load(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let started = Instant::now();
+    let mut ready_since = None;
     loop {
-        let (progress, failure) = this
+        let (readiness, progress, failure) = this
             .update(cx, |this, _| {
-                (this.session.borrow().progress(), this.has_page().err())
+                let session = this.session.borrow();
+                (
+                    session.readiness(),
+                    session.progress(),
+                    this.has_page().err(),
+                )
             })
             .map_err(|_| CLOSED)?;
         let came = within || matches!(progress, Progress::Committed | Progress::Loaded);
@@ -344,6 +388,9 @@ async fn load(
         if let Some(why) = failure {
             return Err(why);
         }
+        if readiness == Readiness::Ready {
+            ready_since.get_or_insert_with(Instant::now);
+        }
         match progress {
             Progress::Loaded => return Ok(()),
             Progress::Committed if until == Until::DomContentLoaded => {
@@ -354,7 +401,7 @@ async fn load(
             }
             // Nothing began, or the web view turned down what came, as it does
             // a file to download. The page that was there before still is.
-            Progress::Idle if started.elapsed() >= START => {
+            Progress::Idle if ready_since.is_some_and(|since| since.elapsed() >= START) => {
                 let there = this
                     .update(cx, |this, _| {
                         this.session.borrow().page_url() == Some(asked)

@@ -177,6 +177,8 @@ pub fn top_bar<H: Host>(
     // tabs, with the window controls that gpui-kit keeps at that end.
     let (middle_toggles, panel_part) = if let Some(width) = panel.tabs_width {
         let part = h_flex()
+            // Win32 must hit the tabs and buttons before the caption behind them.
+            .when(cfg!(windows), |this| this.occlude())
             .size_full()
             .pl_2()
             .pr_2()
@@ -198,17 +200,19 @@ pub fn top_bar<H: Host>(
         .gap_1()
         .pr_2()
         .child(
-            look::icon_button(
-                "toggle-sidebar",
-                if sidebar.width.is_none() {
-                    Lucide::PanelLeftOpen
-                } else {
-                    Lucide::PanelLeftClose
-                },
-                sidebar.toggle,
-            )
-            .ml(shift)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            h_flex().when(cfg!(windows), |this| this.occlude()).child(
+                look::icon_button(
+                    "toggle-sidebar",
+                    if sidebar.width.is_none() {
+                        Lucide::PanelLeftOpen
+                    } else {
+                        Lucide::PanelLeftClose
+                    },
+                    sidebar.toggle,
+                )
+                .ml(shift)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            ),
         )
         .child(
             div()
@@ -281,6 +285,7 @@ pub fn top_bar<H: Host>(
                     )
                     .child(
                         h_flex()
+                            .when(cfg!(windows), |this| this.occlude())
                             .flex_none()
                             .gap_1()
                             .children(place.controls)

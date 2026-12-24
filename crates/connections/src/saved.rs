@@ -18,6 +18,8 @@ use crate::servers::{ServerKey, Servers};
 use serde_json::{Value, json};
 use tern_core::{Endpoint, dirs};
 
+#[cfg(windows)]
+mod credential_manager;
 #[cfg(target_os = "linux")]
 mod secret_service;
 
@@ -190,7 +192,8 @@ mod token_file {
 
 const TOKEN_FILE: &str = "tokens.json";
 
-/// The old Linux file is a migration source when using Secret Service.
+/// The old token file is a migration source for Secret Service and
+/// Credential Manager.
 /// `TERN_KEYCHAIN=off` deliberately uses the file alone.
 struct SavedTokens {
     store: Box<dyn TokenStore>,
@@ -204,10 +207,14 @@ impl SavedTokens {
 }
 
 fn store() -> SavedTokens {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if std::env::var("TERN_KEYCHAIN").as_deref() != Ok("off") {
+        #[cfg(windows)]
+        let store = Box::new(credential_manager::CredentialManager);
+        #[cfg(target_os = "linux")]
+        let store = Box::new(secret_service::SecretService::default());
         return SavedTokens {
-            store: Box::new(secret_service::SecretService::default()),
+            store,
             legacy: Some(token_file::TokenFile(TOKEN_FILE)),
         };
     }
@@ -217,7 +224,7 @@ fn store() -> SavedTokens {
     }
 }
 
-/// Reads one saved token, migrating an inline token or an older Linux token
+/// Reads one saved token, migrating an inline token or an older plaintext
 /// file entry. Once written, the platform store wins so a retry after a
 /// failed cleanup cannot overwrite a newer secure token.
 fn read_token(

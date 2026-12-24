@@ -165,13 +165,18 @@ fn find_searches_again_once_the_page_moves_on() {
 
 #[test]
 fn an_unavailable_platform_takes_no_calls() {
-    let (mut session, calls) = session();
-    session.load(web("https://example.com/"));
-    session.apply(HostEvent::Unavailable, &marks());
-    session.apply(HostEvent::Ready, &marks());
-    session.reload();
-    assert!(taken(&calls).is_empty());
-    assert_eq!(session.readiness(), Readiness::Unavailable);
+    for (event, readiness) in [
+        (HostEvent::Unavailable, Readiness::Unavailable),
+        (HostEvent::WebView2Missing, Readiness::WebView2Missing),
+    ] {
+        let (mut session, calls) = session();
+        session.load(web("https://example.com/"));
+        session.apply(event, &marks());
+        session.apply(HostEvent::Ready, &marks());
+        session.reload();
+        assert!(taken(&calls).is_empty());
+        assert_eq!(session.readiness(), readiness);
+    }
 }
 
 #[test]
@@ -180,9 +185,10 @@ fn the_tab_is_named_by_title_then_host_then_file() {
     assert_eq!(session.title(), None);
     session.load(web("http://localhost:5173/app"));
     assert_eq!(session.title().as_deref(), Some("localhost:5173"));
+    let root = std::env::temp_dir();
     session.load(Target::File {
-        path: "/tmp/my report.html".into(),
-        root: "/tmp".into(),
+        path: root.join("my report.html"),
+        root,
     });
     assert_eq!(session.title().as_deref(), Some("my report.html"));
     session.apply(
@@ -295,4 +301,26 @@ fn a_page_is_answered_once_and_never_left_waiting() {
         ["dialog false None", "load http://localhost:2/"]
     );
     assert_eq!(session.dialog(), None);
+}
+
+#[test]
+fn only_the_current_focus_request_reaches_the_visible_page() {
+    for keep_focus in [false, true] {
+        let (mut session, calls) = session();
+        session.set_shown(true);
+        session.set_frame(Some(FRAME));
+        session.load(web("http://localhost:1/"));
+        session.focus();
+        if !keep_focus {
+            session.blur();
+        }
+        session.apply(HostEvent::Ready, &marks());
+        let mut expected = vec![
+            "frame 10 20 300 200",
+            "load http://localhost:1/",
+            "visible true",
+        ];
+        expected.extend(keep_focus.then_some("focus"));
+        assert_eq!(taken(&calls), expected);
+    }
 }

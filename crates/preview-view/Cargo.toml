@@ -55,12 +55,22 @@ objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
-mime_guess = "2"
 rustix = { version = "1", features = ["fs"] }
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
 tempfile = "3"
-uuid.workspace = true
 webkit6 = "0.5"
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+mime_guess = "2"
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Use the same GPUI backend as the application. This revision is also the
+# workspace's gpui-kit pin (see the patch entries in the root manifest).
+gpui-webview = { git = "https://github.com/terndotdev/gpui-kit", rev = "77de69f2e8003c4013df73f3e4f215ea2b953c60" }
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+wry = "0.57.3"
 
 [lints]
 workspace = true

@@ -407,6 +407,67 @@ mod tests {
         assert_eq!(exit_code, Some(7));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ctrl_c_interrupts_a_conpty_command() {
+        crate::testing::with_console_interrupts(
+            "pty::tests::ctrl_c_interrupts_a_conpty_command",
+            check_ping_interrupt(),
+        )
+        .await;
+    }
+
+    #[cfg(windows)]
+    async fn check_ping_interrupt() {
+        use anyhow::Context as _;
+
+        let env = tern_server_paths::programs::process_environment();
+        let ping = tern_server_paths::programs::find("ping", &env).unwrap();
+        let env: Vec<_> = env
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        let (pty, mut rx) = PtyHandle::spawn(
+            &ping,
+            &["-t".into(), "127.0.0.1".into()],
+            &std::env::current_dir().unwrap(),
+            &env,
+            Grid { cols: 80, rows: 24 },
+        )
+        .unwrap();
+        let mut output = String::new();
+        let mut stage = "waiting for the first ping reply";
+        let interrupted = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match rx.recv().await {
+                    Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
+                    event => anyhow::bail!("ping stopped before its first reply: {event:?}"),
+                }
+                // The address also appears in the header. Wait until ping is
+                // actually receiving replies before sending the interrupt.
+                if output.contains("TTL=") {
+                    break;
+                }
+            }
+            stage = "writing Ctrl+C to ConPTY";
+            pty.write_bytes(vec![3]).await.context("write Ctrl+C")?;
+            stage = "waiting for the Exit event after Ctrl+C";
+            loop {
+                match rx.recv().await {
+                    Some(PtyEvent::Output(chunk)) => output.push_str(&chunk),
+                    Some(PtyEvent::Exit { .. }) => return Ok(()),
+                    None => anyhow::bail!("the event stream closed without an Exit event"),
+                }
+            }
+        })
+        .await;
+        if !matches!(interrupted, Ok(Ok(()))) {
+            let exited = *pty.exited_receiver().borrow();
+            pty.end("fixture", "interrupt").await;
+            panic!("{stage}: {interrupted:?}; child exited: {exited}; output: {output:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn shell_uses_the_requested_grid_and_environment() {

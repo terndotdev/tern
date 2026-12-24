@@ -74,6 +74,8 @@ pub enum AddressError {
     Unsupported(String),
     /// It named a file, and the server runs on another machine.
     FilesElsewhere,
+    /// Windows previews accept local drive paths only.
+    UnsupportedLocalPath,
     /// The file does not exist, or tern may not read it.
     Missing(PathBuf),
     /// It named a folder.
@@ -106,13 +108,18 @@ pub fn open_file(path: &Path, place: Place<'_>) -> Result<Target, AddressError> 
     if !place.this_mac {
         return Err(AddressError::FilesElsewhere);
     }
-    let path = std::fs::canonicalize(path).map_err(|_| AddressError::Missing(path.into()))?;
+    for candidate in std::iter::once(path).chain(place.folder) {
+        if !local_preview_path(candidate) {
+            return Err(AddressError::UnsupportedLocalPath);
+        }
+    }
+    let path = canonical_preview_path(path)?;
     if path.is_dir() {
         return Err(AddressError::Folder(path));
     }
     let folder = place
         .folder
-        .and_then(|folder| std::fs::canonicalize(folder).ok())
+        .and_then(|folder| canonical_preview_path(folder).ok())
         .filter(|folder| path.starts_with(folder));
     let root = match folder {
         Some(folder) => folder,
@@ -121,6 +128,34 @@ pub fn open_file(path: &Path, place: Place<'_>) -> Result<Target, AddressError> 
             .map_or_else(|| path.clone(), Path::to_path_buf),
     };
     Ok(Target::File { path, root })
+}
+
+/// Resolves a local preview path without looking up network or device paths.
+pub fn canonical_preview_path(path: &Path) -> Result<PathBuf, AddressError> {
+    if !local_preview_path(path) {
+        return Err(AddressError::UnsupportedLocalPath);
+    }
+    let resolved = std::fs::canonicalize(path).map_err(|_| AddressError::Missing(path.into()))?;
+    local_preview_path(&resolved)
+        .then_some(resolved)
+        .ok_or(AddressError::UnsupportedLocalPath)
+}
+
+/// Reject UNC, device namespaces and drive-relative paths before passing a
+/// path to the filesystem. Canonical local paths use a verbatim drive prefix.
+pub fn local_preview_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        path.is_absolute()
+            && matches!(path.components().next(), Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
 }
 
 /// The web page `input` names for an agent: a URL or a bare host. What the
@@ -146,7 +181,10 @@ pub fn web(input: &str) -> Result<String, AddressError> {
 pub fn file_path(input: &str) -> Option<PathBuf> {
     // `Path::is_absolute` also takes this platform's own form, such as
     // `C:\site\index.html`.
-    if input.starts_with('/') || Path::new(input).is_absolute() {
+    if input.starts_with('/')
+        || Path::new(input).is_absolute()
+        || cfg!(windows) && input.starts_with('\\')
+    {
         return Some(PathBuf::from(input));
     }
     if let Some(rest) = input.strip_prefix("~/") {
@@ -429,9 +467,10 @@ mod tests {
     }
 
     #[test]
-    fn files_open_only_on_this_mac() {
-        let dir = std::env::temp_dir().join(format!("tern-preview-{}", std::process::id()));
-        let page = dir.join("site/index.html");
+    fn files_open_only_on_this_computer() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
+        let page = dir.join("site").join("index.html");
         std::fs::create_dir_all(page.parent().unwrap()).unwrap();
         std::fs::write(&page, "<p>hi</p>").unwrap();
         let input = page.to_string_lossy().into_owned();
@@ -460,7 +499,7 @@ mod tests {
         );
 
         // Inside the thread's folder, the page may read the whole folder.
-        let folder = std::fs::canonicalize(&dir).unwrap();
+        let folder = std::fs::canonicalize(dir).unwrap();
         let in_folder = Place {
             folder: Some(&folder),
             this_mac: true,
@@ -483,6 +522,38 @@ mod tests {
             resolve(&missing.to_string_lossy(), here),
             Err(AddressError::Missing(missing))
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+#[cfg(windows)]
+#[test]
+fn network_and_device_paths_are_rejected_before_looking_at_either_path() {
+    let missing_local = Path::new(r"C:\probably-missing-tern-fixture\index.html");
+    for value in [
+        r"\\fixture.invalid\share\index.html",
+        r"\\?\UNC\fixture.invalid\share\index.html",
+        r"\\.\HarddiskVolume1\index.html",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\index.html",
+        r"C:index.html",
+    ] {
+        let rejected = Path::new(value);
+        assert!(!local_preview_path(rejected));
+        let place = Place {
+            this_mac: true,
+            folder: None,
+        };
+        assert_eq!(
+            open_file(rejected, place),
+            Err(AddressError::UnsupportedLocalPath)
+        );
+        let place = Place {
+            this_mac: true,
+            folder: Some(rejected),
+        };
+        assert_eq!(
+            open_file(missing_local, place),
+            Err(AddressError::UnsupportedLocalPath)
+        );
+    }
+    assert!(local_preview_path(Path::new(r"C:\site\index.html")));
+    assert!(local_preview_path(Path::new(r"\\?\C:\site\index.html")));
 }

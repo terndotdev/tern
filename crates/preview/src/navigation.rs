@@ -41,7 +41,13 @@ pub fn decide(url: &str, file_root: Option<&Path>, main_frame: bool) -> Decision
         // WebKit hands a blob URL the page made to its own frame.
         "blob" => Decision::Allow,
         "file" => match (url.to_file_path(), file_root) {
-            (Ok(path), Some(root)) if within(&path, root) => Decision::Allow,
+            (Ok(path), Some(root))
+                if crate::address::local_preview_path(&path)
+                    && crate::address::local_preview_path(root)
+                    && within(&path, root) =>
+            {
+                Decision::Allow
+            }
             _ => Decision::Block,
         },
         scheme if ELSEWHERE.contains(&scheme) && main_frame => Decision::OpenElsewhere,
@@ -144,24 +150,20 @@ mod tests {
 
     #[test]
     fn a_page_never_reaches_a_file_outside_its_folder() {
-        let root = Path::new("/tmp/tern-site");
-        assert_eq!(decide("file:///etc/passwd", None, true), Decision::Block);
-        assert_eq!(
-            decide("file:///etc/passwd", Some(root), true),
-            Decision::Block
-        );
-        assert_eq!(
-            decide(
-                "file:///tmp/tern-site/../tern-other/a.html",
-                Some(root),
-                true
-            ),
-            Decision::Block
-        );
-        assert_eq!(
-            decide("file:///tmp/tern-site/sub/page.html", Some(root), true),
-            Decision::Allow
-        );
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("tern-site");
+        std::fs::create_dir(&root).unwrap();
+        let sibling =
+            Url::from_file_path(scratch.path().join("tern-other").join("a.html")).unwrap();
+        let nested = Url::from_file_path(root.join("sub").join("page.html")).unwrap();
+        let escape = nested
+            .as_str()
+            .replace("sub/page.html", "../tern-other/a.html");
+
+        assert_eq!(decide(sibling.as_str(), None, true), Decision::Block);
+        assert_eq!(decide(sibling.as_str(), Some(&root), true), Decision::Block);
+        assert_eq!(decide(&escape, Some(&root), true), Decision::Block);
+        assert_eq!(decide(nested.as_str(), Some(&root), true), Decision::Allow);
     }
 
     #[test]

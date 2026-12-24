@@ -36,7 +36,7 @@ impl Workspace {
         placement::has_room(f32::from(self.thread_panel_area.get().size.width))
     }
 
-    fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
+    pub(super) fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
         PanelFlags {
             open: self.thread_panel_open,
             pinned: prefs::get(cx).thread_panel_pinned,

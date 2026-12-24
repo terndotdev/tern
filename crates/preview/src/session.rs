@@ -23,6 +23,8 @@ pub enum Readiness {
     Ready,
     /// The platform has no web view tern can show.
     Unavailable,
+    /// The browser engine must be installed before the tab can load.
+    WebView2Missing,
 }
 
 /// A call the tab made before its web view was ready.
@@ -114,13 +116,25 @@ impl Session {
                 if let Some(frame) = self.frame {
                     self.view.set_frame(frame);
                 }
+                let mut focus = false;
                 for call in std::mem::take(&mut self.pending) {
-                    self.run(call);
+                    if matches!(call, Call::Focus) {
+                        focus = true;
+                    } else {
+                        self.run(call);
+                    }
                 }
                 self.sync_visible();
+                if focus {
+                    self.view.focus();
+                }
             }
-            HostEvent::Unavailable => {
-                self.readiness = Readiness::Unavailable;
+            HostEvent::Unavailable | HostEvent::WebView2Missing => {
+                self.readiness = if event == HostEvent::WebView2Missing {
+                    Readiness::WebView2Missing
+                } else {
+                    Readiness::Unavailable
+                };
                 self.pending.clear();
             }
             HostEvent::Navigation(navigation) => {
@@ -307,8 +321,10 @@ impl Session {
 
     /// Takes the keyboard back from the page, for the address or find bar.
     pub fn blur(&mut self) {
-        if self.readiness == Readiness::Ready {
-            self.view.blur();
+        match self.readiness {
+            Readiness::Ready => self.view.blur(),
+            Readiness::Starting => self.pending.retain(|call| !matches!(call, Call::Focus)),
+            Readiness::Unavailable | Readiness::WebView2Missing => {}
         }
     }
 
@@ -466,7 +482,7 @@ impl Session {
                 }
                 self.pending.push(call);
             }
-            Readiness::Unavailable => {}
+            Readiness::Unavailable | Readiness::WebView2Missing => {}
         }
     }
 

@@ -7,6 +7,7 @@ use tern_composer::attachments::AttachError;
 use tern_core::command::Attempt;
 use tern_l10n::Locale;
 use tern_protocol::command::BACKGROUND_WORK_REFUSAL;
+use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 const CODEX_SWITCH: &str =
     "Could not verify the Codex account switch. Check the selected provider and try again.";
@@ -18,11 +19,7 @@ const SNOOZE_PASSED: &str = " is not in the future.";
 const SNOOZE_APPROVAL: &str = " has a pending approval and cannot be snoozed.";
 const SNOOZE_QUEUED: &str = " has a queued run and cannot be snoozed.";
 
-const SEND_MODIFIER: &str = if cfg!(target_os = "linux") {
-    "Ctrl"
-} else {
-    "⌘"
-};
+const SEND_MODIFIER: &str = if PRIMARY_IS_CONTROL { "Ctrl" } else { "⌘" };
 
 /// The composer's text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -270,7 +267,7 @@ static EN: Text = Text {
     setting_skills_in_slash_menu_help: "Also list skills in the / command menu. Skills always show when you type $.",
     setting_skills_in_slash_menu_keywords: "skill slash command composer",
     setting_follow_up: "Follow-up behavior",
-    setting_follow_up_help: if cfg!(target_os = "linux") {
+    setting_follow_up_help: if PRIMARY_IS_CONTROL {
         "Choose whether a message waits for the run to end or joins it now. Hold Ctrl while clicking Send to switch for one message."
     } else {
         "Choose whether a message waits for the run to end or joins it now. Hold ⌘ while clicking Send to switch for one message."
@@ -397,7 +394,7 @@ static KO: Text = Text {
     setting_skills_in_slash_menu_help: "/ 명령 메뉴에 스킬도 함께 보여요. $를 입력하면 스킬이 항상 보여요.",
     setting_skills_in_slash_menu_keywords: "skill 스킬 슬래시 명령 입력창",
     setting_follow_up: "실행 중에 보낸 메시지",
-    setting_follow_up_help: if cfg!(target_os = "linux") {
+    setting_follow_up_help: if PRIMARY_IS_CONTROL {
         "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. Ctrl 키를 누른 채 보내기 버튼을 누르면 그 메시지만 반대로 보내요."
     } else {
         "실행 중에 보낸 메시지를 실행이 끝난 뒤 보낼지, 지금 실행에 보낼지 정해요. ⌘ 키를 누른 채 보내기 버튼을 누르면 그 메시지만 반대로 보내요."
