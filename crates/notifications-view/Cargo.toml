@@ -44,3 +44,12 @@ tracing.workspace = true
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus = "5.19"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom", "Foundation", "UI_Notifications",
+    "Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT",
+    "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+] }

@@ -42,7 +42,6 @@ If the server does not start, the notice in the window says why, and `%LOCALAPPD
 
 | What | Until |
 | --- | --- |
-| Desktop notifications and the taskbar count | #1220 |
 | An installer and a Start menu entry | #1221 |
 
 `scripts/windows-test-skips.txt` lists the tests that wait for these.
