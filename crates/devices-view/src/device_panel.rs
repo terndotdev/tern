@@ -7,6 +7,8 @@
 //! the device's buttons, its settings, its tools, a screenshot, the panel's
 //! actions and the choice of view. The tools open beside the device.
 
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
 mod tools;
 
 #[cfg(target_os = "macos")]
@@ -126,9 +128,6 @@ pub struct DevicePanel {
     /// The pictures being drawn.
     #[cfg(target_os = "macos")]
     drawing: Vec<(Overlay, Task<()>)>,
-    /// Pictures no longer shown, to free on the next draw.
-    #[cfg(target_os = "macos")]
-    stale: Vec<Arc<RenderImage>>,
     /// The frame and screen as last laid out, turned, to place touches.
     shown: FrameLayout,
     /// Where the panel draws the picture.
@@ -214,8 +213,6 @@ impl DevicePanel {
             overlays: Vec::new(),
             #[cfg(target_os = "macos")]
             drawing: Vec::new(),
-            #[cfg(target_os = "macos")]
-            stale: Vec::new(),
             shown: FrameLayout::bare(9., 19.5),
             place: Place::default(),
             touching: false,
@@ -489,8 +486,7 @@ impl DevicePanel {
                             this.overlays.push((overlay, image));
                         }
                         if this.overlays.len() > OVERLAYS_KEPT {
-                            let (_, image) = this.overlays.remove(0);
-                            this.stale.push(image);
+                            this.overlays.remove(0);
                         }
                         cx.notify();
                     });
@@ -674,11 +670,7 @@ impl DevicePanel {
                 ..overlay
             });
             let outlined = overlay.is_some();
-            let image = self.overlay_for(overlay, cx);
-            for image in self.stale.drain(..) {
-                let _ = window.drop_image(image);
-            }
-            (outlined, image)
+            (outlined, self.overlay_for(overlay, cx))
         };
         #[cfg(not(target_os = "macos"))]
         let outlined = {
@@ -745,8 +737,14 @@ impl DevicePanel {
         // video: a video surface takes no rounded corners.
         #[cfg(target_os = "macos")]
         let frame = frame.when_some(overlay, |this, image| {
+            // A new size, a closed tab or a closed window leaves the picture
+            // of before out of the GPU's memory.
+            let shown = move |window: &mut Window, cx: &mut App| {
+                tern_ui::textures::while_drawn(&image, window, cx);
+                Some(Ok(image.clone()))
+            };
             this.child(
-                img(image)
+                img(shown)
                     .absolute()
                     .top_0()
                     .left_0()
