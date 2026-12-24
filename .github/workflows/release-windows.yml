@@ -1,0 +1,109 @@
+name: Windows installer
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Workspace version without the v prefix
+        required: true
+        type: string
+      ref:
+        description: Full source commit SHA
+        required: true
+        type: string
+      upload-artifacts:
+        description: Hand off tested Windows assets from a release tag
+        type: boolean
+        default: false
+    outputs:
+      handoff-id:
+        description: Tested package artifact ID, empty for a manual run
+        value: ${{ jobs.build.outputs.handoff-id }}
+      installer-sha256:
+        description: SHA-256 of the tested Windows installer
+        value: ${{ jobs.build.outputs.installer-sha256 }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    outputs:
+      handoff-id: ${{ steps.handoff.outputs.artifact-id }}
+      installer-sha256: ${{ steps.hash.outputs.installer }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - name: Validate release inputs
+        env:
+          SOURCE_SHA: ${{ inputs.ref }}
+          VERSION: ${{ inputs.version }}
+          UPLOAD: ${{ inputs.upload-artifacts }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ || ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Expected a full source SHA and a bare workspace version.' >&2
+            exit 1
+          fi
+          if [[ "$UPLOAD" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != "refs/tags/v$VERSION" || "$GITHUB_SHA" != "$SOURCE_SHA" ]]; then
+              echo 'Windows artifacts require the matching release tag and commit.' >&2
+              exit 1
+            fi
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Verify the source
+        env:
+          SOURCE_SHA: ${{ inputs.ref }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+          import tomllib
+
+          head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          if head != os.environ["SOURCE_SHA"] or version != os.environ["VERSION"]:
+              raise SystemExit("The checkout does not match the requested release commit and version.")
+          PY
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Build the Windows bundle
+        run: ./scripts/bundle-windows.sh "$RUNNER_TEMP/tern-windows-x86_64"
+      - name: Test install, launch, upgrade and uninstall
+        shell: pwsh
+        run: ./scripts/check-windows-installer.ps1
+        env:
+          PYTHONUTF8: "1"
+      - name: Record the tested installer digest
+        if: inputs.upload-artifacts
+        id: hash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/windows-installer"
+          digest="$(sha256sum tern-windows-x86_64.exe)"
+          echo "installer=${digest%% *}" >> "$GITHUB_OUTPUT"
+      - name: Hand off the tested installer and PowerShell script
+        if: inputs.upload-artifacts
+        id: handoff
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-release-unsigned-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/windows-installer/tern-windows-x86_64.exe
+            ${{ runner.temp }}/windows-installer/install-windows.ps1
+          if-no-files-found: error
+          retention-days: 3

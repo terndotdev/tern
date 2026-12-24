@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release.yml"
+WINDOWS_WORKFLOW = ROOT / ".github/workflows/release-windows.yml"
 LINUX_WORKFLOW = ROOT / ".github/workflows/release-linux.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
 CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
@@ -80,6 +81,11 @@ class ReleaseSource(unittest.TestCase):
     def tag(self, ready, text=None):
         return self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready, text or table())
 
+    def test_windows_assets_when_enabled(self):
+        self.assertEqual(json.loads(self.tag("windows")["assets"])["assets"]["windows"], [
+            "SHA256SUMS-windows", "SHA256SUMS-windows.sig", "install-windows.ps1", "tern-windows-x86_64.exe",
+        ])
+
     def test_matching_tag_releases_the_ready_platforms_with_their_table_assets(self):
         for ready, expected in [("", []), ("macos", ["macos"]), ("macos linux", ["macos", "linux"])]:
             with self.subTest(ready=ready):
@@ -101,7 +107,7 @@ class ReleaseSource(unittest.TestCase):
 
     def test_unknown_repeated_or_off_contract_platforms_are_refused(self):
         for ready, message in [
-            ("windows", "does not list"),
+            ("unknown", "does not list"),
             ("macos macos", "twice"),
         ]:
             with self.subTest(ready=ready), self.assertRaisesRegex(ValueError, message):
@@ -150,7 +156,7 @@ class ReleaseSource(unittest.TestCase):
 
     def test_dispatch_is_smoke_only_even_with_ready_platforms(self):
         outputs = self.release_inputs("workflow_dispatch", "refs/heads/main", COMMIT, "0.0.0",
-                                      "macos linux", table(""))
+                                      "macos linux windows", table(""))
         self.assertEqual(outputs["ref"], COMMIT)
         self.assertEqual(outputs["version"], "0.0.0")
         self.assertEqual(outputs["tag"], "")
@@ -210,7 +216,7 @@ class PlatformContract(unittest.TestCase):
             "      version: ${{ needs.validate.outputs.version }}",
             "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}",
         ])
-        self.assertIn("    needs: [validate, release-macos, release-linux]", job_lines(WORKFLOW, "publish"))
+        self.assertIn("    needs: [validate, release-macos, release-linux, release-windows]", job_lines(WORKFLOW, "publish"))
 
     def test_build_linux_job_uses_validated_inputs_and_no_secrets(self):
         self.assertIn('          READY_PLATFORMS: "macos linux"', job_lines(WORKFLOW, "validate"))
@@ -229,6 +235,70 @@ class PlatformContract(unittest.TestCase):
         self.assertNotIn("environment:", workflow)
         build = job_lines(LINUX_WORKFLOW, "build")
         self.assertEqual(build[build.index("        id: handoff") - 1], "        if: inputs.upload-artifacts")
+
+    def test_windows_manual_runs_test_without_upload_or_signing(self):
+        caller = job_lines(WORKFLOW, "build-windows")
+        self.assertIn("    if: github.event_name == 'workflow_dispatch' || "
+                      "contains(fromJSON(needs.validate.outputs.platforms), 'windows')", caller)
+        self.assertIn("      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'windows') }}",
+                      caller)
+        producer = WINDOWS_WORKFLOW.read_text()
+        self.assertNotIn("secrets", producer)
+        self.assertNotIn("environment:", producer)
+        self.assertIn("  contents: read", producer)
+        self.assertNotIn(": write", producer)
+        build = job_lines(WINDOWS_WORKFLOW, "build")
+        handoff = build.index("        id: handoff")
+        self.assertLess(build.index("        run: ./scripts/check-windows-installer.ps1"), handoff)
+        self.assertEqual(build[handoff - 1], "        if: inputs.upload-artifacts")
+        self.assertEqual(producer.count("actions/upload-artifact@"), 1)
+        sign = job_lines(WORKFLOW, "release-windows")
+        self.assertIn("    if: github.event_name == 'push' && github.ref_type == 'tag' && "
+                      "contains(fromJSON(needs.validate.outputs.platforms), 'windows')", sign)
+        self.assertIn("    environment: release", sign)
+        self.assertIn("          artifact-ids: ${{ needs.build-windows.outputs.handoff-id }}", sign)
+        self.assertEqual([line.strip() for line in sign if "secrets." in line], [
+            "RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
+        ])
+
+    def test_windows_pc_artifacts_are_separate_from_the_release_handoff(self):
+        workflow = ROOT / ".github/workflows/windows-zip.yml"
+        text = workflow.read_text()
+        self.assertIn("  contents: read", text)
+        self.assertNotIn(": write", text)
+        self.assertNotIn("secrets.", text)
+        self.assertIn("persist-credentials: false", text)
+        job = job_lines(workflow, "zip")
+        self.assertIn("          name: tern-windows-x86_64", job)
+        artifact = job.index("          name: tern-windows-installer-test")
+        self.assertLess(job.index("        run: ./scripts/check-windows-installer.ps1"), artifact)
+        self.assertEqual(job[artifact + 1:], [
+            "          path: |",
+            "            ${{ runner.temp }}/baseline/tern-windows-x86_64.exe",
+            "            ${{ runner.temp }}/windows-installer/tern-windows-x86_64.exe",
+            "          if-no-files-found: error",
+            "          retention-days: 14",
+        ])
+
+    def test_windows_signer_requires_the_exact_tested_installer_and_script(self):
+        verify = workflow_step("Verify the tested Windows files")["verify"]
+        with tempfile.TemporaryDirectory() as root:
+            stage = Path(root)
+            installer = stage / "tern-windows-x86_64.exe"
+            helper = stage / "install-windows.ps1"
+            script = ROOT / "scripts/install-windows.ps1"
+            shutil.copyfile(script, helper)
+            installer.write_bytes(b"tested")
+            digest = hashlib.sha256(b"tested").hexdigest()
+            verify(stage, digest, script)
+            with self.assertRaisesRegex(ValueError, "tested bytes"):
+                verify(stage, "0" * 64, script)
+            helper.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "PowerShell"):
+                verify(stage, digest, script)
+            (stage / "extra").touch()
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                verify(stage, digest, script)
 
     def test_only_the_linux_signing_step_reads_the_release_key_on_a_tag(self):
         sign = job_lines(WORKFLOW, "release-linux")
@@ -274,11 +344,11 @@ class PlatformContract(unittest.TestCase):
             "          name: macos-release",
         ]:
             self.assertIn(line, sign)
-        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 2)
+        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 3)
         self.assertNotIn("contents: write", "\n".join(sign))
         self.assertIn("        if: always()", sign)
         self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
-        for job in ["validate", "publish", "build-linux", "milestone"]:
+        for job in ["validate", "publish", "build-linux", "build-windows", "milestone"]:
             body = "\n".join(job_lines(WORKFLOW, job))
             self.assertNotIn("environment:", body)
             self.assertNotIn("secrets.", body)
@@ -286,14 +356,16 @@ class PlatformContract(unittest.TestCase):
     def test_publish_requires_success_from_each_enabled_signer(self):
         publish = job_lines(WORKFLOW, "publish")
         start = publish.index("    if: >-") + 1
-        self.assertEqual(publish[start:start + 5], [
+        self.assertEqual(publish[start:start + 6], [
             "      !cancelled() && !failure() && needs.validate.result == 'success' &&",
             "      github.event_name == 'push' && github.ref_type == 'tag' &&",
             "      needs.validate.outputs.platforms != '[]' &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || "
             "needs.release-macos.result == 'success') &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || "
-            "needs.release-linux.result == 'success')",
+            "needs.release-linux.result == 'success') &&",
+            "      (!contains(fromJSON(needs.validate.outputs.platforms), 'windows') || "
+            "needs.release-windows.result == 'success')",
         ])
 
 
@@ -312,9 +384,11 @@ class TestedArtifacts(unittest.TestCase):
 
     def test_passing_platform_jobs_hand_over_their_artifact_ids(self):
         jobs = {"release-macos": {"result": "success", "outputs": {"artifact-id": "123"}},
-                "release-linux": {"result": "success", "outputs": {"artifact-id": "456"}}}
+                "release-linux": {"result": "success", "outputs": {"artifact-id": "456"}},
+                "release-windows": {"result": "success", "outputs": {"artifact-id": "789"}}}
         self.assertEqual(self.require(["macos"], jobs), "ids=123\n")
         self.assertEqual(self.require(["macos", "linux"], jobs), "ids=123,456\n")
+        self.assertEqual(self.require(["macos", "linux", "windows"], jobs), "ids=123,456,789\n")
 
     def test_failed_or_smoke_only_platform_job_stages_nothing(self):
         for job in [
@@ -326,12 +400,12 @@ class TestedArtifacts(unittest.TestCase):
             {"result": "success", "outputs": {"artifact-id": ""}},
             {"result": "success", "outputs": {"artifact-id": "0"}},
         ]:
-            for platform, other in (("macos", "linux"), ("linux", "macos")):
+            for platform, other in (("macos", "linux"), ("linux", "macos"), ("windows", "macos")):
                 jobs = {f"release-{platform}": job,
                         f"release-{other}": {"result": "success", "outputs": {"artifact-id": "456"}}}
                 with self.subTest(platform=platform, job=job):
                     with self.assertRaisesRegex(ValueError, f"No tested {platform} artifact"):
-                        self.require(["macos", "linux"], jobs)
+                        self.require([platform, other], jobs)
         with self.assertRaisesRegex(ValueError, "No tested macos artifact"):
             self.require(["macos"], {})
 

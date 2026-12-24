@@ -18,7 +18,7 @@ Releases go out on Saturdays in Korea (KST). A release takes one button and the 
 2. On the release day, run **Cut release** from Actions with `main` selected. It dates the version with today in KST, so a run the day before names the wrong day. It opens `chore(release): 1.YYYYMMDD.N` from `chore/release-1.YYYYMMDD.N` with auto-merge on, and the merge queue merges it once `check` and `codex-review` pass. The pull request needs no approving review: `main` requires none, and GitHub's extra approval for unattributed pull requests applies only to Copilot's and only where an approval is required. Neither needs anything from you: a pull request that changes only the version runs no CI job, and `codex-review` passes without a review ([CI](ci.md#codex-review-status)).
 3. When the queue lands it, **Tag release** creates the annotated tag `v1.YYYYMMDD.N` ("tern 1.YYYYMMDD.N") on the commit the queue squashed. The tag starts `release.yml`.
 4. `release.yml` validates the tag and builds and tests each enabled platform. Approve the `release` environment when the run asks for it, so each platform's `release-<id>` job can sign ([Signing in CI](#signing-in-ci)).
-5. Once both platforms are signed, the workflow publishes the release as the latest one ([CI](ci.md#release-workflow)). Its `milestone` job then closes `1.YYYYMMDD.0` and moves the issues and pull requests still open in it to the next Saturday's milestone, which it creates, or reopens, when needed.
+5. Once all enabled platforms are signed, the workflow publishes the release as the latest one ([CI](ci.md#release-workflow)). Its `milestone` job then closes `1.YYYYMMDD.0` and moves the issues and pull requests still open in it to the next Saturday's milestone, which it creates, or reopens, when needed.
 
 A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
 
@@ -77,7 +77,7 @@ Five years after it was created, new builds need a new certificate, and so a mem
 Each platform needs a table entry, a reusable build workflow and a pair of jobs in `release.yml`.
 
 1. **One platform table.** `.github/release-platforms.json` lists each platform once:
-   - `id`: `macos`, `linux`, later `windows`.
+   - `id`: `macos`, `linux`, `windows`.
    - `producer`: the reusable workflow, `release-<id>.yml`.
    - `assets`: the exact file names the platform ships, with `{version}` where the version appears.
    - `signer`: what the sign stage needs that is not secret. For macOS: the name the certificate starts with (`Developer ID Application: `), the root its chain ends at (`Apple Root CA`), `notarize-until`, the day notarization stops (`2027-03-01`), and `team-id`, the certificate's Team ID (`4CPC6N38WA`), which the `curl` installer and the in-app updater pin.
@@ -88,7 +88,7 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
 2. **One producer interface.** Each `build-<id>` calls `release-<id>.yml` with `ref`, `version` and `upload-artifacts` and no secrets. On a release tag the workflow returns `handoff-id` and the digests of the tested files. The signing job runs directly in `release.yml` because a rehearsal found that the called workflow could not read the environment secrets. It returns `artifact-id`, the ID of the signed `<id>-release` artifact.
 3. **The same stages, in this order.**
    1. `build`: builds once from `ref`, with `contents: read` and no secrets.
-   2. `test`: tests the product as a person gets it, such as the bundle smoke test on macOS or the installed packages on Linux. A manual run stops here and uploads nothing. Both producers build and test on the same runner.
+   2. `test`: tests the product as a person gets it, such as the bundle smoke test on macOS or the installed packages on Linux. A manual run stops here and uploads nothing. Each producer builds and tests on one runner.
    3. `release-<id>`: runs on a release tag only, in the `release` environment. It signs the tested bytes without rebuilding them, verifies its own output, writes the checksums and uploads `<id>-release`.
 4. **The same asset shape.** Each `<id>-release` artifact holds:
    - The packages, named `tern-<id>-<arch>.<ext>`, unless a package manager requires its own name, such as `.deb` and `.pkg.tar.zst`.
@@ -102,6 +102,12 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
    - It checks that the files match the table exactly, that every file matches `SHA256SUMS-<id>`, that the signature verifies against `tern-release.asc`, which must hold the pinned key alone, and that every platform carries the same `tern-release.asc`.
    - It then uploads the files to a draft and publishes it, with the retry, conflict and permission rules [CI](ci.md#release-workflow) lists.
 6. **Tests.** `scripts/test_release_workflow.py` refuses an unknown platform, two platforms with the same file name, a file missing from `SHA256SUMS-<id>`, a tampered file, a bad signature and a sign stage without its secrets. The checks that need GnuPG run where it is installed, as in CI's `common-lint` job.
+
+## Windows rehearsal
+
+On `main`, run **Release** by hand. The Windows job builds the same x86_64 bundle as **Windows zip** and tests the [per-user installer](windows-installer.md) on a disposable runner. This run uploads nothing. Use the separate [Windows zip artifacts](windows.md) for the standard-user PC check. Keep Windows out of `READY_PLATFORMS` until the manual run passes and the installer has been checked on Windows 11.
+
+Once enabled, a tag run hands only `tern-windows-x86_64.exe` and `install-windows.ps1` to `release-windows`. It checks the source commit, the installer digest and the script against the checkout, then signs `SHA256SUMS-windows` with the shared OpenPGP key. The installer has no Authenticode signature.
 
 ## Signing in CI
 

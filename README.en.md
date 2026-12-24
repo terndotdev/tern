@@ -46,13 +46,19 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 | macOS | Download [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) |
 | Ubuntu 24.04, 26.04 | Install the `.deb` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
 | Arch Linux, CachyOS | Install the `.pkg.tar.zst` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
-| Windows | Not supported yet |
+| Windows 11 x86_64 | [Test the installer](#install-on-windows) |
 
 On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. The Linux packages are for x86_64. [Installing on Linux](docs/linux-release.md) has the details.
 
 When a new version comes out, install it the same way. Your saved connections and threads stay.
 
 tern runs the Codex, Claude Code and Antigravity installed on your computer, with the accounts you signed in to. The first time you open it, the `Providers` section of Settings can install each agent and sign you in.
+
+### Install on Windows
+
+[Windows test builds](docs/windows.md) are available ahead of the first release. Install as a regular user. The app needs [Node.js](https://nodejs.org) 18.14 or later installed separately to start its local server.
+
+When a release includes `tern-windows-x86_64.exe`, [verify the signature](docs/windows-installer.md#verify-a-release) on that release's `SHA256SUMS-windows`. In PowerShell, compare `Get-FileHash .\tern-windows-x86_64.exe` with the entry for the installer. The installer has no Authenticode signature. If SmartScreen warns you, choose **More info → Run anyway** only after checking the source and the file.
 
 ## Code map
 

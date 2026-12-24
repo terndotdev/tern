@@ -1,17 +1,25 @@
 # Windows
 
-tern has no Windows release yet (#1167). This page is for trying a build of a branch on a Windows 11 x86_64 PC without developer tools: how to get the folder, what to install, what should appear, and what Windows says about a program without a signature. The installer comes with #1221.
+tern has no Windows release yet (#1167). This page is for trying a build of a branch on a Windows 11 x86_64 PC without developer tools: how to get the folder, what to install, what should appear, and what Windows says about a program without a signature.
 
 ## Get the build
 
 The **Windows zip** workflow (`.github/workflows/windows-zip.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
 
-- It runs by itself on a pull request that changes how the folder is made.
+- It runs by itself on a pull request that changes how the folder or installer is made.
 - For any other branch, run it by hand: `gh workflow run windows-zip.yml --ref <branch>`, or **Run workflow** in Actions.
 
 Both programs carry the C runtime, which the script links in, so the PC needs no Visual C++ Redistributable.
 
-## Try it on a PC
+## Try the installer
+
+The same workflow keeps a separate `tern-windows-installer-test` artifact for 14 days. Download it from the workflow run and extract it. Use a disposable Windows 11 x86_64 profile. Setup and removal need neither administrator rights nor Node. Both the installed app and the ZIP build need a separate Node 18.14 or later to start the local server. Neither includes or installs Node.
+
+1. Run `baseline/tern-windows-x86_64.exe`. Start tern from the Start menu, change a setting, quit and reopen it. Check that the setting stayed.
+2. Quit tern. Run `windows-installer/tern-windows-x86_64.exe` and check the version in Installed apps. Both installers carry the same app build. The baseline reports version `0.0.0` so the second install can exercise an upgrade. CI also changes a package-owned license file and checks that the upgrade restores it.
+3. Check the setting again, quit and remove tern from Installed apps. Its Start menu entry should disappear and `%LOCALAPPDATA%\tern` should remain. See [installer checks](windows-installer.md) for user-owned shortcuts and the unsigned installer.
+
+## Try the ZIP on a PC
 
 1. **Install Node.** The zip holds no Node, which tern needs to run its server. Install the LTS from [nodejs.org](https://nodejs.org) with its default options. An existing Node 18.14 or later works too.
 2. **Download the artifact.** Sign in to GitHub, open the workflow run and download `tern-windows-x86_64` at the bottom of its page.
@@ -22,7 +30,7 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 
 ## What should appear
 
-- tern's window, with a console window beside it. Closing the console ends tern.
+- tern's window without a separate console window.
 - The sidebar, with no projects in it, within a few seconds, and no notice that the server did not start. In Settings, "Local server" shows the version of Node tern found and where.
 - A folder of this PC can be added as a project. Its files, its branches and what Git changed show when [Git for Windows](https://git-scm.com/downloads/win) is installed. It opens in File Explorer and in the editors found on the PC.
 - A thread runs [Claude Code](https://code.claude.com/docs/en/setup) or [Codex](https://developers.openai.com/codex) when its CLI is installed on the PC and signed in there. Settings, Providers says what is missing. It also installs a Codex of tern's own and signs in to it with ChatGPT. Stopping the thread or quitting tern leaves nothing the agent started in Task Manager.
@@ -36,12 +44,4 @@ Both programs carry the C runtime, which the script links in, so the PC needs no
 - After a restart, the window opens where it was, and the settings are kept.
 - The Preview panel opens a page in WebView2. Test its address bar, reload and find actions, and ordinary editing in a page field. The default tern shortcuts use Ctrl.
 
-If the server does not start, the notice in the window says why, and `%LOCALAPPDATA%\tern\tern-server.log` holds what it printed. To start over, quit tern and delete `%LOCALAPPDATA%\tern`. To remove tern, delete that folder and the extracted one.
-
-## What does not work yet
-
-| What | Until |
-| --- | --- |
-| An installer and a Start menu entry | #1221 |
-
-`scripts/windows-test-skips.txt` lists the tests that wait for these.
+If the server does not start, the notice in the window says why, and `%LOCALAPPDATA%\tern\tern-server.log` holds what it printed. To start over, quit tern and delete `%LOCALAPPDATA%\tern`. To remove the ZIP build, delete its extracted folder. The installed app shares the same data.

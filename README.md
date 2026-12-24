@@ -46,13 +46,19 @@ Codex, Claude Code, Antigravity를 지원합니다.
 | macOS | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) 다운로드 |
 | Ubuntu 24.04, 26.04 | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 `.deb` 패키지 설치 |
 | Arch Linux, CachyOS | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 `.pkg.tar.zst` 패키지 설치 |
-| Windows | 아직 지원하지 않습니다 |
+| Windows 11 x86_64 | [설치판 테스트](#windows에-설치하기) |
 
 macOS는 Apple Silicon Mac을 지원합니다. Apple 공증을 거쳐 다운받은 뒤 바로 실행할 수 있습니다. Linux 패키지는 x86_64용이며 자세한 설치 방법은 [Linux 설치 안내](docs/linux-release.md)에서 확인할 수 있습니다.
 
 새 버전이 출시되면 같은 방법으로 설치하면 됩니다. 저장된 연결과 스레드는 그대로 유지됩니다.
 
 처음 실행하면 설정의 `에이전트` 항목에서 각 에이전트를 설치하고 로그인할 수 있습니다.
+
+### Windows에 설치하기
+
+현재 [Windows 테스트 빌드](docs/windows.md)만 제공하며 정식 릴리스는 준비 중입니다. 설치에는 관리자 권한이 필요 없습니다. 앱에서 로컬 서버를 시작하려면 [Node.js](https://nodejs.org) 18.14 이상을 별도로 설치하세요.
+
+정식 릴리스에 `tern-windows-x86_64.exe`가 포함되면 같은 버전의 `SHA256SUMS-windows`와 [서명을 확인](docs/windows-installer.md#verify-a-release)하세요. PowerShell에서 `Get-FileHash .\tern-windows-x86_64.exe`를 실행해 해당 파일의 값과 대조하세요. 설치 파일에 Authenticode 서명이 없어 SmartScreen이 경고할 수 있습니다. 출처와 파일을 확인한 경우에만 **추가 정보 → 실행**을 선택하세요.
 
 ## 코드 구조
 

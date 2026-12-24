@@ -2,10 +2,10 @@ name: Windows zip
 
 # Builds tern for Windows as a folder that runs where it is unpacked, checks
 # it, and keeps it as an artifact for a try on a Windows PC (docs/windows.md).
-# It is no release: the installer is #1221. A release build takes much longer
+# The two test installers use this same build. A release build takes longer
 # than CI's jobs, so it runs by hand on the branch to try (`gh workflow run
 # windows-zip.yml --ref <branch>`), and by itself only for a pull request that
-# changes how the zip is made.
+# changes how the zip or installer is made.
 on:
   workflow_dispatch:
   pull_request:
@@ -16,6 +16,12 @@ on:
       - "crates/app/windows/**"
       - "scripts/bundle-windows.sh"
       - "scripts/smoke-windows.py"
+      - "scripts/check-windows-installer.ps1"
+      - "scripts/install-windows.ps1"
+      - "scripts/package-windows.py"
+      - "scripts/smoke-windows-installer.py"
+      - "scripts/windows-installer.iss"
+      - ".github/workflows/release-windows.yml"
 
 concurrency:
   group: windows-zip-${{ github.ref }}
@@ -54,5 +60,18 @@ jobs:
         with:
           name: tern-windows-x86_64
           path: ${{ runner.temp }}/tern-windows-x86_64
+          if-no-files-found: error
+          retention-days: 14
+      - name: Build and exercise the installers on the disposable runner
+        shell: pwsh
+        run: ./scripts/check-windows-installer.ps1
+        env:
+          PYTHONUTF8: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tern-windows-installer-test
+          path: |
+            ${{ runner.temp }}/baseline/tern-windows-x86_64.exe
+            ${{ runner.temp }}/windows-installer/tern-windows-x86_64.exe
           if-no-files-found: error
           retention-days: 14
