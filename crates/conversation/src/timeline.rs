@@ -218,6 +218,12 @@ fn notice_text(message: &str, locale: Locale) -> String {
 /// (`RestartContinuation.ts` in `upstream/apps/server`, and tern's own server,
 /// which names no product). Other summaries show as the server wrote them.
 fn notification_text(summary: &str, locale: Locale) -> String {
+    if locale == Locale::Korean
+        && let Some((happened, title)) = summary.split_once(": ")
+        && let Some(korean) = workflow_notice(happened)
+    {
+        return format!("{korean}: {title}");
+    }
     let korean = match summary {
         "The server restarted and resumed this turn"
         | "T3 Code restarted and resumed this turn" => {
@@ -236,6 +242,20 @@ fn notification_text(summary: &str, locale: Locale) -> String {
         Locale::Korean => korean.to_owned(),
         _ => summary.to_owned(),
     }
+}
+
+/// What the server tells the thread that started a workflow run of it, before the
+/// run's title (`crates/server-scheduled/src/workflows/coordinators.rs`).
+fn workflow_notice(happened: &str) -> Option<&'static str> {
+    Some(match happened {
+        "Workflow run completed" => "워크플로우 실행 완료",
+        "Workflow run stopped" => "워크플로우 실행 중지됨",
+        "Workflow run skipped" => "워크플로우 실행 건너뜀",
+        "Workflow run cancelled" => "워크플로우 실행 취소됨",
+        "Workflow run needs a decision" => "워크플로우 실행에 결정이 필요해요",
+        "Workflow run paused" => "워크플로우 실행 일시 중지",
+        _ => return None,
+    })
 }
 
 /// The status an answer shows when it did not complete, as upstream's
@@ -1826,6 +1846,17 @@ mod tests {
         assert_eq!(
             notification_text("Command finished", Locale::Korean),
             "Command finished"
+        );
+        // Only what the server says of a run is known, and its title stays as it is.
+        let ended = "Workflow run completed: Fix: the login page";
+        assert_eq!(
+            notification_text(ended, Locale::Korean),
+            "워크플로우 실행 완료: Fix: the login page"
+        );
+        assert_eq!(notification_text(ended, Locale::English), ended);
+        assert_eq!(
+            notification_text("Build done: main", Locale::Korean),
+            "Build done: main"
         );
     }
 
