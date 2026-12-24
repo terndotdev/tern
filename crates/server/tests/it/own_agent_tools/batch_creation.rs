@@ -127,6 +127,7 @@ impl Fixture {
             attachments_dir: self.own.assets.attachments_dir(),
             browser_artifacts: self.base.path(),
             scheduled_tasks: &self.own.scheduled_tasks,
+            workflows: &self.own.workflows,
             exposure: &self.exposure,
             exposure_mode: Some(Mode::Proxy),
         };

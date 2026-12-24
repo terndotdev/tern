@@ -1,8 +1,9 @@
 //! What tern's tools let the agent of a workflow step do. The step is part of a plan, which says
 //! what the agent is told and what it may change, and the tools hold it to that:
 //!
-//! - It never sees another step's thread. What it should know of another's work is in its prompt,
-//!   so two agents who answer the same question cannot read each other's answer.
+//! - It never sees another step's thread, nor a workflow's run, which has what every step said. What
+//!   it should know of another's work is in its prompt, so two agents who answer the same question
+//!   cannot read each other's answer.
 //! - In approval-required mode it only reads: a tool that changes or sends something is refused.
 //!   Its thread is in no list, so no one watches what it asks for, and Claude runs tern's tools
 //!   there without asking.
@@ -13,17 +14,20 @@
 use serde_json::Value;
 
 use super::delegation::failure;
-use super::{AgentTools, html, preview, text};
+use super::{AgentTools, html, preview, text, workflows};
 
 /// Whether the thread, as its shell or a listing reads, is a workflow step's.
 pub(crate) fn is_step(thread: &Value) -> bool {
     thread["lineage"]["workflowStep"] == true
 }
 
-/// Whether the catalog's `tool` changes nothing. Reading a thread does not say so, because a
-/// thread's own children count as read by it, and a step that only reads has none.
+/// Whether the catalog's `tool` changes nothing and shows no other step's work. Reading a thread
+/// does not say so, because a thread's own children count as read by it, and a step that only reads
+/// has none.
 fn reads(tool: &Value) -> bool {
-    tool["annotations"]["readOnlyHint"] == true || text(tool, "name") == "tern_thread_read"
+    let name = text(tool, "name");
+    !workflows::is_tool(name)
+        && (tool["annotations"]["readOnlyHint"] == true || name == "tern_thread_read")
 }
 
 /// Whether the catalog's `tool` shows an agent what it made, and does nothing beyond that.
@@ -40,6 +44,8 @@ fn checks_work(tool: &Value) -> bool {
 fn refused(shell: &Value, tool: &Value) -> Option<&'static str> {
     if !is_step(shell) || reads(tool) {
         None
+    } else if workflows::is_tool(text(tool, "name")) {
+        Some("so it can neither see nor start workflow runs")
     } else if text(shell, "runtimeMode") == "approval-required" {
         Some("that only reads, so it cannot change or send anything")
     } else if checks_work(tool) {
@@ -91,6 +97,9 @@ mod tests {
             "delegate_task",
             "schedule_task",
             "watch_pull_request",
+            "start_workflow",
+            "read_workflow_run",
+            "list_workflows",
         ] {
             for mode in modes.into_iter().chain(["approval-required"]) {
                 assert!(refused(&thread(mode, json!(true)), tool(name)).is_some());
@@ -126,6 +135,7 @@ mod tests {
             "schedule_task",
             "device_open",
             "preview_act",
+            "read_workflow_run",
         ] {
             assert!(!named(name), "{name}");
         }

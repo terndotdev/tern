@@ -89,6 +89,7 @@ pub async fn route(request: Request<Incoming>, own: Arc<super::Own>) -> Response
         attachments_dir: own.assets.attachments_dir(),
         browser_artifacts: &browser_artifacts,
         scheduled_tasks: &own.scheduled_tasks,
+        workflows: &own.workflows,
         exposure: &own.mcp_exposure,
         exposure_mode,
     };

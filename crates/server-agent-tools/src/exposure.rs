@@ -83,7 +83,7 @@ impl AgentTools<'_> {
             .iter()
             .filter(|tool| {
                 let name = text(tool, "name");
-                !matches!(name, "tool_search" | "tool_call") && self.available(name)
+                !matches!(name, "tool_search" | "tool_call") && self.offered(name)
             })
             .filter_map(|tool| {
                 let name = text(tool, "name");

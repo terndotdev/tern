@@ -22,7 +22,7 @@ pub const TERN_MCP_SERVER: &str = "tern";
 pub const TERN_MCP_TOOL_WILDCARD: &str = "mcp__tern__*";
 
 /// The tern MCP tools a read-only sandbox pre-approves: the ones annotated read-only.
-pub const READ_ONLY_TERN_MCP_ALLOWED_TOOLS: [&str; 19] = [
+pub const READ_ONLY_TERN_MCP_ALLOWED_TOOLS: [&str; 24] = [
     "mcp__tern__orchestrator_capabilities",
     "mcp__tern__list_scheduled_tasks",
     "mcp__tern__tern_background_wait",
@@ -42,6 +42,11 @@ pub const READ_ONLY_TERN_MCP_ALLOWED_TOOLS: [&str; 19] = [
     "mcp__tern__html_render",
     "mcp__tern__send_to_user",
     "mcp__tern__tern_submit_output",
+    "mcp__tern__list_workflows",
+    "mcp__tern__workflow_guide",
+    "mcp__tern__read_workflow_definition",
+    "mcp__tern__list_workflow_runs",
+    "mcp__tern__read_workflow_run",
 ];
 
 /// `request_secret` can wait an hour, past Claude's default 60 s MCP timeout.
