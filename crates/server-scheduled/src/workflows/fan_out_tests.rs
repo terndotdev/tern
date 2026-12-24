@@ -54,10 +54,12 @@ fn names(plan: &WorkflowPlan) -> Vec<&str> {
     plan.steps.iter().map(|step| step.name.as_str()).collect()
 }
 
-/// Waits until the workers are under way, and no other is.
-async fn at_work(engine: &Engine, run: &str, workers: &[&str]) {
+/// Waits until the workers are under way, and no other is. A step's record says so a little before
+/// its agent is asked, so this waits for that too.
+async fn at_work(engine: &Engine, fake: &Fake, run: &str, workers: &[&str]) {
     for worker in workers {
         until_step(engine, run, worker, StepStatus::Running).await;
+        until_called(fake, worker, 1).await;
     }
     let running = statuses(engine, run).into_iter();
     let running: Vec<String> = running
@@ -95,10 +97,10 @@ fn a_restarted_server_goes_on_with_the_same_workers() {
         fake.script("worker-3", Script::Hang);
         fake.script("worker-4", Script::Hang);
         gate.notify_one();
-        at_work(&engine, &run, &["worker-1", "worker-2", "worker-3"]).await;
+        at_work(&engine, &fake, &run, &["worker-1", "worker-2", "worker-3"]).await;
         gate.notify_one();
         until_step(&engine, &run, "worker-4", StepStatus::Running).await;
-        at_work(&engine, &run, &["worker-1", "worker-3", "worker-4"]).await;
+        at_work(&engine, &fake, &run, &["worker-1", "worker-3", "worker-4"]).await;
         assert_eq!(fake.most_agents(), 3);
 
         let plan = planned(&engine, &run).await;

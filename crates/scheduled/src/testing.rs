@@ -25,11 +25,21 @@ use crate::workflows::{Command, Done, Failure};
 
 mod shapes;
 
-pub use shapes::{branching_run, joined_run, rounds_run, sequential_run};
+pub use shapes::{
+    WORKER, branching_run, joined_run, rounds_run, sequential_run, split, split_run, splitting_run,
+};
 
 /// A run of each shape.
-fn shapes(now: Timestamp) -> [WorkflowRunDetail; 4] {
-    [joined_run, branching_run, sequential_run, rounds_run].map(|shape| shape(now))
+fn shapes(now: Timestamp) -> [WorkflowRunDetail; 6] {
+    [
+        joined_run,
+        branching_run,
+        sequential_run,
+        rounds_run,
+        splitting_run,
+        split_run,
+    ]
+    .map(|shape| shape(now))
 }
 
 /// The project the fake tasks and workflow runs are in.
@@ -292,8 +302,9 @@ pub fn receive_older_workflow_run(workflows: &mut Workflows) {
 }
 
 /// [`workflows`] on a server that has a run of each shape too: one step after
-/// another, branches, branches that are joined, and several rounds of the same
-/// steps. The one that branches waits for a person to approve it.
+/// another, branches, branches that are joined, several rounds of the same
+/// steps, and an agent for each item of a list, before the list is there and
+/// after. The one that branches waits for a person to approve it.
 pub fn shaped_workflows(now: Timestamp) -> Workflows {
     let mut workflows = workflows(now);
     let mut runs = workflow_runs(now);

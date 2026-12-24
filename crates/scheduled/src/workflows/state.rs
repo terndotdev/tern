@@ -227,6 +227,7 @@ impl Workflows {
                     open.detail = Some(*detail);
                     open.fresh = true;
                     open.failure = None;
+                    self.follow_workers();
                     self.follow_agents();
                 }
             }

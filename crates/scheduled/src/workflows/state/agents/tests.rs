@@ -3,7 +3,8 @@ use tern_protocol::workflow::WorkflowStepStatus;
 
 use super::*;
 use crate::testing::{
-    change_workflow_run, open_workflow_run, receive_older_workflow_run, shaped_workflows,
+    WORKER, change_workflow_run, open_workflow_run, receive_older_workflow_run, shaped_workflows,
+    split,
 };
 use crate::workflows::Done;
 use crate::workflows::state::tests::{
@@ -15,6 +16,10 @@ use crate::workflows::state::tests::{
 const ROUNDS: &str = "run-11";
 /// One step after another, of which `implementation` works.
 const SEQUENCE: &str = "run-8";
+/// Work that is still being split, with one step for all the workers.
+const SPLITTING: &str = "run-12";
+/// Five parts, of which `worker-4` and `worker-5` have not started.
+const SPLIT: &str = "run-13";
 
 fn opened(run: &str) -> Workflows {
     let mut workflows = shaped_workflows(now());
@@ -303,6 +308,91 @@ fn a_change_nobody_answered_goes_once_the_run_has_it() {
     });
     assert_eq!(workflows.failed_change(), None);
     assert_eq!(workflows.agent_edit(), None);
+    assert_eq!(missed(&workflows), None);
+}
+
+/// [`SPLITTING`] with the user picking an agent for all of its workers.
+fn picking_for_all() -> Workflows {
+    let mut workflows = opened(SPLITTING);
+    workflows.pick_step(Some(WORKER.into()));
+    pick(&mut workflows, "opus");
+    assert_eq!(changed(&workflows), [WORKER]);
+    workflows
+}
+
+#[test]
+fn the_workers_that_have_not_started_change_together() {
+    let mut workflows = opened(SPLIT);
+    workflows.pick_step(Some("worker-2".into()));
+    assert!(!workflows.can_pick_agent());
+    workflows.pick_step(Some("worker-5".into()));
+    pick(&mut workflows, "opus");
+    assert_eq!(changed(&workflows), ["worker-5"]);
+    workflows.edit_agent(AgentEditing::Reach(Reach::Role));
+    assert_eq!(changed(&workflows), ["worker-4", "worker-5"]);
+    // One that starts meanwhile is left out.
+    set_step(&mut workflows, "worker-4", WorkflowStepStatus::Running);
+    assert_eq!(changed(&workflows), ["worker-5"]);
+}
+
+#[test]
+fn a_list_that_comes_while_the_user_picks_leads_to_its_workers() {
+    let picked = |workflows: &Workflows| {
+        let step = workflows.open_run().unwrap().step();
+        step.map(str::to_owned)
+    };
+    let mut workflows = picking_for_all();
+    change_workflow_run(&mut workflows, |detail| split(detail, 3));
+    assert_eq!(picked(&workflows).as_deref(), Some("worker-1"));
+    assert_eq!(workflows.agent_edit(), None);
+    assert_eq!(missed(&workflows), Some(Missed::Divided));
+    // It takes one of its own now.
+    assert!(workflows.can_pick_agent());
+    pick(&mut workflows, "opus");
+    assert_eq!(changed(&workflows), ["worker-1"]);
+    assert_eq!(missed(&workflows), None);
+
+    // The server can know first, before the list came here or after it.
+    for comes_first in [true, false] {
+        let mut workflows = picking_for_all();
+        let command = workflows.change_agents().unwrap();
+        let command = workflows.begin(command).unwrap();
+        let refusal = Err(refused(WorkflowErrorReason::Stale));
+        if comes_first {
+            change_workflow_run(&mut workflows, |detail| split(detail, 3));
+            // What was sent stays until the server answered.
+            assert_eq!(missed(&workflows), None);
+            finish(&mut workflows, command, refusal);
+        } else {
+            finish(&mut workflows, command, refusal);
+            change_workflow_run(&mut workflows, |detail| split(detail, 3));
+        }
+        assert_eq!(missed(&workflows), Some(Missed::Divided));
+        assert_eq!(workflows.failed_change(), None);
+        assert!(workflows.failures().is_empty());
+    }
+
+    // With nothing in the list no worker is left to pick one for.
+    let mut workflows = picking_for_all();
+    change_workflow_run(&mut workflows, |detail| split(detail, 0));
+    assert_eq!(missed(&workflows), Some(Missed::NeverRuns));
+}
+
+#[test]
+fn workers_that_have_the_agent_say_that_a_change_nobody_answered_was_made() {
+    let mut workflows = picking_for_all();
+    let command = workflows.change_agents().unwrap();
+    let command = workflows.begin(command).unwrap();
+    lose(&mut workflows);
+    finish(&mut workflows, command, Err(Failure::Unanswered));
+    reconnect(&mut workflows);
+    change_workflow_run(&mut workflows, |detail| {
+        split(detail, 3);
+        for step in &mut detail.plan.as_mut().unwrap().steps {
+            step.model_selection = Some(agent("opus"));
+        }
+    });
+    assert_eq!(workflows.failed_change(), None);
     assert_eq!(missed(&workflows), None);
 }
 

@@ -8,7 +8,7 @@ use tern_l10n::Locale;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
 use tern_scheduled::workflows::activity::What;
 use tern_scheduled::workflows::names::Names;
-use tern_scheduled::workflows::steps::StepState;
+use tern_scheduled::workflows::steps::{StepState, Workers};
 use tern_scheduled::workflows::{Failure, Filter, State};
 
 /// The workflows' text in the language the window shows.
@@ -76,6 +76,10 @@ pub struct Text {
     pub(super) no_plan: &'static str,
     pub(super) kind: &'static str,
     pub(super) model: &'static str,
+    pub(super) workers: &'static str,
+    /// How many work through a list, and how many of them at once.
+    pub(super) workers_line: fn(Workers, Option<u32>) -> String,
+    pub(super) up_to: fn(u32) -> String,
     pub(super) took: &'static str,
     pub(super) elapsed: fn(Elapsed) -> String,
     pub(super) attempts: &'static str,
@@ -258,6 +262,20 @@ static EN: Text = Text {
     no_plan: "The server no longer has this run's plan, so steps that haven't started don't show.",
     kind: "Type",
     model: "Model",
+    workers: "Workers",
+    workers_line: |workers, at_once| {
+        let count = match workers {
+            Workers::UpTo(most) => {
+                format!("Up to {most}. The steps before decide how many.")
+            }
+            Workers::InAll(count) => format!("{count} in all."),
+        };
+        match at_once {
+            Some(at_once) => format!("{count} At most {at_once} work at a time."),
+            None => count,
+        }
+    },
+    up_to: |most| format!("Up to {most}"),
     took: "Duration",
     elapsed: |elapsed| match elapsed {
         Elapsed::Seconds(seconds) => format!("{seconds}s"),
@@ -388,6 +406,18 @@ static KO: Text = Text {
     no_plan: "서버에 이 실행의 계획이 없어서 시작하지 않은 단계는 보이지 않아요.",
     kind: "종류",
     model: "모델",
+    workers: "워커",
+    workers_line: |workers, at_once| {
+        let count = match workers {
+            Workers::UpTo(most) => format!("최대 {most}개예요. 앞 단계의 결과에 따라 정해져요."),
+            Workers::InAll(count) => format!("모두 {count}개예요."),
+        };
+        match at_once {
+            Some(at_once) => format!("{count} 한 번에 {at_once}개까지 작업해요."),
+            None => count,
+        }
+    },
+    up_to: |most| format!("최대 {most}개"),
     took: "소요 시간",
     elapsed: |elapsed| match elapsed {
         Elapsed::Seconds(seconds) => format!("{seconds}초"),

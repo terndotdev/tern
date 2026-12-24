@@ -134,6 +134,8 @@ impl Drop for Working {
 
 impl Executor for Fake {
     fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
+        // Counted first, for a test that waits for the call to find it counted.
+        let working = (call.kind == StepKind::Agent).then(|| Working::new(&self.agents));
         self.given.lock().unwrap().push(call.clone());
         self.calls
             .lock()
@@ -143,7 +145,6 @@ impl Executor for Fake {
             .lock()
             .unwrap()
             .push((call.run_id.clone(), call.step.clone()));
-        let working = (call.kind == StepKind::Agent).then(|| Working::new(&self.agents));
         let script = self
             .scripts
             .lock()

@@ -192,6 +192,7 @@ impl WorkflowsPage {
         let steps = steps::steps(detail);
         let shown = Shown {
             run: &detail.run,
+            plan: detail.plan.as_ref(),
             picked: open.step(),
             stale: open.is_stale(),
             now: Timestamp::now(),

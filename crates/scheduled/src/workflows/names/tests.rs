@@ -96,6 +96,14 @@ fn each_of_any_number_of_answers_goes_by_its_number() {
 }
 
 #[test]
+fn a_users_own_workflow_keeps_the_names_it_gives_its_steps() {
+    for step in ["split", "review-2", "answer-1", "worker", "worker-1"] {
+        assert_eq!(Names::of("custom/split", EN).step(step), step);
+        assert_eq!(Names::of("custom/split", KO).step(step), step);
+    }
+}
+
+#[test]
 fn what_tern_does_not_know_shows_as_the_server_sent_it() {
     let newer = choice("first", Some("The first answer, which took a minute."));
     let names = Names::of(SECOND_OPINION, KO);

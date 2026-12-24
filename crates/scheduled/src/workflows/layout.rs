@@ -5,7 +5,8 @@
 //! - Where a step sits follows from the run's plan alone, whose steps and
 //!   paths stay the same for as long as the run goes on. So no update, further
 //!   attempt or long name moves a step, and what is selected or scrolled to
-//!   stays where it is.
+//!   stays where it is. Only a step that works through a list changes the plan,
+//!   once: when the list is there, its workers take its place in its column.
 //! - A step sits right of every step that leads to it. Branches sit one above
 //!   the other in the order the plan names them, and the step that joins them
 //!   right of them all, in the middle of their height.

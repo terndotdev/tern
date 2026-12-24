@@ -33,14 +33,14 @@ fn on<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
 
 impl Shown<'_> {
     /// Picks an agent in the app's picker.
-    fn pick_agent(&mut self) {
+    pub(super) fn pick_agent(&mut self) {
         self.click(PICKER);
         self.change(|workflows| {
             workflows.edit_agent(AgentEditing::Pick(Pick::Agent(opus())));
         });
     }
 
-    fn picker_is_open(&mut self) -> bool {
+    pub(super) fn picker_is_open(&mut self) -> bool {
         self.fake.read_with(self.cx, |fake, _| fake.picker_open)
     }
 
@@ -61,7 +61,7 @@ impl Shown<'_> {
     }
 
     /// The steps that the last command gives another agent.
-    fn changed(&mut self) -> Vec<String> {
+    pub(super) fn changed(&mut self) -> Vec<String> {
         let sent = self.sent();
         let input = sent.last().and_then(Command::agents);
         let changes = input.into_iter().flat_map(|input| &input.changes);

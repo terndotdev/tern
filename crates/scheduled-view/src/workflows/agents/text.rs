@@ -104,6 +104,9 @@ static EN: Text = Text {
             "One of the steps started first, so none of them changed. Pick again for the steps that are left."
         }
         Missed::GoesOn => "The run already went on, so the agent wasn't changed.",
+        Missed::Divided => {
+            "The work was divided first, so nothing changed. Each worker has its own agent now. Pick again for those that haven't started."
+        }
         Missed::NeverRuns => "This step no longer runs, so its agent wasn't changed.",
     },
     dismiss: "Dismiss",
@@ -153,6 +156,9 @@ static KO: Text = Text {
             "고른 단계 중 하나가 먼저 시작돼서 아무것도 바꾸지 않았어요. 남은 단계만 다시 골라 주세요."
         }
         Missed::GoesOn => "실행을 이미 다시 진행하고 있어서 에이전트를 바꾸지 않았어요.",
+        Missed::Divided => {
+            "작업이 먼저 나뉘어서 바꾸지 않았어요. 이제 워커마다 에이전트를 정해요. 시작 전인 워커에서 다시 골라 주세요."
+        }
         Missed::NeverRuns => "이제 실행하지 않는 단계라 에이전트를 바꾸지 않았어요.",
     },
     dismiss: "닫기",
