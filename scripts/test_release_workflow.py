@@ -37,6 +37,8 @@ MACOS_FILES = {
 DEB = f"tern-desktop_{VERSION}_amd64.deb"
 ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
 LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB]
+WINDOWS_ASSETS = ["SHA256SUMS-windows", "SHA256SUMS-windows.sig", "install-windows.ps1", "tern-windows-x86_64.exe"]
+READY_PLATFORMS = "macos linux windows"
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
 
 
@@ -81,10 +83,13 @@ class ReleaseSource(unittest.TestCase):
     def tag(self, ready, text=None):
         return self.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION, ready, text or table())
 
-    def test_windows_assets_when_enabled(self):
-        self.assertEqual(json.loads(self.tag("windows")["assets"])["assets"]["windows"], [
-            "SHA256SUMS-windows", "SHA256SUMS-windows.sig", "install-windows.ps1", "tern-windows-x86_64.exe",
-        ])
+    def test_release_tag_ships_all_three_platforms(self):
+        self.assertIn(f'          READY_PLATFORMS: "{READY_PLATFORMS}"', job_lines(WORKFLOW, "validate"))
+        outputs = self.tag(READY_PLATFORMS, TABLE.read_text())
+        self.assertEqual(json.loads(outputs["platforms"]), ["macos", "linux", "windows"])
+        self.assertEqual(json.loads(outputs["assets"])["assets"], {
+            "macos": MACOS_ASSETS, "linux": LINUX_ASSETS, "windows": WINDOWS_ASSETS,
+        })
 
     def test_matching_tag_releases_the_ready_platforms_with_their_table_assets(self):
         for ready, expected in [("", []), ("macos", ["macos"]), ("macos linux", ["macos", "linux"])]:
@@ -156,11 +161,12 @@ class ReleaseSource(unittest.TestCase):
 
     def test_dispatch_is_smoke_only_even_with_ready_platforms(self):
         outputs = self.release_inputs("workflow_dispatch", "refs/heads/main", COMMIT, "0.0.0",
-                                      "macos linux windows", table(""))
+                                      READY_PLATFORMS, table(""))
         self.assertEqual(outputs["ref"], COMMIT)
         self.assertEqual(outputs["version"], "0.0.0")
         self.assertEqual(outputs["tag"], "")
         self.assertEqual(json.loads(outputs["platforms"]), [])
+        self.assertEqual(json.loads(outputs["assets"]), {})
 
     def test_invalid_trigger_tag_date_version_and_commit_are_refused(self):
         for event, ref, commit, version in [
@@ -219,7 +225,6 @@ class PlatformContract(unittest.TestCase):
         self.assertIn("    needs: [validate, release-macos, release-linux, release-windows]", job_lines(WORKFLOW, "publish"))
 
     def test_build_linux_job_uses_validated_inputs_and_no_secrets(self):
-        self.assertIn('          READY_PLATFORMS: "macos linux"', job_lines(WORKFLOW, "validate"))
         self.assertCountEqual(job_lines(WORKFLOW, "build-linux"), [
             "    needs: validate",
             "    uses: ./.github/workflows/release-linux.yml",
@@ -256,7 +261,13 @@ class PlatformContract(unittest.TestCase):
         self.assertIn("    if: github.event_name == 'push' && github.ref_type == 'tag' && "
                       "contains(fromJSON(needs.validate.outputs.platforms), 'windows')", sign)
         self.assertIn("    environment: release", sign)
+        self.assertIn("    needs: [validate, build-windows]", sign)
+        self.assertIn("      artifact-id: ${{ steps.upload.outputs.artifact-id }}", sign)
+        self.assertIn("          INSTALLER_SHA256: ${{ needs.build-windows.outputs.installer-sha256 }}", sign)
         self.assertIn("          artifact-ids: ${{ needs.build-windows.outputs.handoff-id }}", sign)
+        self.assertIn('        run: ./scripts/sign-release-checksums.sh "$RUNNER_TEMP/windows-packages" windows', sign)
+        self.assertIn("          name: windows-release", sign)
+        self.assertNotIn("contents: write", "\n".join(sign))
         self.assertEqual([line.strip() for line in sign if "secrets." in line], [
             "RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
         ])
@@ -813,10 +824,10 @@ class SignedChecksums(unittest.TestCase):
         listing = cls.run_gpg("--with-colons", "--list-keys", name)
         return next(line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:"))
 
-    def sign(self, stage, fingerprint):
+    def sign(self, stage, fingerprint, platform="macos"):
         key = self.run_gpg("--armor", "--export-secret-subkeys", fingerprint)
         return subprocess.run(
-            [ROOT / "scripts/sign-release-checksums.sh", stage, "macos"],
+            [ROOT / "scripts/sign-release-checksums.sh", stage, platform],
             env={**self.env, "TERN_RELEASE_PLATFORMS": str(self.platforms), "RELEASE_SIGNING_PRIVATE_KEY": key},
             capture_output=True, text=True, timeout=30,
         )
@@ -832,7 +843,7 @@ class SignedChecksums(unittest.TestCase):
     def local_assets(self):
         return workflow_step("Publish the release")["local_assets"](self.stage, ["macos"], self.release)
 
-    def test_both_signed_artifacts_stage_once_with_the_tested_package_digests(self):
+    def test_all_three_signed_artifacts_stage_once_with_the_tested_package_digests(self):
         root = self.stage.parent
         macos = self.stage.rename(root / "macos-release")
         result = self.sign(macos, self.fingerprint)
@@ -852,8 +863,21 @@ class SignedChecksums(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+        windows = root / "windows-release"
+        windows.mkdir()
+        installer = windows / "tern-windows-x86_64.exe"
+        installer.write_bytes(b"tested installer")
+        script = ROOT / "scripts/install-windows.ps1"
+        shutil.copyfile(script, windows / script.name)
+        digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+        workflow_step("Verify the tested Windows files")["verify"](windows, digest, script)
+        tested[installer.name] = "sha256:" + digest
+        tested[script.name] = "sha256:" + hashlib.sha256(script.read_bytes()).hexdigest()
+        result = self.sign(windows, self.fingerprint, "windows")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
         outputs = ReleaseSource.release_inputs("push", f"refs/tags/{TAG}", COMMIT, VERSION,
-                                              "macos linux", self.platforms.read_text())
+                                              READY_PLATFORMS, self.platforms.read_text())
         draft = workflow_step("Publish the release")
         files = draft["local_assets"](root, json.loads(outputs["platforms"]), json.loads(outputs["assets"]))
         gh = FakeGitHub()
@@ -864,7 +888,7 @@ class SignedChecksums(unittest.TestCase):
         self.assertEqual(len(gh.releases), 1)
         self.assertEqual(gh.releases[0]["body"], "Edited notes")
         self.assertEqual(gh.published, [TAG])
-        self.assertCountEqual(gh.uploads, [*MACOS_ASSETS, *LINUX_ASSETS, "tern-release.asc"])
+        self.assertCountEqual(gh.uploads, [*MACOS_ASSETS, *LINUX_ASSETS, *WINDOWS_ASSETS, "tern-release.asc"])
         self.assertEqual({a["name"]: a["digest"] for a in gh.assets if a["name"] in tested}, tested)
 
     def test_signed_checksums_pass_the_draft_checks(self):

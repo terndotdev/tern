@@ -103,11 +103,13 @@ Each platform needs a table entry, a reusable build workflow and a pair of jobs 
    - It then uploads the files to a draft and publishes it, with the retry, conflict and permission rules [CI](ci.md#release-workflow) lists.
 6. **Tests.** `scripts/test_release_workflow.py` refuses an unknown platform, two platforms with the same file name, a file missing from `SHA256SUMS-<id>`, a tampered file, a bad signature and a sign stage without its secrets. The checks that need GnuPG run where it is installed, as in CI's `common-lint` job.
 
-## Windows rehearsal
+## Windows installer
 
-On `main`, run **Release** by hand. The Windows job builds the same x86_64 bundle as **Windows zip** and tests the [per-user installer](windows-installer.md) on a disposable runner. This run uploads nothing. Use the separate [Windows zip artifacts](windows.md) for the standard-user PC check. Keep Windows out of `READY_PLATFORMS` until the manual run passes and the installer has been checked on Windows 11.
+A manual **Release** run from `main` tests all three platforms without uploading files. The Windows job builds the same x86_64 bundle as **Windows zip** and tests the [per-user installer](windows-installer.md) on a disposable runner. Use the separate [Windows zip artifacts](windows.md) to rehearse installation and upgrade as a standard user.
 
-Once enabled, a tag run hands only `tern-windows-x86_64.exe` and `install-windows.ps1` to `release-windows`. It checks the source commit, the installer digest and the script against the checkout, then signs `SHA256SUMS-windows` with the shared OpenPGP key. The installer has no Authenticode signature.
+On a validated tag, the Windows job hands only `tern-windows-x86_64.exe` and `install-windows.ps1` to `release-windows`. After approval, it checks the source commit, the installer digest and the script against the checkout, then signs `SHA256SUMS-windows` with the shared OpenPGP key. The installer has no Authenticode signature. Publication requires all three signing jobs to succeed.
+
+For the first Windows release (#1167), check that the tag includes both files alongside the macOS and Linux assets. [Verify the signed checksums](windows-installer.md#verify-a-release) from that tag, then install on a clean Windows 11 x86_64 machine without elevation. Install Node 18.14 or later separately for the local server. Check agent startup, the WebView2 preview, notifications and the taskbar badge, and reconnect to a saved server after restarting tern.
 
 ## Signing in CI
 
@@ -163,10 +165,11 @@ Downloading and installing wait for the person. The archive goes to `~/Library/C
 
 ## Where things stand
 
-On 2026-12-19:
+`READY_PLATFORMS` is `macos linux windows`. A matching tag publishes the macOS image, update archive, manifest and installer, the Linux packages and installer, the Windows installer and PowerShell script, each platform's signed checksums and one copy of `tern-release.asc` ([CI](ci.md#release-workflow)). Earlier releases do not gain Windows assets.
 
-- No release has been tagged yet. The workspace version is `0.0.0`.
-- `READY_PLATFORMS` is `macos linux`. A matching tag publishes the signed DMG, the macOS update archive, its manifest and installer, the Linux packages and installer, each platform's signed checksums and one copy of `tern-release.asc` as the latest release ([CI](ci.md#release-workflow)).
+On 2026-12-19, before the first tag:
+
+- The workspace version was `0.0.0`.
 - The signing credentials are in place. The Developer ID Application certificate and the App Store Connect API key exist. The OpenPGP release key exists, and `release-key` pins its fingerprint. The `release` environment holds the six secrets above ([Repository](repository.md#environments)).
 - What only the first signed tag shows is still to be confirmed on a clean Mac: the DMG downloaded in a browser opens without a Gatekeeper warning, `spctl` accepts it, and a Keychain item saved by the previous signed build stays readable after the update, with no new permission prompts.
 - The tag rulesets exist since 2026-12-19: `release tags` blocks updating and deleting `v1.*` tags, and `release tag creation` lets only a repository admin create one ([Repository](repository.md#rulesets)). The release app joins it as a bypass actor once it exists.

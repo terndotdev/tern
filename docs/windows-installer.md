@@ -14,8 +14,10 @@ upgrade an existing installation in place.
 
 ## Verify a release
 
-Windows is still in rehearsal. These steps apply when a release includes
-Windows files. For a test build, follow [Windows](windows.md) instead.
+Choose a [release](https://github.com/terndotdev/tern/releases) that includes
+Windows files. The installer has no Authenticode signature. The OpenPGP
+signature covers the checksums of both the installer and the PowerShell
+script. For branch builds, follow [Windows](windows.md).
 
 Download `tern-windows-x86_64.exe`, `SHA256SUMS-windows`,
 `SHA256SUMS-windows.sig` and `tern-release.asc` from the same release.
