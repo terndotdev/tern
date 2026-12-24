@@ -33,36 +33,83 @@ fn names_credential(name: &str) -> bool {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    const NAMED: [&str; 12] = [
+    const NAMED: [&str; 16] = [
         "accesskey",
         "apikey",
         "authorization",
         "authkey",
+        "bearer",
         "cookie",
         "credential",
+        "encryptionkey",
+        "jwt",
         "passphrase",
         "password",
         "passwd",
         "privatekey",
         "secret",
+        "signingkey",
         "token",
     ];
-    const NOT: [&str; 18] = [
-        "command", "count", "dir", "enabled", "envkey", "envvar", "export", "file", "helper",
-        "length", "limit", "mode", "name", "path", "refresh", "type", "url", "usage",
+    const NOT: [&str; 26] = [
+        "age",
+        "budget",
+        "command",
+        "count",
+        "dir",
+        "enabled",
+        "envkey",
+        "envvar",
+        "expiry",
+        "export",
+        "file",
+        "helper",
+        "length",
+        "limit",
+        "mode",
+        "name",
+        "path",
+        "refresh",
+        "size",
+        "threshold",
+        "timeout",
+        "ttl",
+        "type",
+        "url",
+        "usage",
+        "window",
     ];
-    NAMED.iter().any(|part| name.contains(part)) && !NOT.iter().any(|end| name.ends_with(end))
+    // `DB_PASS` and `MYSQL_PWD`, but not the shell's own `PWD` and `OLDPWD`.
+    let short = name.ends_with("pass") && !name.ends_with("bypass")
+        || name.ends_with("pwd") && !["pwd", "oldpwd"].contains(&name.as_str());
+    let named = short || NAMED.iter().any(|part| name.contains(part));
+    named && !NOT.iter().any(|end| name.ends_with(end))
 }
 
-/// Whether a value could be a credential: not a number or a switch, nor the name of the variable
-/// or the placeholder that stands for one.
+/// Whether the field `name` holds a credential in `value`. A number is one too, but for a count
+/// of a model's tokens.
+fn is_credential(name: &str, value: &str) -> bool {
+    let counts = || {
+        let name = name.to_ascii_lowercase();
+        name.contains("tokens") || name.contains("max")
+    };
+    names_credential(name)
+        && is_literal(value)
+        && !(value.trim().parse::<f64>().is_ok() && counts())
+}
+
+/// Whether a value could be a credential: not a switch, nor the name of the variable or the
+/// placeholder that stands for one.
 fn is_literal(value: &str) -> bool {
     let value = value.trim();
-    !(value.is_empty()
-        || value.parse::<f64>().is_ok()
-        || ["true", "false"].contains(&value)
-        || value.starts_with(['$', '<', '{', '%'])
-        || value.contains("${"))
+    let mut start = value.chars();
+    let stands_for_one = match (start.next(), start.next()) {
+        // `$1`, but not `$2b$10$…`.
+        (Some('$'), Some(next)) => !next.is_ascii_digit() || value.len() == 2,
+        (Some('$' | '<' | '{' | '%'), _) => true,
+        _ => value.contains("${"),
+    };
+    !(value.is_empty() || ["true", "false"].contains(&value) || stands_for_one)
 }
 
 /// Takes the credentials out of `value`, adding where each was, under `at`, to `removed`.
@@ -75,16 +122,20 @@ pub fn json(value: &mut Value, at: &str, removed: &mut Vec<String>) {
             }
         }
         Value::Array(items) => {
-            let mut named = false;
+            let mut flag = String::new();
             for item in items {
                 // `["--api-key", "<key>"]`.
                 if let Some(text) = item.as_str() {
                     let is_flag = text.starts_with('-');
-                    if named && !is_flag && is_literal(text) {
+                    if !is_flag && is_credential(&flag, text) {
                         removed.push(at.to_owned());
                         *item = json!("");
                     }
-                    named = is_flag && names_credential(item.as_str().unwrap_or_default());
+                    flag = item
+                        .as_str()
+                        .filter(|_| is_flag)
+                        .unwrap_or_default()
+                        .to_owned();
                 }
                 json(item, at, removed);
             }
@@ -105,15 +156,18 @@ fn object(fields: &mut Map<String, Value>, at: &str, removed: &mut Vec<String>) 
     {
         let hidden = fields.get("valueRedacted") == Some(&json!(true));
         let sensitive = fields.get("sensitive") == Some(&json!(true));
-        if hidden || !value.is_empty() && (sensitive || names_credential(name) && is_literal(value))
-        {
+        if hidden || !value.is_empty() && (sensitive || is_credential(name, value)) {
             removed.push(inside(name));
             fields.insert("value".into(), json!(""));
         }
         fields.shift_remove("valueRedacted");
     }
     fields.retain(|name, field| {
-        let credential = names_credential(name) && field.as_str().is_some_and(is_literal);
+        let credential = match field {
+            Value::String(value) => is_credential(name, value),
+            Value::Number(value) => is_credential(name, &value.to_string()),
+            _ => false,
+        };
         if credential {
             removed.push(inside(name));
         }
@@ -152,7 +206,7 @@ pub fn toml(text: &str, removed: &mut Vec<String>) -> String {
     let clean = TOML_FIELD.replace_all(text, |found: &Captures<'_>| {
         let name = found[1].trim_matches(['"', '\'']);
         let value = found[3].trim_matches(['"', '\'']);
-        if names_credential(name) && is_literal(value) {
+        if is_credential(name, value) {
             removed.push(name.to_owned());
             return format!("{}{}\"\"", &found[1], &found[2]);
         }
@@ -180,8 +234,12 @@ mod tests {
                 "ANTHROPIC_API_KEY": "anything",
                 "GITHUB_TOKEN": "${GITHUB_TOKEN}",
                 "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000",
+                "DB_PASSWORD": "123456",
                 "LANG": "ko",
             },
+            "db": { "password": 123456, "hash": "$2b$10$fake", "secret": "$2b$10$fake" },
+            "tokenBudget": 1000,
+            "tls": "-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n",
             "apiKeyHelper": "~/bin/key",
             "headers": { "Authorization": "Bearer abcdef" },
             "args": ["--api-key", "plain", "--port", "80", "--header", "X: Bearer abcdef"],
@@ -198,11 +256,14 @@ mod tests {
                     "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "64000",
                     "LANG": "ko",
                 },
+                "db": { "hash": "$2b$10$fake" },
+                "tokenBudget": 1000,
+                "tls": "<removed>\n",
                 "apiKeyHelper": "~/bin/key",
                 "headers": {},
-                "args": ["--api-key", "", "--port", "80", "--header", "X: Bearer "],
-                "url": "https://host/mcp?token=&a=1",
-                "hooks": [{ "command": "curl -H  x" }],
+                "args": ["--api-key", "", "--port", "80", "--header", "X: Bearer <removed>"],
+                "url": "https://host/mcp?token=<removed>&a=1",
+                "hooks": [{ "command": "curl -H <removed> x" }],
             })
         );
         removed.sort();
@@ -211,9 +272,13 @@ mod tests {
             [
                 "args",
                 "args",
+                "db.password",
+                "db.secret",
                 "env.ANTHROPIC_API_KEY",
+                "env.DB_PASSWORD",
                 "headers.Authorization",
                 "hooks.command",
+                "tls",
                 "url",
             ]
         );
@@ -260,7 +325,7 @@ mod tests {
         assert_eq!(
             toml(text, &mut removed),
             "model = \"gpt\"\nmodel_auto_compact_token_limit = 100\n\
-            [mcp_servers.x]\nbearer_token_env_var = \"X_TOKEN\"\nurl = \"https://a?api_key=\"\n\
+            [mcp_servers.x]\nbearer_token_env_var = \"X_TOKEN\"\nurl = \"https://a?api_key=<removed>\"\n\
             env = { API_KEY = \"\", LANG = 'ko' }\n\"Authorization\" = \"\"\n"
         );
         assert_eq!(removed.len(), 3, "{removed:?}");
