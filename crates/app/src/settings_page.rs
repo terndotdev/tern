@@ -26,6 +26,7 @@ use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use search::Searchable;
+use tern_backup_view::t as backup_text;
 use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
 use tern_connections_view::node_setting::NodeSetting;
 use tern_conversation_view::settings::{self as conversation_settings, Item as ConversationItem};
@@ -66,6 +67,7 @@ enum Section {
     Notifications,
     Devices,
     Integrations,
+    Backup,
     SourceControl,
     NewThreads,
     LocalServer,
@@ -116,6 +118,8 @@ enum Item {
     GitCli,
     /// The Docker CLI path, which `tern-docker-view` draws.
     DockerCli,
+    /// Exporting and importing a backup file, which the section draws itself.
+    Backup,
     SourceControl,
     NewThreads,
     /// The Node path, which `tern-connections-view` draws.
@@ -143,7 +147,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 21] = [
+    const ALL: [Section; 22] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -151,6 +155,7 @@ impl Section {
         Section::Notifications,
         Section::Devices,
         Section::Integrations,
+        Section::Backup,
         Section::SourceControl,
         Section::NewThreads,
         Section::LocalServer,
@@ -177,6 +182,7 @@ impl Section {
             Section::Notifications => notifications_text(cx).section_notifications,
             Section::Devices => devices_text(cx).section_devices,
             Section::Integrations => t.section_integrations,
+            Section::Backup => backup_text(cx).title,
             Section::SourceControl => source_control::text(cx).title,
             Section::NewThreads => new_thread_defaults::text(cx).title,
             Section::LocalServer => t.section_local_server,
@@ -204,6 +210,7 @@ impl Section {
             Section::Notifications => Lucide::Bell,
             Section::Devices => Lucide::Smartphone,
             Section::Integrations => Lucide::Container,
+            Section::Backup => Lucide::ArchiveRestore,
             Section::SourceControl => Lucide::GitBranch,
             Section::NewThreads => Lucide::SquarePen,
             Section::LocalServer => Lucide::Server,
@@ -231,6 +238,7 @@ impl Section {
             Section::Notifications => notifications_text(cx).section_notifications_help,
             Section::Devices => devices_text(cx).section_devices_help,
             Section::Integrations => t.section_integrations_help,
+            Section::Backup => backup_text(cx).help,
             Section::SourceControl => t.section_source_control_help,
             Section::NewThreads => new_thread_defaults::text(cx).help,
             Section::LocalServer => t.section_local_server_help,
@@ -279,6 +287,7 @@ impl Section {
                 .map(Item::Devices)
                 .collect(),
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
+            Section::Backup => vec![Item::Backup],
             // The app's own row over the server's settings, so it shows
             // without a server too.
             Section::SourceControl => vec![Item::ListingsOpenOn, Item::SourceControl],
@@ -330,6 +339,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::Notifications,
                 Section::Devices,
                 Section::Integrations,
+                Section::Backup,
             ],
         ),
         (
@@ -415,6 +425,10 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             docker_text(cx).setting_docker_cli_help,
             docker_text(cx).setting_docker_cli_keywords,
         ],
+        Item::Backup => {
+            let t = backup_text(cx);
+            [t.title, t.help, t.keywords]
+        }
         Item::NodePath => {
             let t = tern_connections_view::text::t(cx);
             [t.setting_node, t.setting_node_help, t.setting_node_keywords]
@@ -501,6 +515,7 @@ pub struct SettingsPage {
     skills: Entity<tern_providers_view::custom_skills::SkillsView>,
     mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
     hooks: Entity<tern_providers_view::custom_hooks::HooksView>,
+    backup: Entity<tern_backup_view::BackupView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
     themes: Entity<tern_themes_view::ThemesView>,
@@ -591,6 +606,7 @@ impl SettingsPage {
             skills: custom_skills::view(cx),
             mcp_servers: mcp_servers::view(cx),
             hooks: custom_hooks::view(cx),
+            backup: crate::backup::view(cx),
             source_control: source_control::view(window, cx),
             new_threads: new_thread_defaults::view(cx),
             themes: themes::view(cx),
@@ -1047,6 +1063,7 @@ impl SettingsPage {
             }
             // The sections draw these themselves.
             Item::Shortcut(_)
+            | Item::Backup
             | Item::ScheduledTasks
             | Item::Providers
             | Item::Skills
@@ -1157,6 +1174,9 @@ impl Render for SettingsPage {
         self.performance.update(cx, |view, cx| {
             view.follow(shown == Some(Section::Performance), cx)
         });
+        self.backup.update(cx, |view, cx| {
+            view.follow(shown == Some(Section::Backup), cx)
+        });
         let provider_detail =
             shown == Some(Section::Providers) && self.providers.read(cx).account_page_open();
         let sections = self.render_sections(&found, shown, cx);
@@ -1202,6 +1222,8 @@ impl Render for SettingsPage {
                     vec![self.mcp_servers.clone().into_any_element()]
                 } else if section == Section::Hooks {
                     vec![self.hooks.clone().into_any_element()]
+                } else if section == Section::Backup {
+                    vec![self.backup.clone().into_any_element()]
                 } else if section == Section::Shortcuts {
                     let found: Vec<usize> = items
                         .iter()

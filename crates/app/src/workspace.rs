@@ -154,7 +154,9 @@ use tern_git::status_reads::Reread;
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
-pub use file_saves::{auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved};
+pub use file_saves::{
+    auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved,
+};
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};

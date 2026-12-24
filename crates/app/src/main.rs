@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app_nap;
+mod backup;
 mod claude_accounts;
 mod crash_reports;
 mod keymap;
@@ -476,6 +477,8 @@ fn main() -> std::process::ExitCode {
     let launch = status.clone();
     perf::init();
     let run = crash_reports::begin();
+    // From here on tern reads what an import replaces.
+    let taken = backup::take_in_import();
     let servers = servers();
     gpui_kit::application()
         .with_assets(tern_ui::assets::AppAssets)
@@ -645,6 +648,11 @@ fn main() -> std::process::ExitCode {
                 return;
             };
             cx.set_global(MainWindow(main_window));
+            if let Some(taken) = taken {
+                let _ = main_window.update(cx, |_, window, cx| {
+                    backup::show_taken_in(taken, window, cx);
+                });
+            }
             tern_notifications_view::toast::set_main_window(main_window, cx);
             cx.activate(true);
         });
