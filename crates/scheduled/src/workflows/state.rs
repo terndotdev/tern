@@ -9,7 +9,8 @@
 //!   until the user sends it again or puts it away, and no command is ever
 //!   sent again by itself.
 //! - What a person writes for a question, and how the open run's questions
-//!   end, are kept in [`decisions`].
+//!   end, are kept in [`decisions`], and the agent they pick for one of its
+//!   steps in [`agents`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,8 +26,10 @@ use super::older::{Older, OlderPage, PageId};
 use super::server::Answer;
 use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
 
+use agents::{AgentEdit, Missed};
 use decisions::{Asked, Draft};
 
+pub mod agents;
 pub mod decisions;
 
 /// Where tern stands with a server's workflows.
@@ -57,6 +60,10 @@ pub struct OpenRun {
     failure: Option<Failure>,
     /// What it asked since it was opened, the first asked first.
     asked: Vec<Asked>,
+    /// Another agent for `step`, while the user picks one.
+    agent_edit: Option<AgentEdit>,
+    /// Why `step` kept its agent.
+    missed: Option<Missed>,
 }
 
 impl OpenRun {
@@ -68,6 +75,8 @@ impl OpenRun {
             fresh: false,
             failure: None,
             asked: Vec::new(),
+            agent_edit: None,
+            missed: None,
         }
     }
 
@@ -218,6 +227,7 @@ impl Workflows {
                     open.detail = Some(*detail);
                     open.fresh = true;
                     open.failure = None;
+                    self.follow_agents();
                 }
             }
             WorkflowEvent::RunFailed(run, error) => {
@@ -426,8 +436,10 @@ impl Workflows {
             Ok(done) => {
                 let sent = self.commands.remove(index);
                 self.settle(&sent.command, done == Done::Cancelled);
-                if let Done::Decided(decision) = &done {
-                    self.record(&sent.command, decision, true);
+                match &done {
+                    Done::Decided(decision) => self.record(&sent.command, decision, true),
+                    Done::AgentsChanged => self.agents_changed(&sent.command),
+                    _ => {}
                 }
                 Some(done)
             }
@@ -439,7 +451,10 @@ impl Workflows {
                         self.record(&command, decision, false);
                     }
                 }
-                self.commands[index].failure = Some(failure);
+                if !self.missed_change(index, &failure) {
+                    self.commands[index].failure = Some(failure);
+                    self.follow_agents();
+                }
                 None
             }
         }
@@ -496,6 +511,10 @@ impl Workflows {
     /// Picks a step of the open run, by name, or none. The one the user came
     /// for can be picked before the server sent the run.
     pub fn pick_step(&mut self, step: Option<String>) {
+        if self.open.as_ref().is_some_and(|open| open.step != step) {
+            self.forget_failed_change();
+            self.leave_agent();
+        }
         if let Some(open) = &mut self.open {
             open.step = step;
         }

@@ -5,11 +5,18 @@ use std::collections::HashSet;
 use jiff::Timestamp;
 use serde_json::Value;
 use tern_protocol::workflow::{
-    WorkflowPath, WorkflowPlanStep, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus,
-    WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
+    WorkflowAgentLock, WorkflowPath, WorkflowPlan, WorkflowPlanStep, WorkflowRun,
+    WorkflowRunDetail, WorkflowRunStatus, WorkflowStep, WorkflowStepKind, WorkflowStepStatus,
 };
 
 use super::has_ended;
+use super::names::number;
+
+/// The steps of tern's own workflows that go on with the work of another one
+/// under a name of their own, each as its workflow, its name and the other's:
+/// the implementation fixes what a review found
+/// (`crates/server-scheduled/src/workflows/templates/implement_review.rs`).
+const GOES_ON_AS: &[(&str, &str, &str)] = &[("implement-review", "fix", "implement")];
 
 /// How far a step is, as one word says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +57,17 @@ pub struct Step<'a> {
     pub taken: Option<&'a WorkflowStep>,
 }
 
+/// Whether an agent step takes another agent now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepAgent {
+    /// It does: it has not started.
+    Open,
+    /// Only as it is tried again: it failed or was interrupted, which paused
+    /// the run.
+    OnRetry,
+    Locked(WorkflowAgentLock),
+}
+
 /// What a step produced, for a person to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Produced<'a> {
@@ -70,6 +88,22 @@ impl<'a> Step<'a> {
                 | StepState::Waiting
                 | StepState::NeedsYou
         )
+    }
+
+    /// Whether it takes another agent now, in `run`. `None` for one no agent
+    /// does or that the run no longer comes to, and from an older server, which
+    /// changes none.
+    pub fn agent(&self, run: &WorkflowRun) -> Option<StepAgent> {
+        let planned = self.planned?;
+        match planned.agent_lock {
+            Some(WorkflowAgentLock::Failed) if run.status == WorkflowRunStatus::Paused => {
+                Some(StepAgent::OnRetry)
+            }
+            Some(lock) => Some(StepAgent::Locked(lock)),
+            // The server leaves out that the run went another way.
+            None => (planned.agent_editable && self.state != StepState::NeverRan)
+                .then_some(StepAgent::Open),
+        }
     }
 
     /// From when to when its latest attempt went on, which is `now` while it
@@ -155,6 +189,24 @@ pub fn steps(detail: &WorkflowRunDetail) -> Vec<Step<'_>> {
         .collect();
     steps.extend(unplanned);
     steps
+}
+
+/// What `step` does in a run of `workflow` that follows `plan`, whichever round
+/// it is of: the name of the step that does it first.
+pub(super) fn role<'s>(workflow: &str, plan: &WorkflowPlan, step: &'s str) -> &'s str {
+    let Some((base, _)) = number(step).filter(|(_, round)| *round > 1) else {
+        return step;
+    };
+    let goes_on = GOES_ON_AS
+        .iter()
+        .find(|(of, name, _)| *of == workflow && *name == base);
+    match goes_on {
+        Some((_, _, first)) => first,
+        // Several side by side are numbered from the first: `answer-2` is no
+        // later round of `answer-1`.
+        None if plan.steps.iter().any(|planned| planned.name == base) => base,
+        None => step,
+    }
 }
 
 /// The steps the run went on to from `step`, by the path it took. Of the paths

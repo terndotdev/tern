@@ -169,6 +169,44 @@ pub fn joined_run(now: Timestamp) -> WorkflowRunDetail {
     )
 }
 
+/// A run whose steps come again in every round: an agent reviews what another
+/// implemented, and two rounds of fixes, each with a review, can still follow
+/// until a person decides.
+pub fn rounds_run(now: Timestamp) -> WorkflowRunDetail {
+    let iso = |minutes: i64| (now + minutes.minutes()).to_string();
+    detail(
+        WorkflowRun {
+            workflow: "implement-review".into(),
+            status: WorkflowRunStatus::Waiting,
+            waits_on: Some(WorkflowWait::Agent),
+            current_steps: vec!["review".into()],
+            ..run("run-11", "Keep the scroll position", iso(-30), iso(-4))
+        },
+        WorkflowPlan {
+            start: vec!["implement".into()],
+            steps: vec![
+                planned_agent("implement", "gpt-5", vec![to(&["review"])]),
+                planned_agent("review", "gpt-5-mini", vec![to(&["fix-2"])]),
+                planned_agent("fix-2", "gpt-5", vec![to(&["review-2"])]),
+                planned_agent("review-2", "gpt-5-mini", vec![to(&["fix-3"])]),
+                planned_agent("fix-3", "gpt-5", vec![to(&["review-3"])]),
+                planned_agent("review-3", "gpt-5-mini", vec![to(&["decide"])]),
+                WorkflowPlanStep {
+                    kind: WorkflowStepKind::Ask,
+                    ..planned("decide", vec![end(WorkflowRunStatus::Completed)])
+                },
+            ],
+        },
+        vec![
+            answered("implement", "The list keeps its place.", iso(-30), iso(-4)),
+            WorkflowStep {
+                thread: Some(thread("review")),
+                ..step("review", WorkflowStepKind::Agent, iso(-4))
+            },
+        ],
+    )
+}
+
 /// A step of a plan that the server does itself, with the ways on from it.
 fn planned(name: &str, next: Vec<WorkflowPath>) -> WorkflowPlanStep {
     WorkflowPlanStep {

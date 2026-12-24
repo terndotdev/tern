@@ -9,9 +9,9 @@ use tern_protocol::ids::{ProjectId, ScheduledTaskId, ThreadId, WorkflowQuestionI
 use tern_protocol::scheduled_task::{RunStatus, Schedule, ScheduledTask, ScheduledTaskList};
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
-    WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason,
-    WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan, WorkflowPlanInput,
-    WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
+    WorkflowAgentLock, WorkflowChoice, WorkflowDecision, WorkflowDecisionOutcome,
+    WorkflowErrorReason, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath, WorkflowPlan,
+    WorkflowPlanInput, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
     WorkflowRequestError, WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject,
     WorkflowRunsSnapshot, WorkflowStep, WorkflowStepKind, WorkflowStepStatus, WorkflowTemplate,
     WorkflowThread, WorkflowWait,
@@ -25,11 +25,11 @@ use crate::workflows::{Command, Done, Failure};
 
 mod shapes;
 
-pub use shapes::{branching_run, joined_run, sequential_run};
+pub use shapes::{branching_run, joined_run, rounds_run, sequential_run};
 
 /// A run of each shape.
-fn shapes(now: Timestamp) -> [WorkflowRunDetail; 3] {
-    [joined_run, branching_run, sequential_run].map(|shape| shape(now))
+fn shapes(now: Timestamp) -> [WorkflowRunDetail; 4] {
+    [joined_run, branching_run, sequential_run, rounds_run].map(|shape| shape(now))
 }
 
 /// The project the fake tasks and workflow runs are in.
@@ -246,9 +246,54 @@ pub fn workflows(now: Timestamp) -> Workflows {
     workflows
 }
 
+/// `detail` as a server sends it that can change the agents of its steps.
+fn with_agents(mut detail: WorkflowRunDetail) -> WorkflowRunDetail {
+    use WorkflowStepStatus::{Completed, Failed, Interrupted, Queued, Running, Unknown};
+    let steps = detail.plan.iter_mut().flat_map(|plan| &mut plan.steps);
+    for planned in steps.filter(|step| step.kind == WorkflowStepKind::Agent) {
+        let taken = detail.steps.iter().find(|step| step.name == planned.name);
+        let lock = match taken.map(|taken| (taken.status, taken.attempts)) {
+            _ if detail.run.status.has_ended() => Some(WorkflowAgentLock::Ended),
+            None | Some((Queued, 0)) => None,
+            Some((Queued, _)) => Some(WorkflowAgentLock::Retrying),
+            Some((Running, _)) => Some(WorkflowAgentLock::Running),
+            Some((Completed, _)) => Some(WorkflowAgentLock::Completed),
+            Some((Failed | Interrupted, _)) => Some(WorkflowAgentLock::Failed),
+            Some((Unknown, _)) => Some(WorkflowAgentLock::Unknown),
+        };
+        planned.agent_editable = lock.is_none();
+        planned.agent_lock = lock;
+    }
+    detail
+}
+
+/// Takes in the open run as it is after `change`, which its server sends.
+pub fn change_workflow_run(workflows: &mut Workflows, change: impl FnOnce(&mut WorkflowRunDetail)) {
+    let held = workflows.open_run().and_then(|open| open.detail());
+    if let Some(mut detail) = held.cloned() {
+        detail.revision += 1;
+        change(&mut detail);
+        workflows.receive(WorkflowEvent::Run(Box::new(with_agents(detail))));
+    }
+}
+
+/// Takes in the open run as an older server sends it, which changes the agent
+/// of no step.
+pub fn receive_older_workflow_run(workflows: &mut Workflows) {
+    let held = workflows.open_run().and_then(|open| open.detail());
+    if let Some(mut detail) = held.cloned() {
+        detail.revision += 1;
+        for step in detail.plan.iter_mut().flat_map(|plan| &mut plan.steps) {
+            step.agent_editable = false;
+            step.agent_lock = None;
+        }
+        workflows.receive(WorkflowEvent::Run(Box::new(detail)));
+    }
+}
+
 /// [`workflows`] on a server that has a run of each shape too: one step after
-/// another, branches, and branches that are joined. The one that branches waits
-/// for a person to approve it.
+/// another, branches, branches that are joined, and several rounds of the same
+/// steps. The one that branches waits for a person to approve it.
 pub fn shaped_workflows(now: Timestamp) -> Workflows {
     let mut workflows = workflows(now);
     let mut runs = workflow_runs(now);
@@ -353,7 +398,7 @@ pub fn decide_workflow_question(
         }
     }
     workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
-    workflows.receive(WorkflowEvent::Run(Box::new(detail)));
+    workflows.receive(WorkflowEvent::Run(Box::new(with_agents(detail))));
 }
 
 /// Asks for the older runs and answers with [`older_workflow_runs`].
@@ -369,6 +414,10 @@ pub fn load_older_workflow_runs(workflows: &mut Workflows, now: Timestamp) {
 /// One of [`workflow_runs`] with its plan and steps, or a run of each shape.
 /// `None` for one that is neither.
 pub fn workflow_run_detail(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
+    known_run(id, now).map(with_agents)
+}
+
+fn known_run(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
     let iso = |minutes: i64| (now + minutes.minutes()).to_string();
     let runs = workflow_runs(now);
     let Some(run) = runs.runs.into_iter().find(|run| run.run_id == *id) else {

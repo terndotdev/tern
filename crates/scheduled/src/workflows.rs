@@ -21,7 +21,8 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
     WorkflowQuestion, WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus,
-    WorkflowStartInput, WorkflowStartResult, WorkflowWait, WorkflowWithdrawInput,
+    WorkflowStartInput, WorkflowStartResult, WorkflowStepAgentsInput, WorkflowWait,
+    WorkflowWithdrawInput,
 };
 
 pub mod activity;
@@ -134,6 +135,14 @@ pub enum Command {
     /// took after all makes no second run.
     Start(WorkflowStartInput),
     Resume(WorkflowRunRef),
+    /// Lets the steps under way finish and starts no other until the run is
+    /// resumed.
+    Pause(WorkflowRunRef),
+    /// Gives steps that have not started other agents.
+    SetAgents(WorkflowStepAgentsInput),
+    /// Has a paused run go on, with steps that failed tried again by other
+    /// agents.
+    RetryWithAgents(WorkflowStepAgentsInput),
     Cancel(WorkflowCancelInput),
     Answer(WorkflowAnswerInput),
     Withdraw(WorkflowWithdrawInput),
@@ -143,7 +152,9 @@ pub enum Command {
 #[derive(Debug, PartialEq, Eq)]
 enum Target<'a> {
     Start(&'a str),
-    Resume(&'a WorkflowRunId),
+    /// Whether the run goes on.
+    Course(&'a WorkflowRunId),
+    Agents(&'a WorkflowRunId),
     Cancel(&'a WorkflowRunId),
     Question(&'a WorkflowQuestionId),
 }
@@ -153,7 +164,8 @@ impl Command {
     pub fn run(&self) -> Option<&WorkflowRunId> {
         match self {
             Self::Start(_) => None,
-            Self::Resume(input) => Some(&input.run_id),
+            Self::Resume(input) | Self::Pause(input) => Some(&input.run_id),
+            Self::SetAgents(input) | Self::RetryWithAgents(input) => Some(&input.run_id),
             Self::Cancel(input) => Some(&input.run_id),
             Self::Answer(input) => Some(&input.run_id),
             Self::Withdraw(input) => Some(&input.run_id),
@@ -168,6 +180,14 @@ impl Command {
         }
     }
 
+    /// The agents it gives steps, if it gives any.
+    pub fn agents(&self) -> Option<&WorkflowStepAgentsInput> {
+        match self {
+            Self::SetAgents(input) | Self::RetryWithAgents(input) => Some(input),
+            _ => None,
+        }
+    }
+
     /// Whether it says how a question ends, rather than what becomes of the
     /// run.
     fn is_answer(&self) -> bool {
@@ -177,7 +197,9 @@ impl Command {
     fn target(&self) -> Target<'_> {
         match self {
             Self::Start(input) => Target::Start(&input.idempotency_key),
-            Self::Resume(input) => Target::Resume(&input.run_id),
+            Self::Resume(input) | Self::Pause(input) => Target::Course(&input.run_id),
+            Self::RetryWithAgents(input) => Target::Course(&input.run_id),
+            Self::SetAgents(input) => Target::Agents(&input.run_id),
             Self::Cancel(input) => match &input.question {
                 Some(question) => Target::Question(&question.question_id),
                 None => Target::Cancel(&input.run_id),
@@ -194,6 +216,11 @@ pub enum Done {
     Started(WorkflowStartResult),
     /// `false` when the run was not paused, as after someone else resumed it.
     Resumed(bool),
+    /// `false` when the run was paused already.
+    Paused(bool),
+    /// The steps have the agents they were given, and a run that was to try
+    /// them again goes on.
+    AgentsChanged,
     Cancelled,
     Decided(WorkflowDecision),
 }
@@ -233,6 +260,14 @@ impl Failure {
         }
     }
 
+    /// Why the server refused, if it did.
+    pub fn refusal(&self) -> Option<WorkflowErrorReason> {
+        match self {
+            Self::Refused(refusal) => Some(refusal.reason),
+            _ => None,
+        }
+    }
+
     /// How the question was decided, when that is why the server refused.
     fn decision(&self) -> Option<&WorkflowDecision> {
         match self {
@@ -245,13 +280,12 @@ impl Failure {
     /// longer open.
     fn settles(&self) -> bool {
         matches!(
-            self,
-            Self::Refused(WorkflowRequestError {
-                reason: WorkflowErrorReason::Decided
+            self.refusal(),
+            Some(
+                WorkflowErrorReason::Decided
                     | WorkflowErrorReason::Stale
-                    | WorkflowErrorReason::Ended,
-                ..
-            })
+                    | WorkflowErrorReason::Ended
+            )
         )
     }
 }
