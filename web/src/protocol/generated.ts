@@ -135,19 +135,24 @@ export type ProtocolMethods = {
   "vcs.switchRef": { input: vcs$SwitchRefInput; result: vcs$SwitchRefResult; };
   "workBoard.issues": { input: work_board$WorkBoardIssuesInput; result: work_board$WorkBoardIssues | work_board$WorkBoardIssuesFailure; };
   "workflows.answer": { input: workflow$WorkflowAnswerInput; result: workflow$WorkflowDecision; };
+  "workflows.approveDefinition": { input: workflow$definitions$WorkflowApproveInput; result: workflow$definitions$WorkflowDefinitionDetail; };
   "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
   "workflows.deleteTrigger": { input: workflow$triggers$WorkflowTriggerRef; result: void; };
   "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
   "workflows.pause": { input: workflow$WorkflowRunRef; result: workflow$WorkflowPauseResult; };
   "workflows.plan": { input: workflow$WorkflowPlanInput; result: workflow$WorkflowPlan; };
+  "workflows.readDefinition": { input: workflow$definitions$WorkflowDefinitionRef; result: workflow$definitions$WorkflowDefinitionDetail; };
+  "workflows.removeDefinition": { input: workflow$definitions$WorkflowDefinitionRef; result: void; };
   "workflows.removeWorktree": { input: workflow$WorkflowWorktreeRef; result: workflow$WorkflowWorktree; };
   "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
   "workflows.retryWithAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
+  "workflows.saveDraft": { input: workflow$definitions$WorkflowDraftInput; result: workflow$definitions$WorkflowDefinitionDetail; };
   "workflows.saveTrigger": { input: workflow$triggers$WorkflowTriggerSaveInput; result: workflow$triggers$WorkflowTrigger; };
   "workflows.setStepAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
   "workflows.setTriggerEnabled": { input: workflow$triggers$WorkflowTriggerSwitchInput; result: workflow$triggers$WorkflowTrigger; };
   "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
   "workflows.subscribe": { input: void; result: workflow$WorkflowRunsSnapshot; };
+  "workflows.subscribeDefinitions": { input: void; result: workflow$definitions$WorkflowDefinitionsSnapshot; };
   "workflows.subscribeRun": { input: workflow$WorkflowRunRef; result: workflow$WorkflowRunDetail; };
   "workflows.subscribeTriggers": { input: void; result: workflow$triggers$WorkflowTriggersSnapshot; };
   "workflows.withdraw": { input: workflow$WorkflowWithdrawInput; result: workflow$WorkflowDecision; };
@@ -1337,6 +1342,7 @@ export type server$EnvironmentCapabilities = {
   "customSkills"?: boolean;
   "customHooks"?: boolean;
   "workflows"?: boolean;
+  "workflowDefinitions"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;
@@ -2341,6 +2347,7 @@ export type workflow$WorkflowHistoryPage = {
   "runs": Array<workflow$WorkflowRun>;
   "next": workflow$WorkflowHistoryCursor | null;
 };
+export type workflow$WorkflowInputKind = "project" | "text" | "model" | "project_model" | "unknown";
 export type workflow$WorkflowPath = {
   "when": string | null;
   "steps": Array<string>;
@@ -2364,6 +2371,7 @@ export type workflow$WorkflowPlanStep = {
   "name": string;
   "kind": workflow$WorkflowStepKind;
   "modelSelection": shell$ModelSelection | null;
+  "access": workflow$WorkflowStepAccess | null;
   "agentEditable": boolean;
   "agentLock": workflow$agents$WorkflowAgentLock | null;
   "question": workflow$WorkflowPlanQuestion | null;
@@ -2401,6 +2409,7 @@ export type workflow$WorkflowRun = {
   "currentSteps": Array<string>;
   "pauses": number;
   "retired": boolean;
+  "definitionHash": string | null;
   "resumesAt": string | null;
   "startedAt": string;
   "updatedAt": string;
@@ -2436,6 +2445,7 @@ export type workflow$WorkflowStartInput = {
   "idempotencyKey": string;
   "title"?: string;
 };
+export type workflow$WorkflowStartKind = "manual" | "schedule" | "unknown";
 export type workflow$WorkflowStartResult = { "runId": ids$WorkflowRunId; "started": boolean; };
 export type workflow$WorkflowStep = {
   "name": string;
@@ -2451,9 +2461,31 @@ export type workflow$WorkflowStep = {
   "startedAt": string;
   "endedAt": string | null;
 };
+export type workflow$WorkflowStepAccess = {
+  "runtimeMode": string | null;
+  "worktree": string | null;
+  "publishes": boolean;
+};
 export type workflow$WorkflowStepKind = "step" | "wait" | "agent" | "ask" | "sleep" | "queue" | "unknown";
 export type workflow$WorkflowStepStatus = "queued" | "running" | "completed" | "failed" | "interrupted" | "unknown";
-export type workflow$WorkflowTemplate = { "name": string; "version": number; };
+export type workflow$WorkflowTemplate = {
+  "name": string;
+  "version": number;
+  "title": string | null;
+  "description": string | null;
+  "definitionHash": string | null;
+  "inputs": Array<workflow$WorkflowTemplateInput>;
+  "starts": Array<workflow$WorkflowStartKind>;
+  "schedule": scheduled_task$Schedule | null;
+};
+export type workflow$WorkflowTemplateInput = {
+  "name": string;
+  "kind": workflow$WorkflowInputKind;
+  "required": boolean;
+  "maxLength": number | null;
+  "defaultModel": shell$ModelSelection | null;
+  "description": string | null;
+};
 export type workflow$WorkflowThread = { "threadId": ids$ThreadId; "environmentId": string | null; };
 export type workflow$WorkflowWait = "question" | "agent" | "queue" | "unknown";
 export type workflow$WorkflowWithdrawInput = {
@@ -2485,6 +2517,46 @@ export type workflow$agents$WorkflowStepAgentsInput = {
   "runId": ids$WorkflowRunId;
   "changes": Array<workflow$agents$WorkflowStepAgentChange>;
 };
+
+export type workflow$definitions$WorkflowApproval = {
+  "version": number;
+  "hash": string;
+  "mark": workflow$definitions$WorkflowDefinitionMark;
+};
+export type workflow$definitions$WorkflowApproveInput = { "name": string; "hash": string; };
+export type workflow$definitions$WorkflowDefinition = {
+  "name": string;
+  "workflow": string;
+  "title": string | null;
+  "status": workflow$definitions$WorkflowDefinitionStatus;
+  "problem": string | null;
+  "hash": string | null;
+  "saved": workflow$definitions$WorkflowDefinitionMark | null;
+  "approved": workflow$definitions$WorkflowApproval | null;
+};
+export type workflow$definitions$WorkflowDefinitionContent = {
+  "content": Record<string, JsonValue>;
+  "template": workflow$WorkflowTemplate;
+  "plan": workflow$WorkflowPlan;
+};
+export type workflow$definitions$WorkflowDefinitionDetail = {
+  "revision": number;
+  "definition": workflow$definitions$WorkflowDefinition;
+  "draft": workflow$definitions$WorkflowDefinitionContent | null;
+  "approved": workflow$definitions$WorkflowDefinitionContent | null;
+};
+export type workflow$definitions$WorkflowDefinitionMark = {
+  "by": string | null;
+  "threadId": ids$ThreadId | null;
+  "at": string;
+};
+export type workflow$definitions$WorkflowDefinitionRef = { "name": string; };
+export type workflow$definitions$WorkflowDefinitionStatus = "draft" | "approved" | "invalid" | "missing" | "unknown";
+export type workflow$definitions$WorkflowDefinitionsSnapshot = {
+  "revision": number;
+  "definitions": Array<workflow$definitions$WorkflowDefinition>;
+};
+export type workflow$definitions$WorkflowDraftInput = { "content": Record<string, JsonValue>; "madeFrom"?: string; };
 
 export type workflow$triggers$WorkflowSkipReason = "missed" | "overlap" | "refused" | "unknown";
 export type workflow$triggers$WorkflowSkippedOccurrence = {

@@ -24,12 +24,14 @@ use tern_protocol::workflow::{
     WorkflowDecisionOutcome, WorkflowHistoryCursor, WorkflowHistoryPage, WorkflowPath,
     WorkflowPlan, WorkflowPlanQuestion, WorkflowPlanStep, WorkflowQuestion, WorkflowReference,
     WorkflowRun, WorkflowRunDetail, WorkflowRunStatus, WorkflowRunSubject, WorkflowRunsSnapshot,
-    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepKind,
-    WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowTrigger, WorkflowTriggerRun,
-    WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree, WorkflowWorktreeState,
+    WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowStep, WorkflowStepAccess,
+    WorkflowStepKind, WorkflowStepStatus, WorkflowTemplate, WorkflowThread, WorkflowTrigger,
+    WorkflowTriggerRun, WorkflowTriggersSnapshot, WorkflowWait, WorkflowWorktree,
+    WorkflowWorktreeState,
 };
 use tern_server_threads::turns::intake::model_selection;
 
+use super::agent::RUNTIME_MODE;
 use super::agents::{self, Agents, Lock};
 use super::engine::{Engine, Templates};
 use super::plan::{Ask, Choice, PlanStep, Target, Transition};
@@ -69,6 +71,7 @@ impl Engine {
                 .map(|template| WorkflowTemplate {
                     name: template.workflow.clone(),
                     version: template.version,
+                    ..WorkflowTemplate::default()
                 })
                 .collect(),
             runs: unfinished
@@ -267,6 +270,7 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
     WorkflowRun {
         resumes_at: Engine::resumes_at(&summary).map(iso),
         retired: retired(templates, &summary.workflow, summary.version),
+        definition_hash: None,
         run_id: WorkflowRunId(summary.id),
         workflow: summary.workflow,
         version: summary.version,
@@ -529,6 +533,7 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
         name: step.id.clone(),
         kind: kind(step.kind),
         model_selection: model(step, agents),
+        access: (step.kind != StepKind::Ask).then(|| access(step, agents)),
         agent_editable: lock(step) == Some(None),
         agent_lock: lock(step).flatten().map(|lock| match lock {
             Lock::Running => WorkflowAgentLock::Running,
@@ -564,6 +569,17 @@ pub(super) fn view_plan(agents: Agents<'_>, run: Option<(RunStatus, &[Step])>) -
 fn model(step: &PlanStep, agents: Agents<'_>) -> Option<ModelSelection> {
     let selection = agents.of(step)?;
     model_selection(Some(&selection)).ok().map(ModelSelection)
+}
+
+/// What the step may do.
+fn access(step: &PlanStep, agents: Agents<'_>) -> WorkflowStepAccess {
+    let mode = step.inputs.iter().find(|input| input.name == RUNTIME_MODE);
+    let mode = mode.and_then(|mode| mode.from.resolve(agents.input, agents.outputs).ok());
+    WorkflowStepAccess {
+        runtime_mode: mode.and_then(|mode| mode.as_str().map(str::to_owned)),
+        worktree: step.worktree.clone(),
+        publishes: step.publishes,
+    }
 }
 
 fn plan_question(ask: &Ask, agents: Agents<'_>) -> WorkflowPlanQuestion {

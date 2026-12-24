@@ -38,6 +38,7 @@ fn planned(steps: &[(&str, &[&[&str]])]) -> WorkflowRunDetail {
                 name: (*name).into(),
                 kind: WorkflowStepKind::Step,
                 model_selection: None,
+                access: None,
                 agent_editable: false,
                 agent_lock: None,
                 question: None,

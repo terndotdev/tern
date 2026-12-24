@@ -1,15 +1,17 @@
-//! Workflows: runs of several steps built from the server's own templates, the
-//! questions they put to a person, what starts them on a schedule, and what a
-//! client may do with them.
+//! Workflows: runs of several steps built from the server's own templates and
+//! from the definitions people approved, the questions they put to a person,
+//! what starts them on a schedule, and what a client may do with them.
 //!
 //! Methods and fields named as in `upstream/packages/contracts/src/workflow.ts`
 //! mean the same there. tern adds the methods that start and plan a run,
 //! withdraw a question, page through the runs that have ended, follow one run,
-//! pause it, give its steps other agents, remove a worktree it made, and save
-//! what starts runs on a schedule.
+//! pause it, give its steps other agents, remove a worktree it made, save
+//! what starts runs on a schedule, and write and approve definitions.
 //!
 //! - A client names a template and its inputs, and never sends a plan, a path
-//!   or a command: the server builds every plan from its own templates.
+//!   or a command: the server builds every plan from its own templates or from
+//!   a definition a person approved ([`READ_WORKFLOW_DEFINITION`]), whose
+//!   steps have no commands either.
 //! - Everything read says at which `revision` of the server's workflow records
 //!   it was read. A revision only goes up, also across a restart of the
 //!   server, and each item holds all of what it is about, so a client keeps
@@ -23,11 +25,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::ids::{ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId};
+use crate::scheduled_task::Schedule;
 use crate::shell::ModelSelection;
 
 pub use agents::{
     RETRY_WORKFLOW_STEPS, SET_WORKFLOW_STEP_AGENTS, WorkflowAgentLock, WorkflowStepAgentChange,
     WorkflowStepAgentsInput,
+};
+pub use definitions::{
+    APPROVE_WORKFLOW_DEFINITION, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION,
+    SAVE_WORKFLOW_DRAFT, SUBSCRIBE_WORKFLOW_DEFINITIONS, WorkflowApproval, WorkflowApproveInput,
+    WorkflowDefinition, WorkflowDefinitionContent, WorkflowDefinitionDetail,
+    WorkflowDefinitionMark, WorkflowDefinitionRef, WorkflowDefinitionStatus,
+    WorkflowDefinitionsSnapshot, WorkflowDraftInput,
 };
 pub use triggers::{
     DELETE_WORKFLOW_TRIGGER, MAX_WORKFLOW_INTERVAL_MS, SAVE_WORKFLOW_TRIGGER,
@@ -37,6 +47,7 @@ pub use triggers::{
 };
 
 mod agents;
+mod definitions;
 mod triggers;
 
 /// Streams [`WorkflowRunsSnapshot`]s, a whole one each time it changes.
@@ -92,11 +103,85 @@ pub fn supersedes(revision: u64, held: Option<u64>) -> bool {
     held.is_none_or(|held| revision >= held)
 }
 
-/// One version of a template a run can be started from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One version of a template a run can be started from: one of the server's
+/// own, or a definition's that a person approved.
+///
+/// A server from before definitions sends the name and the version alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkflowTemplate {
     pub name: String,
     pub version: u32,
+    /// What its definition calls it. `None` for one of the server's own, which
+    /// clients name in the user's language.
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Names the content of its definition. `None` for one of the server's
+    /// own.
+    #[serde(default)]
+    pub definition_hash: Option<String>,
+    /// What a start gives it, in the order to ask for it.
+    #[serde(default)]
+    pub inputs: Vec<WorkflowTemplateInput>,
+    /// What may start it.
+    #[serde(default)]
+    pub starts: Vec<WorkflowStartKind>,
+    /// When its definition says a schedule could start it, for the form of a
+    /// new one. It starts nothing by itself.
+    #[serde(default)]
+    pub schedule: Option<Schedule>,
+}
+
+/// What a template can be started by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowStartKind {
+    /// [`START_WORKFLOW`].
+    Manual,
+    /// A [`WorkflowTrigger`]. The server refuses one all the same when a step
+    /// of the plan publishes something ([`WorkflowStepAccess::publishes`]).
+    Schedule,
+    #[serde(other)]
+    Unknown,
+}
+
+/// An input of a template. A role of the agents that do its steps is one too,
+/// of a kind that names a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTemplateInput {
+    /// Its key in [`WorkflowStartInput::input`].
+    pub name: String,
+    pub kind: WorkflowInputKind,
+    /// A start can still leave out what has a
+    /// [`default_model`](Self::default_model), and a model that is the
+    /// project's then.
+    pub required: bool,
+    /// How long its text can be, in UTF-16 units.
+    #[serde(default)]
+    pub max_length: Option<u32>,
+    /// The agent a role has when a start names no other.
+    #[serde(default)]
+    pub default_model: Option<ModelSelection>,
+    /// For the person who fills it in.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowInputKind {
+    /// The id of a project of the server.
+    Project,
+    Text,
+    /// A [`ModelSelection`].
+    Model,
+    /// The same, and the model of the project when a start leaves it out.
+    ProjectModel,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,8 +263,13 @@ pub struct WorkflowRun {
     /// How many times in a row a failing step has paused it.
     pub pauses: u32,
     /// The server no longer has its version of the template, so it cannot go
-    /// on until a server that does runs it.
+    /// on until a server that does runs it. A run of a definition keeps that,
+    /// and never retires.
     pub retired: bool,
+    /// Names the content of the definition it follows to its end, whatever
+    /// becomes of that. `None` for a run of one of the server's own templates.
+    #[serde(default)]
+    pub definition_hash: Option<String>,
     /// When a paused run is resumed without anyone asking. `None` when it
     /// waits for a person.
     #[serde(default)]
@@ -276,9 +366,14 @@ pub struct WorkflowPlanStep {
     pub name: String,
     pub kind: WorkflowStepKind,
     /// What an agent step runs on, or ran on once it has. `None` when an
-    /// earlier step decides it and has not yet.
+    /// earlier step decides it and has not yet, or a start does and there is
+    /// none, as in a definition's plan.
     #[serde(default)]
     pub model_selection: Option<ModelSelection>,
+    /// What the step may do. `None` for a question, which does nothing, and
+    /// from a server from before definitions.
+    #[serde(default)]
+    pub access: Option<WorkflowStepAccess>,
     /// Whether [`SET_WORKFLOW_STEP_AGENTS`] can give the step another agent
     /// now: it is an agent step of a run that has not come to it, or it waits
     /// for its first turn. `false` from a server without that method.
@@ -294,6 +389,23 @@ pub struct WorkflowPlanStep {
     /// Where the run goes from here. One path, or one for each outcome the plan
     /// tells apart.
     pub next: Vec<WorkflowPath>,
+}
+
+/// What a step may do, for a person to know before a run starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStepAccess {
+    /// The access mode its agent works in. `None` for work the server does
+    /// itself, which only reads, and when an earlier step decides it.
+    #[serde(default)]
+    pub runtime_mode: Option<String>,
+    /// The run's own worktree its agent works in, by the plan's name for it.
+    /// `None` for the project's own folder.
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// Whether it may send something where others see it without a person
+    /// being asked then, so no schedule starts its workflow.
+    pub publishes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -601,13 +713,13 @@ pub enum WorkflowErrorReason {
     /// The request cannot be done as it was made, such as an input that is
     /// missing, too long or not the template's.
     Invalid,
-    /// The template, the project, the provider, the run, its worktree or the
-    /// trigger is not on the server.
+    /// The template, its definition, the project, the provider, the run, its
+    /// worktree or the trigger is not on the server.
     NotFound,
     /// The run has ended, so it cannot change.
     Ended,
-    /// The question was asked again, or the trigger or a step's agent was
-    /// changed, since the client read it.
+    /// The question was asked again, or the trigger, a step's agent or the
+    /// draft of a definition was changed, since the client read it.
     Stale,
     /// A step whose agent was to change has started, so it keeps the one it
     /// has.
