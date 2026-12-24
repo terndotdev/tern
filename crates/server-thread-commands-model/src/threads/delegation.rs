@@ -1203,6 +1203,10 @@ pub enum Disposal<'a> {
         run_id: &'a str,
         parent_run_id: Option<&'a str>,
     },
+    /// Settle (`dispatchQueuedRunCancel` with `"cohort"`): the whole cohort of `parent_run_id`,
+    /// whose queued wake the settle cancels, `disposed`, so a sibling's late result cannot
+    /// unsettle the thread.
+    Settle { parent_run_id: &'a str },
     /// Archive (`disposeAllDelegatedCompletionCohorts`): every cohort, and the runs of tasks not
     /// settled yet, `disposed`.
     Archive,
@@ -1265,7 +1269,9 @@ pub fn dispose_cohorts<R: Reads>(
         .collect();
     for task in &tasks {
         let counts = match disposal {
-            Disposal::Stop | Disposal::Interrupt { .. } => !delivery_settled(task),
+            Disposal::Stop | Disposal::Interrupt { .. } | Disposal::Settle { .. } => {
+                !delivery_settled(task)
+            }
             // `settledSubagent`: ended, delivered, and its run done.
             Disposal::Archive => {
                 !(task_terminal(task)
@@ -1281,12 +1287,13 @@ pub fn dispose_cohorts<R: Reads>(
             cohort_runs.push(run_id.to_owned());
         }
     }
-    if let Disposal::Interrupt {
-        run_id,
-        parent_run_id,
-    } = disposal
-    {
-        cohort_runs.retain(|id| id == run_id || Some(id.as_str()) == parent_run_id);
+    match disposal {
+        Disposal::Interrupt {
+            run_id,
+            parent_run_id,
+        } => cohort_runs.retain(|id| id == run_id || Some(id.as_str()) == parent_run_id),
+        Disposal::Settle { parent_run_id } => cohort_runs.retain(|id| id == parent_run_id),
+        Disposal::Stop | Disposal::Archive | Disposal::Delete => {}
     }
     let disposition = if stopping { "stopped" } else { "disposed" };
     for run_id in cohort_runs {
@@ -1308,8 +1315,8 @@ pub fn dispose_cohorts<R: Reads>(
             Value::Null,
         );
         events.push(run_event(thread_id, run_with_cohort(run, next), now));
-        // Stop takes the queued wake off the queue too; archive and delete cancel it with the
-        // rest of the queue.
+        // Stop takes the queued wake off the queue too; settle, archive and delete cancel it
+        // with the rest of the queue.
         if stopping
             && let Some(message_id) =
                 previous.and_then(|cohort| cohort["delivery"]["messageId"].as_str())

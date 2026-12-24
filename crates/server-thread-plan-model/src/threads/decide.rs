@@ -8,7 +8,8 @@
 //! applied and nothing is written. Provider sessions a command detaches get a
 //! `provider-session.detached` event and a `provider-session.detach` effect. The events archive
 //! and delete add for the thread's runs and delegated cohorts read the store, so `decide` puts
-//! them right after the thread's own event (`decide::SPLICE_AT`).
+//! them right after the thread's own event (`decide::SPLICE_AT`), and what a settle ends, its
+//! automatic queued runs (`automatic_queued_runs`) and open questions, before it.
 
 use serde_json::{Map, Value, json};
 use tern_server_projection_model::shell::schemas::{
@@ -20,7 +21,7 @@ use tern_server_wire::time::{iso, parse_millis};
 
 use super::control::latest_executed;
 use super::opens::record_open;
-use super::plan::{Effect, Event, Plan, Refusal, not_applied, not_applied_yet};
+use super::plan::{Effect, Event, Plan, Refusal, not_applied};
 use super::work::{BoundSession, QueuedMessage, Work};
 use crate::turns::selection::{Plan as Selection, Transition};
 
@@ -360,6 +361,21 @@ pub fn detaching(mutation: &Mutation<'_>, bound: &[BoundSession]) -> Vec<BoundSe
         .into_iter()
         .filter(|session| session.status != "stopped" && session.status != "error")
         .cloned()
+        .collect()
+}
+
+/// The queued runs a settle cancels, since nobody waits for them to be sent: an agent's message, a
+/// wake, a delegated result or a scheduled task's prompt. Any other is the user's, which holds the
+/// settle back.
+pub fn automatic_queued_runs(queued: &[QueuedRun]) -> Vec<&str> {
+    queued
+        .iter()
+        .filter(|run| {
+            run.message.as_ref().is_some_and(|message| {
+                message.user && (!message.created_by_user || message.automatic)
+            })
+        })
+        .map(|run| run.id.as_str())
         .collect()
 }
 
@@ -1015,7 +1031,8 @@ fn check_limit_recovery(
     Ok(())
 }
 
-/// The settle refusals that read the thread's runs and requests.
+/// The settle refusals that read the thread's runs and requests. Automatic queued runs and
+/// questions that take their answer as a message hold nothing back: the settle cancels them.
 fn check_settle(
     id: &str,
     facts: &Facts,
@@ -1029,19 +1046,7 @@ fn check_settle(
             "The thread received another run before settlement.".to_owned(),
         ));
     }
-    let mut automatic_queued = 0;
-    let mut user_queued = false;
-    for run in &facts.queued {
-        let automatic = run
-            .message
-            .as_ref()
-            .is_some_and(|message| message.user && (!message.created_by_user || message.automatic));
-        if automatic {
-            automatic_queued += 1;
-        } else {
-            user_queued = true;
-        }
-    }
+    let user_queued = automatic_queued_runs(&facts.queued).len() < facts.queued.len();
     let running = running(work);
     let blocking_request = work.pending_requests.iter().any(|request| {
         request.kind != "user_input" || request.capability.as_deref() != Some("message")
@@ -1065,11 +1070,6 @@ fn check_settle(
     };
     if let Some(blocker) = blocker {
         return Err(Refusal::Dispatch(format!("Thread {id} {blocker}")));
-    }
-    if automatic_queued > 0 || !work.pending_requests.is_empty() {
-        return Err(not_applied_yet(
-            "settling a thread with automatic queued runs or open questions",
-        ));
     }
     Ok(())
 }
