@@ -332,6 +332,7 @@ impl Own {
             };
             let store = WorkflowStore::new(db.clone());
             let worktrees = workspace::Workspaces::new(threads.clone(), store.clone());
+            let workflow_definitions = state.join("workflows");
             let state = state.clone();
             let steps = agent::AgentSteps::new(
                 threads.clone(),
@@ -342,6 +343,8 @@ impl Own {
                 }),
                 Arc::new(builtin::BuiltinSteps::new(worktrees.clone())),
             );
+            // What people and agents define stays beside the settings.
+            let templates = templates.with_definitions(workflow_definitions);
             let engine = engine::Engine::new(store, templates, Arc::new(steps));
             (engine, worktrees)
         };

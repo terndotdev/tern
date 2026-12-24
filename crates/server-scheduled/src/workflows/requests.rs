@@ -8,6 +8,8 @@
 //!   in here, so the run keeps the one it started with.
 //! - `agents` has what they ask of the agents of a run's steps, each checked against what its step
 //!   needs of one.
+//! - `definitions` has what they ask of the workflows people and agents define: to read one, save a
+//!   draft, approve it by its hash and remove it.
 //! - `triggers` has what they ask of the schedules that start workflows, whose inputs are checked
 //!   the same way when a person saves one or turns one on.
 //! - What a request changes is carried through on a task of its own, so a client that goes away
@@ -16,6 +18,7 @@
 //!   inside the server goes to its log, not to the client.
 
 mod agents;
+mod definitions;
 mod triggers;
 
 use std::collections::HashMap;
@@ -29,14 +32,15 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
-    ANSWER_WORKFLOW_QUESTION, CANCEL_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN,
-    PLAN_WORKFLOW, REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS,
-    SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS, SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW,
-    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowAnswerInput, WorkflowCancelInput,
-    WorkflowDecision, WorkflowErrorReason, WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan,
-    WorkflowPlanInput, WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef,
-    WorkflowStartInput, WorkflowStartResult, WorkflowWithdrawInput, WorkflowWorktree,
-    WorkflowWorktreeRef,
+    ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN,
+    DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION,
+    REMOVE_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN,
+    RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_DRAFT, SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS,
+    SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
+    WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
+    WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan, WorkflowPlanInput,
+    WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput,
+    WorkflowStartResult, WorkflowWithdrawInput, WorkflowWorktree, WorkflowWorktreeRef,
 };
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::model_selection;
@@ -144,6 +148,22 @@ async fn answered(
         DELETE_WORKFLOW_TRIGGER => {
             let input = read(payload)?;
             exit(carried(async move { triggers::delete(&engine, input).await }).await)
+        }
+        READ_WORKFLOW_DEFINITION => {
+            let input = read(payload)?;
+            exit(definitions::read(&engine, input).await)
+        }
+        SAVE_WORKFLOW_DRAFT => {
+            let input = read(payload)?;
+            exit(carried(async move { definitions::save(&engine, input, who).await }).await)
+        }
+        APPROVE_WORKFLOW_DEFINITION => {
+            let input = read(payload)?;
+            exit(carried(async move { definitions::approve(&engine, input, who).await }).await)
+        }
+        REMOVE_WORKFLOW_DEFINITION => {
+            let input = read(payload)?;
+            exit(carried(async move { definitions::remove(&engine, input, who).await }).await)
         }
         _ => Answer::Defect(format!("Unknown request tag: {method}")),
     })
