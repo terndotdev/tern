@@ -517,6 +517,22 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_profile_reads_the_users_own_skills() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = tern_server_paths::canonicalize(scratch.path()).unwrap();
+        let (home, profile) = (root.join("home"), root.join("profile"));
+        for folder in skill_folders(&home.join(".gemini")) {
+            std::fs::create_dir_all(folder.join("review")).unwrap();
+            std::fs::write(folder.join("review").join("SKILL.md"), "mine").unwrap();
+        }
+        link_user_config(&profile, &home);
+        for folder in skill_folders(&profile) {
+            let skill = std::fs::read_to_string(folder.join("review").join("SKILL.md"));
+            assert_eq!(skill.unwrap(), "mine");
+        }
+    }
+
+    #[test]
     fn a_helper_path_python_would_split_is_refused() {
         let split = if cfg!(windows) {
             r"C:\Apps\te;rn"

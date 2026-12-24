@@ -20,7 +20,9 @@ use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
 /// Makes `link` a junction to the folder at `target`, an absolute path on a
 /// drive of this computer.
 pub(super) fn make(target: &Path, link: &Path) -> io::Result<()> {
-    let data = reparse_data(target)?;
+    // The file system follows the path as it is written, and knows no `/` or
+    // `..`, which Windows' own functions take.
+    let data = reparse_data(&std::path::absolute(target)?)?;
     std::fs::create_dir(link)?;
     let made = set(link, &data);
     if made.is_err() {

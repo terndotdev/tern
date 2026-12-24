@@ -237,7 +237,8 @@ mod tests {
     #[test]
     fn a_folder_shares_content_and_sessions_and_keeps_its_own() {
         let scratch = tempfile::tempdir().unwrap();
-        let home = scratch.path().join("home");
+        // Windows takes this `/` too, but a junction's own path may not hold one.
+        let home = scratch.path().join("user/home");
         let folder = scratch.path().join("folder");
         fs::create_dir_all(home.join("skills")).unwrap();
         fs::create_dir_all(&folder).unwrap();
