@@ -97,6 +97,8 @@ method terminal.clear takes terminal::ClearInput gives terminal::AttachEvent
 method terminal.close takes terminal::CloseInput
 method terminal.resize takes terminal::ResizeInput
 method terminal.write takes terminal::WriteInput
+method tern.backup.export takes backup::BackupExportInput gives backup::BackupExported
+method tern.backup.survey gives backup::BackupFolders, backup::BackupSurvey
 method tern.performance.subscribe takes performance::Mode gives performance::Pressure, performance::Sample
 method tern.threadResources.subscribe takes thread_resources::SubscribeInput gives thread_resources::Sample
 method vcs.createRef takes vcs::CreateRefInput gives vcs::CreateRefResult
@@ -129,6 +131,7 @@ method workflows.withdraw takes workflow::WorkflowWithdrawInput gives workflow::
 
 # Other texts both sides know
 text "\n\n[truncated]"
+text "BackupError"
 text "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again."
 text "antigravity"
 text "cached"
@@ -210,6 +213,74 @@ type attachments::CreateUploadUrlInput (written) = {
 type attachments::UploadUrl (read) = {
   attachmentId: string
   relativeUrl: string
+}
+type backup::BackupAgent (read and written) = one of {
+  "claude"
+  "codex"
+  "gemini"
+}
+type backup::BackupAgentSize (read and written) = {
+  agent: backup::BackupAgent
+  size: backup::BackupSize
+}
+type backup::BackupError (read and written) = {
+  _tag: string
+  reason: backup::BackupErrorReason
+  message: string
+  paths?: array<string> (as read)
+  paths: array<string> (as written)
+}
+type backup::BackupErrorReason (read and written) = one of {
+  "notAllowed"
+  "running"
+  "nothing"
+  "damaged"
+  "folder"
+  "disk"
+}
+type backup::BackupExportInput (read and written) = {
+  path: string
+  folders: backup::BackupFolders
+  sections: array<backup::BackupSection>
+  agents?: array<backup::BackupAgent> (as read)
+  agents: array<backup::BackupAgent> (as written)
+}
+type backup::BackupExported (read and written) = {
+  path: string
+  bytes: u64
+  leftOut: array<backup::BackupLeftOut>
+}
+type backup::BackupFolders (read and written) = {
+  config: string
+  data: string
+}
+type backup::BackupLeftOut (read and written) = {
+  path: string
+  reason: backup::BackupLeftOutReason
+}
+type backup::BackupLeftOutReason (read and written) = one of {
+  "credential"
+  "link"
+  "tooLarge"
+  "unreadable"
+}
+type backup::BackupSection (read and written) = one of {
+  "app"
+  "server"
+  "chats"
+}
+type backup::BackupSectionSize (read and written) = {
+  section: backup::BackupSection
+  size: backup::BackupSize
+}
+type backup::BackupSize (read and written) = {
+  files: u64
+  bytes: u64
+}
+type backup::BackupSurvey (read and written) = {
+  sections: array<backup::BackupSectionSize>
+  agents: array<backup::BackupAgentSize>
+  runningThreads: u32
 }
 type command::Command (written) = one of tagged by "type" {
   "message.dispatch" {

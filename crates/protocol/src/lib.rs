@@ -6,6 +6,7 @@
 
 pub mod activity;
 pub mod attachments;
+pub mod backup;
 pub mod command;
 pub mod context_links;
 pub mod device;
