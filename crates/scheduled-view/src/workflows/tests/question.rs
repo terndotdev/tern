@@ -40,7 +40,7 @@ fn on(workflows: Workflows, cx: &mut TestAppContext) -> Shown<'_> {
 }
 
 impl Shown<'_> {
-    fn write(&mut self, text: &str) {
+    pub(super) fn write(&mut self, text: &str) {
         self.cx.simulate_input(text);
         self.draw();
     }

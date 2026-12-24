@@ -20,7 +20,7 @@ use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
     WorkflowHistoryCursor, WorkflowQuestion, WorkflowRun, WorkflowRunDetail, WorkflowRunsSnapshot,
-    WorkflowStartResult, WorkflowStepStatus, WorkflowTemplate, supersedes,
+    WorkflowStepStatus, WorkflowTemplate, supersedes,
 };
 
 use super::older::{Older, OlderPage, PageId};
@@ -496,19 +496,16 @@ impl Workflows {
         }
     }
 
-    /// Takes in how the server answered a start, for the one that asked and
+    /// Takes in how the server answered a command, for the one that asked and
     /// shows what came of it. So one that failed is not kept.
-    pub fn finish_start(&mut self, answer: Answer) -> Result<WorkflowStartResult, Failure> {
+    pub fn finish_asked(&mut self, answer: Answer) -> Result<Done, Failure> {
         let command = answer.command;
         let failure = answer.result.as_ref().err().cloned();
-        match self.finish(answer) {
-            Some(Done::Started(started)) => Ok(started),
-            _ => {
-                self.dismiss(command);
-                // Without one it started on a server that is another one now.
-                Err(failure.unwrap_or(Failure::Unanswered))
-            }
-        }
+        self.finish(answer).ok_or_else(|| {
+            self.dismiss(command);
+            // Without one it was done by a server that is another one now.
+            failure.unwrap_or(Failure::Unanswered)
+        })
     }
 
     /// Takes the question `command` was about off those that are open, and

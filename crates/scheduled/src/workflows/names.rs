@@ -14,6 +14,10 @@ use texts::{Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts, Words};
 
 mod texts;
 
+/// The workflow that has two models answer one question, by the id its server
+/// gives it.
+pub(crate) const SECOND_OPINION: &str = "second-opinion";
+
 /// Ends a line of Markdown that the next one does not continue.
 const LINE_BREAK: &str = "  ";
 

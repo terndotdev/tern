@@ -18,14 +18,15 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::WorkflowThread;
-use tern_scheduled::workflows::Filter;
+use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
+use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
@@ -39,7 +40,7 @@ use text::t;
 mod activity;
 mod agents;
 mod flow;
-pub mod launcher;
+mod launcher;
 mod library;
 mod list;
 pub(crate) mod marks;
@@ -141,6 +142,20 @@ pub trait Host {
     fn approve(&self, hash: &str, cx: &mut App);
     /// Deletes the definition `name` (`Workflows::remove_definition`).
     fn remove_definition(&self, name: &str, cx: &mut App);
+    /// The project the user came to the page from, if one was open.
+    fn current_project(&self, cx: &App) -> Option<ProjectId>;
+    /// What `workflow` takes (`server::startable`).
+    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>>;
+    /// Sends `command` for a form, which shows what came of it
+    /// (`Workflows::finish_asked`).
+    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>>;
+}
+
+/// Where a part of the page leads to.
+#[derive(Debug, Clone)]
+enum Go {
+    /// A run that just started.
+    Run(WorkflowRunId),
 }
 
 /// What the page shows under its header.
@@ -185,7 +200,7 @@ pub struct WorkflowsPage {
     bounds: Bounds<Pixels>,
     /// Where the open run is drawn, below the way back to the list.
     view: Bounds<Pixels>,
-    _focus_lost: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl WorkflowsPage {
@@ -202,6 +217,9 @@ impl WorkflowsPage {
         let decisions = cx.new(|_| Decisions::new(app.clone(), stops.clone()));
         let focus = cx.focus_handle();
         let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), cx));
+        let leads = cx.subscribe_in(&library, window, |page, _, go, window, cx| {
+            page.go(go.clone(), window, cx)
+        });
         Self {
             app,
             focus,
@@ -221,7 +239,7 @@ impl WorkflowsPage {
             clock: None,
             bounds: Bounds::default(),
             view: Bounds::default(),
-            _focus_lost: focus_lost,
+            _subscriptions: [focus_lost, leads],
         }
     }
 
@@ -232,6 +250,23 @@ impl WorkflowsPage {
         self.filter = None;
         self.reveal = true;
         self.arrived = true;
+        cx.notify();
+    }
+
+    /// Follows a part of the page to where it leads.
+    fn go(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
+        let (app, focus) = (self.app.clone(), self.focus.clone());
+        match go {
+            Go::Run(run) => {
+                self.section = Section::Runs;
+                self.filter = None;
+                // The app reaches the page, which is busy with this.
+                window.defer(cx, move |window, cx| {
+                    focus.focus(window, cx);
+                    app.open_run(Some(run), cx);
+                });
+            }
+        }
         cx.notify();
     }
 
@@ -514,7 +549,15 @@ pub fn planned_agent(cx: &App) -> &'static str {
     agents::text::t(cx).planned
 }
 
-/// What `workflow` and its parts are called in the language the window shows.
+/// What `workflow` is called: as its definition says, or in the user's language
+/// when it is one of tern's own.
+pub(crate) fn workflow_title<'a>(workflows: &'a Workflows, workflow: &'a str, cx: &App) -> &'a str {
+    let offered = workflows.offered(workflow);
+    let title = offered.and_then(|template| template.title.as_deref());
+    title.unwrap_or_else(|| names(workflow, cx).workflow())
+}
+
+/// What the parts of `workflow` are called in the language the window shows.
 pub(crate) fn names<'a>(workflow: &'a str, cx: &App) -> Names<'a> {
     Names::of(workflow, tern_ui::text::locale(cx))
 }

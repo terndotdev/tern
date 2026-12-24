@@ -47,7 +47,7 @@ pub(crate) fn project(
 /// The models under their providers, with `none` as the label until one is
 /// chosen.
 pub(crate) fn model(
-    id: &'static str,
+    id: impl Into<SharedString>,
     models: &[ModelChoice],
     current: Option<&ModelSelection>,
     none: &'static str,
@@ -55,8 +55,9 @@ pub(crate) fn model(
 ) -> AnyElement {
     let label = current.map_or_else(|| none.to_owned(), |current| model_name(models, current));
     let (models, current) = (models.to_vec(), current.cloned());
-    Button::new(id)
-        .debug_selector(|| id.into())
+    let id = id.into();
+    Button::new(id.clone())
+        .debug_selector(move || id.to_string())
         .outline()
         .small()
         .label(label)

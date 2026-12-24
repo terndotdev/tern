@@ -22,7 +22,7 @@ use tern_ui::room::in_room;
 
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
-use super::{Host, LIST_WIDTH, NARROW, flow, list, marks, names};
+use super::{Go, Host, LIST_WIDTH, NARROW, flow, list, marks, names};
 use text::t;
 
 mod detail;
@@ -46,6 +46,8 @@ pub(super) struct LibraryPane {
     /// Where the open workflow is drawn, below the way back to the list.
     view: Bounds<Pixels>,
 }
+
+impl EventEmitter<Go> for LibraryPane {}
 
 impl LibraryPane {
     pub(super) fn new(app: Rc<dyn Host>, focus: FocusHandle, cx: &Context<Self>) -> Self {
@@ -167,14 +169,18 @@ impl LibraryPane {
     }
 
     /// A line over workflows that may have changed since, which says why they
-    /// are not up to date.
+    /// are not up to date, or over some that wait for the server's switch.
     fn render_notice(&self, library: &Library, cx: &App) -> Option<Div> {
-        if !library.is_stale() {
-            return None;
-        }
         let text = t(cx);
         let theme = cx.theme();
         let line = list::notice_line(cx);
+        if !library.is_stale() {
+            let off = library.has_definitions() && !self.app.is_on(cx);
+            return off.then(|| {
+                line.child(div().min_w_0().child(text.off))
+                    .child(list::open_setting(&self.app, cx).xsmall())
+            });
+        }
         let warning = |message: String| {
             line.bg(theme.warning.opacity(0.08))
                 .child(div().min_w_0().child(message))

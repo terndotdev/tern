@@ -555,7 +555,7 @@ fn a_start_answers_the_one_that_asked_and_leaves_nothing_behind() {
     let answered = |workflows: &mut Workflows, result: Result<Done, Failure>| {
         let command = workflows.begin(start()).unwrap();
         assert!(workflows.begin(start()).is_none(), "one is on its way");
-        workflows.finish_start(Answer { command, result })
+        workflows.finish_asked(Answer { command, result })
     };
     let mut workflows = loaded();
     assert_eq!(
@@ -568,8 +568,8 @@ fn a_start_answers_the_one_that_asked_and_leaves_nothing_behind() {
         run_id: id("run-6"),
         started: true,
     };
-    let done = Done::Started(started.clone());
-    assert_eq!(answered(&mut workflows, Ok(done.clone())), Ok(started));
+    let done = Done::Started(started);
+    assert_eq!(answered(&mut workflows, Ok(done.clone())), Ok(done.clone()));
     assert!(workflows.commands().is_empty());
 
     // The run it made is on a server that is not there any more.
@@ -577,7 +577,7 @@ fn a_start_answers_the_one_that_asked_and_leaves_nothing_behind() {
     connect(&mut workflows, "home-reinstalled");
     let result = Ok(done);
     assert_eq!(
-        workflows.finish_start(Answer { command, result }),
+        workflows.finish_asked(Answer { command, result }),
         Err(Failure::Unanswered)
     );
 }

@@ -31,7 +31,9 @@ fn open(workflows: &Workflows) -> &OpenEntry {
 fn sample() -> Sample {
     Sample {
         project: ProjectId("project-1".into()),
-        model: ModelSelection(json!({"instanceId": "codex", "model": "gpt-5"})),
+        models: vec![ModelSelection(
+            json!({"instanceId": "codex", "model": "gpt-5"}),
+        )],
     }
 }
 
@@ -257,10 +259,10 @@ fn a_workflow_of_terns_own_is_planned_with_a_project_of_the_server() {
     // The server has one now.
     let (id, ask) = workflows.begin_read(Some(&sample())).unwrap();
     assert!(!open(&workflows).needs_project());
-    let Ask::Plan(asked) = ask else {
+    let Ask::Plan(_, asked) = ask else {
         panic!("{ask:?}")
     };
-    let asked: Vec<_> = asked.input.keys().map(String::as_str).collect();
+    let asked: Vec<_> = asked.keys().map(String::as_str).collect();
     let required = [
         "project",
         "brief",

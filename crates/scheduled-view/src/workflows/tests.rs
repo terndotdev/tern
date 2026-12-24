@@ -1,6 +1,7 @@
 //! The page under the pointer and the keyboard, on fake runs.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
@@ -8,14 +9,15 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement as _,
-    KeyBinding, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window, px,
-    size,
+    KeyBinding, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext, Window,
+    px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
-use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowThread};
+use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId};
+use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread};
 use tern_scheduled::testing;
+use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
@@ -27,8 +29,12 @@ mod agents;
 mod fan_out;
 mod first_frame;
 mod flow;
+mod launcher;
 mod library;
 mod question;
+
+/// How long the server takes to answer a form.
+const ANSWERS_IN: Duration = Duration::from_millis(50);
 
 /// The app's side of the page.
 struct Fake {
@@ -40,6 +46,9 @@ struct Fake {
     picker_open: bool,
     /// What went to the server, oldest first.
     sent: Vec<(CommandId, Command)>,
+    /// What a form sent, and why the next one fails.
+    carried_out: Vec<Command>,
+    fails: Option<Failure>,
 }
 
 impl Fake {
@@ -189,6 +198,30 @@ impl Host for FakeHost {
             fake.send(|workflows| workflows.remove_definition(name))
         });
     }
+
+    fn current_project(&self, _: &App) -> Option<ProjectId> {
+        None
+    }
+
+    fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
+        let workflows = self.0.read(cx).workflows.as_ref().unwrap();
+        Task::ready(testing::startable(workflows, workflow, Timestamp::now()))
+    }
+
+    fn carry_out(&self, command: Command, cx: &mut App) -> Task<Result<Done, Failure>> {
+        let failure = self.0.update(cx, |fake, _| {
+            fake.carried_out.push(command);
+            fake.fails.take()
+        });
+        let started = WorkflowStartResult {
+            run_id: WorkflowRunId("run-1".into()),
+            started: true,
+        };
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(ANSWERS_IN).await;
+            failure.map_or(Ok(Done::Started(started)), Err)
+        })
+    }
 }
 
 /// The page in a window `width` wide, focused as the app opens it.
@@ -210,6 +243,8 @@ impl<'a> Shown<'a> {
                 asked: Vec::new(),
                 picker_open: false,
                 sent: Vec::new(),
+                carried_out: Vec::new(),
+                fails: None,
             })
         });
         let host = Rc::new(FakeHost(fake.clone()));

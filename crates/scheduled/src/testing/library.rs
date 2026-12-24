@@ -19,6 +19,7 @@ use tern_protocol::workflow::{
 };
 
 use super::{PROJECT, shaped_runs, shaped_workflows};
+use crate::workflows::launch::{Startable, Unready};
 use crate::workflows::server::Answer;
 use crate::workflows::state::library::{Ask, Browsing, Reading, Said, Sample};
 use crate::workflows::state::{CommandId, Workflows};
@@ -185,17 +186,39 @@ pub fn keep_definitions(workflows: &mut Workflows, keeps: bool) {
     workflows.config(&serde_json::from_value(config).expect("a server's config"));
 }
 
+/// What the plans in `library.json` were asked with.
+fn sample() -> Sample {
+    Sample {
+        project: ProjectId(PROJECT.into()),
+        models: vec![ModelSelection(
+            json!({"instanceId": "codex", "model": "gpt-5.4"}),
+        )],
+    }
+}
+
 /// Takes in what the user does in the library, and answers for the workflow
 /// that opens as the server of [`workflow_library`] would.
 pub fn browse_workflows(workflows: &mut Workflows, browsing: Browsing, now: Timestamp) {
     workflows.browse(browsing);
-    let sample = Sample {
-        project: ProjectId(PROJECT.into()),
-        model: ModelSelection(json!({"instanceId": "codex", "model": "gpt-5"})),
-    };
-    let Some((id, ask)) = workflows.begin_read(Some(&sample)) else {
-        return;
-    };
+    if let Some((id, ask)) = workflows.begin_read(Some(&sample())) {
+        let result = say(&ask, now);
+        workflows.take_read(Reading { id, result });
+    }
+}
+
+/// What `workflow` takes, as the server of [`workflow_library`] says it.
+pub fn startable(
+    workflows: &Workflows,
+    workflow: &str,
+    now: Timestamp,
+) -> Result<Startable, Unready> {
+    let ask = workflows.ask(workflow, Some(&sample()));
+    let ask = ask.ok_or(Unready::Gone)??;
+    let said = say(&ask, now)?;
+    Startable::of(ask, said).ok_or(Unready::Gone)
+}
+
+fn say(ask: &Ask, now: Timestamp) -> Result<Said, Failure> {
     let gone = || {
         Failure::Refused(WorkflowRequestError {
             reason: WorkflowErrorReason::NotFound,
@@ -203,16 +226,15 @@ pub fn browse_workflows(workflows: &mut Workflows, browsing: Browsing, now: Time
             decision: None,
         })
     };
-    let result = match ask {
+    match ask {
         Ask::Definition(asked) => workflow_definition(&asked.name, now)
             .map(|detail| Said::Definition(Box::new(detail)))
             .ok_or_else(gone),
-        Ask::Plan(asked) => {
-            let plan = recorded(&format!("/plans/{}", asked.workflow));
+        Ask::Plan(template, _) => {
+            let plan = recorded(&format!("/plans/{}", template.name));
             Ok(Said::Plan(serde_json::from_value(plan).expect("a plan")))
         }
-    };
-    workflows.take_read(Reading { id, result });
+    }
 }
 
 /// Carries out a command on a definition as the server would: answers it, then

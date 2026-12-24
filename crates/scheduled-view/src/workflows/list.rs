@@ -14,7 +14,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names, tabs};
+use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names, tabs, workflow_title};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
@@ -73,7 +73,7 @@ pub(super) fn state(
 }
 
 /// A button to the switch that turns workflows on.
-fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
+pub(super) fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
     let app = app.clone();
     Button::new("workflows-setting")
         .debug_selector(|| "workflows-setting".into())
@@ -199,7 +199,7 @@ impl WorkflowsPage {
             .zip(focuses)
             .map(|(listed, focus)| {
                 let picked = open == Some(&listed.run.run_id);
-                self.render_row(listed, picked, focus, narrow, cx)
+                self.render_row(workflows, listed, picked, focus, narrow, cx)
             })
             .collect();
         let older = (filter == Filter::All && *workflows.standing() == Standing::Loaded)
@@ -260,6 +260,7 @@ impl WorkflowsPage {
     /// questions that wait, and what it is about.
     fn render_row(
         &self,
+        workflows: &Workflows,
         listed: &Listed,
         picked: bool,
         focus: FocusHandle,
@@ -368,7 +369,10 @@ impl WorkflowsPage {
                     .when_some(subject.filter(|title| !title.is_empty()), |line, title| {
                         line.child(about(Lucide::FolderOpen, title))
                     })
-                    .child(about(Lucide::Workflow, names.workflow())),
+                    .child(about(
+                        Lucide::Workflow,
+                        workflow_title(workflows, &run.workflow, cx),
+                    )),
             )
             .on_click(move |_, window, cx| {
                 if narrow {
