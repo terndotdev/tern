@@ -50,7 +50,16 @@ pub struct Step<'a> {
     pub taken: Option<&'a WorkflowStep>,
 }
 
-impl Step<'_> {
+/// What a step produced, for a person to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Produced<'a> {
+    /// What an agent said, or the server of what others did, in Markdown.
+    Words(&'a str),
+    /// A value, or each field of one on a line.
+    Data(String),
+}
+
+impl<'a> Step<'a> {
     /// Whether it has started and is yet to end.
     pub fn is_under_way(&self) -> bool {
         matches!(
@@ -78,27 +87,41 @@ impl Step<'_> {
         Some((taken.started_at.parse().ok()?, until))
     }
 
-    /// What it produced, for a person to read: an agent's words, a value, or
-    /// each field of one on a line. What came of a question is its
-    /// [`WorkflowStep::decision`].
-    pub fn result(&self) -> Option<String> {
+    /// What it produced. `None` when that is nothing, and for a question, of
+    /// which came its [`WorkflowStep::decision`].
+    pub fn result(&self) -> Option<Produced<'a>> {
         let taken = self.taken.filter(|taken| taken.decision.is_none())?;
+        if let Some(words) = words(taken) {
+            return Some(words.trim())
+                .filter(|words| !words.is_empty())
+                .map(Produced::Words);
+        }
         let text = |value: &Value| match value {
             Value::String(text) => text.clone(),
             value => value.to_string(),
         };
-        let result = match (&taken.said, &taken.result) {
-            (Some(said), _) => said.clone(),
-            (None, None | Some(Value::Null)) => return None,
-            (None, Some(Value::Object(fields))) => {
+        let data = match taken.result.as_ref()? {
+            Value::Null => return None,
+            Value::Object(fields) => {
                 let lines = fields.iter();
                 let lines = lines.map(|(name, value)| format!("{name}: {}", text(value)));
                 lines.collect::<Vec<_>>().join("\n")
             }
-            (None, Some(value)) => text(value),
+            value => value.to_string(),
         };
-        Some(result.trim().to_owned()).filter(|result| !result.is_empty())
+        (!data.is_empty()).then_some(Produced::Data(data))
     }
+}
+
+/// What `step` put into words, in Markdown: an agent's, or the text of a value,
+/// which is what the server has people read of it.
+pub(super) fn words(step: &WorkflowStep) -> Option<&str> {
+    let of_result = || {
+        let result = step.result.as_ref()?;
+        let text = result.as_str();
+        text.or_else(|| result.get("text").and_then(Value::as_str))
+    };
+    step.said.as_deref().or_else(of_result)
 }
 
 /// The steps of `detail` in the order of its plan. Those the plan lacks, as

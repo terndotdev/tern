@@ -14,13 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::decisions::{Finding, Stage};
 
+use super::said::Said;
 use super::stops::Stops;
 use super::{Host, names};
 
@@ -37,13 +37,6 @@ struct Reason {
     _typed: Subscription,
 }
 
-/// What a step said, as Markdown.
-struct Said {
-    source: String,
-    view: Entity<TextViewState>,
-    _clamped: Subscription,
-}
-
 /// A step's result under one of the questions.
 type SaidBy = (WorkflowQuestionId, String);
 
@@ -53,8 +46,6 @@ pub(super) struct Decisions {
     app: Rc<dyn Host>,
     reasons: HashMap<WorkflowQuestionId, Reason>,
     said: HashMap<SaidBy, Said>,
-    /// The results shown in full.
-    whole: HashSet<SaidBy>,
     /// What the fields show while they are empty, in the window's language.
     placeholder: &'static str,
     stops: Rc<Stops>,
@@ -66,7 +57,6 @@ impl Decisions {
             app,
             reasons: HashMap::new(),
             said: HashMap::new(),
-            whole: HashSet::new(),
             placeholder: "",
             stops,
         }
@@ -104,7 +94,7 @@ impl Decisions {
                         continue;
                     };
                     let key = (id.clone(), evidence.step.to_owned());
-                    if self.said.get(&key).is_none_or(|said| said.source != text) {
+                    if self.said.get(&key).is_none_or(|said| said.source() != text) {
                         said.push((key.clone(), text.into_owned()));
                     }
                     kept.insert(key);
@@ -117,19 +107,9 @@ impl Decisions {
             self.reasons.insert(id, field);
         }
         self.said.retain(|key, _| kept.contains(key));
-        self.whole.retain(|key| kept.contains(key));
         for (key, source) in said {
-            let view = cx.new(|cx| TextViewState::markdown(&source, cx));
-            // Whether it all fits is known once it is drawn.
-            let clamped = cx.observe(&view, |_, _, cx| cx.notify());
-            self.said.insert(
-                key,
-                Said {
-                    source,
-                    view,
-                    _clamped: clamped,
-                },
-            );
+            let said = Said::new(source, self.said.get(&key), cx);
+            self.said.insert(key, said);
         }
     }
 

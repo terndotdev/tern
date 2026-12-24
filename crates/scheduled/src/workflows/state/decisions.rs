@@ -20,7 +20,7 @@ use tern_protocol::workflow::{
 };
 
 use super::{OpenRun, Sent, Standing, Workflows};
-use crate::workflows::{Command, has_ended};
+use crate::workflows::{Command, has_ended, steps};
 
 /// How much of a reason the server keeps, in UTF-16 units as it counts them.
 pub const REASON_KEPT: usize = 2_000;
@@ -386,12 +386,10 @@ impl OpenRun {
     }
 }
 
-/// What `step` said in closing, or what it produced: a reply as it is, other
-/// data as code.
+/// What `step` put into words, or else what it produced, as code.
 fn finding(step: &WorkflowStep) -> Option<Cow<'_, str>> {
-    let text = match (&step.said, &step.result) {
-        (Some(said), _) => Cow::Borrowed(said.as_str()),
-        (None, Some(Value::String(reply))) => Cow::Borrowed(reply.as_str()),
+    let text = match (steps::words(step), &step.result) {
+        (Some(words), _) => Cow::Borrowed(words),
         (None, None | Some(Value::Null)) => return None,
         (None, Some(data)) => Cow::Owned(format!("```json\n{data:#}\n```")),
     };

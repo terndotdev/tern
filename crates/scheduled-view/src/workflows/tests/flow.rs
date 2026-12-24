@@ -179,6 +179,28 @@ fn a_run_opened_at_a_step_scrolls_to_its_flow(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn all_of_what_a_step_said_opens_in_its_box(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1000., "run-10", cx);
+    shown.resize(1000., 1200.);
+    shown.receive(|detail| {
+        detail.steps[0].said = Some("One line of many.\n\n".repeat(20));
+        detail.steps[1].said = Some("Nothing to add.".into());
+    });
+    let height = |shown: &mut Shown| shown.place("workflow-picked-step").size.height;
+    shown.click("workflow-step-first-setup");
+    let cut = height(&mut shown);
+    shown.click("workflow-result-fold");
+    assert!(height(&mut shown) > cut + px(200.));
+    // It stays open while the step goes on, and only there.
+    shown.receive(|detail| detail.steps[0].said.as_mut().unwrap().push_str("Done."));
+    assert!(height(&mut shown) > cut + px(200.));
+    shown.click("workflow-step-second-setup");
+    assert!(height(&mut shown) < cut && !shown.shows("workflow-result-fold"));
+    shown.click("workflow-step-first-setup");
+    assert_eq!(height(&mut shown), cut);
+}
+
+#[gpui_kit::test]
 fn the_arrows_reach_every_step_and_follow_the_lines(cx: &mut TestAppContext) {
     let mut shown = Shown::at(1000., "run-10", cx);
     shown.click("workflow-step-second-implementation");

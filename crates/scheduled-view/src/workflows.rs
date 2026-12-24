@@ -26,6 +26,7 @@ use tern_ui::redraw;
 
 use question::Decisions;
 use rows::{Move, Rows};
+use said::Said;
 use stops::Stops;
 use text::t;
 
@@ -37,6 +38,7 @@ pub(crate) mod marks;
 mod question;
 mod rows;
 mod run;
+mod said;
 pub mod setting;
 mod steps;
 mod stops;
@@ -127,6 +129,8 @@ pub struct WorkflowsPage {
     steps: Rows<String>,
     /// What the open run asks of the user.
     decisions: Entity<Decisions>,
+    /// What the picked step came to in words, and which step that is.
+    result: Option<((WorkflowRunId, String), Said)>,
     /// The open run's buttons and fields.
     stops: Rc<Stops>,
     /// The one of them that the run was scrolled to.
@@ -160,6 +164,7 @@ impl WorkflowsPage {
             runs: Rows::default(),
             steps: Rows::default(),
             decisions,
+            result: None,
             stops,
             followed: None,
             clock: None,
@@ -376,6 +381,7 @@ impl Render for WorkflowsPage {
         let app = self.app.clone();
         self.stops.start_frame();
         self.follow_focus(window);
+        self.follow_result(cx);
         let mut revealed = None;
         let content = match app.workflows(cx) {
             Some(workflows) => {

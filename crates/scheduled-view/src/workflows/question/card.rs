@@ -1,7 +1,6 @@
 //! A question: what to go by, its choices and the reason for one, or how it
 //! was decided.
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
@@ -17,6 +16,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape};
 
 use super::Decisions;
 use super::text::t;
+use crate::workflows::said::words;
 
 /// How much of a step's result shows until the user asks for all of it.
 const RESULT_LINES: usize = 4;
@@ -147,7 +147,7 @@ impl Decisions {
                 let names = self.names(&question.run_id, cx);
                 let body =
                     TextView::markdown(SharedString::from(id), names.text(body).into_owned());
-                div().text_sm().child(web_links(body))
+                div().text_sm().child(words(body))
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))
@@ -303,44 +303,25 @@ impl Decisions {
             self.stops.button(id("thread"), button, cx)
         });
         let key = (question.question_id.clone(), step.to_owned());
-        let whole = self.whole.contains(&key);
         let said = self
             .said
             .get(&key)
             .filter(|_| matches!(evidence.result, Finding::Text(_)));
-        let folds = said.is_some_and(|said| whole || said.view.read(cx).is_clamped());
-        let fold = folds.then(|| {
-            let (label, icon, of) = match whole {
-                true => (text.show_less, IconName::ChevronUp, text.show_less_of),
-                false => (text.show_all, IconName::ChevronDown, text.show_all_of),
-            };
-            let key = key.clone();
-            let button = Button::new(id("fold"))
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .label(label)
-                .accessibility_label(of(&name))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if !view.whole.remove(&key) {
-                        view.whole.insert(key.clone());
-                    }
-                    cx.notify();
-                }));
-            self.stops.button(id("fold"), button, cx)
+        let fold = said.and_then(|said| said.fold(id("fold"), &name, cx));
+        let fold = fold.map(|fold| {
+            let fold = fold.on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(said) = view.said.get_mut(&key) {
+                    said.toggle();
+                }
+                cx.notify();
+            }));
+            self.stops.button(id("fold"), fold, cx)
         });
         let body = match (&evidence.result, said) {
             (Finding::Unread, _) if unread => None,
             (Finding::Unread, _) => Some(loading(text.loading_result, id("loading"), cx)),
             (Finding::Nothing, _) => Some(aside(text.no_result, cx).into_any_element()),
-            (Finding::Text(_), said) => said.map(|said| {
-                let view = web_links(TextView::new(&said.view));
-                match whole {
-                    true => view,
-                    false => view.max_lines(RESULT_LINES),
-                }
-                .into_any_element()
-            }),
+            (Finding::Text(_), said) => said.map(|said| said.text(RESULT_LINES).into_any_element()),
         };
         v_flex()
             .w_full()
@@ -406,15 +387,6 @@ fn loading(label: &'static str, id: SharedString, cx: &App) -> AnyElement {
                 .h_3()
         }))
         .into_any_element()
-}
-
-/// Only opens a link to the web. A step names files of its server's machine,
-/// which its thread opens.
-fn web_links(view: TextView) -> TextView {
-    view.selectable(true).link(|link, _| {
-        let web = link.url.starts_with("https://") || link.url.starts_with("http://");
-        web.then(|| link.clone())
-    })
 }
 
 /// How a question ended, also when it was not here.

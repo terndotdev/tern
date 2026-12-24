@@ -179,23 +179,28 @@ fn a_step_takes_time_until_it_ends_or_its_run_does() {
 }
 
 #[test]
-fn a_result_reads_as_text_and_a_question_has_its_decision() {
+fn a_result_is_words_or_data_and_a_question_has_its_decision() {
     let mut detail = detail();
-    let result = |detail: &WorkflowRunDetail| steps(detail)[0].result();
-    assert_eq!(result(&detail).as_deref(), Some("Add an index first."));
-    let step = &mut detail.steps[0];
-    step.result = Some(json!({"passed": true, "summary": "All good."}));
-    assert_eq!(
-        result(&detail).as_deref(),
-        Some("passed: true\nsummary: All good.")
-    );
+    fn result(detail: &WorkflowRunDetail) -> Option<Produced<'_>> {
+        steps(detail)[0].result()
+    }
+    let words = |words| Some(Produced::Words(words));
+    let data = |lines: &str| Some(Produced::Data(lines.into()));
+    assert_eq!(result(&detail), words("Add an index first."));
+    detail.steps[0].result = Some(json!({"passed": true, "summary": "All good."}));
+    assert_eq!(result(&detail), data("passed: true\nsummary: All good."));
+    detail.steps[0].result = Some(json!(["a", 1]));
+    assert_eq!(result(&detail), data(r#"["a",1]"#));
+    // The server put what the others did into words.
+    detail.steps[0].result = Some(json!({"result": "clean", "text": "Review: **clean**"}));
+    assert_eq!(result(&detail), words("Review: **clean**"));
     // An agent's own words say more than its data.
     detail.steps[0].said = Some("Nothing to change.\n".into());
-    assert_eq!(result(&detail).as_deref(), Some("Nothing to change."));
+    assert_eq!(result(&detail), words("Nothing to change."));
     detail.steps[0].result = None;
-    assert_eq!(result(&detail).as_deref(), Some("Nothing to change."));
+    assert_eq!(result(&detail), words("Nothing to change."));
     detail.steps[0].said = None;
-    for nothing in [None, Some(json!(null)), Some(json!(" "))] {
+    for nothing in [None, Some(json!(null)), Some(json!(" ")), Some(json!({}))] {
         detail.steps[0].result = nothing;
         assert_eq!(result(&detail), None);
     }
