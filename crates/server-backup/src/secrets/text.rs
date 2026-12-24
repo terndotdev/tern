@@ -39,9 +39,9 @@ enum Sure {
 
 /// What a credential is written next to. `name` has to name one, `out` is what to take out, and
 /// `value` in it is the credential when there is more to take out. In a pattern, `NAME` is a
-/// field's name, `UPPER` a variable's, `WORD` a value, `LINE` some of a command and `Q` a
-/// quotation mark.
-const RULES: [(Sure, &str); 23] = [
+/// field's name, `UPPER` a variable's, `WORD` a value, `EITHER` one that may be in quotation
+/// marks, `LINE` some of a command and `Q` a quotation mark.
+const RULES: [(Sure, &str); 24] = [
     // `https://user:password@host`
     (Sure::Yes, r"://(?P<out>[^/\s:@Q]*:(?P<value>[^/\s?#Q]+)@)"),
     // `https://host/?token=…`
@@ -57,7 +57,7 @@ const RULES: [(Sure, &str); 23] = [
     ),
     (Sure::Opaque, r"\b(?:bearer|basic)\s+(?P<out>WORD)"),
     // `-H 'X-Api-Key: …'`, `"Cookie: a=…; b=…"`
-    (Sure::Yes, r"[Q](?P<name>NAME):\s*(?P<out>WORD)"),
+    (Sure::Yes, r"[Q](?P<name>NAME):\s*(?P<out>[^\sQ\\]+)"),
     (Sure::Yes, r"[Q](?:set-)?cookie:\s*(?P<out>[^Q\n]+)"),
     (
         Sure::Yes,
@@ -67,16 +67,13 @@ const RULES: [(Sure, &str); 23] = [
     // backticks after a colon.
     (
         Sure::Yes,
-        r"(?P<name>NAME)[Q\])\\]{0,3}(?:\s*:\s*\w+)?\s*(?::=|=>|[:=])\s*\[?\s*\\?[\x22'](?P<out>[^\sQ\\]+)",
+        r"(?P<name>NAME)[Q\])\\]{0,3}(?:\s*:\s*\w+)?\s*(?::=|=>|[:=])\s*\[?\s*\\?[\x22'](?P<out>\\*[^\sQ\\]+)",
     ),
     // `export API_KEY=…`, `PASSPHRASE="… … …"`
     (Sure::Yes, r"(?P<name>UPPER)=(?P<out>WORD)"),
-    (Sure::Yes, r"(?P<name>UPPER)=\\?[Q](?P<out>[^Q\n\\]+)"),
+    (Sure::Yes, r"(?P<name>UPPER)=\\?[Q](?P<out>\\*[^Q\n\\]+)"),
     // `set -gx API_KEY …`, `setx API_KEY …`
-    (
-        Sure::Yes,
-        r"\bsetx?\s+(?:-\w+\s+)*(?P<name>UPPER)\s+[Q]?(?P<out>WORD)",
-    ),
+    (Sure::Yes, r"\bsetx?\s+(?:-\w+\s+)*(?P<name>UPPER)\s+EITHER"),
     // `connect(password=…)`, `//registry.npmjs.org/:_authToken=…`
     (
         Sure::Coded,
@@ -90,12 +87,12 @@ const RULES: [(Sure, &str); 23] = [
     // The same with a mark that ends a word elsewhere: `password: a&b{1`.
     (
         Sure::Opaque,
-        r"(?m)^\s*(?:-\s+)?(?P<name>NAME)[ \t]*[:=][ \t]*(?P<out>[^\sQ]+[;&|<>,()\[\]{}\\][^\sQ;,]+)\s*$",
+        r"(?m)^\s*(?:-\s+)?(?P<name>NAME)[ \t]*[:=][ \t]*(?P<out>[^\sQ]*[;&|<>,()\[\]{}\\][^\sQ;,]+)\s*$",
     ),
     // `--api-key …`, `--password=…`
     (
         Sure::Yes,
-        r"(?m)(?:^|[\sQ])--?(?P<name>NAME)(?:=|[ \t]+)[Q]?(?P<out>WORD)",
+        r"(?m)(?:^|[\sQ])--?(?P<name>NAME)(?:=|[ \t]+)EITHER",
     ),
     // `["--api-key", "…"]`, `["-u", "user:…"]`
     (
@@ -104,29 +101,33 @@ const RULES: [(Sure, &str); 23] = [
     ),
     (
         Sure::Yes,
-        r"[Q](?:-u|--(?:proxy-)?user)[Q]\s*,\s*[\x22'](?:[^\s:Q\d][^\s:Q]*)?:(?P<out>WORD)",
+        r"[Q](?:-u|--(?:proxy-)?user)[Q]\s*,\s*[\x22'](?:[^\s:Q\d][^\s:Q]*)?:(?P<out>[^Q\n]+)",
     ),
     // The same as a list in YAML, and `api_keys:` with a list of them.
     (
         Sure::Yes,
-        r"(?m)^\s*(?P<name>NAME):[ \t]*\n\s*-\s+[Q]?(?P<out>WORD)[Q]?\s*$",
+        r"(?m)^\s*(?P<name>NAME):[ \t]*\n\s*-\s+EITHER[Q]?\s*$",
     ),
     (
         Sure::Yes,
-        r"(?m)^\s*-\s+[Q]?--?(?P<name>NAME)[Q]?\s*\n\s*-\s+[Q]?(?P<out>WORD)",
+        r"(?m)^\s*-\s+[Q]?--?(?P<name>NAME)[Q]?\s*\n\s*-\s+EITHER",
     ),
     // `curl -u user:…`, `curl -b session=…`
     (
         Sure::Yes,
-        r"\bcurl\bLINE\s(?:(?:-\w*u|--(?:proxy-)?user)[\s=]*[Q]?[^\s:Q]*:|-b\s*[Q]?[^\s=Q]+=)(?P<out>WORD)",
+        r"\bcurl\bLINE\s(?:(?:-\w*u|--(?:proxy-)?user)[\s=]*[^\s:Q]*:|-b\s*[Q]?[^\s=Q]+=)EITHER",
+    ),
+    (
+        Sure::Yes,
+        r"\bcurl\bLINE\s(?:-\w*u|--(?:proxy-)?user)[\s=]*\\*[\x22'][^\s:Q]*:(?P<quoted>[^Q\n]*[^Q\n\\])",
     ),
     // `sshpass -p…`, `mysql -p…`, `redis-cli -a …`
     (
         Sure::Yes,
-        r"\b(?:sshpass\s+-p\s*|(?:mysql\w*|mariadb)\bLINE\s(?-i:-p)|redis-cli\bLINE\s-a\s+)[Q]?(?P<out>WORD)",
+        r"\b(?:sshpass\s+-p\s*|(?:mysql\w*|mariadb)\bLINE\s(?-i:-p)|redis-cli\bLINE\s-a\s+)EITHER",
     ),
     // `<password>…</password>`
-    (Sure::Yes, r"<(?P<name>NAME)>\s*(?P<out>WORD)\s*</"),
+    (Sure::Yes, r"<(?P<name>NAME)>\s*(?P<out>[^\s<Q]+)\s*</"),
 ];
 
 /// What a name that [`names_credential`] holds of one has in it.
@@ -139,6 +140,11 @@ const NAMES: &str = concat!(
 fn spelled(rule: &str) -> String {
     let upper = NAMES.to_ascii_uppercase().replace("[_-]?", "_?");
     let rule = rule
+        // In quotation marks, a mark that ends a word elsewhere is part of it.
+        .replace(
+            "EITHER",
+            r"(?:\\*[\x22'](?P<quoted>[^Q\n]*[^Q\n\\])|`?(?P<out>WORD))",
+        )
         .replace("NAME", &format!(r"[\w-]*{NAMES}[\w-]*"))
         .replace("UPPER", &format!("(?-i:[A-Z0-9_]*{upper}[A-Z0-9_]*)"))
         .replace("WORD", r"[^\sQ;&|<>,()\[\]{}\\]+")
@@ -229,28 +235,34 @@ fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
     let mut found: Vec<_> = TOKEN.find_iter(text).map(|token| token.range()).collect();
     for (sure, rule) in WRITTEN.iter() {
         for written in rule.captures_iter(text) {
-            let Some(out) = written.name("out") else {
+            let Some(out) = written.name("out").or_else(|| written.name("quoted")) else {
                 continue;
             };
             let value = written.name("value").unwrap_or(out);
             // Instructions write `user:password@host`; an address in a setting is in use.
             let in_use = in_setting && written.name("value").is_some();
-            let before = text[..value.start()].chars().next_back();
-            // `token=get_token()`, `secret=prefix-${NAME}`.
+            let start = value.start();
+            let before = text[..start].chars().next_back();
+            let is_quoted = matches!(before, Some('"' | '\'')) || written.name("quoted").is_some();
+            // `token=get_token()`, `secret=prefix-${NAME}`, `--token "$(cat "$FILE")"`.
             let after = &text[value.end()..];
-            let goes_on = after.starts_with(['(', '[', '{', '<']) && !after.starts_with("</");
             let value = value.as_str();
-            // `parts[1]`, `hash(salt)` and `<your key>`.
+            let goes_on = after.starts_with(['(', '[', '{', '<']) && !after.starts_with("</")
+                || value.rfind("$(") > value.rfind(')');
+            // `parts[1]`, `hash(salt)`, `'file:{}'.format(…)` and `<your key>`.
             let computed = !in_setting
-                && (value
-                    .trim_end_matches([',', ';'])
-                    .ends_with([')', ']', '}', '>'])
-                    && value.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                && (is_quoted && value.contains("{}")
+                    || !is_quoted
+                        && value
+                            .trim_end_matches([',', ';'])
+                            .ends_with([')', ']', '}', '>'])
+                        && value.starts_with(|c: char| c.is_alphabetic() || c == '_')
                     || value.starts_with('<')
                         && after.lines().next().is_some_and(|line| line.contains('>')));
-            // The next option, or the rest of a path: `secrets::read`.
+            // The next option, the rest of a path (`secrets::read`) or of code.
             let is_next = value.starts_with('-') && before.is_some_and(char::is_whitespace)
-                || value.starts_with([':', '/']) && before == Some(':');
+                || value.starts_with([':', '/']) && before == Some(':')
+                || is_after_string(&text[..start], value);
             let secret = match written.name("name") {
                 Some(name) => is_credential(name.as_str(), value),
                 None => is_literal(value),
@@ -278,6 +290,18 @@ fn credentials(text: &str, in_setting: bool) -> Vec<Range<usize>> {
     }
     found.sort_by_key(|range| range.start);
     found
+}
+
+/// Whether the quotation mark at the end of `before` closes a string, and `value` is the code after
+/// it: `"--token=" + token`.
+fn is_after_string(before: &str, value: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let is_closing = |quote: char| {
+        line.strip_suffix(quote)
+            .is_some_and(|line| !line.ends_with('\\') && line.matches(quote).count() % 2 == 1)
+    };
+    value.starts_with([' ', '+', '.', ',', ';', ')', ']', '}', '%'])
+        && (is_closing('"') || is_closing('\''))
 }
 
 /// Whether instructions or code write `value` where a credential goes: `YOUR_API_KEY`,
@@ -412,6 +436,25 @@ mod tests {
             "curl -u al:admin https://host",
             "curl -sS \\\n  -u al:pw \\\n  https://x",
             "curl -u :pat https://x",
+            // In quotation marks, one may start with any mark.
+            "curl -u 'al:;S3cure!' https://x",
+            "curl --user \"al:&pw\" https://x",
+            "exec(\"curl -u \\\"al:|pw\\\" https://x\")",
+            "curl -H 'X-Api-Key: (abc' https://x",
+            "run(['curl', '-u', 'al:<pw'])",
+            "tool --password '&pw' -q",
+            "exec(\"tool --password \\\"hunter2\\\"\")",
+            "sshpass -p '|pw' ssh x",
+            "mysql -u root -p\")pw\" db",
+            "setx DB_PASSWORD \"<pw\"",
+            "args:\n  - --password\n  - ';pw'\n",
+            "passwords:\n  - '{pw'\n",
+            "DB_PASSWORD='\\pw'",
+            "password = '\\pw'",
+            "password = 'pw(1)'",
+            "password: &pw123456",
+            "tool --password '+pw' --user \"al\"",
+            "<password>(pw</password>",
             "curl --proxy-user al:pw https://x",
             "sshpass -p pw ssh x",
             "mysql -u root -ppw db",
@@ -459,6 +502,10 @@ mod tests {
             "mysql -u root -p shop\nmysql -P3306",
             "secrets:\n  - GITHUB_TOKEN\ntokens: []",
             "token = parts[10]\npassword: Option<[u8; 32]>,\nsecret = hash(&salt1, 2)",
+            "tool --token \"$(cat \"$FILE\")\" --secret \"${SECRET}\" --password '' -q",
+            "curl -u 'al:'\"$PASS\" -u \"al:$PASS\" -H \"X-Api-Key: $(cat key)\" https://x",
+            "run('--password=' + given)\nrun(\"tool --password=\"+given+\" -q\")\nx = '--token='.$given",
+            "add('--password', 'file:{}'.format(name))\nprint(\"password: \\n\")",
             "API_KEY=\"<your api key>\"\ntoken_text = \"%s:%s\"\n$token = $this->token;\nset API_KEY=%1\nprintf 'token=%s'",
         ] {
             assert_eq!(
@@ -497,6 +544,10 @@ mod tests {
             (
                 "db --password changeme --token=-a1",
                 Some("db --password <removed> --token=<removed>"),
+            ),
+            (
+                "curl -u 'al:;S3 (cure)!' https://x",
+                Some("curl -u 'al:<removed>' https://x"),
             ),
             ("https://me:p@ss@x/a", Some("https://x/a")),
             ("https://me:password@x/a", Some("https://x/a")),
