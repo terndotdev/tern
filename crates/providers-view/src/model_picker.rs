@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, KeyBinding, ScrollHandle, Subscription,
-    Window, actions,
+    Anchor, AnyElement, App, AppContext as _, Context, Entity, KeyBinding, ScrollHandle,
+    SharedString, Subscription, Window, actions,
 };
 use tern_l10n::Locale;
 use tern_protocol::server::{ModelFavorite, OptionDescriptor, OptionKind, ServerProvider};
@@ -135,6 +135,18 @@ pub trait ModelPickerHost: 'static {
     /// Optional trailing control in the picker footer (e.g. the permission mode button).
     fn render_footer_trailing(&self, _cx: &App) -> Option<AnyElement> {
         None
+    }
+
+    /// What the control says while no model is selected, in place of the
+    /// request to choose one.
+    fn unselected_label(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    /// The corner of the open picker that stays at the control: the bottom ones
+    /// have it open above, as over the composer.
+    fn anchor(&self) -> Anchor {
+        Anchor::BottomRight
     }
 }
 

@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, Div, ElementId, Focusable as _, Hsla, InteractiveElement as _,
+    AnyElement, App, Div, ElementId, Focusable as _, Hsla, InteractiveElement as _,
     IntoElement as _, MouseDownEvent, ParentElement as _, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
@@ -40,6 +40,8 @@ const COLUMN_WIDTH: f32 = 192.;
 /// The three columns, upstream's `h-86.5`, the same for every tab and model
 /// so the popover never resizes under the pointer.
 const BODY_HEIGHT: f32 = 346.;
+/// The bar under the columns with its speed control or Ultracode in it.
+const FOOTER_HEIGHT: f32 = 45.;
 /// A model row, upstream's combobox item with its star button.
 const ROW_HEIGHT: f32 = 32.;
 
@@ -78,7 +80,10 @@ pub(super) fn render_control(
                     models::short_name(&model.name, model.short_name.as_deref(), driver.as_deref())
                 },
             ),
-        (None, None) => mp.choose_a_model.to_owned(),
+        (None, None) => picker
+            .host
+            .unselected_label(cx)
+            .map_or_else(|| mp.choose_a_model.to_owned(), |label| label.to_string()),
     };
     let (effort, fast, ultracode) = match (current, selection) {
         (Some(choice), Some(selection)) => trigger_traits(choice, selection, cx),
@@ -138,7 +143,7 @@ pub(super) fn render_control(
     let weak = entity.downgrade();
     let (opened, content) = (weak.clone(), weak);
     let popover = Popover::new("model-picker-popover")
-        .anchor(Anchor::BottomRight)
+        .anchor(picker.host.anchor())
         .p_0()
         .rounded(px(look::RADIUS_LG))
         .overflow_hidden()
@@ -369,7 +374,7 @@ fn render_picker(weak: &WeakEntity<ModelPicker>, window: &mut Window, cx: &mut A
             move |action: &PickModel9, window, cx| jump(action, window, cx)
         })
         .child(body)
-        .child(footer)
+        .children(footer)
         .into_any_element()
 }
 
@@ -937,13 +942,22 @@ fn option_rows(
 }
 
 /// The bar under the columns: Standard and Fast, Ultracode, and on the
-/// right the permission mode (when the host supplies it).
+/// right the permission mode (when the host supplies it). `None` when no model
+/// has any of it.
 fn render_footer(
     picker: &ModelPicker,
     state: &ModelPickerState,
     weak: &WeakEntity<ModelPicker>,
     cx: &App,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    let trailing = picker.host.render_footer_trailing(cx);
+    let has_controls = |choice: &ModelChoice| {
+        let placed = model_picker::layout(&choice.options);
+        placed.speed.is_some() || placed.ultracode.is_some()
+    };
+    if trailing.is_none() && !state.models.iter().any(has_controls) {
+        return None;
+    }
     let theme = cx.theme();
     let picked = state.picked_choice();
     let placed = picked
@@ -958,9 +972,11 @@ fn render_footer(
         .ultracode
         .zip(selection)
         .map(|(flag, selection)| ultracode_control(flag, selection, weak, cx));
-    h_flex()
+    let footer = h_flex()
         .flex_none()
         .flex_wrap()
+        // As high for a model without them, so picking one resizes nothing.
+        .min_h(px(FOOTER_HEIGHT))
         .gap_2()
         .px_3()
         .py_2()
@@ -975,9 +991,9 @@ fn render_footer(
                 .children(ultracode),
         )
         .child(div().flex_1())
-        .children(picker.host.render_footer_trailing(cx))
-        .text_color(theme.foreground)
-        .into_any_element()
+        .children(trailing)
+        .text_color(theme.foreground);
+    Some(footer.into_any_element())
 }
 
 /// One segment of a bar control, upstream's `FOOTER_SEGMENT`.

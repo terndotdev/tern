@@ -73,6 +73,7 @@ gpui_kit::assets::icon_assets!(
         ListOrdered,
         ListPlus,
         ListTodo,
+        Lock,
         Maximize2,
         Menu,
         MessageCircle,
