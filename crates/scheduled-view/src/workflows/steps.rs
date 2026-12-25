@@ -230,7 +230,7 @@ impl WorkflowsPage {
             let Produced::Words(words) = step.result()? else {
                 return None;
             };
-            let words = names(&detail.run.workflow, cx).text(words).text.into_owned();
+            let words = names(&detail.run.workflow, cx).text(words).into_owned();
             Some(((open.id().clone(), step.name.to_owned()), words))
         });
         let before = self.result.take();
@@ -239,7 +239,7 @@ impl WorkflowsPage {
         };
         let before = before.filter(|(of, _)| *of == step).map(|(_, said)| said);
         let said = match before {
-            Some(said) if said.source() == words => said,
+            Some(said) if said.source() == words.text => said,
             before => Said::new(words, before.as_ref(), cx),
         };
         self.result = Some((step, said));
@@ -260,7 +260,7 @@ impl WorkflowsPage {
                     fold.debug_selector(|| "workflow-result-fold".into())
                         .on_click(cx.listener(|page, _, _, cx| {
                             if let Some((_, said)) = &mut page.result {
-                                said.toggle();
+                                said.toggle(cx);
                             }
                             cx.notify();
                         }))

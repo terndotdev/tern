@@ -8,7 +8,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Ago};
 use tern_protocol::workflow::{WorkflowDecision, WorkflowQuestion};
-use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::names::{Names, Worded};
 use tern_scheduled::workflows::state::decisions::{Evidence, Finding, Stage};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
@@ -145,7 +145,7 @@ impl Decisions {
             .children(question.text.as_ref().map(|body| {
                 let id = format!("workflow-question-text-{}", question.question_id);
                 let names = self.names(&question.run_id, cx);
-                render_text(id.into(), names.text(body).text.into_owned(), cx)
+                render_text(id.into(), names.text(body), cx)
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))
@@ -309,7 +309,7 @@ impl Decisions {
         let fold = fold.map(|fold| {
             let fold = fold.on_click(cx.listener(move |view, _, _, cx| {
                 if let Some(said) = view.said.get_mut(&key) {
-                    said.toggle();
+                    said.toggle(cx);
                 }
                 cx.notify();
             }));
@@ -353,10 +353,11 @@ impl Decisions {
     }
 }
 
-/// The Markdown `text` of a question.
-fn render_text(id: SharedString, text: String, cx: &Context<Decisions>) -> Div {
-    let body = TextView::markdown(id.clone(), text);
-    let body = coded(words(body), id, false, cx.weak_entity());
+/// What a question `says`.
+fn render_text(id: SharedString, says: Worded<'_>, cx: &Context<Decisions>) -> Div {
+    let body = TextView::markdown(id.clone(), says.text.into_owned());
+    let markdown = says.markdown.into();
+    let body = coded(words(body), id, markdown, false, cx.weak_entity());
     div().text_sm().child(body)
 }
 

@@ -351,6 +351,82 @@ fn the_run_scrolls_to_the_buttons_of_code_in_a_question(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn what_goes_out_shows_as_it_is_written_until_the_user_asks_for_more(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let mut runs = testing::workflow_runs(now);
+    // The user's own workflow.
+    for run in &mut runs.runs {
+        run.workflow = "publish".into();
+    }
+    // As the server asks it.
+    let text = "From the branch fix into main.\n\n\
+                The commits that are pushed:\n\n```text\nc1 Fix it\n```\n\n\
+                The title and the description:\n\n```text\nFix it\n\n## Why\n```";
+    runs.questions[0].text = Some(text.into());
+    runs.revision += 1;
+    let mut workflows = testing::workflows(now);
+    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+    let mut shown = on(workflows, cx);
+    // Two spaces more end the line before each block.
+    const COMMITS: &str = "workflow-question-text-question-1-code-66";
+    const DESCRIPTION: &str = "workflow-question-text-question-1-code-123";
+    const PREVIEW: &str = "workflow-question-text-question-1-code-123-previewed";
+    let on = |shown: &mut Shown, block| {
+        let page = shown.page.clone();
+        let focused = shown
+            .cx
+            .update(|window, cx| page.read(cx).stops.focused(window, cx));
+        focused.map(|(_, at)| at) == shown.cx.debug_bounds(block)
+    };
+    assert!(shown.shows(COMMITS) && shown.shows(DESCRIPTION) && !shown.shows(PREVIEW));
+    for _ in 0..40 {
+        if on(&mut shown, COMMITS) {
+            break;
+        }
+        shown.press("tab");
+    }
+    // The commits have a button that wraps their lines and one that copies them.
+    shown.press("tab");
+    assert!(on(&mut shown, COMMITS));
+    shown.press("tab");
+    assert!(on(&mut shown, DESCRIPTION));
+    // Here the one between them shows the description as it reads, and back.
+    shown.press("tab enter");
+    assert!(shown.shows(PREVIEW) && on(&mut shown, DESCRIPTION));
+    shown.press("enter");
+    assert!(!shown.shows(PREVIEW) && on(&mut shown, DESCRIPTION));
+    assert!(shown.answers().is_empty(), "the keys are the block's");
+}
+
+#[gpui_kit::test]
+fn a_review_under_a_question_reads_as_markdown_too(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let mut workflows = testing::workflows(now);
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+    testing::change_workflow_run(&mut workflows, |detail| {
+        // The user's own workflow.
+        detail.run.workflow = "publish".into();
+        let review = "# A\n".repeat(10);
+        let said = format!("Changes were requested. ann wrote:\n\n```text\n{review}```");
+        detail.steps[0].said = Some(said);
+    });
+    let mut shown = on(workflows, cx);
+    let height = |shown: &mut Shown| shown.cx.debug_bounds(CARD).unwrap().size.height;
+    let folded = height(&mut shown);
+    // The button that opens the result, past the way back, the run's two buttons
+    // and the first step's thread.
+    shown.press("tab tab tab tab tab enter");
+    let written = height(&mut shown);
+    assert!(written > folded);
+    // Back over the button that copies the code.
+    shown.press("shift-tab shift-tab enter");
+    assert!(height(&mut shown) > written + px(50.));
+    shown.press("enter");
+    assert_eq!(height(&mut shown), written);
+}
+
+#[gpui_kit::test]
 fn the_digits_pick_a_choice_while_the_card_has_the_focus(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
     // The page alone sends nothing: a decision cannot be taken back.

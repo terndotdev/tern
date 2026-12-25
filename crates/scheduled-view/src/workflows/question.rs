@@ -90,13 +90,16 @@ impl Decisions {
                 {
                     reasons.push((id.clone(), draft.reason().to_owned()));
                 }
+                let names = self.names(&question.run_id, cx);
                 for evidence in workflows.evidence(question) {
                     let Finding::Text(text) = evidence.result else {
                         continue;
                     };
+                    let words = names.text(&text);
                     let key = (id.clone(), evidence.step.to_owned());
-                    if self.said.get(&key).is_none_or(|said| said.source() != text) {
-                        said.push((key.clone(), text.into_owned()));
+                    let before = self.said.get(&key);
+                    if before.is_none_or(|said| said.source() != words.text) {
+                        said.push((key.clone(), words.into_owned()));
                     }
                     kept.insert(key);
                 }
@@ -108,8 +111,8 @@ impl Decisions {
             self.reasons.insert(id, field);
         }
         self.said.retain(|key, _| kept.contains(key));
-        for (key, source) in said {
-            let said = Said::new(source, self.said.get(&key), cx);
+        for (key, words) in said {
+            let said = Said::new(words, self.said.get(&key), cx);
             self.said.insert(key, said);
         }
     }
