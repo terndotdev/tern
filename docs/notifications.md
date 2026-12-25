@@ -23,6 +23,15 @@ A run tells the user when only they can move it on (`tern_notifications::workflo
 - It sounds, shows and counts as a thread's question does, by the same settings and by the same rules below, with the run in place of the thread. Its toast's button is **Open workflow**.
 - The agents of a run work in threads of its own that no list shows, so those tell nothing by themselves.
 
+## When a coordinator's worker tells the user
+
+An agent can start other threads, its workers ([ui.md](ui.md#coordinators-and-their-workers)). A worker with a place in the thread lists tells the user as any thread does. One that `delegate_task` made has none, and would wait for an answer nobody knows it needs. So it tells the user when it asks for an approval or an answer, and of nothing else: how it ends is for the thread that gave it its task (`tern_notifications::coordination`).
+
+- Each request tells once, and what is open when tern first sees the server's coordinators is not news.
+- The alert goes away once the worker asks for nothing any more, wherever it was answered. A click opens the worker, where the user answers.
+- It names the worker's title, as a thread's alert does, and never what is asked.
+- While a coordinator is open on the Workflows page of the active server, it counts as showing each of its threads.
+
 ## Sound and banner
 
 The notification mode in Settings, Notifications picks a sound, a desktop banner, both or neither, as upstream's `notificationMode`. Where the user is decides the rest (`tern_notifications::present`):
