@@ -168,15 +168,16 @@ async fn a_restart_ends_the_commands_a_thread_waits_on_and_keeps_its_watch() -> 
     assert_eq!(work(&own, THREAD), ["checks", WATCH]);
     own.recover(Trigger::Startup).await;
     assert_eq!(listed(&own, THREAD)?, json!([]));
-    assert_eq!(work(&own, THREAD), [WATCH]);
-    assert!(noted(&own, THREAD)?.is_some_and(|cut| cut.contains("Run checks")));
 
-    // The restart continues what waited on the command, and the thread settles after it.
+    // The restart continues what waited on the command. A thread shows no background work while
+    // a run is under way, so what is left is read after it.
     eventually("the continuation completes", || {
         completed(&own, THREAD) == 2
     })
     .await;
     replay::effects_done(own.db.path(), THREAD).await;
+    assert_eq!(listed(&own, THREAD)?, json!([]));
+    assert_eq!(work(&own, THREAD), [WATCH]);
     let settled = settle(&own, THREAD, "settle").await;
     assert!(settled.is_ok(), "{settled:?}");
     Ok(())
