@@ -129,13 +129,17 @@ async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestRes
             .map_err(|failure| failure.message)?;
         assert!(base.join(STAGED_IMPORT).is_file());
         // The app starts again while its old server is still ending.
-        std::process::Command::new(env!("CARGO_BIN_EXE_tern-server"))
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_tern-server"))
             .arg("take-in-import")
             .arg(&base)
             .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()?
     };
-    let taken = tokio::task::spawn_blocking(|| taking_in.wait_with_output()).await??;
+    // It waits up to ten seconds for the server before it. One that takes longer is killed.
+    let taken = tokio::time::timeout(Duration::from_secs(30), taking_in.wait_with_output())
+        .await
+        .map_err(|_| "the import was not taken in in time")??;
     assert!(taken.status.success(), "{taken:?}");
     let taken: BackupLastImport = serde_json::from_slice(&taken.stdout)?;
     assert!(!base.join(STAGED_IMPORT).exists());
