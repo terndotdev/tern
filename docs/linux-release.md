@@ -111,6 +111,34 @@ verify_asset "$package"
 sudo pacman -U "$dir/$package"
 ```
 
+## Update from tern
+
+On an x86_64 installation of `tern-desktop`, open Settings > About. The app
+checks which package owns both tern and tern-server and offers the matching
+Debian or Arch file. Local builds and installations without `pkexec` can
+use the manual procedure below.
+
+The app uses GitHub's latest release for the tag and download size. It
+verifies the tag's signed `SHA256SUMS-linux` with the built-in release key
+and checks the digest of the exact versioned filename. Downloading waits
+for a click. Choose Later to keep the download without quitting.
+
+On confirmation, tern finishes saving edits and shuts down its server.
+The desktop authentication agent asks for permission through `pkexec`.
+The authorized Bash command receives the package on standard input,
+checks the size, SHA-256 and package metadata in a root-owned staging
+directory and runs `apt-get` or `pacman`. The app itself stays unprivileged.
+Declining authorization opens the existing version again.
+
+The next launch checks the running version and package database before
+showing success. If authorization is unavailable, check that your desktop
+authentication agent is running or update manually. If the installer
+takes longer than 20 minutes, tern stops waiting and leaves the transaction
+alone. Wait for the package manager to finish before reopening tern.
+If an upgrade was interrupted, check the package database and repair the
+installation with your distribution's package manager before retrying.
+The updater never removes profile data or tries an automatic downgrade.
+
 ## Upgrade and remove
 
 Quit tern, wait for its server to exit and repeat either verified installation

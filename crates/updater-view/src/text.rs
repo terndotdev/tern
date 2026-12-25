@@ -60,6 +60,17 @@ pub struct Text {
     pub reason_unchecked: &'static str,
     pub reason_replace: fn(&str) -> String,
     pub reason_relaunch: &'static str,
+    pub updated: fn(&str) -> String,
+    pub no_authorization: &'static str,
+    pub denied: &'static str,
+    pub cancelled: &'static str,
+    pub busy: &'static str,
+    pub package_failed: &'static str,
+    pub installer: &'static str,
+    pub unconfirmed: &'static str,
+    pub incomplete: &'static str,
+    pub timed_out: &'static str,
+    pub unsaved: &'static str,
     pub reason_unavailable: &'static str,
 
     // The buttons.
@@ -79,7 +90,8 @@ pub struct Text {
 
     // The dialog before tern restarts.
     pub confirm_title: fn(&str) -> String,
-    pub confirm_body: &'static str,
+    pub confirm_body: fn(&str) -> String,
+    pub authorize_package: &'static str,
     pub confirm_ok: &'static str,
     pub later: &'static str,
 }
@@ -105,7 +117,18 @@ pub static EN: Text = Text {
         format!("Could not install tern {version}. The installed version is unchanged.")
     },
 
-    unavailable_platform: "Install new versions of tern with your package manager.",
+    updated: |version| format!("Updated to tern {version}."),
+    no_authorization: "System authorization requires pkexec. Update tern with your package manager.",
+    denied: "Could not get permission. Check your system’s authentication agent or use your package manager.",
+    cancelled: "Update cancelled. Check for updates when you’re ready to try again.",
+    busy: "Close other copies of tern and its server, then try again.",
+    package_failed: "Update failed. Check tern-desktop in your package manager and repair the installation before trying again.",
+    installer: "The installer failed. Check your installation and try again from the original source.",
+    unconfirmed: "Could not confirm the update. Check the installed version before trying again.",
+    incomplete: "Setup could not finish creating shortcuts. Run Setup again to repair them.",
+    timed_out: "The installer took too long. Check whether it’s still running before trying again.",
+    unsaved: "Save your changes before restarting.",
+    unavailable_platform: "Update tern through the same source you installed it from.",
     unavailable_not_bundled: "Only tern.app updates itself. This copy runs outside the app.",
     unavailable_not_released: "This build is not a release, so it does not update itself.",
     unavailable_unchecked: "tern could not check its own signature. Quit tern and open it again.",
@@ -146,7 +169,12 @@ pub static EN: Text = Text {
     tip_failed: "The update failed. Click to try again.",
 
     confirm_title: |version| format!("Restart to install tern {version}?"),
-    confirm_body: "Running agents stop when tern restarts. Make sure nothing is running first.",
+    confirm_body: |running| {
+        format!(
+            "You’re using tern {running}. Restarting stops running agents. Wait for them to finish first."
+        )
+    },
+    authorize_package: "After tern closes, your system will ask for permission to update the package.",
     confirm_ok: "Restart",
     later: "Later",
 };
@@ -174,7 +202,18 @@ pub static KO: Text = Text {
         format!("tern {version} 업데이트를 설치하지 못했어요. 설치된 버전은 그대로예요.")
     },
 
-    unavailable_platform: "새 버전은 패키지 관리자로 설치하세요.",
+    updated: |version| format!("tern {version} 버전으로 업데이트했어요."),
+    no_authorization: "시스템 인증에 필요한 pkexec가 없어요. 패키지 관리자로 업데이트하세요.",
+    denied: "설치 권한을 받지 못했어요. 시스템 인증 설정을 확인하거나 패키지 관리자로 업데이트하세요.",
+    cancelled: "업데이트를 취소했어요. 다시 시도하려면 업데이트를 확인하세요.",
+    busy: "다른 tern 창과 서버를 종료한 뒤 다시 시도하세요.",
+    package_failed: "업데이트하지 못했어요. 패키지 관리자에서 tern-desktop의 설치 상태를 확인하고 복구한 뒤 다시 시도하세요.",
+    installer: "설치하지 못했어요. 설치 상태를 확인한 뒤 처음 설치한 곳에서 다시 시도하세요.",
+    unconfirmed: "업데이트 결과를 확인하지 못했어요. 설치된 버전을 확인한 뒤 다시 시도하세요.",
+    incomplete: "바로가기를 만들지 못했어요. 설치 프로그램을 다시 실행하세요.",
+    timed_out: "설치가 오래 걸려요. 설치 프로그램이 종료됐는지 확인한 뒤 다시 시도하세요.",
+    unsaved: "변경 내용을 저장한 뒤 다시 시작하세요.",
+    unavailable_platform: "처음 설치한 곳에서 tern을 업데이트하세요.",
     unavailable_not_bundled: "tern.app으로 실행할 때만 업데이트할 수 있어요.",
     unavailable_not_released: "릴리스 빌드가 아니라서 자동으로 업데이트하지 않아요.",
     unavailable_unchecked: "tern의 서명을 확인하지 못했어요. tern을 종료하고 다시 열어 주세요.",
@@ -219,7 +258,12 @@ pub static KO: Text = Text {
     tip_failed: "업데이트하지 못했어요. 누르면 다시 시도해요.",
 
     confirm_title: |version| format!("다시 시작해서 tern {version} 업데이트를 설치할까요?"),
-    confirm_body: "tern을 다시 시작하면 실행 중인 에이전트가 멈춰요. 진행 중인 작업이 없는지 먼저 확인하세요.",
+    confirm_body: |running| {
+        format!(
+            "현재 버전은 {running}이에요. 다시 시작하면 에이전트가 멈춰요. 진행 중인 작업이 없는지 먼저 확인하세요."
+        )
+    },
+    authorize_package: "tern을 종료한 뒤 시스템에서 패키지 업데이트 권한을 요청해요.",
     confirm_ok: "다시 시작",
     later: "나중에",
 };

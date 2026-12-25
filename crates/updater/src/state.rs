@@ -39,6 +39,8 @@ pub enum Phase {
     Installed {
         release: Release,
     },
+    /// The result observed by the next launch, after the installer exited.
+    Restarted(Result<Version, InstallError>),
     Failed(Failure),
     /// This copy of tern does not update itself.
     Unavailable(Unavailable),
@@ -72,7 +74,7 @@ pub enum Action {
 impl Phase {
     pub fn action(&self) -> Action {
         match self {
-            Self::Idle | Self::UpToDate { .. } | Self::Failed(Failure::Check(_)) => Action::Check,
+            Self::Idle | Self::UpToDate { .. } | Self::Restarted(_) | Self::Failed(Failure::Check(_)) => Action::Check,
             Self::Available(_)
             | Self::Failed(Failure::Download { .. })
             // The archive on disk is not the release any more, so installing
@@ -110,10 +112,9 @@ impl Phase {
         }
     }
 
-    /// Whether the sidebar shows the update button: only once there is a
-    /// release to get, as upstream's pill.
+    /// Also surface an installer failure after the original window closed.
     pub fn in_sidebar(&self) -> bool {
-        self.release().is_some()
+        self.release().is_some() || matches!(self, Self::Restarted(Err(_)))
     }
 
     /// Whether a timed check may replace this state. It may not while a
@@ -123,6 +124,7 @@ impl Phase {
         matches!(
             self,
             Self::Idle
+                | Self::Restarted(_)
                 | Self::UpToDate { .. }
                 | Self::Available(_)
                 | Self::Failed(Failure::Check(_))
@@ -147,6 +149,7 @@ mod tests {
 
     fn release() -> Release {
         Release {
+            asset: crate::Asset::Mac,
             version: Version::parse("1.20261226.0").unwrap(),
             sha256: "a".repeat(64),
             size: 200,

@@ -141,11 +141,11 @@ fn a_checksum_list_names_each_file_once() {
     assert_eq!(listed_digest(&list, ARCHIVE), Ok(digest.clone()));
     assert_eq!(
         listed_digest(&format!("{list}{digest}  tern-macos-arm64.zip\n"), ARCHIVE),
-        Err(ReleaseError::NotListed(ARCHIVE))
+        Err(ReleaseError::NotListed(ARCHIVE.into()))
     );
     assert_eq!(
         listed_digest(&format!("{digest}  other\n"), ARCHIVE),
-        Err(ReleaseError::NotListed(ARCHIVE))
+        Err(ReleaseError::NotListed(ARCHIVE.into()))
     );
     assert_eq!(
         listed_digest(

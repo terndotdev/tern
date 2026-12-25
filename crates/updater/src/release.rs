@@ -63,9 +63,46 @@ impl fmt::Display for Version {
     }
 }
 
+/// Only assets in the platform contract can become download URLs or paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asset {
+    Mac,
+    Deb,
+    Arch,
+    Windows,
+}
+
+impl Asset {
+    pub fn name(self, version: Version) -> String {
+        match self {
+            Self::Mac => ARCHIVE.into(),
+            Self::Deb => format!("tern-desktop_{version}_amd64.deb"),
+            Self::Arch => format!("tern-desktop-{version}-1-x86_64.pkg.tar.zst"),
+            Self::Windows => "tern-windows-x86_64.exe".into(),
+        }
+    }
+
+    pub fn checksums(self) -> &'static str {
+        match self {
+            Self::Mac => CHECKSUMS,
+            Self::Deb | Self::Arch => "SHA256SUMS-linux",
+            Self::Windows => "SHA256SUMS-windows",
+        }
+    }
+
+    pub fn cached_name(self, version: Version) -> String {
+        match self {
+            Self::Mac => format!("tern-{version}.zip"),
+            Self::Windows => format!("tern-{version}.exe"),
+            Self::Deb | Self::Arch => self.name(version),
+        }
+    }
+}
+
 /// A release newer than the running app, with what its archive must match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
+    pub asset: Asset,
     pub version: Version,
     /// The archive's SHA-256, in lowercase hex.
     pub sha256: String,
@@ -81,13 +118,13 @@ impl Release {
 /// Why a release cannot be trusted or read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ReleaseError {
-    #[error("{CHECKSUMS} is not signed by the release key: {0}")]
+    #[error("the release checksum list is not signed by the release key: {0}")]
     Signature(#[from] SignatureError),
-    #[error("{CHECKSUMS} is malformed")]
+    #[error("the release checksum list is malformed")]
     Checksums,
-    #[error("{CHECKSUMS} lists no single digest for {0}")]
-    NotListed(&'static str),
-    #[error("{0} does not match the digest {CHECKSUMS} lists")]
+    #[error("expected exactly one signed checksum for {0}")]
+    NotListed(String),
+    #[error("{0} does not match its signed checksum")]
     Digest(&'static str),
     #[error("{MANIFEST} is malformed: {0}")]
     Manifest(String),
@@ -106,7 +143,7 @@ struct Manifest {
 }
 
 /// The one digest `checksums` lists for `name`, as `sha256sum` writes it.
-pub fn listed_digest(checksums: &str, name: &'static str) -> Result<String, ReleaseError> {
+pub fn listed_digest(checksums: &str, name: &str) -> Result<String, ReleaseError> {
     let mut found = None;
     for line in checksums.lines() {
         let (digest, file) = line.split_once(' ').ok_or(ReleaseError::Checksums)?;
@@ -122,12 +159,12 @@ pub fn listed_digest(checksums: &str, name: &'static str) -> Result<String, Rele
         }
         if file == name {
             if found.is_some() {
-                return Err(ReleaseError::NotListed(name));
+                return Err(ReleaseError::NotListed(name.to_owned()));
             }
             found = Some(digest.to_owned());
         }
     }
-    found.ok_or(ReleaseError::NotListed(name))
+    found.ok_or_else(|| ReleaseError::NotListed(name.to_owned()))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -202,6 +239,7 @@ pub fn trust(
         return Err(ReleaseError::Manifest("the archive's size is 0".into()));
     }
     Ok(Release {
+        asset: Asset::Mac,
         version,
         sha256: listed,
         size: manifest.size,

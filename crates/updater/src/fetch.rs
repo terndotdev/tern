@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::openpgp::PublicKey;
 use crate::release::{
-    self, ARCHIVE, CHECKSUMS, MANIFEST, Release, ReleaseError, SIGNATURE, Signed, Version,
+    self, Asset, CHECKSUMS, MANIFEST, Release, ReleaseError, SIGNATURE, Signed, Version,
 };
 
 /// Where tern's releases are.
@@ -21,8 +21,7 @@ pub const RELEASES: &str = "https://github.com/terndotdev/tern/releases";
 const SMALL_FILE_LIMIT: u64 = 64 * 1024;
 
 /// The longest a small release file may take, redirects included, so an
-/// answer that trickles in cannot hold a check. The archive has no such
-/// limit, since a slow connection may need long; there each read has its own.
+/// answer that trickles in cannot hold a check. The archive has its own, longer deadline.
 const SMALL_FILE_TIME: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -142,7 +141,7 @@ impl Http for Web {
         sink: &mut dyn Write,
         progress: &mut dyn FnMut(u64),
     ) -> Result<(), FetchError> {
-        let mut response = self.call(url, None)?;
+        let mut response = self.call(url, Some(Duration::from_secs(30 * 60)))?;
         let mut reader = response.body_mut().as_reader();
         let mut buffer = vec![0u8; 256 * 1024];
         let mut received = 0u64;
@@ -170,6 +169,74 @@ fn latest_url(name: &str) -> String {
 
 fn tag_url(version: Version, name: &str) -> String {
     format!("{RELEASES}/download/v{version}/{name}")
+}
+
+const LATEST: &str = "https://api.github.com/repos/terndotdev/tern/releases/latest";
+
+#[derive(serde::Deserialize)]
+struct Latest {
+    tag_name: String,
+    draft: bool,
+    prerelease: bool,
+    assets: Vec<RemoteAsset>,
+}
+
+#[derive(serde::Deserialize)]
+struct RemoteAsset {
+    name: String,
+    size: u64,
+}
+
+/// GitHub only chooses a candidate tag and a bounded download length.
+/// The signed list binds Linux packages to their version by name. Setup's
+/// fixed name also requires checking its embedded version before launch.
+pub fn check_for(
+    http: &dyn Http,
+    key: &PublicKey,
+    current: Version,
+    now: u64,
+    asset: Asset,
+) -> Result<Check, CheckError> {
+    if asset == Asset::Mac {
+        return check(http, key, current, now);
+    }
+    let invalid = || ReleaseError::Manifest("invalid release metadata".into());
+    let info: Latest =
+        serde_json::from_slice(&http.get(LATEST, 1024 * 1024)?).map_err(|_| invalid())?;
+    if info.draft || info.prerelease {
+        return Err(invalid().into());
+    }
+    let latest = info
+        .tag_name
+        .strip_prefix('v')
+        .and_then(Version::parse)
+        .ok_or_else(invalid)?;
+    if latest <= current {
+        return Ok(Check::UpToDate { latest });
+    }
+    let name = asset.name(latest);
+    let mut matching = info.assets.iter().filter(|entry| entry.name == name);
+    let size = matching
+        .next()
+        .ok_or_else(|| FetchError::Status {
+            status: 404,
+            url: tag_url(latest, &name),
+        })?
+        .size;
+    if matching.next().is_some() || !(1..=1024 * 1024 * 1024).contains(&size) {
+        return Err(invalid().into());
+    }
+    let list = asset.checksums();
+    let sums = http.get(&tag_url(latest, list), SMALL_FILE_LIMIT)?;
+    let signature = http.get(&tag_url(latest, &format!("{list}.sig")), SMALL_FILE_LIMIT)?;
+    crate::openpgp::verify(key, &sums, &signature, now).map_err(ReleaseError::from)?;
+    let sums = std::str::from_utf8(&sums).map_err(|_| ReleaseError::Checksums)?;
+    Ok(Check::Available(Release {
+        asset,
+        version: latest,
+        sha256: release::listed_digest(sums, &name)?,
+        size,
+    }))
 }
 
 /// Asks for the latest release and, when it is newer than `current`, checks
@@ -228,17 +295,22 @@ pub fn download(
         }
     };
     fs::create_dir_all(folder).map_err(disk(folder))?;
-    let archive = folder.join(format!("tern-{}.zip", release.version));
+    let archive = folder.join(release.asset.cached_name(release.version));
     remove_other_downloads(folder, &archive);
-    if archive.is_file() && file_digest(&archive).ok().as_deref() == Some(release.sha256.as_str()) {
+    if fs::symlink_metadata(&archive).is_ok_and(|m| m.is_file() && m.len() == release.size)
+        && file_digest(&archive).ok().as_deref() == Some(release.sha256.as_str())
+    {
         progress(release.size);
         return Ok(archive);
     }
-    let partial = folder.join(format!("tern-{}.zip.partial", release.version));
-    let file = File::create(&partial).map_err(disk(&partial))?;
+    let partial = folder.join(format!(
+        "{}.partial",
+        release.asset.cached_name(release.version)
+    ));
+    let file = File::create_new(&partial).map_err(disk(&partial))?;
     let mut sink = Hashing::new(file);
     let fetched = http.download(
-        &tag_url(release.version, ARCHIVE),
+        &tag_url(release.version, &release.asset.name(release.version)),
         release.size,
         &mut sink,
         progress,
@@ -266,17 +338,43 @@ fn remove_other_downloads(folder: &Path, keep: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name();
-        let ours = name.to_str().is_some_and(|name| name.starts_with("tern-"));
+        let ours = name.to_str().is_some_and(|name| {
+            let name = name.strip_suffix(".partial").unwrap_or(name);
+            [
+                ("tern-", ".exe"),
+                ("tern-", ".zip"),
+                ("tern-desktop_", "_amd64.deb"),
+                ("tern-desktop-", "-1-x86_64.pkg.tar.zst"),
+            ]
+            .iter()
+            .any(|(prefix, suffix)| {
+                name.strip_prefix(prefix)
+                    .and_then(|s| s.strip_suffix(suffix))
+                    .and_then(Version::parse)
+                    .is_some()
+            })
+        });
         if ours && path != keep && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             let _ = fs::remove_file(path);
         }
     }
 }
 
-/// Where tern keeps a release it downloads, on macOS.
+/// A separate cache for each user's downloads.
 pub fn download_folder() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Caches/tern/updates"))
+    let absolute = |var| {
+        std::env::var_os(var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    if cfg!(windows) {
+        return Some(absolute("LOCALAPPDATA")?.join("tern/updates"));
+    }
+    if cfg!(target_os = "macos") {
+        return Some(absolute("HOME")?.join("Library/Caches/tern/updates"));
+    }
+    let cache = absolute("XDG_CACHE_HOME").or_else(|| Some(absolute("HOME")?.join(".cache")))?;
+    Some(cache.join("tern/updates"))
 }
 
 /// The SHA-256 of a file, in lowercase hex.

@@ -27,9 +27,10 @@ pub fn requirement() -> String {
 /// Why this copy of tern cannot update itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unavailable {
-    /// Only the macOS app updates itself; Linux packages update through the
-    /// package manager.
+    /// This installation must update through its original source.
     Platform,
+    /// No system authorization prompt is available.
+    Authorization,
     /// tern is not running from an app bundle, as under `cargo run`.
     NotBundled,
     /// The app is not signed with tern's Developer ID, as a local build is.
@@ -44,6 +45,24 @@ pub enum Unavailable {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstallError {
+    #[error("could not obtain authorization from the system")]
+    Authorization,
+    #[error("authorization or installation was cancelled")]
+    Cancelled,
+    #[error("tern or its server is still running")]
+    Busy,
+    #[error("the package manager could not complete the upgrade")]
+    Package,
+    #[error("the installer failed")]
+    Installer,
+    #[error("the installation could not be confirmed")]
+    Unconfirmed,
+    #[error("setup did not complete shortcut registration")]
+    Incomplete,
+    #[error("the installer did not finish in time")]
+    TimedOut,
+    #[error("there are unsaved changes")]
+    Unsaved,
     #[error("the downloaded update changed on disk since it was checked")]
     Changed,
     #[error("could not unpack the update: {0}")]
@@ -138,15 +157,20 @@ pub fn swap(bundle: &Path, new_app: &Path, staging: &Path) -> Result<(), Install
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
 mod tool;
 #[cfg(target_os = "macos")]
-pub use macos::{availability, install, relaunch};
+pub use macos::{asset, availability, install, outcome, relaunch, start};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
 mod other;
-#[cfg(not(target_os = "macos"))]
-pub use other::{availability, install, relaunch};
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
+pub use other::{asset, availability, install as start, outcome};
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use linux::{asset, availability, install as start, outcome};
 
 #[cfg(test)]
 mod tests;

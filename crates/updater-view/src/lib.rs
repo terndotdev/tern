@@ -126,6 +126,8 @@ pub fn status(phase: &Phase, t: &Text) -> String {
             .unwrap_or_default()
     };
     match phase {
+        Phase::Restarted(Ok(version)) => (t.updated)(&version.to_string()),
+        Phase::Restarted(Err(error)) => install_reason(error, t),
         Phase::Idle => t.idle.into(),
         Phase::Checking => t.checking.into(),
         Phase::UpToDate { .. } => t.up_to_date.into(),
@@ -165,6 +167,7 @@ fn percent(phase: &Phase) -> u32 {
 /// Why this tern does not update itself.
 pub fn unavailable(why: &Unavailable, t: &Text) -> String {
     match why {
+        Unavailable::Authorization => t.no_authorization.into(),
         Unavailable::Platform => t.unavailable_platform.into(),
         Unavailable::NotBundled => t.unavailable_not_bundled.into(),
         Unavailable::NotReleased => t.unavailable_not_released.into(),
@@ -197,17 +200,30 @@ pub fn reason(failure: &Failure, t: &Text) -> String {
             DownloadError::Digest => t.reason_digest.into(),
             DownloadError::Disk { message, .. } => (t.reason_disk)(message),
         },
-        Failure::Install { error, .. } => match error {
-            InstallError::Changed => t.reason_changed_download.into(),
-            InstallError::Unpack(_) => t.reason_unpack.into(),
-            InstallError::Contents => t.reason_contents.into(),
-            InstallError::Version { found, .. } => (t.reason_version)(found),
-            InstallError::Signature => t.reason_signature.into(),
-            InstallError::Unchecked(_) => t.reason_unchecked.into(),
-            InstallError::Replace { message, .. } => (t.reason_replace)(message),
-            InstallError::Relaunch(_) => t.reason_relaunch.into(),
-            InstallError::Unavailable => t.reason_unavailable.into(),
-        },
+        Failure::Install { error, .. } => install_reason(error, t),
+    }
+}
+
+fn install_reason(error: &InstallError, t: &Text) -> String {
+    match error {
+        InstallError::Authorization => t.denied.into(),
+        InstallError::Cancelled => t.cancelled.into(),
+        InstallError::Busy => t.busy.into(),
+        InstallError::Package => t.package_failed.into(),
+        InstallError::Installer => t.installer.into(),
+        InstallError::Unconfirmed => t.unconfirmed.into(),
+        InstallError::Incomplete => t.incomplete.into(),
+        InstallError::TimedOut => t.timed_out.into(),
+        InstallError::Unsaved => t.unsaved.into(),
+        InstallError::Changed => t.reason_changed_download.into(),
+        InstallError::Unpack(_) => t.reason_unpack.into(),
+        InstallError::Contents => t.reason_contents.into(),
+        InstallError::Version { found, .. } => (t.reason_version)(found),
+        InstallError::Signature => t.reason_signature.into(),
+        InstallError::Unchecked(_) => t.reason_unchecked.into(),
+        InstallError::Replace { message, .. } => (t.reason_replace)(message),
+        InstallError::Relaunch(_) => t.reason_relaunch.into(),
+        InstallError::Unavailable => t.reason_unavailable.into(),
     }
 }
 
@@ -251,9 +267,14 @@ pub fn sidebar_button(
     cx: &App,
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
-    let release = phase.release()?;
+    if !phase.in_sidebar() {
+        return None;
+    }
     let t = t(cx);
-    let version = release.version.to_string();
+    let version = phase
+        .release()
+        .map(|release| release.version.to_string())
+        .unwrap_or_default();
     let (icon, tooltip) = match phase {
         Phase::Downloading { .. } => {
             let share = phase.progress().unwrap_or(0.);
@@ -267,6 +288,7 @@ pub fn sidebar_button(
             (Lucide::RefreshCw, (t.tip_ready)(&version))
         }
         // Nothing to click when only restarting failed: say what to do.
+        Phase::Restarted(Err(_)) => (Lucide::TriangleAlert, status(phase, t)),
         Phase::Failed(_) if phase.action() == Action::None => {
             (Lucide::TriangleAlert, status(phase, t))
         }
@@ -312,6 +334,14 @@ pub fn confirm_install(
     restart: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let title = (t(cx).confirm_title)(version);
+    let mut body = (t(cx).confirm_body)(updater::running());
+    if matches!(
+        updater::phase(cx).release().map(|release| release.asset),
+        Some(tern_updater::Asset::Deb | tern_updater::Asset::Arch)
+    ) {
+        body.push(' ');
+        body.push_str(t(cx).authorize_package);
+    }
     let restart = Rc::new(restart);
     let (later_focus, restart_focus) = (cx.focus_handle(), cx.focus_handle());
     window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -320,7 +350,7 @@ pub fn confirm_install(
         let (later_focus, restart_focus) = (later_focus.clone(), restart_focus.clone());
         tern_ui::surfaces::alert(alert, cx)
             .title(title.clone())
-            .description(t.confirm_body)
+            .description(body.clone())
             .footer(
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t.later).track_focus(&later_focus))
@@ -370,6 +400,7 @@ mod tests {
 
     fn release() -> Release {
         Release {
+            asset: tern_updater::Asset::Mac,
             version: Version::parse("1.20261226.0").unwrap(),
             sha256: "a".repeat(64),
             size: 400,
@@ -424,6 +455,30 @@ mod tests {
         assert_eq!(reason(&failure, &text::EN), text::EN.reason_missing);
         let untrusted = Failure::Check(CheckError::Release(ReleaseError::Checksums));
         assert_eq!(reason(&untrusted, &text::KO), text::KO.reason_untrusted);
+    }
+
+    #[test]
+    fn restart_results_offer_a_fresh_check_without_claiming_success_on_failure() {
+        for t in [&text::EN, &text::KO] {
+            let version = release().version;
+            let updated = Phase::Restarted(Ok(version));
+            assert_eq!(status(&updated, t), (t.updated)(&version.to_string()));
+            for (error, words) in [
+                (InstallError::Cancelled, t.cancelled),
+                (InstallError::Unconfirmed, t.unconfirmed),
+                (InstallError::Busy, t.busy),
+                (InstallError::Installer, t.installer),
+                (InstallError::Package, t.package_failed),
+                (InstallError::Authorization, t.denied),
+                (InstallError::TimedOut, t.timed_out),
+                (InstallError::Incomplete, t.incomplete),
+            ] {
+                let phase = Phase::Restarted(Err(error));
+                assert_eq!(status(&phase, t), words);
+                assert_eq!(phase.action(), tern_updater::Action::Check);
+                assert!(phase.in_sidebar());
+            }
+        }
     }
 
     struct Blank;

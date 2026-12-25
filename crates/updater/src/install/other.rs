@@ -1,23 +1,22 @@
-//! Only the macOS app updates itself. Linux packages update through the
-//! package manager, so here the updater says it is not available.
+//! Fallback for installations without a native update adapter.
 
 use std::path::{Path, PathBuf};
 
 use super::{InstallError, Unavailable};
-use crate::release::Release;
+use crate::{Asset, Release, Version};
 
 pub fn availability(_executable: &Path) -> Result<PathBuf, Unavailable> {
     Err(Unavailable::Platform)
 }
 
-pub fn install(
-    _archive: &Path,
-    _release: &Release,
-    _bundle: &Path,
-) -> Result<PathBuf, InstallError> {
+pub fn asset(_bundle: &Path) -> Result<Asset, Unavailable> {
+    Err(Unavailable::Platform)
+}
+
+pub fn install(_archive: &Path, _release: &Release, _bundle: &Path) -> Result<(), InstallError> {
     Err(InstallError::Unavailable)
 }
 
-pub fn relaunch(_bundle: &Path, _leftover: &Path) -> Result<(), InstallError> {
-    Err(InstallError::Unavailable)
+pub fn outcome(_bundle: &Path) -> Option<Result<Version, InstallError>> {
+    None
 }

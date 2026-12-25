@@ -1,6 +1,6 @@
 [package]
 name = "tern-updater"
-description = "The macOS in-app updater: which release is newer, the checks a downloaded release must pass, and putting it in place of the running app"
+description = "The desktop in-app updater: which release is newer, the checks a downloaded release must pass, and putting it in place of the running app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

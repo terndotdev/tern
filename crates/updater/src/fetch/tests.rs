@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::openpgp::parse_armored_key;
+use crate::release::ARCHIVE;
 
 const KEY: &str = include_str!("../openpgp/fixtures/key.asc");
 const SIGNED_AT: u64 = 1_797_867_985;
@@ -207,4 +208,101 @@ fn an_archive_longer_than_signed_is_cut_off() {
         Err(DownloadError::Fetch(FetchError::TooLarge(_)))
     ));
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+}
+
+fn package(asset: Asset) -> Fake {
+    let mut fake = Fake::default();
+    let name = asset.name(version("1.20261226.0"));
+    let latest = serde_json::json!({
+        "tag_name": "v1.20261226.0", "draft": false, "prerelease": false,
+        "assets": [{"name": name, "size": ARCHIVE_BYTES.len()}]
+    });
+    fake.files
+        .insert(LATEST.into(), latest.to_string().into_bytes());
+    let (list, sig): (&[u8], &[u8]) = if asset == Asset::Windows {
+        (
+            include_bytes!("fixtures/SHA256SUMS-windows"),
+            include_bytes!("fixtures/SHA256SUMS-windows.sig"),
+        )
+    } else {
+        (
+            include_bytes!("fixtures/SHA256SUMS-linux"),
+            include_bytes!("fixtures/SHA256SUMS-linux.sig"),
+        )
+    };
+    fake.files
+        .insert(format!("{TAG}/{}", asset.checksums()), list.to_vec());
+    fake.files
+        .insert(format!("{TAG}/{}.sig", asset.checksums()), sig.to_vec());
+    fake.files
+        .insert(format!("{TAG}/{name}"), ARCHIVE_BYTES.to_vec());
+    fake
+}
+
+fn check_package(fake: &Fake, asset: Asset, current: &str) -> Result<Check, CheckError> {
+    let key = parse_armored_key(include_str!("fixtures/fixture.asc")).unwrap();
+    check_for(fake, &key, version(current), SIGNED_AT, asset)
+}
+
+#[test]
+fn package_assets_come_from_one_tag_and_use_its_signed_digest() {
+    for asset in [Asset::Deb, Asset::Arch, Asset::Windows] {
+        let mut fake = package(asset);
+        for current in ["1.20261226.0", "1.20261227.0"] {
+            assert!(matches!(
+                check_package(&fake, asset, current),
+                Ok(Check::UpToDate { .. })
+            ));
+        }
+        let Check::Available(release) = check_package(&fake, asset, "1.20261219.0").unwrap() else {
+            panic!("expected a newer package");
+        };
+        assert_eq!(release.asset, asset);
+        let folder = tempfile::tempdir().unwrap();
+        let path = download(&fake, &release, folder.path(), &mut |_| {}).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), ARCHIVE_BYTES);
+        assert_eq!(
+            fake.asked().last(),
+            Some(&format!("{TAG}/{}", asset.name(release.version)))
+        );
+        fs::remove_file(path).unwrap();
+        fake.files
+            .get_mut(&format!("{TAG}/{}", asset.name(release.version)))
+            .unwrap()[0] ^= 1;
+        assert_eq!(
+            download(&fake, &release, folder.path(), &mut |_| {}),
+            Err(DownloadError::Digest)
+        );
+        fake.files
+            .get_mut(&format!("{TAG}/{}", asset.checksums()))
+            .unwrap()[0] ^= 1;
+        assert!(matches!(
+            check_package(&fake, asset, "1.20261219.0"),
+            Err(CheckError::Release(ReleaseError::Signature(_)))
+        ));
+    }
+}
+
+#[test]
+fn missing_or_replayed_packages_are_not_offered() {
+    let mut fake = package(Asset::Deb);
+    assert!(matches!(
+        check_package(&fake, Asset::Arch, "1.20261219.0"),
+        Err(CheckError::Fetch(FetchError::Status { status: 404, .. }))
+    ));
+    let mut latest: serde_json::Value = serde_json::from_slice(&fake.files[LATEST]).unwrap();
+    latest["tag_name"] = "v1.20261227.0".into();
+    latest["assets"][0]["name"] = "tern-desktop_1.20261227.0_amd64.deb".into();
+    fake.files
+        .insert(LATEST.into(), latest.to_string().into_bytes());
+    for name in ["SHA256SUMS-linux", "SHA256SUMS-linux.sig"] {
+        fake.files.insert(
+            tag_url(version("1.20261227.0"), name),
+            fake.files[&format!("{TAG}/{name}")].clone(),
+        );
+    }
+    assert!(matches!(
+        check_package(&fake, Asset::Deb, "1.20261219.0"),
+        Err(CheckError::Release(ReleaseError::NotListed(_)))
+    ));
 }

@@ -156,6 +156,7 @@ use tern_git::status_reads::Reread;
 pub const CONTEXT: &str = "Workspace";
 pub use file_saves::{
     auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved,
+    update_when_saved,
 };
 pub(crate) use find::SIDEBAR_CONTEXT;
 pub use listings::install_listings;

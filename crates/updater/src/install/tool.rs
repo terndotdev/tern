@@ -1,4 +1,4 @@
-//! Running one of macOS's own tools with a deadline, so one that stalls, as
+//! Running a platform tool with a deadline, so one that stalls, as
 //! on a volume that stopped answering, cannot hold the update forever.
 
 use std::io::{self, Read};

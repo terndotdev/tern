@@ -121,6 +121,7 @@ mod macos {
         }
         assert!(command.arg(&archive).status().unwrap().success());
         let release = Release {
+            asset: crate::Asset::Mac,
             version: Version::parse("1.20261226.0").unwrap(),
             sha256: sha256_hex(&fs::read(&archive).unwrap()),
             size: fs::metadata(&archive).unwrap().len(),
