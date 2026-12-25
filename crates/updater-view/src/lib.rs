@@ -126,6 +126,8 @@ pub fn status(phase: &Phase, t: &Text) -> String {
             .unwrap_or_default()
     };
     match phase {
+        Phase::Restarted(Ok(version)) => (t.updated)(&version.to_string()),
+        Phase::Restarted(Err(error)) => install_reason(error, t),
         Phase::Idle => t.idle.into(),
         Phase::Checking => t.checking.into(),
         Phase::UpToDate { .. } => t.up_to_date.into(),
@@ -197,17 +199,28 @@ pub fn reason(failure: &Failure, t: &Text) -> String {
             DownloadError::Digest => t.reason_digest.into(),
             DownloadError::Disk { message, .. } => (t.reason_disk)(message),
         },
-        Failure::Install { error, .. } => match error {
-            InstallError::Changed => t.reason_changed_download.into(),
-            InstallError::Unpack(_) => t.reason_unpack.into(),
-            InstallError::Contents => t.reason_contents.into(),
-            InstallError::Version { found, .. } => (t.reason_version)(found),
-            InstallError::Signature => t.reason_signature.into(),
-            InstallError::Unchecked(_) => t.reason_unchecked.into(),
-            InstallError::Replace { message, .. } => (t.reason_replace)(message),
-            InstallError::Relaunch(_) => t.reason_relaunch.into(),
-            InstallError::Unavailable => t.reason_unavailable.into(),
-        },
+        Failure::Install { error, .. } => install_reason(error, t),
+    }
+}
+
+fn install_reason(error: &InstallError, t: &Text) -> String {
+    match error {
+        InstallError::Cancelled => t.cancelled.into(),
+        InstallError::Busy => t.busy.into(),
+        InstallError::Installer => t.installer.into(),
+        InstallError::Unconfirmed => t.unconfirmed.into(),
+        InstallError::Incomplete => t.incomplete.into(),
+        InstallError::TimedOut => t.timed_out.into(),
+        InstallError::Unsaved => t.unsaved.into(),
+        InstallError::Changed => t.reason_changed_download.into(),
+        InstallError::Unpack(_) => t.reason_unpack.into(),
+        InstallError::Contents => t.reason_contents.into(),
+        InstallError::Version { found, .. } => (t.reason_version)(found),
+        InstallError::Signature => t.reason_signature.into(),
+        InstallError::Unchecked(_) => t.reason_unchecked.into(),
+        InstallError::Replace { message, .. } => (t.reason_replace)(message),
+        InstallError::Relaunch(_) => t.reason_relaunch.into(),
+        InstallError::Unavailable => t.reason_unavailable.into(),
     }
 }
 
@@ -221,7 +234,7 @@ pub fn version_control(
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let t = t(cx);
-    let failed = matches!(phase, Phase::Failed(_));
+    let failed = matches!(phase, Phase::Failed(_) | Phase::Restarted(Err(_)));
     let label = match (phase.action(), phase) {
         (_, Phase::Checking) => t.checking_button,
         (_, Phase::Downloading { .. }) => t.downloading_button,
@@ -320,7 +333,7 @@ pub fn confirm_install(
         let (later_focus, restart_focus) = (later_focus.clone(), restart_focus.clone());
         tern_ui::surfaces::alert(alert, cx)
             .title(title.clone())
-            .description(t.confirm_body)
+            .description((t.confirm_body)(updater::running()))
             .footer(
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t.later).track_focus(&later_focus))
@@ -425,6 +438,27 @@ mod tests {
         assert_eq!(reason(&failure, &text::EN), text::EN.reason_missing);
         let untrusted = Failure::Check(CheckError::Release(ReleaseError::Checksums));
         assert_eq!(reason(&untrusted, &text::KO), text::KO.reason_untrusted);
+    }
+
+    #[test]
+    fn restart_results_offer_a_fresh_check_without_claiming_success_on_failure() {
+        for t in [&text::EN, &text::KO] {
+            let version = release().version;
+            let updated = Phase::Restarted(Ok(version));
+            assert_eq!(status(&updated, t), (t.updated)(&version.to_string()));
+            for (error, words) in [
+                (InstallError::Cancelled, t.cancelled),
+                (InstallError::Unconfirmed, t.unconfirmed),
+                (InstallError::Busy, t.busy),
+                (InstallError::Installer, t.installer),
+                (InstallError::TimedOut, t.timed_out),
+                (InstallError::Incomplete, t.incomplete),
+            ] {
+                let phase = Phase::Restarted(Err(error));
+                assert_eq!(status(&phase, t), words);
+                assert_eq!(phase.action(), tern_updater::Action::Check);
+            }
+        }
     }
 
     struct Blank;

@@ -39,6 +39,8 @@ pub enum Phase {
     Installed {
         release: Release,
     },
+    /// The result observed by the next launch, after the installer exited.
+    Restarted(Result<Version, InstallError>),
     Failed(Failure),
     /// This copy of tern does not update itself.
     Unavailable(Unavailable),
@@ -72,7 +74,7 @@ pub enum Action {
 impl Phase {
     pub fn action(&self) -> Action {
         match self {
-            Self::Idle | Self::UpToDate { .. } | Self::Failed(Failure::Check(_)) => Action::Check,
+            Self::Idle | Self::UpToDate { .. } | Self::Restarted(_) | Self::Failed(Failure::Check(_)) => Action::Check,
             Self::Available(_)
             | Self::Failed(Failure::Download { .. })
             // The archive on disk is not the release any more, so installing
@@ -123,6 +125,7 @@ impl Phase {
         matches!(
             self,
             Self::Idle
+                | Self::Restarted(_)
                 | Self::UpToDate { .. }
                 | Self::Available(_)
                 | Self::Failed(Failure::Check(_))

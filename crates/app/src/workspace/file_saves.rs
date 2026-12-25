@@ -64,6 +64,23 @@ pub fn quit_when_saved(cx: &mut App) {
     leave_when_saved(quit, cx);
 }
 
+/// A failed or timed-out autosave counts as settled for ordinary quit,
+/// but an update must leave the app open so the person can recover it.
+pub fn update_when_saved(cx: &mut App) {
+    leave_when_saved(finish_update, cx);
+}
+
+fn finish_update(cx: &mut App) {
+    let saved = cx
+        .try_global::<Links>()
+        .and_then(|Links(w)| w.upgrade())
+        .is_some_and(|workspace| {
+            let saves = &workspace.read(cx).file_saves;
+            saves.all_settled() && saves.unsaved().is_empty()
+        });
+    tern_updater_view::updater::after_save(saved, cx);
+}
+
 /// [`quit_when_saved`], and opens tern again.
 pub fn restart_when_saved(cx: &mut App) {
     leave_when_saved(App::restart, cx);

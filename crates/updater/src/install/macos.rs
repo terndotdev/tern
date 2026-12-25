@@ -20,6 +20,19 @@ const CODESIGN_LIMIT: Duration = Duration::from_secs(2 * 60);
 const UNPACK_LIMIT: Duration = Duration::from_secs(5 * 60);
 const PLIST_LIMIT: Duration = Duration::from_secs(30);
 
+pub fn asset(_bundle: &Path) -> Result<crate::Asset, Unavailable> {
+    Ok(crate::Asset::Mac)
+}
+
+pub fn outcome(_bundle: &Path) -> Option<Result<crate::Version, InstallError>> {
+    None
+}
+
+pub fn start(archive: &Path, release: &Release, bundle: &Path) -> Result<(), InstallError> {
+    let leftover = install(archive, release, bundle)?;
+    relaunch(bundle, &leftover)
+}
+
 /// The bundle tern runs from, when it can update itself there.
 pub fn availability(executable: &Path) -> Result<PathBuf, Unavailable> {
     let bundle = bundle_of(executable).ok_or(Unavailable::NotBundled)?;

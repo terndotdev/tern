@@ -27,8 +27,7 @@ pub fn requirement() -> String {
 /// Why this copy of tern cannot update itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unavailable {
-    /// Only the macOS app updates itself; Linux packages update through the
-    /// package manager.
+    /// This installation must update through its original source.
     Platform,
     /// tern is not running from an app bundle, as under `cargo run`.
     NotBundled,
@@ -44,6 +43,20 @@ pub enum Unavailable {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InstallError {
+    #[error("authorization or installation was cancelled")]
+    Cancelled,
+    #[error("tern or its server is still running")]
+    Busy,
+    #[error("the installer failed")]
+    Installer,
+    #[error("the installation could not be confirmed")]
+    Unconfirmed,
+    #[error("setup did not complete shortcut registration")]
+    Incomplete,
+    #[error("the installer did not finish in time")]
+    TimedOut,
+    #[error("there are unsaved changes")]
+    Unsaved,
     #[error("the downloaded update changed on disk since it was checked")]
     Changed,
     #[error("could not unpack the update: {0}")]
@@ -141,12 +154,12 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod tool;
 #[cfg(target_os = "macos")]
-pub use macos::{availability, install, relaunch};
+pub use macos::{asset, availability, install, outcome, relaunch, start};
 
 #[cfg(not(target_os = "macos"))]
 mod other;
 #[cfg(not(target_os = "macos"))]
-pub use other::{availability, install, relaunch};
+pub use other::{asset, availability, install as start, outcome};
 
 #[cfg(test)]
 mod tests;

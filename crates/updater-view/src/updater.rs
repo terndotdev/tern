@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use tern_updater::openpgp::{self, PublicKey};
-use tern_updater::{Action, Check, Failure, Phase, Release, Unavailable, Version, Web};
+use tern_updater::{
+    Action, Asset, Check, Failure, InstallError, Phase, Release, Unavailable, Version, Web,
+};
 
 use crate::{Asked, confirm_install};
 
@@ -21,7 +23,8 @@ use crate::{Asked, confirm_install};
 pub struct Updater {
     phase: Phase,
     /// The bundle tern runs from, once it is known to update itself.
-    bundle: Option<PathBuf>,
+    installation: Option<(PathBuf, Asset)>,
+    save: fn(&mut App),
     http: Arc<Web>,
     quit: fn(&mut App),
 }
@@ -44,14 +47,15 @@ pub fn running() -> &'static str {
 /// Sets up the updater: finds out whether this tern updates itself, then
 /// looks for a release now and every [`tern_updater::CHECK_INTERVAL`].
 /// `quit` quits tern once an update is in place, to open the new version.
-pub fn init(quit: fn(&mut App), cx: &mut App) {
+pub fn init(quit: fn(&mut App), save: fn(&mut App), cx: &mut App) {
     if cx.has_global::<Updater>() {
         return;
     }
     let user_agent = format!("tern/{}", running());
     cx.set_global(Updater {
         phase: Phase::Idle,
-        bundle: None,
+        installation: None,
+        save,
         http: Arc::new(Web::new(&user_agent)),
         quit,
     });
@@ -62,12 +66,22 @@ pub fn init(quit: fn(&mut App), cx: &mut App) {
             .background_executor()
             .spawn(async {
                 let executable = std::env::current_exe().map_err(|_| Unavailable::NotBundled)?;
-                tern_updater::install::availability(&executable)
+                let bundle = tern_updater::install::availability(&executable)?;
+                let asset = tern_updater::install::asset(&bundle)?;
+                let outcome = tern_updater::install::outcome(&bundle);
+                Ok((bundle, asset, outcome))
             })
             .await;
         let available = cx.update(|cx| match available {
-            Ok(bundle) => {
-                cx.update_global::<Updater, _>(|updater, _| updater.bundle = Some(bundle));
+            Ok((bundle, asset, outcome)) => {
+                cx.update_global::<Updater, _>(|updater, _| {
+                    updater.installation = Some((bundle, asset))
+                });
+                if let Some(result) = outcome {
+                    set(Phase::Restarted(result), cx);
+                } else {
+                    check(cx);
+                }
                 true
             }
             Err(why) => {
@@ -79,14 +93,14 @@ pub fn init(quit: fn(&mut App), cx: &mut App) {
             return;
         }
         loop {
+            cx.background_executor()
+                .timer(tern_updater::CHECK_INTERVAL)
+                .await;
             cx.update(|cx| {
                 if phase(cx).may_check_again() {
                     check(cx);
                 }
             });
-            cx.background_executor()
-                .timer(tern_updater::CHECK_INTERVAL)
-                .await;
         }
     })
     .detach();
@@ -133,12 +147,66 @@ fn ask_to_install(asked: Asked, window: &mut Window, cx: &mut App) {
         return;
     };
     let version = release.version.to_string();
+    let offered = phase(cx).clone();
     confirm_install(&version, asked, window, cx, move |_, cx| {
-        install(release.clone(), archive.clone(), cx)
+        if phase(cx) != &offered {
+            return;
+        }
+        if release.asset == Asset::Mac {
+            install(release.clone(), archive.clone(), cx);
+        } else {
+            // No helper is started until the save prompt has been answered.
+            // Cancelling it leaves the same download ready for another try.
+            (cx.global::<Updater>().save)(cx);
+        }
     });
 }
 
+/// Called only after the app has dealt with pending edits. Starting the
+/// waiting helper and requesting quit share one turn of the event loop.
+pub fn after_save(saved: bool, cx: &mut App) {
+    let (Phase::Ready { release, archive }
+    | Phase::Failed(Failure::Install {
+        release, archive, ..
+    })) = phase(cx).clone()
+    else {
+        return;
+    };
+    if phase(cx).action() != Action::Install || release.asset == Asset::Mac {
+        return;
+    }
+    let Some((bundle, asset)) = &cx.global::<Updater>().installation else {
+        return;
+    };
+    let result = if !saved {
+        Err(InstallError::Unsaved)
+    } else if release.asset != *asset
+        || tern_updater::running_version().is_none_or(|v| release.version <= v)
+    {
+        Err(InstallError::Unavailable)
+    } else {
+        tern_updater::install::start(&archive, &release, bundle)
+    };
+    match result {
+        Ok(()) => {
+            set(Phase::Installing { release }, cx);
+            cx.quit();
+        }
+        Err(error) => set(
+            Phase::Failed(Failure::Install {
+                release,
+                archive,
+                error,
+            }),
+            cx,
+        ),
+    }
+}
+
 fn check(cx: &mut App) {
+    let Some((_, asset)) = cx.global::<Updater>().installation else {
+        return;
+    };
     let Some(current) = Version::parse(running()) else {
         set(Phase::Unavailable(Unavailable::NotReleased), cx);
         return;
@@ -151,7 +219,7 @@ fn check(cx: &mut App) {
             .spawn(async move {
                 let key: PublicKey = openpgp::release_key()
                     .map_err(|error| tern_updater::CheckError::Release(error.into()))?;
-                tern_updater::fetch::check(http.as_ref(), &key, current, seconds_now())
+                tern_updater::fetch::check_for(http.as_ref(), &key, current, seconds_now(), asset)
             })
             .await;
         cx.update(|cx| {
@@ -246,7 +314,7 @@ fn download(release: Release, window: AnyWindowHandle, cx: &mut App) {
 }
 
 fn install(release: Release, archive: PathBuf, cx: &mut App) {
-    let Some(bundle) = cx.global::<Updater>().bundle.clone() else {
+    let Some((bundle, Asset::Mac)) = cx.global::<Updater>().installation.clone() else {
         return;
     };
     set(
@@ -260,10 +328,7 @@ fn install(release: Release, archive: PathBuf, cx: &mut App) {
             .background_executor()
             .spawn({
                 let (release, archive, bundle) = (release.clone(), archive.clone(), bundle.clone());
-                async move {
-                    let leftover = tern_updater::install::install(&archive, &release, &bundle)?;
-                    tern_updater::install::relaunch(&bundle, &leftover)
-                }
+                async move { tern_updater::install::start(&archive, &release, &bundle) }
             })
             .await;
         cx.update(|cx| match installed {
