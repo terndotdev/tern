@@ -159,12 +159,6 @@ pub fn label_ink(on_dark: bool) -> Hsla {
     if on_dark { white() } else { black() }
 }
 
-/// What is behind a page over the whole window and the ink on it, upstream's
-/// `bg-black/70` and `text-white`, in either theme.
-pub fn page_viewer_backdrop() -> (Hsla, Hsla) {
-    (black().opacity(0.7), white())
-}
-
 /// The shadow under a hover card, upstream's `shadow-black/25`, in either
 /// theme.
 pub fn hover_card_shadow() -> Hsla {
