@@ -1388,6 +1388,12 @@ type issue_list::IssueTrackerSummary (read) = {
   configured: bool
   detail?: string | null
 }
+type issue_list::ThreadIssueLink (read) = {
+  tracker: string
+  host: string
+  scope: string
+  key: string
+}
 type mac_app::AgentRequestItem (read and written) = one of tagged by "type" {
   "ready"
   "request" {
@@ -2908,6 +2914,7 @@ type shell::ThreadShell (read) = {
   branch?: string | null
   worktreePath?: string | null
   pullRequests?: array<pull_request::ThreadPullRequestLink>
+  issues?: array<issue_list::ThreadIssueLink>
   settledOverride?: shell::SettledOverride | null
   settledAt?: string | null
   unsettledAt?: string | null
