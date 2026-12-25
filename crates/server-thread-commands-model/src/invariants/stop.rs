@@ -16,8 +16,8 @@ use crate::threads::plan::{Event, Refusal};
 use crate::threads::stop::{
     Background, Open, Selected, Settling, Target, cleared_tasks, continued, current_turn,
     disarmed_recovery, has_background, interrupted_work, last_to_mark, markable, marked_in,
-    newer_started, running, select_interrupt, settle_interrupted, settles, stop_mark, stop_target,
-    stopped_run, unheld,
+    newer_started, reached_run, running, select_interrupt, settle_interrupted, settles, stop_mark,
+    stop_target, stopped_run, unheld,
 };
 
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -371,8 +371,15 @@ fn invariant_an_interrupt_asks_only_a_live_session_and_a_stop_needs_one() {
                 let turn = map(json!({ "id": "turn2", "status": "running" }));
                 let effect = target.interrupt_effect("c1", id, &turn, stop);
                 assert_eq!(effect.id, "effect:c1:provider-turn.interrupt:turn2");
-                // An explicit interrupt names the run it expects; a Stop takes what runs.
-                assert_eq!(effect.request.get("expectedRunId").is_some(), !stop);
+                // An explicit interrupt names the run it expects; a Stop takes what runs and names
+                // the run it reached, for the settle after it.
+                let (named, unnamed) = if stop {
+                    ("stoppedRunId", "expectedRunId")
+                } else {
+                    ("expectedRunId", "stoppedRunId")
+                };
+                assert_eq!(effect.request[named].as_str(), text(&run, "id"));
+                assert_eq!(effect.request.get(unnamed), None);
             }
             Ok(None) => assert!(session != Some("s1") && !(stop && session.is_none())),
             Err(other) => panic!("{other:?}"),
@@ -615,6 +622,18 @@ fn invariant_a_background_settle_leaves_a_run_restarted_on_another_attempt_and_n
                             && text(run, "status") != Some("queued")
                             && (is_active(run) || text(run, "startedAt").is_some()))
                 );
+                // The settle goes up to a later run only when Stop reached that one and it ended.
+                let named = *draw.pick(&[None, Some("r1"), Some("r3"), Some("r9")]);
+                let reached = reached_run(&runs, named, stopped);
+                if text(reached, "id") == text(stopped, "id") {
+                    assert!(runs.iter().all(|run| text(run, "id") != named
+                        || is_active(run)
+                        || run["ordinal"].as_i64() <= stopped["ordinal"].as_i64()));
+                } else {
+                    assert_eq!(text(reached, "id"), named);
+                    assert!(!is_active(reached));
+                    assert!(reached["ordinal"].as_i64() > stopped["ordinal"].as_i64());
+                }
             }
             None => assert!(
                 runs.iter()

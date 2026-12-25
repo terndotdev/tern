@@ -140,6 +140,9 @@ pub enum Kind {
     BackgroundWorkSettle {
         provider_thread_id: String,
         provider_turn_id: String,
+        /// The run Stop reached, which can be later than the turn's. `None` after an explicit
+        /// interrupt, and for a Stop an earlier version queued.
+        stopped_run_id: Option<String>,
     },
     /// `runtime-request.delivery.fail`, which only the `runtime-request.respond` effect sends.
     DeliveryFail {
