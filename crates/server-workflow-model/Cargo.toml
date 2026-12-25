@@ -1,6 +1,6 @@
 [package]
 name = "tern-server-workflow-model"
-description = "What tern-server's workflows decide without I/O: the validated plan a run follows and what it does next, with one step for each item of a list an agent returned, the shape an agent step returns its result in, and the names the records of runs, steps and worktrees are kept under"
+description = "What tern-server's workflows decide without I/O: the validated plan a run follows and what it does next, with one step for each item of a list an agent returned, the shape an agent step returns its result in, which issues and pull requests on GitHub start one, and the names the records of runs, steps and worktrees are kept under"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,8 @@ tier = "feature"
 pure = true
 
 [dependencies]
+jiff = { workspace = true, features = ["serde"] }
+serde.workspace = true
 serde_json.workspace = true
 
 [lints]

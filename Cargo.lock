@@ -10359,6 +10359,8 @@ dependencies = [
 name = "tern-server-workflow-model"
 version = "1.20261219.1"
 dependencies = [
+ "jiff",
+ "serde",
  "serde_json",
 ]
 
