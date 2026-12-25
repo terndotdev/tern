@@ -12,6 +12,9 @@
 //!   right of them all, in the middle of their height.
 //! - An edge that passes columns over runs above or below the steps in them,
 //!   never through one.
+//!
+//! What is no run is drawn the same way when it is a tree ([`Flow::tree`]), as
+//! the threads agents started ([`crate::coordination`]).
 
 use std::collections::HashMap;
 
@@ -22,6 +25,10 @@ use super::steps::{Step, planned, steps, went_on_to};
 /// How far an edge keeps from a step it passes, and from another edge that
 /// passes the same column.
 const LANE: f32 = 12.;
+
+/// How many steps of a tree that one leads to stand above each other. The next
+/// ones go right of them, so a flow of many is not too high to read.
+const STACK: usize = 8;
 
 /// How large a view draws a flow, in pixels. Every step is as large as any
 /// other, whatever its name.
@@ -44,8 +51,8 @@ pub struct Point {
 
 /// A step where it sits.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Node<'a> {
-    pub step: Step<'a>,
+pub struct Node<S> {
+    pub step: S,
     /// Its left edge.
     pub x: f32,
     /// Its top edge.
@@ -69,14 +76,17 @@ pub struct Edge<'a> {
     pub points: Vec<Point>,
 }
 
-/// A run's steps and the ways between them, with the top left at 0, 0.
+/// A run's steps, or others, and the ways between them, with the top left at
+/// 0, 0.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Flow<'a> {
+pub struct Flow<'a, S = Step<'a>> {
     /// In the order of [`steps`], as a list shows them.
-    pub nodes: Vec<Node<'a>>,
+    pub nodes: Vec<Node<S>>,
     pub edges: Vec<Edge<'a>>,
     pub width: f32,
     pub height: f32,
+    /// How large it was made.
+    pub metrics: Metrics,
 }
 
 impl<'a> Flow<'a> {
@@ -105,7 +115,28 @@ impl<'a> Flow<'a> {
     fn place(plan: Option<&'a WorkflowPlan>, steps: Vec<Step<'a>>, metrics: &Metrics) -> Self {
         let graph = Graph::new(plan);
         let columns = graph.columns();
-        let middles = graph.middles(&columns, metrics);
+        Self::arrange(&graph, &columns, steps, metrics)
+    }
+
+    /// The step named `name`, such as the one to select or scroll to when the
+    /// flow is opened from that step's thread.
+    pub fn node(&self, name: &str) -> Option<&Node<Step<'a>>> {
+        self.nodes.iter().find(|node| node.step.name == name)
+    }
+}
+
+impl<'a, S> Flow<'a, S> {
+    /// `steps` as a tree, where `above` has the place of the one that leads to
+    /// each. That comes before it, and those without one are the first.
+    pub fn tree(steps: Vec<S>, above: &[Option<usize>], metrics: &Metrics) -> Self {
+        let graph = Graph::tree(above);
+        let columns = graph.stacked_columns();
+        Self::arrange(&graph, &columns, steps, metrics)
+    }
+
+    /// `steps` in the `columns` of `graph`, and right of them those it has not.
+    fn arrange(graph: &Graph<'a>, columns: &[usize], steps: Vec<S>, metrics: &Metrics) -> Self {
+        let middles = graph.middles(columns, metrics);
         let pitch = metrics.step_width + metrics.column_gap;
 
         let mut places = vec![None; steps.len()];
@@ -115,7 +146,7 @@ impl<'a> Flow<'a> {
             }
         }
         let mut last = columns.iter().copied().max().unwrap_or(0);
-        let nodes: Vec<Node<'a>> = steps
+        let nodes: Vec<Node<S>> = steps
             .into_iter()
             .zip(places)
             .map(|(step, place)| {
@@ -133,18 +164,13 @@ impl<'a> Flow<'a> {
 
         let mut flow = Self {
             nodes,
-            edges: graph.edges(&columns, &middles, metrics),
+            edges: graph.edges(columns, &middles, metrics),
             width: (last as f32 * pitch - metrics.column_gap).max(0.),
             height: 0.,
+            metrics: *metrics,
         };
-        flow.start_at_top(metrics);
+        flow.start_at_top();
         flow
-    }
-
-    /// The step named `name`, such as the one to select or scroll to when the
-    /// flow is opened from that step's thread.
-    pub fn node(&self, name: &str) -> Option<&Node<'a>> {
-        self.nodes.iter().find(|node| node.step.name == name)
     }
 
     /// The step an arrow to the right leads to from the one at `at` in
@@ -181,12 +207,12 @@ impl<'a> Flow<'a> {
     }
 
     /// Moves everything down until its topmost is at 0, and takes the height.
-    fn start_at_top(&mut self, metrics: &Metrics) {
+    fn start_at_top(&mut self) {
         let points = self.edges.iter().flat_map(|edge| &edge.points);
         let (top, bottom) = self
             .nodes
             .iter()
-            .map(|node| (node.y, node.y + metrics.step_height))
+            .map(|node| (node.y, node.y + self.metrics.step_height))
             .chain(points.map(|point| (point.y, point.y)))
             .reduce(|(top, bottom), (from, to)| (top.min(from), bottom.max(to)))
             .unwrap_or_default();
@@ -291,6 +317,24 @@ impl<'a> Graph<'a> {
         graph
     }
 
+    /// The tree in which each step comes after the one at its place in `above`,
+    /// which is before it.
+    fn tree(above: &[Option<usize>]) -> Self {
+        let mut below = vec![Vec::new(); above.len() + 1];
+        for (at, above) in above.iter().enumerate() {
+            // One that is not before it would lead back.
+            let above = above.filter(|above| *above < at);
+            below[above.map_or(0, |above| above + 1)].push(at + 1);
+        }
+        let paths = below
+            .into_iter()
+            .map(|steps| vec![Path { when: None, steps }]);
+        Self {
+            steps: (0..=above.len()).map(|at| at.checked_sub(1)).collect(),
+            paths: paths.collect(),
+        }
+    }
+
     /// The steps that `at` leads to by any path. One that several lead to comes
     /// up for each.
     fn next(&self, at: usize) -> impl Iterator<Item = usize> {
@@ -309,6 +353,29 @@ impl<'a> Graph<'a> {
             }
         }
         columns
+    }
+
+    /// Each step's column in a tree: the one after the step that leads to it for
+    /// the first [`STACK`] of those, and for the next ones the one after all that
+    /// is below these. So one more never moves another to the next column.
+    fn stacked_columns(&self) -> Vec<usize> {
+        let mut columns = vec![0; self.steps.len()];
+        self.stack_below(0, &mut columns);
+        columns
+    }
+
+    /// Gives all that is below `at` its column and says which the last is.
+    fn stack_below(&self, at: usize, columns: &mut [usize]) -> usize {
+        let next: Vec<usize> = self.next(at).collect();
+        let mut last = columns[at];
+        for stack in next.chunks(STACK) {
+            let column = last + 1;
+            for &step in stack {
+                columns[step] = column;
+                last = last.max(self.stack_below(step, columns));
+            }
+        }
+        last
     }
 
     /// The last step that every path to a step runs through, for each step: the

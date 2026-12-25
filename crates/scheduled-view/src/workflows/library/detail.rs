@@ -646,7 +646,14 @@ impl LibraryPane {
                 Some(self.render_card(node.step.planned?, stands_for, shown, focus, cx))
             })
             .collect();
-        parts.push(flow::render_box(&flow, cards, self.view.size, window, cx));
+        parts.push(flow::render_box(
+            &flow,
+            page(cx).steps,
+            cards,
+            self.view.size,
+            window,
+            cx,
+        ));
         let steps = steps::planned(plan);
         let picked = steps
             .into_iter()
