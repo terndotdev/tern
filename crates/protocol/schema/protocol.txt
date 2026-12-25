@@ -2765,6 +2765,13 @@ type server::UpdateSettingsInput (written) = {
 type shell::ArchivedShellSnapshot (read) = {
   threads: array<shell::ThreadShell>
 }
+type shell::BackgroundTaskKind (read) = one of {
+  "subagent"
+  "command"
+  "monitor"
+  "background_task"
+  "unknown" and any other
+}
 type shell::LastTitleRegeneration (read) = {
   requestId: ids::CommandId
   status: shell::TitleRegenerationStatus
@@ -2783,6 +2790,11 @@ type shell::LimitRecovery (read) = {
   snooze?: bool | null
 }
 type shell::ModelSelection (read and written) = json
+type shell::PendingBackgroundTask (read) = {
+  taskId: string
+  kind: shell::BackgroundTaskKind
+  awaited?: bool
+}
 type shell::PendingRuntimeRequestSummary (read) = {
   id: ids::RuntimeRequestId
   kind: string
@@ -2904,6 +2916,7 @@ type shell::ThreadShell (read) = {
   status: shell::ShellThreadStatus
   activityRunStatus?: shell::ShellThreadStatus | null
   pendingRuntimeRequest?: shell::PendingRuntimeRequestSummary | null
+  pendingBackgroundTasks?: array<shell::PendingBackgroundTask>
   latestVisibleMessage?: shell::LatestVisibleMessageSummary | null
   createdAt: string
   updatedAt: string

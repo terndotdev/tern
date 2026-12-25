@@ -177,6 +177,10 @@ pub struct ThreadShell {
     pub activity_run_status: Option<ShellThreadStatus>,
     /// The oldest request waiting on the user, such as an approval.
     pub pending_runtime_request: Option<PendingRuntimeRequestSummary>,
+    /// The work left going with no run under way, such as a command in the
+    /// background or a pull request the thread watches.
+    #[serde(default)]
+    pub pending_background_tasks: Vec<PendingBackgroundTask>,
     pub latest_visible_message: Option<LatestVisibleMessageSummary>,
     pub created_at: String,
     pub updated_at: String,
@@ -490,6 +494,34 @@ pub struct PendingRuntimeRequestSummary {
     pub id: RuntimeRequestId,
     pub kind: String,
     pub created_at: String,
+}
+
+/// Work that goes on in the background of a thread.
+///
+/// Ported from `OrchestrationV2PendingBackgroundTask` in
+/// `upstream/packages/contracts/src/orchestrationV2.ts`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingBackgroundTask {
+    /// Starts with `pull-request-watch:` for a pull request the thread watches.
+    pub task_id: String,
+    pub kind: BackgroundTaskKind,
+    /// Whether the agent goes on once it ends. A command or a monitor that is
+    /// not awaited may be a server the agent left running.
+    #[serde(default)]
+    pub awaited: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundTaskKind {
+    Subagent,
+    Command,
+    /// Something watched, such as a log or a pull request.
+    Monitor,
+    BackgroundTask,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

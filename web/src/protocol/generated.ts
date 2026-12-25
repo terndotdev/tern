@@ -1690,6 +1690,7 @@ export type server$UpdateSettingsInput = {
 };
 
 export type shell$ArchivedShellSnapshot = { "threads": Array<shell$ThreadShell>; };
+export type shell$BackgroundTaskKind = "subagent" | "command" | "monitor" | "background_task" | "unknown" | string;
 export type shell$LastTitleRegeneration = {
   "requestId": ids$CommandId;
   "status": shell$TitleRegenerationStatus;
@@ -1708,6 +1709,11 @@ export type shell$LimitRecovery = {
   "snooze"?: boolean | null;
 };
 export type shell$ModelSelection = JsonValue;
+export type shell$PendingBackgroundTask = {
+  "taskId": string;
+  "kind": shell$BackgroundTaskKind;
+  "awaited"?: boolean;
+};
 export type shell$PendingRuntimeRequestSummary = {
   "id": ids$RuntimeRequestId;
   "kind": string;
@@ -1780,6 +1786,7 @@ export type shell$ThreadShell = {
   "status": shell$ShellThreadStatus;
   "activityRunStatus"?: shell$ShellThreadStatus | null;
   "pendingRuntimeRequest"?: shell$PendingRuntimeRequestSummary | null;
+  "pendingBackgroundTasks"?: Array<shell$PendingBackgroundTask>;
   "latestVisibleMessage"?: shell$LatestVisibleMessageSummary | null;
   "createdAt": string;
   "updatedAt": string;

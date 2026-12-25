@@ -24,6 +24,7 @@ pub fn thread(id: &str, project: &str, title: &str, created: &str) -> ThreadShel
         updated_at: created.into(),
         activity_run_status: None,
         pending_runtime_request: None,
+        pending_background_tasks: Vec::new(),
         latest_visible_message: None,
         archived_at: None,
         deleted_at: None,
