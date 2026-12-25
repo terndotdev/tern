@@ -1,13 +1,13 @@
 //! The composer's text field: how it is made, how it draws its chips and
-//! web links, its right-click menu, the newline that goes on with a Markdown
-//! list, and the keys that take or put away the suggested prompt.
+//! web links, its right-click menu, Markdown newlines, and the keys that take
+//! or put away the suggested prompt.
 
 use gpui_kit::component::input::{self, Enter, Textarea, TextareaState};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::composer_attachments::ComposerAttachments;
-use tern_composer::list_continuation;
+use tern_composer::markdown;
 use tern_l10n::Locale;
 
 use crate::intake::{self, Preview};
@@ -63,16 +63,15 @@ fn context_menu(menu: NativeMenu, selected: bool, cx: &App) -> NativeMenu {
         .menu(t.select_all, Box::new(input::SelectAll))
 }
 
-/// Replaces the newline `action` adds with one Markdown list edit, when the
-/// caret ends a list item. Returns whether it did.
-pub(crate) fn continue_list(
+/// Handles a Markdown newline as one undoable textarea edit. Leaves both
+/// send gestures and ordinary newlines to the field.
+pub(crate) fn markdown_newline(
     field: &Entity<TextareaState>,
     action: &Enter,
+    lists: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    // The composer submits on Enter. Only the text field's newline gesture
-    // reaches the list rule, so either send action keeps its normal path.
     if !action.shift || action.secondary {
         return false;
     }
@@ -80,8 +79,7 @@ pub(crate) fn continue_list(
         if !field.is_editable() || field.marked_text_range(window, cx).is_some() {
             return false;
         }
-        let Some(edit) = list_continuation::at_newline(&field.value(), field.selected_range())
-        else {
+        let Some(edit) = markdown::at_newline(&field.value(), field.selected_range(), lists) else {
             return false;
         };
         // The input records one undo step and restores the original caret.
@@ -89,6 +87,9 @@ pub(crate) fn continue_list(
         let range = text.offset_to_offset_utf16(edit.range.start)
             ..text.offset_to_offset_utf16(edit.range.end);
         field.replace_text_in_range(Some(range), &edit.replacement, window, cx);
+        if field.cursor() != edit.caret {
+            field.set_selected_range(edit.caret..edit.caret, cx);
+        }
         true
     })
 }
@@ -129,4 +130,33 @@ pub(crate) fn take_suggestion(
         field.set_value(text, window, cx);
         field.set_selected_range(end..end, cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{EntityInputHandler as _, TestAppContext};
+
+    use super::{Enter, markdown_newline, new};
+
+    #[gpui_kit::test]
+    fn markdown_newline_leaves_ime_preedit_to_the_textarea(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        cx.add_empty_window().update(|window, cx| {
+            let field = new(window, cx);
+            field.update(cx, |field, cx| {
+                field.set_value("```", window, cx);
+                field.set_selected_range(3..3, cx);
+                field.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+            });
+            let action = Enter {
+                shift: true,
+                secondary: false,
+            };
+            assert!(!markdown_newline(&field, &action, true, window, cx));
+            field.update(cx, |field, cx| {
+                assert_eq!(field.value(), "```한");
+                assert_eq!(field.marked_text_range(window, cx), Some(3..4));
+            });
+        });
+    }
 }

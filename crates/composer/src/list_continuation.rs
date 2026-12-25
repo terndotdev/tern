@@ -1,26 +1,9 @@
 //! Markdown list edits for a newline at the end of a composer line.
 
-use std::ops::Range;
+use crate::markdown::Edit;
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Edit {
-    pub range: Range<usize>,
-    pub replacement: String,
-}
-
-/// Continue the item at a collapsed UTF-8 caret. A missing edit leaves the
-/// textarea's normal newline behavior in charge.
-pub fn at_newline(draft: &str, selection: Range<usize>) -> Option<Edit> {
-    if !selection.is_empty() {
-        return None;
-    }
-    let caret = selection.start;
-    let after = draft.get(caret..)?;
-    if !after.is_empty() && !after.starts_with('\n') {
-        return None;
-    }
-    let before = &draft[..caret];
-    let line = before.rsplit('\n').next()?;
+/// The caret ends the line and is outside any code block.
+pub(super) fn for_line(line: &str, caret: usize) -> Option<Edit> {
     let item = trim_indent(line);
     let indent = &line[..line.len() - item.len()];
     let digits = item.bytes().take_while(u8::is_ascii_digit).count();
@@ -37,6 +20,7 @@ pub fn at_newline(draft: &str, selection: Range<usize>) -> Option<Edit> {
         return Some(Edit {
             range: caret - line.len()..caret,
             replacement: String::new(),
+            caret: caret - line.len(),
         });
     }
 
@@ -48,9 +32,11 @@ pub fn at_newline(draft: &str, selection: Range<usize>) -> Option<Edit> {
         format!("{number:0digits$}{}", &marker[digits..])
     };
     let checkbox = if task_body.is_some() { "[ ] " } else { "" };
+    let replacement = format!("\n{indent}{next} {checkbox}");
     Some(Edit {
         range: caret..caret,
-        replacement: format!("\n{indent}{next} {checkbox}"),
+        caret: caret + replacement.len(),
+        replacement,
     })
 }
 
@@ -66,7 +52,13 @@ fn after_marker(text: &str) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
+
+    fn at_newline(draft: &str, selection: Range<usize>) -> Option<Edit> {
+        crate::markdown::at_newline(draft, selection, true)
+    }
 
     #[test]
     fn continues_each_number_bullet_and_task_marker() {
@@ -90,6 +82,7 @@ mod tests {
                 Some(Edit {
                     range: caret..caret,
                     replacement: format!("\n{next}"),
+                    caret: caret + 1 + next.len(),
                 }),
                 "{draft:?}"
             );
@@ -115,6 +108,7 @@ mod tests {
                 Some(Edit {
                     range: previous.len()..caret,
                     replacement: String::new(),
+                    caret: previous.len(),
                 }),
                 "{item:?}"
             );
@@ -145,6 +139,7 @@ mod tests {
             Some(Edit {
                 range: 9..9,
                 replacement: "\n2. ".into(),
+                caret: 13,
             }),
         );
     }

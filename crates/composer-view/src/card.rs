@@ -392,9 +392,13 @@ pub fn composer<V: Host>(
                 .capture_action({
                     let field = field.clone();
                     move |action, window, cx| {
-                        if V::continues_lists(cx)
-                            && field::continue_list(&field, action, window, cx)
-                        {
+                        if field::markdown_newline(
+                            &field,
+                            action,
+                            V::continues_lists(cx),
+                            window,
+                            cx,
+                        ) {
                             cx.stop_propagation();
                         }
                     }
