@@ -14,6 +14,7 @@ use super::*;
 
 #[cfg(test)]
 mod carried_tests;
+mod composition;
 #[cfg(test)]
 mod list_tests;
 
@@ -340,6 +341,7 @@ impl ThreadView {
             (None, None) => None,
         };
         if self.held.move_to(place, cx) {
+            self.hangul_commit = false;
             self.attach_error = None;
             cx.notify();
         }
@@ -491,6 +493,13 @@ impl ThreadView {
             composer,
             |column, cx| {
                 column
+                    .capture_action(cx.listener(Self::composition_enter))
+                    // Clear after any edit the press itself emitted, including
+                    // unmarking. A held Enter still belongs to the composition.
+                    .capture_key_up(cx.listener(|_, _, window, cx| {
+                        cx.defer_in(window, |this, _, _| this.hangul_commit = false);
+                    }))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.hangul_commit = false))
                     .on_action(cx.listener(Self::send_alternate))
                     .on_action(cx.listener(Self::edit_last_queued))
                     // The send button previews what a modified click does.

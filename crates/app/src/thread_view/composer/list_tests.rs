@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    ClipboardItem, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext, px,
+    ClipboardItem, Entity, EntityInputHandler as _, KeyDownEvent, KeyUpEvent, Keystroke,
+    TestAppContext, VisualTestContext, px,
 };
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
@@ -54,6 +55,76 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
         .detach();
     });
     (view, cx, sent)
+}
+
+#[gpui_kit::test]
+fn enter_commits_composition_before_the_next_press_sends(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    for committed_first in [false, true] {
+        set_draft(&view, "한", 3..3, cx);
+        field.update_in(cx, |field, window, cx| {
+            field.replace_and_mark_text_in_range(None, "글", Some(1..1), window, cx);
+        });
+        cx.run_until_parked();
+        if committed_first {
+            field.update_in(cx, |field, window, cx| {
+                field.replace_text_in_range(None, "글", window, cx);
+            });
+        }
+        let keystroke = Keystroke::parse("enter").unwrap();
+        for is_held in [false, true] {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            assert!(sent.borrow().is_empty());
+            assert_eq!(draft(&view, cx), "한글");
+        }
+        cx.simulate_event(KeyUpEvent { keystroke });
+        field.update_in(cx, |field, window, cx| {
+            assert_eq!(field.marked_text_range(window, cx), None);
+        });
+        cx.update(|window, cx| window.press("enter", cx));
+        assert_eq!(sent.take(), ["한글"]);
+        assert_eq!(draft(&view, cx), "");
+    }
+}
+
+#[gpui_kit::test]
+fn a_commit_without_inline_preedit_only_owns_its_own_key(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    for released in [false, true] {
+        set_draft(&view, "한", 3..3, cx);
+        // XIM commits the syllable without ever marking it in the textarea.
+        field.update_in(cx, |field, window, cx| {
+            field.replace_text_in_range(None, "글", window, cx);
+        });
+        if released {
+            // A different key finished the syllable. Enter should send at once.
+            cx.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse("f").unwrap(),
+            });
+        } else {
+            cx.update(|window, cx| window.press("enter", cx));
+            assert!(sent.borrow().is_empty());
+            assert_eq!(draft(&view, cx), "한글");
+        }
+        cx.update(|window, cx| window.press("enter", cx));
+        assert_eq!(sent.take(), ["한글"]);
+    }
+
+    // Neither a regular edit nor a paste ending in Hangul is a commit.
+    for text in ["abc", "pasted 한글"] {
+        set_draft(&view, "", 0..0, cx);
+        field.update_in(cx, |field, window, cx| {
+            field.replace_text_in_range(None, text, window, cx);
+        });
+        cx.update(|window, cx| window.press("enter", cx));
+        assert_eq!(sent.take(), [text]);
+    }
 }
 
 #[gpui_kit::test]
