@@ -156,7 +156,7 @@ It refuses to run as root, on an Intel Mac, while tern or its server runs, or wh
 
 ### The in-app updater
 
-`tern-updater` ([Crates](crates.md)) runs in the macOS app signed with tern's Developer ID, from a folder it can write; a local build, an app outside a bundle, a read-only folder such as a disk image, and Linux say so in the settings instead. At launch and every six hours it reads the latest release's `latest-macos.json` for its version, and, when that is newer, the tag's `SHA256SUMS-macos`, `SHA256SUMS-macos.sig` and `latest-macos.json`:
+`tern-updater` ([Crates](crates.md)) runs in the macOS app signed with tern's Developer ID, from a folder it can write; a local build, an app outside a bundle or a read-only folder such as a disk image says so in the settings instead. Linux uses [the package updater](linux-release.md#update-from-tern). At launch and every six hours the macOS app reads the latest release's `latest-macos.json` for its version, and, when that is newer, the tag's `SHA256SUMS-macos`, `SHA256SUMS-macos.sig` and `latest-macos.json`:
 
 - `SHA256SUMS-macos.sig` must verify against the release key built into the app (`crates/updater/keys/tern-release.asc`, which must have the platform table's fingerprint). tern reads the OpenPGP signature itself, so it needs no GnuPG: a version 4 binary signature over SHA-256 or SHA-512 by that Ed25519 key, not expired and with no critical subpacket it does not know;
 - the tag's manifest must match the list, name the same version and give the archive the digest the list does.
