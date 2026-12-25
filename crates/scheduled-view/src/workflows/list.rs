@@ -60,7 +60,7 @@ pub(super) fn state(
     let unread = graphs.and_then(unread);
     // What it says of runs, and that threads show here too where they do.
     let to_come = match graphs.map(Coordination::standing) {
-        Some(Standing::Loaded) => format!("{} {}", text.no_runs_hint, words.hint),
+        Some(Standing::Loaded) => words.no_runs_hint.into(),
         _ => text.no_runs_hint.into(),
     };
     let (title, hint) = match (workflows.standing(), unread) {
