@@ -49,7 +49,7 @@ pub(super) struct Decisions {
     said: HashMap<SaidBy, Said>,
     /// What the fields show while they are empty, in the window's language.
     placeholder: &'static str,
-    stops: Rc<Stops>,
+    pub(super) stops: Rc<Stops>,
 }
 
 impl Decisions {

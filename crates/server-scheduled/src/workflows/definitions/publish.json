@@ -2,13 +2,13 @@
   "format": 1,
   "name": "build-and-publish",
   "title": "Build and publish",
-  "description": "One agent does what the brief describes in a worktree, and it goes out as a pull request once you confirm it.",
+  "description": "One agent does what the brief describes in a worktree, you confirm the pull request, and the agent fixes what its checks find.",
   "inputs": [
     { "name": "project", "type": "project" },
     { "name": "brief", "type": "text", "maxLength": 8000, "description": "What to make." },
     { "name": "base", "type": "text", "required": false, "maxLength": 200, "description": "The branch the pull request goes into." }
   ],
-  "roles": [{ "name": "builder", "description": "Makes the change." }],
+  "roles": [{ "name": "builder", "description": "Makes the change and fixes it." }],
   "start": "build",
   "steps": [
     {
@@ -41,7 +41,49 @@
         "base": { "input": "base" }
       },
       "unconfirmed": { "end": "stopped", "detail": "You left the pull request." },
-      "next": { "end": "completed", "result": { "step": "open" } }
+      "next": "checks"
+    },
+    {
+      "id": "checks",
+      "do": "pull-request.checks",
+      "with": { "pullRequest": "open", "timeoutMinutes": 240 },
+      "next": {
+        "on": "result",
+        "cases": [
+          { "is": "failed", "next": "fix" },
+          { "is": "passed", "next": "review" }
+        ],
+        "otherwise": { "end": "stopped", "result": { "step": "checks" } }
+      }
+    },
+    {
+      "id": "review",
+      "do": "pull-request.review",
+      "with": { "pullRequest": "open" },
+      "next": { "end": "completed", "result": { "step": "review" } }
+    },
+    {
+      "id": "fix",
+      "agent": {
+        "role": "builder",
+        "access": "auto-accept-edits",
+        "worktree": "build",
+        "continues": "build",
+        "prompt": "The checks of the pull request failed, as quoted below. Fix what they found in the folder you are in, and publish nothing.",
+        "quotes": [{ "tag": "checks", "from": { "step": "checks", "field": "text" } }]
+      },
+      "next": "fixed"
+    },
+    { "id": "fixed", "do": "worktree-changes", "with": { "step": "fix" }, "next": "update" },
+    {
+      "id": "update",
+      "do": "pull-request.create",
+      "with": {
+        "changes": "fixed",
+        "title": { "step": "build", "field": "returns.title" },
+        "body": { "step": "build", "field": "returns.description" }
+      },
+      "next": { "end": "completed", "result": { "step": "update" } }
     }
   ]
 }

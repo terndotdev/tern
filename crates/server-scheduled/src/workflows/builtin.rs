@@ -8,8 +8,10 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
-use tern_server_workflow_model::pull_request::{LEAVE, PUBLISH, PullRequests};
+use jiff::Timestamp;
+use serde_json::{Map, Value, json};
+use tern_server_workflow_model::github::Unread;
+use tern_server_workflow_model::pull_request::{Awaits, LEAVE, PUBLISH, PullRequests, Seen, Watch};
 
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{Ask, Choice, InputKind, PlanStep, Source, Target, Transition, WORKTREES};
@@ -28,8 +30,14 @@ const RESULTS: &str = "read-implementations";
 pub const CREATE: &str = "pull-request.create";
 /// Works out what [`CREATE`] would publish.
 const PREPARE: &str = "pull-request.prepare";
+/// Waits until the checks of a pull request have finished.
+pub const CHECKS: &str = "pull-request.checks";
+/// Waits until someone who can write to the repository approves a pull request or asks for changes.
+pub const REVIEW: &str = "pull-request.review";
 
 const WORKTREE: &str = "worktree";
+const PULL_REQUEST: &str = "pullRequest";
+const MINUTES: &str = "minutes";
 
 /// The step `id` that reads what the run changed in its worktree `name`.
 pub fn changes(id: &str, name: &str) -> PlanStep {
@@ -108,6 +116,40 @@ pub fn pull_request(
     ]
 }
 
+/// The step `id` that waits at most `minutes` for what [`CHECKS`] or [`REVIEW`] does, of the pull
+/// request that the step `of` published.
+pub fn awaiting(id: &str, operation: &str, of: &str, minutes: u32) -> PlanStep {
+    PlanStep::new(id, StepKind::Wait, operation)
+        .after(of)
+        .input(PULL_REQUEST, InputKind::Object, Source::output(of, ""))
+        .input(MINUTES, InputKind::Number, Source::Value(json!(minutes)))
+        .retryable()
+}
+
+/// What a wait step of the `operation` watches from `now` on. `Err` says why it cannot.
+pub(super) fn watched(
+    operation: &str,
+    input: &Map<String, Value>,
+    now: Timestamp,
+) -> Result<Watch, String> {
+    let awaits = match operation {
+        CHECKS => Awaits::Checks,
+        REVIEW => Awaits::Review,
+        other => return Err(unknown(other)),
+    };
+    let minutes = input.get(MINUTES).and_then(Value::as_u64);
+    let minutes = minutes.and_then(|minutes| u32::try_from(minutes).ok());
+    let watch = minutes.zip(input.get(PULL_REQUEST));
+    let watch = watch.and_then(|(minutes, of)| Watch::new(awaits, of, minutes, now));
+    watch.ok_or_else(|| "it was given no pull request.".to_owned())
+}
+
+fn unknown(operation: &str) -> String {
+    format!(
+        "this version of tern has no operation named {operation}. Update tern, or cancel the run."
+    )
+}
+
 pub struct BuiltinSteps {
     workspaces: Arc<Workspaces>,
     pull_requests: Arc<dyn PullRequests>,
@@ -142,10 +184,7 @@ impl Executor for BuiltinSteps {
                 RESULTS => compare_implementations::results(&workspaces, &call).await,
                 PREPARE => workspaces.prepared(&*pull_requests, &call).await,
                 CREATE => workspaces.published(&*pull_requests, &call).await,
-                other => Err(format!(
-                    "this version of tern has no operation named {other}. Update tern, or cancel \
-                     the run."
-                )),
+                other => Err(unknown(other)),
             };
             match done {
                 Ok(output) => StepOutcome::Done { output, said: None },
@@ -161,5 +200,10 @@ impl Executor for BuiltinSteps {
     fn unchanged(&self, run_id: String, approved: Value) -> Boxed<Result<(), String>> {
         let workspaces = self.workspaces.clone();
         Box::pin(async move { workspaces.unchanged(&run_id, &approved).await })
+    }
+
+    fn look(&self, watch: Watch) -> Boxed<Result<Seen, Unread>> {
+        let pull_requests = self.pull_requests.clone();
+        Box::pin(async move { pull_requests.look(&watch).await })
     }
 }

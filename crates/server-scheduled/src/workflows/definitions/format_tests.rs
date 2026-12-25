@@ -557,7 +557,7 @@ fn an_agent_that_can_publish_without_asking_is_said_to() {
     assert!(read(content).unwrap().plan.publishes());
 }
 
-/// One agent builds, and a person confirms the pull request.
+/// One agent builds, a person confirms the pull request, and its checks lead on.
 fn publishing() -> Value {
     serde_json::from_str(PUBLISHING).unwrap()
 }
@@ -572,7 +572,7 @@ fn a_pull_request_is_published_only_from_a_question_that_shows_all_of_it() {
         .filter(|step| step.publishes)
         .map(|step| step.id.as_str())
         .collect();
-    assert_eq!(published, ["open"]);
+    assert_eq!(published, ["open", "update"]);
 
     // Whatever leads to the step leads to what works out what a person is asked.
     let to = |step: &str| Transition::To(Target::step(step));
@@ -683,6 +683,46 @@ fn a_pull_request_that_nobody_could_be_asked_about_is_refused() {
             json!(false),
             "unknown field `publishes`",
         ),
+    ] {
+        let mut content = publishing();
+        step(&mut content, id)[field] = value;
+        let why = read(content).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
+}
+
+#[test]
+fn a_step_waits_for_a_pull_request_the_run_published_and_goes_on_by_what_came() {
+    let plan = read(publishing()).unwrap().plan;
+    for (id, operation, minutes) in [
+        ("checks", builtin::CHECKS, 240),
+        ("review", builtin::REVIEW, WAIT_MINUTES),
+    ] {
+        let wait = plan.step(id).unwrap();
+        assert_eq!((wait.kind, &*wait.operation), (StepKind::Wait, operation));
+        assert!(!wait.publishes);
+        let within = Some(&Source::Value(json!(minutes)));
+        assert_eq!(reads(&plan, id, "minutes"), within);
+    }
+    let checks = &plan.step("checks").unwrap().next;
+    let failed = checks.target(&json!({ "result": "failed" }));
+    assert_eq!(failed, &Target::step("fix"));
+
+    for (id, field, value, says) in [
+        (
+            "checks",
+            "with",
+            json!({ "pullRequest": "changes" }),
+            "does not do pull-request.create",
+        ),
+        (
+            "checks",
+            "with",
+            json!({ "pullRequest": "open", "timeoutMinutes": 0 }),
+            "out of 1 to",
+        ),
+        // The run did not publish it on that path.
+        ("open", "unconfirmed", json!("checks"), "without step open"),
     ] {
         let mut content = publishing();
         step(&mut content, id)[field] = value;

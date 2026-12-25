@@ -2682,7 +2682,7 @@ export type workflow$WorkflowTemplateInput = {
   "description": string | null;
 };
 export type workflow$WorkflowThread = { "threadId": ids$ThreadId; "environmentId": string | null; };
-export type workflow$WorkflowWait = "question" | "agent" | "queue" | "unknown";
+export type workflow$WorkflowWait = "question" | "agent" | "queue" | "signal" | "unknown";
 export type workflow$WorkflowWithdrawInput = {
   "runId": ids$WorkflowRunId;
   "name": string;

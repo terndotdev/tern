@@ -21,7 +21,7 @@ pub(super) fn template() -> Template {
     compiled(WORKFLOW, 1, format::read(content).unwrap())
 }
 
-pub(super) fn run_of(key: &str) -> NewRun {
+fn run_of(key: &str) -> NewRun {
     NewRun {
         workflow: WORKFLOW.to_owned(),
         input: json!({ "project": "p", "brief": "Fix it.", "builder": model("maker") }),

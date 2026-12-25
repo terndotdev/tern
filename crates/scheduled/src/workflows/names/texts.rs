@@ -387,30 +387,106 @@ pub(super) static CONFIRM_QUESTIONS: &[Sentence] = &[
     ),
 ];
 
-/// What the server says around what goes out, which is in code fences. The first
-/// one starts every such text.
-pub(super) static CONFIRM_LINES: &[Sentence] = &[
-    as_said(
+/// What the server itself says in a text of any workflow, of which there is more
+/// than its own words.
+pub(super) struct Own {
+    /// What such a text starts with.
+    pub starts: &'static [Sentence],
+    pub goes_on: &'static [Sentence],
+}
+
+pub(super) static OWN: &[Own] = &[CONFIRM, AWAITED];
+
+/// What stands around what goes out, which is in code fences.
+const CONFIRM: Own = Own {
+    starts: &[as_said(
         "From the branch {branch} into {base}.",
         "브랜치: {branch} → {base}",
-    ),
-    as_said("Changes: {size}.", "변경 내용: {size}"),
-    as_said(
-        "The branch is pushed to {head}.",
-        "{head}에 브랜치를 푸시해요.",
-    ),
-    as_said("The commits that are pushed:", "푸시할 커밋:"),
-    as_said(
-        "What is not committed yet is committed first, with the title as its message.",
-        "아직 커밋하지 않은 변경 사항은 풀 리퀘스트 제목을 커밋 메시지로 먼저 커밋해요.",
-    ),
-    as_said("The title and the description:", "제목과 설명:"),
-    as_said("The title, without a description:", "제목 (설명 없음):"),
-    as_said(
-        "The title. The description stays as it is:",
-        "제목 (기존 설명 유지):",
-    ),
-];
+    )],
+    goes_on: &[
+        as_said("Changes: {size}.", "변경 내용: {size}"),
+        as_said(
+            "The branch is pushed to {head}.",
+            "{head}에 브랜치를 푸시해요.",
+        ),
+        as_said("The commits that are pushed:", "푸시할 커밋:"),
+        as_said(
+            "What is not committed yet is committed first, with the title as its message.",
+            "아직 커밋하지 않은 변경 사항은 풀 리퀘스트 제목을 커밋 메시지로 먼저 커밋해요.",
+        ),
+        as_said("The title and the description:", "제목과 설명:"),
+        as_said("The title, without a description:", "제목 (설명 없음):"),
+        as_said(
+            "The title. The description stays as it is:",
+            "제목 (기존 설명 유지):",
+        ),
+    ],
+};
+
+/// What became of a pull request that a step waited for
+/// (`crates/server-workflow-model/src/pull_request.rs`), which `awaited.json`
+/// has all of. What a reviewer wrote is in code fences.
+const AWAITED: Own = Own {
+    starts: &[
+        as_said("All checks passed: {url}", "모든 검사를 통과했어요: {url}"),
+        as_said(
+            "All required checks passed: {url}",
+            "필수 검사를 모두 통과했어요: {url}",
+        ),
+        as_said(
+            "{count} of the checks failed:",
+            "검사 {count}개가 실패했어요:",
+        ),
+        as_said(
+            "{count} of the required checks failed:",
+            "필수 검사 {count}개가 실패했어요:",
+        ),
+        as_said(
+            "The pull request has no checks: {url}",
+            "풀 리퀘스트에 등록된 검사가 없어요: {url}",
+        ),
+        as_said(
+            "The checks did not finish in the time the step waits: {url}",
+            "제한 시간 안에 검사가 끝나지 않았어요: {url}",
+        ),
+        as_said(
+            "No review that decides came in the time the step waits: {url}",
+            "제한 시간 안에 승인이나 변경 요청이 오지 않았어요: {url}",
+        ),
+        as_said(
+            "{name} approved the pull request: {url}",
+            "{name} 님이 풀 리퀘스트를 승인했어요: {url}",
+        ),
+        as_said(
+            "Changes were requested. {name} wrote:",
+            "변경 요청을 받았어요. {name} 님의 리뷰:",
+        ),
+        as_said(
+            "Changes were requested. {name} wrote nothing with it.",
+            "변경 요청을 받았어요. {name} 님이 남긴 코멘트는 없어요.",
+        ),
+        as_said(
+            "The pull request was merged: {url}",
+            "풀 리퀘스트가 병합됐어요: {url}",
+        ),
+        as_said(
+            "The pull request was closed: {url}",
+            "풀 리퀘스트가 닫혔어요: {url}",
+        ),
+    ],
+    goes_on: &[
+        as_said("{name} wrote:", "{name} 님의 리뷰:"),
+        as_said(
+            "{name} wrote nothing with it.",
+            "{name} 님이 남긴 코멘트는 없어요.",
+        ),
+        as_said("The pull request: {url}", "풀 리퀘스트: {url}"),
+    ],
+};
+
+/// The blanks that are one word: the rest of a sentence around them is little,
+/// and what others wrote could read as it.
+pub(super) const ONE_WORD: [&str; 3] = ["count", "name", "url"];
 
 pub(super) static CONFIRM_CHOICES: &[Choice] = &[
     Choice {

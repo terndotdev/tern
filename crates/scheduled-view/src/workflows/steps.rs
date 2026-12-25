@@ -267,7 +267,7 @@ impl WorkflowsPage {
                 });
                 v_flex()
                     .gap_1()
-                    .child(said.text(lines))
+                    .child(said.text(lines, self.decisions.downgrade(), cx))
                     .children(fold.map(|fold| h_flex().child(fold)))
             }
             Produced::Data(data) => div().line_clamp(lines).text_ellipsis().child(data),

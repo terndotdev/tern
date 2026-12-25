@@ -121,7 +121,7 @@ impl Listed<'_> {
                 // Its answer was just taken, and the run goes on with it.
                 Some(WorkflowWait::Question | WorkflowWait::Agent) => State::Working,
                 Some(WorkflowWait::Queue) => State::Queued,
-                Some(WorkflowWait::Unknown) | None => State::Waiting,
+                Some(WorkflowWait::Signal | WorkflowWait::Unknown) | None => State::Waiting,
             },
             WorkflowRunStatus::Unknown => State::Unknown,
         }

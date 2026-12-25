@@ -389,7 +389,8 @@ pub(super) fn say_doing(
                     AND p.state = 'queued' ORDER BY p.seq LIMIT 1) AS queue \
              FROM workflow_steps s WHERE run_id = ?1 AND status IN ('queued', 'running') \
              ORDER BY queue IS NOT NULL, \
-                 CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 ELSE 2 END, started_at, rowid \
+                 CASE kind WHEN 'ask' THEN 0 WHEN 'step' THEN 1 WHEN 'agent' THEN 2 ELSE 3 END, \
+                 started_at, rowid \
              LIMIT 1",
         )?
         .query_row([run_id], |row| {
@@ -400,6 +401,7 @@ pub(super) fn say_doing(
         Some((_, _, Some(pool))) => (RunStatus::Waiting, Some(format!("queue {pool}"))),
         Some((StepKind::Ask, step, None)) => (RunStatus::Waiting, Some(format!("question {step}"))),
         Some((StepKind::Agent, step, None)) => (RunStatus::Waiting, Some(format!("agent {step}"))),
+        Some((StepKind::Wait, step, None)) => (RunStatus::Waiting, Some(format!("signal {step}"))),
         _ => (RunStatus::Running, None),
     };
     transaction
@@ -792,7 +794,7 @@ impl WorkflowStore {
     }
 
     /// Runs `write` in one transaction ([`Database::write`]), in which the revision goes up when
-    /// it changed a record. Every write of the records goes through here.
+    /// it changed a record. Every write of what clients read goes through here.
     pub(super) fn write<T, E: From<rusqlite::Error>>(
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
@@ -819,6 +821,15 @@ impl WorkflowStore {
             self.changes.send_modify(|last| *last = written.max(*last));
         }
         Ok(value)
+    }
+
+    /// Runs `write` in one transaction, in which it changes only what no client reads, so the
+    /// revision stays and nobody reads anything again.
+    pub(super) fn note<T, E: From<rusqlite::Error>>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.db.write(write)
     }
 
     /// Runs `work` on a blocking thread, off the async runtime's workers, since every operation

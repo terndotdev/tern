@@ -11,8 +11,8 @@ use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 use tern_providers_interface::ModelChoice;
 
 use texts::{
-    CONFIRM_CHOICES, CONFIRM_ENDINGS, CONFIRM_LINES, CONFIRM_QUESTIONS, Choice, HELD, NUMBERED,
-    PARTS, Sentence, TEXTS, Texts, Words,
+    CONFIRM_CHOICES, CONFIRM_ENDINGS, CONFIRM_QUESTIONS, Choice, HELD, NUMBERED, ONE_WORD, OWN,
+    Own, PARTS, Sentence, TEXTS, Texts, Words,
 };
 
 mod texts;
@@ -165,18 +165,17 @@ impl<'a> Names<'a> {
     /// code fence.
     pub fn text<'s>(&self, text: &'s str) -> Cow<'s, str> {
         let known = match self.texts {
-            Some(texts) => texts.lines,
-            None if is_confirmed(text) => CONFIRM_LINES,
-            None => &[],
+            Some(texts) => [texts.lines, &[]],
+            None => own_lines(text),
         };
-        if known.is_empty() {
+        if known.iter().all(|lines| lines.is_empty()) {
             return text.into();
         }
         let mut fence = None;
         let lines = text.split('\n').map(|line| {
             let is_code = fence.is_some();
             fence = fence_after(fence, line);
-            match self.reworded(line, known) {
+            match self.reworded(line, known.into_iter().flatten()) {
                 Cow::Owned(words) if !is_code => Cow::Owned(words + LINE_BREAK),
                 _ => Cow::Borrowed(line),
             }
@@ -261,12 +260,13 @@ impl<'a> Names<'a> {
     }
 }
 
-/// Whether `text` is what the server has a person confirm before it publishes,
-/// which starts with where that goes. Any other text of a user's own workflow
-/// is the user's or an agent's.
-fn is_confirmed(text: &str) -> bool {
-    let first = text.split('\n').next().zip(CONFIRM_LINES.first());
-    first.is_some_and(|(line, where_to)| read(where_to.said, line).is_some())
+/// What the server itself says in `text` of a user's own workflow, which is told
+/// by how it starts. Any other text is the user's or an agent's.
+fn own_lines(text: &str) -> [&'static [Sentence]; 2] {
+    let first = text.split('\n').next().unwrap_or_default();
+    let starts = |own: &&Own| own.starts.iter().any(|at| read(at.said, first).is_some());
+    let own = OWN.iter().find(starts);
+    own.map_or([&[], &[]], |own| [own.starts, own.goes_on])
 }
 
 /// The marks of the code fence that is open after `line`, when `open` was
@@ -310,6 +310,9 @@ fn read<'s>(sentence: &'static str, said: &'s str) -> Option<Vec<(&'static str, 
             true => (left.strip_suffix(words)?, ""),
             false => left.split_once(words)?,
         };
+        if ONE_WORD.contains(&blank) && value.contains(char::is_whitespace) {
+            return None;
+        }
         blanks.push((blank, value));
         (left, rest) = (after, next);
     }

@@ -2,6 +2,7 @@
 //! project before attaching its GitHub credential to the request.
 
 mod activity;
+mod awaited;
 mod checks;
 mod detail;
 mod watch;

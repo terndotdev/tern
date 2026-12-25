@@ -232,6 +232,8 @@ pub enum WorkflowWait {
     Agent,
     /// A place among the steps the server lets work at once.
     Queue,
+    /// Something outside the server, such as a pull request's checks.
+    Signal,
     #[serde(other)]
     Unknown,
 }
@@ -479,7 +481,8 @@ pub struct WorkflowPath {
 pub enum WorkflowStepKind {
     /// Work the server does itself.
     Step,
-    /// Waiting for a signal.
+    /// Waiting for something outside the server, such as a pull request's
+    /// checks.
     Wait,
     /// An agent's turn in a thread.
     Agent,

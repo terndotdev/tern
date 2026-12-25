@@ -98,6 +98,21 @@ pub fn message_surface(cx: &App) -> Hsla {
     crate::theme::message_surface(cx)
 }
 
+/// Over the foot of what is cut short on `surface`, which it fades out into.
+/// The caller says how much of it.
+pub fn foot_fade(surface: Hsla) -> Div {
+    div()
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(surface.opacity(0.), 0.),
+            linear_color_stop(surface, 1.),
+        ))
+}
+
 /// The marks find leaves on its matches in the conversation.
 pub fn find_match(cx: &App) -> crate::theme::FindMatch {
     crate::theme::find_match(cx)

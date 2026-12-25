@@ -68,6 +68,9 @@ struct Fake {
     agents: Arc<[AtomicUsize; 2]>,
     recovered: Mutex<Vec<(String, u32)>>,
     stopped: Mutex<Vec<StepThread>>,
+    /// What each look at what a step waits for finds, in order, and the looks there were.
+    finds: Mutex<VecDeque<Result<Seen, Unread>>>,
+    looks: Mutex<Vec<Watch>>,
 }
 
 impl Fake {
@@ -187,6 +190,18 @@ impl Executor for Fake {
 
     fn unchanged(&self, _run_id: String, _approved: Value) -> Boxed<Result<(), String>> {
         Box::pin(async { Ok(()) })
+    }
+
+    fn look(&self, watch: Watch) -> Boxed<Result<Seen, Unread>> {
+        self.looks.lock().unwrap().push(watch);
+        let found = self.finds.lock().unwrap().pop_front();
+        let found = found.unwrap_or_else(|| {
+            Err(Unread {
+                why: "GitHub did not answer.".to_owned(),
+                retry_at: None,
+            })
+        });
+        Box::pin(async move { found })
     }
 
     fn stop(&self, thread: StepThread) -> Boxed<()> {
@@ -902,3 +917,6 @@ mod triggers_tests;
 #[cfg(test)]
 #[path = "views_tests.rs"]
 mod views_tests;
+#[cfg(test)]
+#[path = "waits_tests.rs"]
+mod waits_tests;

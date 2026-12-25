@@ -373,7 +373,7 @@ static KO: Text = Text {
     },
     step_kind: |kind| match kind {
         WorkflowStepKind::Step => "서버 작업",
-        WorkflowStepKind::Wait => "신호 대기",
+        WorkflowStepKind::Wait => "조건 대기",
         WorkflowStepKind::Agent => "에이전트",
         WorkflowStepKind::Ask => "질문",
         WorkflowStepKind::Sleep => "시간 대기",
