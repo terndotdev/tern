@@ -8,6 +8,10 @@
 //! view ([`parse`]) and draws them here ([`render`]), with the code itself in
 //! a text view of its own. What only some views have, such as a button that
 //! runs a command, they give it as [`Extras`].
+//!
+//! A block that holds Markdown which others wrote can have a button that shows
+//! it as it reads ([`preview`]) and as its source again. The source shows
+//! first, since only that has all that was written in it.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -23,11 +27,19 @@ use crate::copy_feedback::CopyButton;
 use crate::look::{self, Lucide};
 use crate::text::pick;
 
+pub use preview::web_link;
+
+mod preview;
+
 /// The name code blocks parse under.
 pub const NAME: &str = "tern-code-block";
 
 /// The height of the row over the code, `chat-markdown-codeblock-header`.
 const HEADER_HEIGHT: f32 = 30.;
+
+/// The room around what is under the row.
+const PADDING_X: f32 = 14.4;
+const PADDING_Y: f32 = 12.8;
 
 /// What runs a code block's shell command in a terminal.
 pub type RunCommand = Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>;
@@ -48,13 +60,17 @@ pub struct Extras<'a> {
     pub run: Option<RunCommand>,
     /// A button before copy.
     pub action: Option<AnyElement>,
+    /// Whether the code is Markdown that others wrote, which gives the block a
+    /// button before copy that shows it as it reads and as its source again.
+    pub markdown: bool,
     /// A short note after the badge.
     pub note: Option<SharedString>,
     /// The code's state, in place of one of the block's own.
     pub drawn: Option<Drawn<'a>>,
-    /// Whether the view shows only the first lines of what the block is in. It
-    /// has no buttons then: the keyboard would come to some that nobody sees.
-    pub cut: bool,
+    /// Whether the block has no buttons. It has none in a view that shows only
+    /// its first lines, where the keyboard would come to some that nobody
+    /// sees, and none in a preview, whose own header has them.
+    pub bare: bool,
 }
 
 /// A code fence as parsed.
@@ -72,6 +88,35 @@ struct Fence {
 struct Unwrapped(HashSet<(SharedString, usize)>);
 
 impl Global for Unwrapped {}
+
+/// The code blocks whose Markdown shows as it reads, by the document and where
+/// the block starts in it. The choice lasts while the app runs, or until the
+/// view takes it back ([`show_sources`]).
+#[derive(Default)]
+struct Previewed(HashSet<(SharedString, usize)>);
+
+impl Global for Previewed {}
+
+/// Whether a block of `document` shows its Markdown as it reads.
+pub fn is_previewed(document: &SharedString, cx: &App) -> bool {
+    cx.try_global::<Previewed>()
+        .is_some_and(|previewed| previewed.0.iter().any(|(of, _)| of == document))
+}
+
+/// Shows the source of every block of `document` again.
+pub fn show_sources(document: &SharedString, cx: &mut App) {
+    if is_previewed(document, cx) {
+        let previewed = &mut cx.global_mut::<Previewed>().0;
+        previewed.retain(|(of, _)| of != document);
+    }
+}
+
+/// Puts `key` in `set`, or takes it out when it is there.
+fn switch(set: &mut HashSet<(SharedString, usize)>, key: &(SharedString, usize)) {
+    if !set.remove(key) {
+        set.insert(key.clone());
+    }
+}
 
 /// The language a fence draws under, upstream's `extractFenceLanguage`: the
 /// one it names, or plain text for a bare fence, so its header still shows
@@ -115,6 +160,18 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    draw(document, node, extras, frame(cx), window, cx)
+}
+
+/// [`render`], in the `frame` it is given.
+fn draw(
+    document: &SharedString,
+    node: &MarkdownNode,
+    extras: Extras<'_>,
+    frame: Div,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let Some(fence) = node.data::<Fence>() else {
         return div().into_any_element();
     };
@@ -123,6 +180,10 @@ pub fn render(
     let wrap = !cx
         .try_global::<Unwrapped>()
         .is_some_and(|unwrapped| unwrapped.0.contains(&key));
+    let previewed = extras.markdown
+        && cx
+            .try_global::<Previewed>()
+            .is_some_and(|previewed| previewed.0.contains(&key));
     let id = SharedString::from(format!("{document}-code-{start}"));
     let run = extras.run.zip(fence.command.clone());
     let run = run.map(|(run, command)| {
@@ -134,41 +195,69 @@ pub fn render(
         .on_click(move |_, window, cx| run(command.clone(), window, cx))
         .into_any_element()
     });
-    let wrap_button = look::icon_button(
-        SharedString::from(format!("{id}-wrap")),
-        Lucide::TextWrap,
-        if wrap {
-            pick(cx, "Disable line wrap", "줄 바꿈 끄기")
+    let preview_button = extras.markdown.then(|| {
+        let (icon, tooltip) = if previewed {
+            let tooltip = pick(cx, "Show markdown source", "마크다운 코드 보기");
+            (Lucide::CodeXml, tooltip)
         } else {
-            pick(cx, "Enable line wrap", "줄 바꿈 켜기")
-        },
-    )
-    .selected(wrap)
-    .on_click(move |_, window, cx| {
-        let unwrapped = &mut cx.default_global::<Unwrapped>().0;
-        if !unwrapped.remove(&key) {
-            unwrapped.insert(key.clone());
-        }
-        window.refresh();
-    })
-    .into_any_element();
-    let actions = [Some(wrap_button), run, extras.action];
+            let tooltip = pick(cx, "Show rendered markdown", "마크다운 미리 보기");
+            (Lucide::Eye, tooltip)
+        };
+        let key = key.clone();
+        look::icon_button(SharedString::from(format!("{id}-preview")), icon, tooltip)
+            .selected(previewed)
+            .on_click(move |_, window, cx| {
+                switch(&mut cx.default_global::<Previewed>().0, &key);
+                window.refresh();
+            })
+            .into_any_element()
+    });
+    // Markdown as it reads always wraps.
+    let wrap_button = (!previewed).then(|| {
+        look::icon_button(
+            SharedString::from(format!("{id}-wrap")),
+            Lucide::TextWrap,
+            if wrap {
+                pick(cx, "Disable line wrap", "줄 바꿈 끄기")
+            } else {
+                pick(cx, "Enable line wrap", "줄 바꿈 켜기")
+            },
+        )
+        .selected(wrap)
+        .on_click(move |_, window, cx| {
+            switch(&mut cx.default_global::<Unwrapped>().0, &key);
+            window.refresh();
+        })
+        .into_any_element()
+    });
+    let actions = [wrap_button, run, extras.action, preview_button];
     let header = header(
         &id,
-        &fence.lang,
+        // The badge says which of the two shows.
+        if previewed { "markdown" } else { &fence.lang },
         extras.note,
-        actions.into_iter().flatten().filter(|_| !extras.cut),
-        (!extras.cut).then(|| fence.code.clone()),
+        actions.into_iter().flatten().filter(|_| !extras.bare),
+        (!extras.bare).then(|| fence.code.clone()),
         cx,
     );
+    if previewed {
+        let shown = SharedString::from(format!("{id}-previewed"));
+        let body = div()
+            .debug_selector(|| shown.to_string())
+            .w_full()
+            .px(px(PADDING_X))
+            .py(px(PADDING_Y))
+            .text_sm()
+            .child(preview::preview(shown.clone(), fence.code.clone(), cx));
+        return frame.child(header).child(body).into_any_element();
+    }
 
     let mut style = StyleRefinement::default()
         .bg(transparent_black())
         .border_0()
         .rounded_none()
-        .pt(px(12.8))
-        .pb(px(12.8))
-        .px(px(14.4))
+        .py(px(PADDING_Y))
+        .px(px(PADDING_X))
         .text_size(rems(0.8125))
         .line_height(relative(1.375));
     if !wrap {
@@ -188,7 +277,7 @@ pub fn render(
         .selectable(true)
         .style(gpui_kit::component::text::TextViewStyle::default().code_block(style));
 
-    frame(cx)
+    frame
         .child(header)
         .child(
             div()

@@ -20,10 +20,7 @@ const FADE: Rems = rems(1.25);
 /// `view` of words that came from the server. It only opens a link to the web:
 /// a step names files of its server's machine, which its thread opens.
 pub(super) fn words(view: TextView) -> TextView {
-    view.selectable(true).link(|link, _| {
-        let web = link.url.starts_with("https://") || link.url.starts_with("http://");
-        web.then(|| link.clone())
-    })
+    view.selectable(true).link(code_block::web_link)
 }
 
 /// `view` with its code in the conversation's blocks, whose buttons are stops
@@ -38,7 +35,7 @@ pub(super) fn coded(
     view.markdown_block_parser(code_block::parse)
         .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
             let extras = Extras {
-                cut,
+                bare: cut,
                 ..Extras::default()
             };
             let block = code_block::render(&document, node, extras, window, cx);
