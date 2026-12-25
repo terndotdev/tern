@@ -41,6 +41,11 @@ pub trait ContinuationGuard: Send + Sync {
         &self,
         dispatch: Dispatch,
     ) -> futures_util::future::BoxFuture<'static, Option<Result<(), String>>>;
+
+    /// `onRunEndedWithoutStarting`: the run the dispatch made ended before it started, such as a
+    /// queued wake the user cancelled, so nothing will show what the offer holds. An adapter
+    /// that does not wait for its run has nothing to do.
+    fn run_ended_without_starting(&self) {}
 }
 
 /// A guarded offer's callbacks, as [`SessionEvent`] carries them.

@@ -12,6 +12,9 @@
 //!   adapter no longer holds current dispatches nothing.
 //! - **An archived or deleted thread** takes none: the adapter is told to drop the offer
 //!   (`clearIfCurrent`), and so it is when the dispatch fails.
+//! - **A run that ends before it started**, such as a queued wake the user cancelled, lets the
+//!   adapter release its wake (`onRunEndedWithoutStarting`), so the thread stops waiting for the
+//!   work the wake would have reported and a later one can be offered.
 //!
 //! A delegated task's completion is not offered through an adapter in own mode: the server
 //! dispatches its wake itself (`threads::delegation::follow`), so an offer that carries one,
@@ -24,11 +27,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value;
 use tern_server_provider::event::OfferGuard;
 use tern_server_threads_model::threads::continuations::{
     self as model, Fate, offer_message, stored_notification,
 };
+use tern_server_threads_model::threads::work;
 use tern_server_wire::Answer;
 
 use super::command::{Command, Kind};
@@ -241,7 +246,7 @@ impl Threads {
             .message_id
             .clone()
             .unwrap_or_else(|| ids::allocate_message(&offer.thread_id, 1));
-        let command = offer.command(message_id);
+        let command = offer.command(message_id.clone());
         let this = self.clone();
         let dispatch = Box::pin(async move {
             let answer = this.dispatch_command(command, None).await;
@@ -251,16 +256,85 @@ impl Threads {
                 Err(refusal(answer))
             }
         });
-        if let Some(Err(error)) = offer.guard.0.dispatch_if_current(dispatch).await {
-            tracing::warn!(
-                thread = offer.thread_id,
-                provider_thread = offer.provider_thread_id,
-                %error,
-                "a continuation was not dispatched"
-            );
-            offer.guard.0.clear_if_current();
+        match offer.guard.0.dispatch_if_current(dispatch).await {
+            Some(Ok(())) => self.release_if_never_started(offer, message_id),
+            Some(Err(error)) => {
+                tracing::warn!(
+                    thread = offer.thread_id,
+                    provider_thread = offer.provider_thread_id,
+                    %error,
+                    "a continuation was not dispatched"
+                );
+                offer.guard.0.clear_if_current();
+            }
+            None => {}
         }
     }
+
+    /// `releaseIfNeverStarted`: follows the run of the continuation's message until it starts or
+    /// ends, and tells the adapter when it ended before it started.
+    fn release_if_never_started(self: &Arc<Self>, offer: &Offer, message_id: String) {
+        let (thread_id, guard) = (offer.thread_id.clone(), offer.guard.clone());
+        let mut changes = self.db.changes();
+        // Waiting for a run in a held queue keeps no server alive.
+        let threads = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(threads) = threads.upgrade() else {
+                    return;
+                };
+                let (db, thread, message) =
+                    (threads.db.clone(), thread_id.clone(), message_id.clone());
+                drop(threads);
+                let read = tokio::task::spawn_blocking(move || {
+                    db.read(|transaction| message_run(transaction, &thread, &message))
+                })
+                .await;
+                match read.map_err(|error| error.to_string()) {
+                    Ok(Ok(Some((status, started)))) => {
+                        if started {
+                            return;
+                        }
+                        if work::is_terminal(&status) {
+                            guard.0.run_ended_without_starting();
+                            return;
+                        }
+                    }
+                    // Another run took the message, or the thread is gone.
+                    Ok(Ok(None)) => return,
+                    Ok(Err(error)) => {
+                        tracing::warn!(thread = thread_id, %error, "a continuation's run could not be read");
+                    }
+                    Err(error) => {
+                        tracing::warn!(thread = thread_id, %error, "a continuation's run could not be read");
+                        return;
+                    }
+                }
+                if changes.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// The status of the message's run and whether it started.
+fn message_run(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    message_id: &str,
+) -> rusqlite::Result<Option<(String, bool)>> {
+    transaction
+        .prepare_cached(
+            "SELECT status, json_extract(payload_json, '$.startedAt') IS NOT NULL \
+             FROM orchestration_v2_projection_runs \
+             WHERE thread_id = ?1 AND json_extract(payload_json, '$.userMessageId') = ?2 \
+             ORDER BY ordinal DESC LIMIT 1",
+        )?
+        .query_row([thread_id, message_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()
 }
 
 #[cfg(test)]
