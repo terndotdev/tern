@@ -14,7 +14,6 @@ use tern_conversation_view::images::{ImageHost as _, Items, ViewerItem};
 use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::panel::owners::Owner;
-use tern_preview::address::Target;
 use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::project::ReadFileError;
 
@@ -183,7 +182,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match url {
-            Some(url) => self.open_in_preview_of(owner, Target::Web(url), window, cx),
+            Some(url) => self.open_served_in_preview(owner, &file.path, url, window, cx),
             None => self.on_panel_of(owner, cx, |this, cx| {
                 this.show_source(file, folder, false, window, cx)
             }),

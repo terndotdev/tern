@@ -11,9 +11,13 @@
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::{AddressError, Target};
 use tern_preview::discovery::PreviewEvent;
+use tern_preview::reopen::Reopen;
 use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
 
 use super::*;
+
+#[cfg(test)]
+mod tests;
 
 /// The key contexts of what opens over the window: menus, popovers,
 /// dialogs, sheets, dropdowns and the pickers. While one has the focus a
@@ -30,20 +34,21 @@ const OVER_THE_WINDOW: [&str; 7] = [
 
 impl Workspace {
     /// Opens a new browser tab and shows it, as upstream's "Browser" in the
-    /// launcher does. Returns its tab.
-    pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> PanelTab {
-        let id = self.add_preview(window, cx);
-        let tab = PanelTab::Preview(id);
-        self.panel
-            .tabs
-            .open(tab.clone(), &prefs::get(cx).panel_tools);
-        self.sync_previews(true, window, cx);
+    /// launcher does.
+    pub(super) fn open_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = PanelTab::Preview(self.add_preview(window, cx));
+        self.show_preview(tab.clone(), window, cx);
         // The address bar takes the keys, as a new browser tab's does.
         if let Some(panel) = self.preview(&tab) {
             panel.update(cx, |panel, cx| panel.focus_address_bar(window, cx));
         }
+    }
+
+    /// Brings browser tab `tab` to the front of the panel, which opens for it.
+    fn show_preview(&mut self, tab: PanelTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
+        self.sync_previews(true, window, cx);
         cx.notify();
-        tab
     }
 
     /// Makes a browser tab in the panel on screen, for the caller to show.
@@ -59,8 +64,8 @@ impl Workspace {
         id
     }
 
-    /// Opens `target`, such as an HTML file from the Files tab, in a new
-    /// browser tab.
+    /// Shows `target`, such as a link from the conversation or an HTML file
+    /// from the Files tab, in the browser tab that has it, or in a new one.
     pub(super) fn open_in_preview(
         &mut self,
         target: Target,
@@ -70,34 +75,76 @@ impl Workspace {
         if !tern_preview_view::host::SUPPORTED {
             return;
         }
-        let tab = self.open_preview(window, cx);
+        let open = self.preview_with(|panel| panel.reopens(&target), cx);
+        let (tab, how) = open.unwrap_or_else(|| {
+            let new = self.add_preview(window, cx);
+            (PanelTab::Preview(new), Reopen::Load)
+        });
+        self.show_preview(tab.clone(), window, cx);
         if let Some(panel) = self.preview(&tab) {
-            panel.update(cx, |panel, cx| panel.open(target, window, cx));
+            panel.update(cx, |panel, cx| panel.show(target, how, window, cx));
         }
     }
 
-    /// Opens `target` in a new browser tab of `owner`'s panel. Once the user
-    /// has left it, the tab waits there and the keys stay where they are.
-    pub(super) fn open_in_preview_of(
+    /// Shows the page of the file at `path` on the server's computer, which
+    /// the server serves at `url`, in the browser tab of `owner`'s panel that
+    /// has that file, or in a new one. Once the user has left that panel, the
+    /// tab waits there and the keys stay where they are.
+    pub(super) fn open_served_in_preview(
         &mut self,
         owner: Owner,
-        target: Target,
+        path: &str,
+        url: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if *self.panels.on_screen() == owner {
-            return self.open_in_preview(target, window, cx);
-        }
+        let on_screen = *self.panels.on_screen() == owner;
         self.on_panel_of(owner, cx, |this, cx| {
-            let tab = PanelTab::Preview(this.add_preview(window, cx));
-            this.panel
-                .tabs
-                .open(tab.clone(), &prefs::get(cx).panel_tools);
-            if let Some(panel) = this.preview(&tab) {
-                panel.update(cx, |panel, cx| panel.open(target, window, cx));
+            let open = this.preview_with(|panel| panel.reopens_served(path), cx);
+            let tab = match open {
+                Some((tab, _)) => tab,
+                None => PanelTab::Preview(this.add_preview(window, cx)),
+            };
+            if on_screen {
+                this.show_preview(tab.clone(), window, cx);
+            } else {
+                this.panel
+                    .tabs
+                    .open(tab.clone(), &prefs::get(cx).panel_tools);
             }
+            let Some(panel) = this.preview(&tab) else {
+                return;
+            };
+            panel.update(cx, |panel, cx| {
+                panel.set_served(path, &url);
+                let page = Target::Web(url);
+                if on_screen {
+                    panel.show(page, Reopen::Load, window, cx);
+                } else {
+                    panel.open(page, window, cx);
+                }
+            });
         });
         cx.notify();
+    }
+
+    /// The browser tab of the panel on screen that has a page, as `reopens`
+    /// says, and how it shows it again. Of several, one that shows the page as
+    /// it is comes before one that has to load, and the tab in front before
+    /// the others.
+    fn preview_with(
+        &self,
+        reopens: impl Fn(&PreviewPanel) -> Option<Reopen>,
+        cx: &App,
+    ) -> Option<(PanelTab, Reopen)> {
+        self.panel
+            .previews
+            .iter()
+            .filter_map(|(id, panel, _)| {
+                let how = reopens(panel.read(cx))?;
+                Some((PanelTab::Preview(*id), how))
+            })
+            .min_by_key(|(tab, how)| (*how == Reopen::Load, !self.panel.tabs.is_active(tab)))
     }
 
     /// What a browser tab opens for the file at `path` on this Mac, as the
@@ -115,7 +162,7 @@ impl Workspace {
         tern_preview::address::open_file(std::path::Path::new(path), place)
     }
 
-    /// Opens the file at `path` in a new browser tab, reading what
+    /// Opens the file at `path` in a browser tab, reading what
     /// [`Self::page_target`] lets it. Why it cannot open shows as the
     /// window's error.
     pub(super) fn open_file_in_browser_tab(
