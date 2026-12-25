@@ -66,6 +66,8 @@ impl Workspace {
                 if !connected {
                     server.usage_prompt = None;
                     server.limits_timer = None;
+                    server.notifier.pause();
+                    server.notifier_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
                 let unencrypted = status == ConnectionStatus::Unencrypted;
@@ -128,8 +130,7 @@ impl Workspace {
                     });
                 self.sidebar_epoch += 1;
                 // Any server's thread can notify, as its row changes.
-                let alerts = server.notifier.observe(&server.shell, Timestamp::now());
-                self.tell(from, &alerts, cx);
+                self.tell_of_threads(from, Timestamp::now(), cx);
                 self.claude_runs_changed(from, cx);
                 if let Some(present) = present {
                     self.drop_players_of_gone_threads(from, &present);

@@ -96,6 +96,7 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         status: ConnectionStatus::Connected,
         shell,
         notifier: Default::default(),
+        notifier_timer: None,
         workflow_notifier: Default::default(),
         worker_notifier: Default::default(),
         limited_runs: Default::default(),

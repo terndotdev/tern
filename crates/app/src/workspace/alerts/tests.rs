@@ -1,23 +1,27 @@
-//! Which alerts of workflow runs show in the app, and what a click on one
-//! opens.
+//! Which alerts of workflow runs show in the app, what a click on one opens,
+//! and when a thread that waited on background work tells that it is done.
 
 use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
-use tern_backend::{Backend, Event, WorkflowEvent};
+use serde_json::json;
+use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_notifications::mode::NotificationMode;
 use tern_notifications_view::toast;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId};
+use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
 use tern_protocol::workflow::WorkflowRunsSnapshot;
 use tern_scheduled::testing::workflow_runs;
 use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, fake_server, open_window, receive_workflows};
+use crate::workspace::test_support::{
+    self, SERVER, fake_server, open_window, receive_workflows, thread,
+};
 
 const OTHER: &str = "wss://other.invalid";
 /// The alert about a question of `run-1`, asked once the app runs.
@@ -150,4 +154,67 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     receive(&workspace, runs, cx);
     let third = "toast-wss://other.invalid#workflow#run-1#question:question-3";
     assert!(cx.debug_bounds(third).is_none());
+}
+
+/// Has the first server send thread `b`, whose run is at `status` and left
+/// `tasks`.
+fn send_thread(
+    workspace: &Entity<Workspace>,
+    sequence: u64,
+    status: ShellThreadStatus,
+    tasks: serde_json::Value,
+    cx: &mut VisualTestContext,
+) {
+    let mut thread = thread("b");
+    thread.status = status;
+    thread.latest_run_completed_at =
+        (status == ShellThreadStatus::Completed).then(|| "2026-12-01T12:05:00Z".into());
+    thread.pending_background_tasks = serde_json::from_value(tasks).unwrap();
+    let item = ShellStreamItem::ThreadUpdated {
+        sequence,
+        location: ThreadLocation::Active,
+        thread: Box::new(thread),
+    };
+    workspace.update(cx, |this, cx| {
+        this.receive(&ServerKey(SERVER.into()), Event::Shell(item), cx);
+    });
+    draw(cx);
+}
+
+#[test]
+fn a_thread_that_waited_tells_a_moment_after_its_work_ends() {
+    run("waited_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn waited_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let told = |cx: &mut VisualTestContext| cx.debug_bounds("toast-wss://fake.invalid#b").is_some();
+    let watch = json!([{
+        "taskId": "pull-request-watch:github.com/o/r#1", "kind": "monitor", "awaited": true,
+    }]);
+    send_thread(&workspace, 1, ShellThreadStatus::Running, json!([]), cx);
+    send_thread(&workspace, 2, ShellThreadStatus::Completed, watch, cx);
+    draw(cx);
+    assert!(!told(cx), "it waits");
+    // The watch ends, and the connection with it before the moment is over.
+    send_thread(&workspace, 3, ShellThreadStatus::Completed, json!([]), cx);
+    assert!(!told(cx), "the watch may have woken the agent");
+    let status = |status, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            this.receive(&ServerKey(SERVER.into()), Event::Status(status), cx);
+        });
+        draw(cx);
+        draw(cx);
+    };
+    status(ConnectionStatus::Disconnected("gone".into()), cx);
+    assert!(!told(cx), "a run may have started unseen");
+    status(ConnectionStatus::Connected, cx);
+    assert!(!told(cx), "the server has not said how the thread is");
+    // Nothing else changes once it did.
+    send_thread(&workspace, 4, ShellThreadStatus::Completed, json!([]), cx);
+    assert!(!told(cx));
+    draw(cx);
+    assert!(told(cx));
 }

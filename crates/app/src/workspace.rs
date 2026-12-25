@@ -175,6 +175,8 @@ struct Server {
     shell: Shell,
     /// Decides when the server's threads notify.
     notifier: Notifier,
+    /// Has it look again when a completion it held back is due.
+    notifier_timer: Option<Task<()>>,
     /// The server's Claude runs a usage limit stopped.
     limited_runs: tern_providers::claude_accounts::LimitedRuns,
     /// What the server can run, once it said.
@@ -1132,6 +1134,7 @@ impl Workspace {
                 status: ConnectionStatus::Connecting,
                 shell: Shell::default(),
                 notifier: Notifier::default(),
+                notifier_timer: None,
                 workflow_notifier: Default::default(),
                 worker_notifier: Default::default(),
                 limited_runs: Default::default(),
