@@ -282,8 +282,31 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
     click("sidebar-thread-b", toggle, cx);
     press(RENAME_KEY, cx);
     assert!(!asks(cx));
+    press("enter", cx);
+    assert!(workspace.read_with(cx, |this, _| this.picked.threads().len() == 2));
     // One of them is left, which is not the one on screen.
     click("sidebar-thread-a", toggle, cx);
+    let opened = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, _| this.selected.clone().unwrap().0)
+    };
+    assert_eq!(opened(cx), "a");
+    if PRIMARY_IS_CONTROL {
+        let search = workspace.read_with(cx, |this, _| this.search.clone());
+        cx.update(|window, cx| search.focus_handle(cx).focus(window, cx));
+        draw(cx);
+        press("enter", cx);
+        assert_eq!(opened(cx), "a");
+        focus_sidebar(&workspace, cx);
+        hold("enter", true, cx);
+        release("enter", cx);
+        press("shift-enter", cx);
+        assert_eq!(opened(cx), "a");
+        press("enter", cx);
+        assert_eq!(opened(cx), "b");
+        assert!(workspace.read_with(cx, |this, _| this.picked.is_empty()));
+        assert!(sidebar_has_focus(&workspace, cx));
+        assert!(!asks(cx));
+    }
     press(RENAME_KEY, cx);
     assert!(asks(cx));
     press("escape", cx);

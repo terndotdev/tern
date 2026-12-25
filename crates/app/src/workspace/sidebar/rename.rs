@@ -1,14 +1,11 @@
-//! Renaming the thread selected in the sidebar from the keyboard, as the
-//! desktop's file manager renames what is selected. The key is
-//! `crate::keymap`'s, and the dialog is the one the thread's menu opens.
+//! Opening and renaming the thread selected in the sidebar from the keyboard.
 
 use super::*;
 
 impl Workspace {
-    /// The thread the rename shortcut is for: the one the sidebar shows as
-    /// selected. There is none while several are picked, or while a search or
-    /// a folded group leaves it out of the list.
-    fn thread_to_rename(&self) -> Option<&ThreadShell> {
+    /// The one thread the sidebar shows as selected. There is none while
+    /// several are picked, or a search or folded group hides the row.
+    fn selected_sidebar_thread(&self) -> Option<&ThreadShell> {
         let thread = match self.picked.threads() {
             [] => self.selected.as_ref()?,
             [picked] => picked,
@@ -27,7 +24,7 @@ impl Workspace {
     /// event that says whether the key repeats, so it waits for that event.
     pub(super) fn press_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.propagate();
-        if !self.sidebar_focus.is_focused(window) || self.thread_to_rename().is_none() {
+        if !self.sidebar_focus.is_focused(window) || self.selected_sidebar_thread().is_none() {
             return;
         }
         self.rename_press.press();
@@ -39,26 +36,34 @@ impl Workspace {
         });
     }
 
-    /// Takes the key event of a press of the rename shortcut. Only a fresh
-    /// press renames: the Return that saved a title may still be held as focus
-    /// comes back to the sidebar.
-    pub(super) fn rename_key_down(
+    /// A rename binding (including a remapped one) gets first choice. Where
+    /// Return isn't the desktop's rename key, it opens the row like a click.
+    /// Ignore repeats, including a still-held Return after saving a title.
+    pub(super) fn sidebar_key_down(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(renames) = self.rename_press.key_down(event.is_held) else {
-            return;
-        };
-        cx.stop_propagation();
-        if renames {
-            self.rename_selected(window, cx);
+        if let Some(renames) = self.rename_press.key_down(event.is_held) {
+            cx.stop_propagation();
+            if renames {
+                self.rename_selected(window, cx);
+            }
+        } else if crate::keymap::RENAME_KEY != "enter"
+            && event.keystroke.key == "enter"
+            && !event.keystroke.modifiers.modified()
+            && !event.is_held
+            && self.sidebar_focus.is_focused(window)
+            && let Some(thread) = self.selected_sidebar_thread()
+        {
+            self.click_thread(thread.id.clone(), Modifiers::default(), window, cx);
+            cx.stop_propagation();
         }
     }
 
     fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread_to_rename() else {
+        let Some(thread) = self.selected_sidebar_thread() else {
             return;
         };
         let (id, title) = (thread.id.clone(), thread.title.clone().into());

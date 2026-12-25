@@ -134,6 +134,12 @@ pub struct ThreadView {
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
     _composer_events: Subscription,
+    _composer_edits: Subscription,
+    _composer_mark: Subscription,
+    /// Whether the last field update still showed inline preedit.
+    inline_preedit: bool,
+    /// A Hangul commit whose key has not yet been released.
+    hangul_commit: bool,
     /// Loads older rows when the user scrolls near the top.
     _scrolling: Subscription,
     /// The chat width and text size the rows were measured at.
@@ -319,6 +325,12 @@ impl ThreadView {
         let locale = text::locale(cx);
         let composer = tern_composer_view::field::new(window, cx);
         let mention_menu = menu::Menu::new(composer.clone());
+        let composer_mark = cx.observe_in(&composer, window, |this, field, window, cx| {
+            this.inline_preedit = field.update(cx, |field, cx| {
+                field.marked_text_range(window, cx).is_some()
+            });
+        });
+        let composer_edits = cx.subscribe_in(&composer, window, Self::composer_edited);
         let composer_events =
             cx.subscribe_in(
                 &composer,
@@ -352,6 +364,7 @@ impl ThreadView {
                         this.type_answer(&text, cx);
                         cx.notify();
                     }
+                    InputEvent::Blur => this.hangul_commit = false,
                     _ => {}
                 },
             );
@@ -423,6 +436,10 @@ impl ThreadView {
             _question_advance: None,
             question_focus: cx.focus_handle(),
             _composer_events: composer_events,
+            _composer_edits: composer_edits,
+            _composer_mark: composer_mark,
+            inline_preedit: false,
+            hangul_commit: false,
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
             _prefs: prefs_changes,
