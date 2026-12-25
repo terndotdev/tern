@@ -964,8 +964,13 @@ pub fn is_page(path: &str) -> bool {
     })
 }
 
-/// Opens a file in the system's default web browser.
+/// Opens a file in the system's default web browser. Where tern cannot find
+/// that browser, as on Windows so far, a page opens in the app the system
+/// opens pages with, which is the browser unless the user changed it.
 pub fn open_in_browser(path: &Path, window: &mut Window, cx: &mut App) {
+    if !crate::desktop::FINDS_BROWSER && is_page(&path.to_string_lossy()) {
+        return cx.open_with_system(path);
+    }
     let path = path.to_path_buf();
     let failure = crate::text::t(cx).browser_open_failed;
     crate::desktop::launch(window.window_handle(), failure, cx, move |runtime| {

@@ -14,6 +14,10 @@ use tokio::runtime::{Builder, Runtime};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use tokio::{io::AsyncReadExt as _, process::Command};
 
+/// Whether tern knows how to find the user's browser on this platform, to
+/// open a file in it ([`open_browser`]).
+pub(crate) const FINDS_BROWSER: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+
 pub(crate) fn launch(
     window: AnyWindowHandle,
     failure: &'static str,
