@@ -228,6 +228,8 @@ pub struct WorkflowsPage {
     /// The steps of the open run by their names, or the threads of the open
     /// coordinator by their ids.
     steps: Rows<String>,
+    /// What of their flow shows.
+    flow: Rc<flow::FlowView>,
     /// What the open run asks of the user.
     decisions: Entity<Decisions>,
     /// What the picked step came to in words, and which step that is.
@@ -281,6 +283,7 @@ impl WorkflowsPage {
             shown: None,
             entries: Rows::default(),
             steps: Rows::default(),
+            flow: flow::FlowView::new(cx.entity_id()),
             decisions,
             result: None,
             stops,
@@ -297,6 +300,7 @@ impl WorkflowsPage {
     pub fn arrive(&mut self, cx: &mut Context<Self>) {
         self.filter = None;
         self.reveal = true;
+        self.flow.open();
         self.arrived = true;
         cx.notify();
     }

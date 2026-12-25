@@ -655,14 +655,18 @@ impl LibraryPane {
                 Some(self.render_card(node.step.planned?, stands_for, shown, focus, cx))
             })
             .collect();
-        parts.push(flow::render_box(
-            &flow,
-            page(cx).steps,
-            cards,
-            self.view.size,
-            window,
-            cx,
-        ));
+        let picked = shown.open.step();
+        let picked = picked.and_then(|name| flow.nodes.iter().position(|it| it.step.name == name));
+        let around = flow::Around {
+            label: page(cx).steps,
+            room: self.view.size,
+            steps: &self.steps,
+            view: &self.flow,
+            stops: &self.stops,
+            picked,
+            opens_at: picked,
+        };
+        parts.push(flow::render_box(&flow, cards, &around, window, cx));
         let steps = steps::planned(plan);
         let picked = steps
             .into_iter()

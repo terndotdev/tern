@@ -20,9 +20,10 @@ use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
+use super::flow::{self, FlowView};
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
-use super::{Go, Host, NARROW, flow, list, marks, names, side_by_side};
+use super::{Go, Host, NARROW, list, marks, names, side_by_side};
 use text::t;
 
 mod detail;
@@ -35,6 +36,8 @@ pub(super) struct LibraryPane {
     focus: FocusHandle,
     entries: Rows<String>,
     steps: Rows<String>,
+    /// What of their flow shows.
+    flow: Rc<FlowView>,
     /// The open workflow's buttons.
     stops: Rc<Stops>,
     /// The workflow that was last drawn.
@@ -56,6 +59,7 @@ impl LibraryPane {
             focus,
             entries: Rows::default(),
             steps: Rows::default(),
+            flow: FlowView::new(cx.entity_id()),
             stops: Stops::new(cx.entity_id()),
             shown: None,
             whole: false,
@@ -345,6 +349,7 @@ impl LibraryPane {
             self.shown = workflow.map(str::to_owned);
             self.whole = false;
             self.steps.scroll.set_offset(Point::default());
+            self.flow.turn();
         }
     }
 }

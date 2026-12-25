@@ -4,9 +4,11 @@
 //! same way ([`super::coordination`]). Where each sits,
 //! `tern_scheduled::workflows::layout` says.
 //!
-//! All of it shows at once: a flow with no room at its full size is drawn
-//! smaller, its text with it, and grows back with the page. What a card then
-//! says too small to read, its tooltip and the step's own box say.
+//! The cards are large enough to read, however long the flow is. One that is
+//! too large for the page has a frame that the user moves it around in and
+//! zooms ([`FlowView`]).
+
+use std::rc::Rc;
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
@@ -14,19 +16,25 @@ use gpui_kit::*;
 use tern_protocol::workflow::WorkflowRunDetail;
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
 use tern_scheduled::workflows::steps::{self, Step, StepState};
+use tern_scheduled::workflows::viewport::{Extent, Room, Viewport, Zoom};
 use tern_ui::zoom::zoomed;
 
-use super::rows::Place;
+use super::rows::{Place, Rows};
 use super::run::{VIEW_PADDING, WIDTH};
 use super::steps::{INDENT, Shown, render_state};
+use super::stops::Stops;
 use super::text::t;
 use super::{WorkflowsPage, agents, marks};
+
+pub(super) use view::FlowView;
+
+mod view;
 
 /// A flow at its full size, with 16px text. Three columns fit in the width of
 /// the run's lines.
 pub(super) const METRICS: Metrics = Metrics {
     step_width: 200.,
-    step_height: 78.,
+    step_height: 86.,
     column_gap: 40.,
     row_gap: 28.,
 };
@@ -35,10 +43,17 @@ pub(super) const METRICS: Metrics = Metrics {
 const PADDING: f32 = 18.;
 
 /// The box's borders, which stay as wide as they are.
-const BORDERS: Pixels = px(2.);
+const BORDERS: f32 = 2.;
+
+/// How much of what is beside a step comes into the frame with it: the line to
+/// the next one and the start of that.
+const AROUND: f32 = 64.;
 
 /// How round a line turns.
 const TURN: f32 = 8.;
+
+/// How long the head of a line is, and how far it goes to either side.
+const HEAD: [f32; 2] = [7., 4.];
 
 /// The step that an arrow, `key`, leads to in `flow` from the one that goes by
 /// `from`, which `id` tells of each.
@@ -57,78 +72,123 @@ pub(super) fn beside<S>(
     Some(id(&flow.nodes[to].step).to_owned())
 }
 
-/// How much of its `full` size a flow is drawn at for all of it to show in
-/// `room`: at most all of it.
-fn fit(full: gpui_kit::Size<Pixels>, room: gpui_kit::Size<Pixels>) -> f32 {
-    // A page can be made too small for anything.
-    let of = |room: Pixels, full: Pixels| room.max(px(1.)) / full;
-    of(room.width, full.width)
-        .min(of(room.height, full.height))
-        .min(1.)
+/// What a flow's box is drawn from besides the flow and its cards.
+pub(super) struct Around<'a> {
+    /// What the box goes by.
+    pub(super) label: &'static str,
+    /// The room of the page around it.
+    pub(super) room: gpui_kit::Size<Pixels>,
+    /// Its steps under the keyboard, in the flow's order.
+    pub(super) steps: &'a Rows<String>,
+    pub(super) view: &'a Rc<FlowView>,
+    pub(super) stops: &'a Stops,
+    /// The step the user picked, whose lines stand out.
+    pub(super) picked: Option<usize>,
+    /// The step that is in the frame when the flow opens, else the first.
+    pub(super) opens_at: Option<usize>,
 }
 
-/// `flow` in its box, which goes by `label`, with one of `cards` for each of its
-/// steps, where `view` is the room of the page around it.
+/// `flow` in its box, with one of `cards` for each of its steps.
 pub(super) fn render_box<S>(
     flow: &Flow<S>,
-    label: &'static str,
     cards: impl IntoIterator<Item = Stateful<Div>>,
-    view: gpui_kit::Size<Pixels>,
+    around: &Around,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let rem = window.rem_size();
-    let zoom = zoom(flow, view, rem);
-    let at = |length: f32| rem * (length / 16. * zoom);
+    let (rem, view) = (window.rem_size(), around.view);
+    let viewport = viewport(flow, around.room, rem).zoomed(view.zoom());
+    view.draw(viewport);
+    // Each says once what it is asked for.
+    let opens_at = view.opens().then(|| around.opens_at.unwrap_or(0));
+    let picked = view.picks(around.picked);
+    let came_to = view.came_to(around.steps.focused(window), window);
+    if let Some(index) = came_to {
+        around.steps.scroll_to_index(index);
+    }
+    let shows = came_to.or(picked).or(opens_at);
+    if let Some(node) = shows.and_then(|index| flow.nodes.get(index)) {
+        let corner = layout::Point {
+            x: length(node.x + PADDING, rem),
+            y: length(node.y + PADDING, rem),
+        };
+        let step = Extent {
+            width: length(flow.metrics.step_width, rem),
+            height: length(flow.metrics.step_height, rem),
+        };
+        view.reveal(corner, step, length(AROUND, rem));
+    }
+
+    let at = |full: f32| px(length(full, rem) * viewport.scale());
+    let (origin, content) = (viewport.origin(), viewport.content());
     let theme = cx.theme();
-    div()
-        .id("workflow-flow")
-        .debug_selector(|| "workflow-flow".into())
+    let steps = div()
+        .id("workflow-flow-list")
         .role(Role::List)
-        .aria_label(label)
-        .w_full()
-        .max_w((at(flow.width + 2. * PADDING) + BORDERS).max(px(WIDTH)))
+        .aria_label(around.label)
+        .absolute()
+        .left(px(origin.x) + at(PADDING))
+        .top(px(origin.y) + at(PADDING))
+        .w(at(flow.width))
+        .h(at(flow.height))
+        .child(lines(flow, at(1.), around.picked, cx))
+        .children(flow.nodes.iter().zip(cards).map(|(node, card)| {
+            card.rounded(theme.radius_lg * viewport.scale())
+                .absolute()
+                .left(at(node.x))
+                .top(at(node.y))
+                .w(at(flow.metrics.step_width))
+                .h(at(flow.metrics.step_height))
+        }));
+    let content = div()
+        .relative()
+        .w(px(content.width))
+        .h(px(content.height))
+        .child(zoomed(at(16.), steps));
+    v_flex()
+        .debug_selector(|| "workflow-flow".into())
+        .w(px(viewport.frame().width + BORDERS))
         .mx_auto()
-        .p(at(PADDING))
-        .flex()
-        .justify_center()
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
-        .child(zoomed(
-            at(16.),
-            div()
-                .relative()
-                .flex_none()
-                .w(at(flow.width))
-                .h(at(flow.height))
-                .child(lines(flow, at(1.), cx))
-                .children(flow.nodes.iter().zip(cards).map(|(node, card)| {
-                    card.rounded(theme.radius_lg * zoom)
-                        .absolute()
-                        .left(at(node.x))
-                        .top(at(node.y))
-                        .w(at(flow.metrics.step_width))
-                        .h(at(flow.metrics.step_height))
-                })),
-        ))
+        .child(view.frame(&viewport, content))
+        .children(view.controls(&viewport, around.stops, cx))
         .into_any_element()
 }
 
-/// How much of its full size `flow` is drawn at, where one rem is `rem`.
-fn zoom<S>(flow: &Flow<S>, view: gpui_kit::Size<Pixels>, rem: Pixels) -> f32 {
-    let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
-    let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
-    fit(
-        size(full(flow.width), full(flow.height)),
-        size(view.width - around[0], view.height - around[1]),
-    )
+/// As many pixels as `full` of a flow's own are at its full size, where one rem
+/// is `rem`.
+fn length(full: f32, rem: Pixels) -> f32 {
+    f32::from(rem) * full / 16.
+}
+
+/// `flow` as it opens in the `room` of a page.
+fn viewport<S>(flow: &Flow<S>, room: gpui_kit::Size<Pixels>, rem: Pixels) -> Viewport {
+    let full = |across: f32| length(across + 2. * PADDING, rem);
+    let [across, down] = VIEW_PADDING.map(|padding| f32::from(rem) * padding + BORDERS);
+    let room = Room {
+        most: Extent {
+            width: f32::from(room.width) - across,
+            height: f32::from(room.height) - down,
+        },
+        least: Extent {
+            width: WIDTH - BORDERS,
+            height: full(flow.metrics.step_height),
+        },
+        controls: view::CONTROLS,
+    };
+    let full = Extent {
+        width: full(flow.width),
+        height: full(flow.height),
+    };
+    Viewport::new(full, room, Zoom::Opening)
 }
 
 /// The base of a step's card.
 pub(super) fn card() -> Div {
-    v_flex().px_2p5().py_2().gap_0p5()
+    v_flex().px_2p5().py_2p5().gap_1()
 }
 
 /// `card` with the look all cards share: `border` is what the step's state asks
@@ -222,7 +282,19 @@ impl WorkflowsPage {
         let cards: Vec<_> = cards
             .map(|(node, focus)| self.render_card(node, shown, focus, cx))
             .collect();
-        render_box(&flow, t(cx).steps, cards, self.view.size, window, cx)
+        let named = |name: &str| flow.nodes.iter().position(|node| node.step.name == name);
+        let picked = shown.picked.and_then(named);
+        let current = || detail.run.current_steps.iter().find_map(|step| named(step));
+        let around = Around {
+            label: t(cx).steps,
+            room: self.view.size,
+            steps: &self.steps,
+            view: &self.flow,
+            stops: &self.stops,
+            picked,
+            opens_at: picked.or_else(current),
+        };
+        render_box(&flow, cards, &around, window, cx)
     }
 
     /// A step: its name and the thread it works in, then how far it is and
@@ -283,25 +355,39 @@ impl WorkflowsPage {
     }
 }
 
-/// The ways between the steps: those the run went, over those it did not. Each
-/// of the flow's own pixels is as large as `unit`.
-fn lines<S>(flow: &Flow<S>, unit: Pixels, cx: &App) -> impl IntoElement + use<S> {
+/// The ways between the steps: those the run went, over those it did not, and
+/// those to and from the `picked` one over either. Each of the flow's own
+/// pixels is as large as `unit`.
+fn lines<S>(
+    flow: &Flow<S>,
+    unit: Pixels,
+    picked: Option<usize>,
+    cx: &App,
+) -> impl IntoElement + use<S> {
     let theme = cx.theme();
     let went = theme.muted_foreground;
     // Opaque, so that it is no stronger where two of them meet.
     let surface = theme.background.blend(theme.muted);
-    let other = surface.blend(went.opacity(0.4));
-    let mut lines: Vec<(bool, Vec<layout::Point>)> = flow
+    let other = surface.blend(went.opacity(0.6));
+    let mut lines: Vec<(bool, bool, Vec<layout::Point>)> = flow
         .edges
         .iter()
-        .map(|edge| (edge.taken, edge.points.clone()))
+        .map(|edge| {
+            let of_picked = picked == Some(edge.from) || picked == Some(edge.to);
+            (of_picked, edge.taken, edge.points.clone())
+        })
         .collect();
-    lines.sort_by_key(|(taken, _)| *taken);
+    lines.sort_by_key(|(of_picked, taken, _)| (*of_picked, *taken));
+    let stands_out = theme.foreground;
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            for (taken, points) in &lines {
-                let color = if *taken { went } else { other };
+            for (of_picked, taken, points) in &lines {
+                let color = match (of_picked, taken) {
+                    (true, _) => stands_out,
+                    (false, true) => went,
+                    (false, false) => other,
+                };
                 paint_line(points, bounds.origin, unit, color, window);
             }
         },
@@ -311,7 +397,7 @@ fn lines<S>(flow: &Flow<S>, unit: Pixels, cx: &App) -> impl IntoElement + use<S>
 }
 
 /// Paints a line through `points` from `origin`, round where it turns, with a
-/// dot where it leaves a step and where it reaches one.
+/// dot where it leaves a step and a head where it reaches one.
 fn paint_line(
     points: &[layout::Point],
     origin: Point<Pixels>,
@@ -323,6 +409,7 @@ fn paint_line(
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return;
     };
+    let [length, side] = HEAD;
     let mut line = PathBuilder::stroke((unit * 1.5).max(px(0.5)));
     line.move_to(at(first.x, first.y));
     for turn in points.windows(3) {
@@ -338,32 +425,17 @@ fn paint_line(
         line.line_to(beside(before));
         line.curve_to(beside(after), at(corner.x, corner.y));
     }
-    line.line_to(at(last.x, last.y));
-    if let Ok(line) = line.build() {
-        window.paint_path(line, color);
+    line.line_to(at(last.x - length, last.y));
+    let mut head = PathBuilder::fill();
+    head.move_to(at(last.x, last.y));
+    head.line_to(at(last.x - length, last.y - side));
+    head.line_to(at(last.x - length, last.y + side));
+    head.close();
+    for path in [line, head] {
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
     }
-    for end in [first, last] {
-        let dot = Bounds::centered_at(at(end.x, end.y), size(unit * 7., unit * 7.));
-        window.paint_quad(fill(dot, color).corner_radii(unit * 3.5));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::{px, size};
-
-    use super::fit;
-
-    #[test]
-    fn a_flow_is_as_large_as_all_of_it_can_be() {
-        let fit =
-            |width: f32, height: f32| fit(size(px(800.), px(200.)), size(px(width), px(height)));
-        assert_eq!(fit(800., 200.), 1.);
-        assert_eq!(fit(1600., 900.), 1.);
-        assert_eq!(fit(400., 900.), 0.5);
-        assert_eq!(fit(1600., 50.), 0.25);
-        assert_eq!(fit(400., 50.), 0.25);
-        // It is never gone or turned over.
-        assert!(fit(-20., 900.) > 0.);
-    }
+    let dot = Bounds::centered_at(at(first.x, first.y), size(unit * 7., unit * 7.));
+    window.paint_quad(fill(dot, color).corner_radii(unit * 3.5));
 }

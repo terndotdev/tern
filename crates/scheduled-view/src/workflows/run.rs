@@ -255,6 +255,7 @@ impl WorkflowsPage {
         if self.shown != open {
             self.shown = open;
             self.steps.scroll.set_offset(Point::default());
+            self.flow.turn();
         }
     }
 

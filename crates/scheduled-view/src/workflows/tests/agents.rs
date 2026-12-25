@@ -23,10 +23,10 @@ fn opus() -> ModelSelection {
     ModelSelection(json!({"instanceId": "claudeAgent", "model": "opus"}))
 }
 
-/// The page over `run`, high enough for all of it.
+/// The page over `run`, large enough for all of it.
 fn on<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
     let mut shown = Shown::at(1000., run, cx);
-    shown.cx.simulate_resize(size(px(1000.), px(1400.)));
+    shown.cx.simulate_resize(size(px(2200.), px(1400.)));
     shown.draw();
     shown
 }
