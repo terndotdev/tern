@@ -2,15 +2,13 @@
 //! it: who shares one, what stays apart from the user's checkout, what pauses a run, and what a
 //! person can remove afterwards.
 
-use std::process::Command;
-
 use tern_server_scheduled::workflows::WorktreeState;
 use tern_server_scheduled::workflows::agent::StepWorktree;
 use tern_server_scheduled::workflows::plan::InputKind;
 use tern_server_scheduled::workflows::workspace::{RemoveError, Worktree};
 
 use super::*;
-use crate::common::git;
+use crate::common::{git, said};
 
 pub(super) const WORKFLOW: &str = "implement";
 
@@ -60,16 +58,6 @@ pub(super) fn plan(input: &Value) -> Result<Plan, String> {
         false => Target::step(names[0]),
     };
     Ok(Plan::new(start, steps))
-}
-
-/// What Git answers in `dir`.
-pub(super) fn said(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("git {args:?} in {}: {error}", dir.display()).into());
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
 /// A server whose project is a repository, with a change of the user's own that is not committed.

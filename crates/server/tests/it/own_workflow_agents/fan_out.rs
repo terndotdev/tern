@@ -3,9 +3,9 @@
 
 use tern_server_scheduled::workflows::definitions::{compiled, format};
 
-use super::worktrees::{Repository, said};
+use super::worktrees::Repository;
 use super::*;
-use crate::common::git;
+use crate::common::{git, said};
 
 const WORKFLOW: &str = "split";
 const DEFINITION: &str =

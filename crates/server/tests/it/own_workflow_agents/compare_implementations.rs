@@ -7,9 +7,9 @@ use tern_server_scheduled::workflows::templates::compare_implementations::{
     A, B, COMPARE, DECIDE, KEEP_BOTH, RESULTS, WORKFLOW,
 };
 
-use super::worktrees::{Repository, said};
+use super::worktrees::Repository;
 use super::*;
-use crate::common::git;
+use crate::common::{git, said};
 
 const BRIEF: &str = "Greet people by name.";
 const CRITERIA: &str = "The greeting's tests pass.";
