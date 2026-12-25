@@ -308,7 +308,7 @@ fn places(shown: &mut Shown) -> Vec<Bounds<Pixels>> {
 }
 
 #[gpui_kit::test]
-fn all_of_a_coordinator_is_in_its_place_in_the_first_frame_that_has_it(cx: &mut TestAppContext) {
+fn a_coordinator_is_in_its_place_in_the_first_frame_that_has_it(cx: &mut TestAppContext) {
     for width in [1200., 420.] {
         let mut shown = beside_runs(width, cx);
         let (page, fake) = (shown.page.clone(), shown.fake.clone());
@@ -323,10 +323,10 @@ fn all_of_a_coordinator_is_in_its_place_in_the_first_frame_that_has_it(cx: &mut 
         let first = places(&mut shown);
         shown.draw();
         assert_eq!(first, places(&mut shown), "{width}");
+        // It opens at the coordinator, and the flow stays in the page.
         let flow = shown.card("workflow-flow");
-        for worker in WORKERS {
-            let worker = shown.card(worker);
-            assert_eq!(worker.intersect(&flow), worker, "{width}");
-        }
+        let coordinator = shown.card(COORDINATOR);
+        assert_eq!(coordinator.intersect(&flow), coordinator, "{width}");
+        assert!(flow.right() <= px(width), "{width}");
     }
 }

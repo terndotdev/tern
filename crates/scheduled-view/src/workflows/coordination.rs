@@ -40,7 +40,7 @@ pub(super) mod text;
 /// than a step's, for where the thread works.
 pub(super) const METRICS: Metrics = Metrics {
     step_width: 220.,
-    step_height: 96.,
+    step_height: 106.,
     column_gap: 40.,
     row_gap: 28.,
 };
@@ -229,15 +229,19 @@ impl WorkflowsPage {
         let cards: Vec<_> = cards
             .map(|(thread, focus)| self.render_thread(thread, shown, focus, cx))
             .collect();
-        let size = self.view.size;
-        parts.push(flow::render_box(
-            &flow,
-            text.threads,
-            cards,
-            size,
-            window,
-            cx,
-        ));
+        let states = flow.nodes.iter().map(|node| state(node.step));
+        let colors = states.map(|state| marks::step_color(state, cx)).collect();
+        let around = flow::Around {
+            label: text.threads,
+            room: self.view.size,
+            steps: &self.steps,
+            view: &self.flow,
+            stops: &self.stops,
+            picked: None,
+            opens_at: None,
+            colors,
+        };
+        parts.push(flow::render_box(&flow, cards, around, window, cx));
         if graph.older > 0 {
             let older = div()
                 .debug_selector(|| "workflow-graph-older".into())

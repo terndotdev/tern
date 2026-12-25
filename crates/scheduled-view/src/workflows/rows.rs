@@ -18,7 +18,7 @@ pub(super) struct Rows<K> {
 pub(super) enum Place {
     /// One of its own, after this many others.
     After(usize),
-    /// All of the rows are in this one, which shows as a whole.
+    /// All of the rows are in this one, which has them in view itself.
     In(usize),
     /// Each is one of its own, in two groups: after `before` others come the
     /// `first` rows, and after `between` more the rest.
@@ -132,7 +132,8 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.rows.iter().position(|(row, _)| row == key)
     }
 
-    fn focused(&self, window: &Window) -> Option<usize> {
+    /// The place of the row that has focus among them.
+    pub(super) fn focused(&self, window: &Window) -> Option<usize> {
         self.rows
             .iter()
             .position(|(_, focus)| focus.is_focused(window))
@@ -176,7 +177,7 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.scroll_to_index(index);
     }
 
-    fn scroll_to_index(&self, index: usize) {
+    pub(super) fn scroll_to_index(&self, index: usize) {
         self.scroll.scroll_to_item(match self.place {
             Place::After(before) => before + index,
             Place::In(child) => child,

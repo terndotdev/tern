@@ -11,8 +11,8 @@
 //! - [`older`] holds the runs that ended before those the server sends by
 //!   itself.
 //! - [`steps`] says how far the steps of the open run are, [`layout`] where
-//!   each sits when they are drawn as a flow, and [`activity`] what has
-//!   happened in the run.
+//!   each sits when they are drawn as a flow, [`viewport`] how much of the flow
+//!   shows at once, and [`activity`] what has happened in the run.
 //! - [`state::library`] is the workflows there are to start runs from, and
 //!   what the user reads of one before they approve it. [`state::schedules`]
 //!   is what starts them by itself.
@@ -38,6 +38,7 @@ pub mod older;
 pub mod server;
 pub mod state;
 pub mod steps;
+pub mod viewport;
 
 /// Which runs a list shows, as upstream's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
