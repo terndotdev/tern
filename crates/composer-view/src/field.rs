@@ -2,6 +2,8 @@
 //! web links, its right-click menu, Markdown newlines, and the keys that take
 //! or put away the suggested prompt.
 
+use std::ops::Range;
+
 use gpui_kit::component::input::{self, Enter, Textarea, TextareaState};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
@@ -9,6 +11,7 @@ use gpui_kit::*;
 use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::markdown;
 use tern_l10n::Locale;
+use tern_ui::look;
 
 use crate::intake::{self, Preview};
 use crate::text::t;
@@ -35,21 +38,77 @@ pub(crate) fn render<V: intake::Host>(
     attachments: &ComposerAttachments<Preview>,
     locale: Locale,
     cx: &mut Context<V>,
-) -> Textarea {
-    let link_color = cx.theme().link;
-    field.update(cx, |field, cx| {
-        let decorations = links::decorations(&field.value(), link_color);
-        field.set_decorations(decorations, cx);
-    });
+) -> (Textarea, Option<AnyElement>) {
+    let draft = field.read(cx).value();
+    let decorations = links::decorations(&draft, cx.theme().link);
+    field.update(cx, |field, cx| field.set_decorations(decorations, cx));
+    let background = code_background(field, &draft);
     let shown = field.clone();
-    Textarea::new(field)
+    let textarea = Textarea::new(field)
         .appearance(false)
         .token(chips::token_renderer(attachments, locale))
         .on_paste(intake::paste_handler(cx.weak_entity()))
         .context_menu(move |menu, _, cx| {
             let selected = !shown.read(cx).selected_range().is_empty();
             context_menu(menu, selected, cx)
-        })
+        });
+    (textarea, background)
+}
+
+/// Paint behind the textarea after it has laid out this frame. Its visible
+/// row bounds include soft wraps and empty lines and move with the scroll.
+fn code_background(field: &Entity<TextareaState>, draft: &str) -> Option<AnyElement> {
+    let ranges: Vec<_> = markdown::code_ranges(draft).collect();
+    if ranges.is_empty() {
+        return None;
+    }
+    let field = field.clone();
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |viewport, _, window, cx| {
+                let field = field.read(cx);
+                let color = cx.theme().foreground.opacity(0.07);
+                for range in &ranges {
+                    if let Some(bounds) = code_bounds(field, range, viewport) {
+                        window.paint_quad(fill(bounds, color).corner_radii(px(look::RADIUS_MD)));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    )
+}
+
+/// Clip a block to the visible rows before looking up its ends. Either
+/// fence may have scrolled out of the ten-line field.
+fn code_bounds(
+    field: &TextareaState,
+    range: &Range<usize>,
+    viewport: Bounds<Pixels>,
+) -> Option<Bounds<Pixels>> {
+    let visible = field.visible_row_range()?;
+    let first = field
+        .text()
+        .offset_to_point(range.start)
+        .row
+        .max(visible.start);
+    let end = (field.text().offset_to_point(range.end).row + 1).min(visible.end);
+    if first >= end {
+        return None;
+    }
+    let rows = field.row_bounds(first)?.union(&field.row_bounds(end - 1)?);
+    let bounds = rows.intersect(&viewport);
+    if bounds.is_empty() {
+        return None;
+    }
+    Some(bounds.extend(gpui_kit::Edges {
+        left: px(6.),
+        right: px(6.),
+        ..Default::default()
+    }))
 }
 
 /// The text's right-click menu, in tern's language. The text is plain
@@ -136,7 +195,30 @@ pub(crate) fn take_suggestion(
 mod tests {
     use gpui_kit::{EntityInputHandler as _, TestAppContext};
 
-    use super::{Enter, markdown_newline, new};
+    use super::{Enter, TextareaState, code_bounds, markdown_newline, new};
+
+    #[gpui_kit::test]
+    fn background_covers_the_empty_line_and_both_fences_only(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let draft = "Before\n```rust\n\n```\nAfter";
+        let (field, cx) =
+            cx.add_window_view(|window, cx| TextareaState::new(window, cx).auto_grow(2, 10));
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| field.set_value(draft, window, cx));
+        });
+        cx.run_until_parked();
+        field.read_with(cx, |field, _| {
+            let range = tern_composer::markdown::code_ranges(draft).next().unwrap();
+            let bounds = code_bounds(field, &range, field.input_bounds()).unwrap();
+            assert_eq!(bounds.top(), field.row_bounds(1).unwrap().top());
+            assert_eq!(bounds.bottom(), field.row_bounds(3).unwrap().bottom());
+            let middle = field.row_bounds(2).unwrap();
+            let clipped = code_bounds(field, &range, middle).unwrap();
+            assert_eq!(clipped.top(), middle.top());
+            assert_eq!(clipped.bottom(), middle.bottom());
+            assert!(code_bounds(field, &range, field.row_bounds(4).unwrap()).is_none());
+        });
+    }
 
     #[gpui_kit::test]
     fn markdown_newline_leaves_ime_preedit_to_the_textarea(cx: &mut TestAppContext) {
