@@ -615,6 +615,29 @@ fn a_pull_request_is_published_only_from_a_question_that_shows_all_of_it() {
 }
 
 #[test]
+fn the_app_has_words_for_the_choices_and_for_a_run_that_publishes_nothing() {
+    let known = include_str!("../../../../scheduled/src/workflows/names/confirm.json");
+    let known: Value = serde_json::from_str(known).unwrap();
+    let mut content = publishing();
+    let open = step(&mut content, "open").as_object_mut().unwrap();
+    open.remove("unconfirmed");
+    let plan = read(content).unwrap().plan;
+    let confirm = plan.step("open/confirm").unwrap();
+    let choices = &confirm.ask.as_ref().unwrap().choices;
+    let said = choices
+        .iter()
+        .map(|choice| (choice.value.clone(), json!(choice.description)));
+    assert_eq!(Value::Object(said.collect()), known["choices"]);
+    let left = confirm
+        .next
+        .target(&json!({ "choice": "leave-unpublished" }));
+    let Target::End(end) = left else {
+        panic!("the run goes on");
+    };
+    assert_eq!(json!(end.detail), known["ending"]);
+}
+
+#[test]
 fn a_start_that_gives_no_base_leaves_it_to_the_worktree() {
     let definition = read(publishing()).unwrap();
     let has_base = |input: Value| {

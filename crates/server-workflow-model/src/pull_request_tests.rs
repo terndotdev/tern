@@ -1,5 +1,42 @@
 use super::*;
 
+/// All that is asked, as the app words it in the user's language
+/// (`crates/scheduled/src/workflows/names/texts.rs`).
+const CONFIRM: &str = include_str!("../../scheduled/src/workflows/names/confirm.json");
+
+#[test]
+fn the_app_has_words_for_all_that_is_asked() {
+    let route = |head: &str, number| Route {
+        repository: "acme/demo".to_owned(),
+        head: head.to_owned(),
+        branch: "tern/build".to_owned(),
+        base: "main".to_owned(),
+        number,
+    };
+    let asked = |route: Route, body: &str, size: &str, commits: &[String]| {
+        let draft = Draft::new(["build", "c1", "t1"], route, "Fix it", body).unwrap();
+        [
+            draft.title(),
+            draft.text(size, commits, !commits.is_empty()),
+        ]
+    };
+    // A description can have the server's own words in it.
+    let body = "The commits that are pushed:\n```sh\nrun\n```\nChanges: nothing changed.";
+    let commits = ["c1 Fix it".to_owned()];
+    let all = [
+        asked(
+            route("me/demo", None),
+            body,
+            "+1 −0 lines in 1 file",
+            &commits,
+        ),
+        asked(route("acme/demo", None), "", "nothing changed", &[]),
+        asked(route("acme/demo", Some(7)), "", "nothing changed", &[]),
+    ];
+    let known: serde_json::Value = serde_json::from_str(CONFIRM).unwrap();
+    assert_eq!(serde_json::to_value(all).unwrap(), known["asked"]);
+}
+
 #[test]
 fn a_person_is_asked_about_all_that_others_will_see() {
     let route = Route {

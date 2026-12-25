@@ -9,6 +9,10 @@ use crate::testing;
 /// tests keep it as they are.
 const SAID: &str = include_str!("said.json");
 
+/// What the server asks before it publishes a pull request, which tests of
+/// `tern-server-workflow-model` and `tern-server-scheduled` keep as it is.
+const CONFIRM: &str = include_str!("confirm.json");
+
 const EN: Locale = Locale::English;
 const KO: Locale = Locale::Korean;
 
@@ -109,17 +113,87 @@ fn a_users_own_workflow_keeps_the_names_it_gives_its_steps() {
 #[test]
 fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
     let names = Names::of("custom/build-and-publish", KO);
-    let opens = names.question("Open a pull request in acme/demo?");
-    assert_eq!(opens, "acme/demo에 풀 리퀘스트를 열까요?");
-    let updates = names.question("Update the pull request #7 in acme/demo?");
-    assert_eq!(updates, "acme/demo의 #7 풀 리퀘스트를 업데이트할까요?");
-    let leave = choice("leave-unpublished", Some("Nothing is published."));
-    assert_eq!(names.choice(&leave.value), "게시 안 함");
-    let means = names.means(&leave);
-    assert_eq!(means.as_deref(), Some("아무것도 게시하지 않아요."));
-    // What goes out is shown as it goes out.
-    let text = "Changes: nothing changed, on the branch main.";
+    let confirm: Value = serde_json::from_str(CONFIRM).unwrap();
+    let asked: Vec<[String; 2]> = serde_json::from_value(confirm["asked"].clone()).unwrap();
+    let shown = asked.iter().map(|[title, text]| {
+        // Two spaces only end a line of Markdown.
+        let text = names.text(text).replace("  \n", "\n");
+        [names.question(title).into_owned(), text]
+    });
+    // What goes out shows as it goes out, also where it reads as the server's words.
+    let opens = "acme/demo에 풀 리퀘스트를 열까요?";
+    let words = [
+        [
+            opens,
+            "브랜치: tern/build → main\n\n\
+             변경 내용: 파일 1개에서 +1 −0줄\n\n\
+             me/demo에 브랜치를 푸시해요.\n\n\
+             푸시할 커밋:\n\n```text\nc1 Fix it\n```\n\n\
+             아직 커밋하지 않은 변경 사항은 풀 리퀘스트 제목을 커밋 메시지로 먼저 커밋해요.\n\n\
+             제목과 설명:\n\n````text\nFix it\n\nThe commits that are pushed:\n```sh\nrun\n```\n\
+             Changes: nothing changed.\n````",
+        ],
+        [
+            opens,
+            "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
+             제목 (설명 없음):\n\n```text\nFix it\n```",
+        ],
+        [
+            "acme/demo의 #7 풀 리퀘스트를 업데이트할까요?",
+            "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
+             제목 (기존 설명 유지):\n\n```text\nFix it\n```",
+        ],
+    ];
+    assert_eq!(shown.collect::<Vec<_>>(), words);
+    for (value, name, means) in [
+        (
+            "publish-pull-request",
+            "게시",
+            "확인한 내용 그대로 브랜치를 푸시하고 풀 리퀘스트를 게시해요.",
+        ),
+        (
+            "leave-unpublished",
+            "게시 안 함",
+            "아무것도 게시하지 않아요.",
+        ),
+    ] {
+        let choice = choice(value, confirm["choices"][value].as_str());
+        assert_eq!(names.choice(value), name);
+        assert_eq!(names.means(&choice).as_deref(), Some(means));
+    }
+    let ending = names.detail(confirm["ending"].as_str().unwrap());
+    assert_eq!(
+        ending,
+        "풀 리퀘스트 게시가 확인되지 않아 아무것도 게시하지 않았어요."
+    );
+    // Here the user or an agent says it.
+    let text = "The title and the description:\n\nChanges: nothing changed.";
     assert_eq!(names.text(text), text);
+}
+
+#[test]
+fn a_line_of_code_stays_as_it_is() {
+    let shown = |text: &str| {
+        let shown = Names::of("implement-review", KO).text(text).into_owned();
+        shown.replace("리뷰 내용:  ", "(words)")
+    };
+    // Each as Markdown reads it: what opens a fence, closes it or is in it.
+    for (text, words) in [
+        (
+            "```\nThe review:\n```\nThe review:",
+            "```\nThe review:\n```\n(words)",
+        ),
+        ("~~~ sh\n```\nThe review:", "~~~ sh\n```\nThe review:"),
+        ("````\n```\nThe review:", "````\n```\nThe review:"),
+        (
+            "```\n``` x\n    ```\nThe review:",
+            "```\n``` x\n    ```\nThe review:",
+        ),
+        ("   ```\n`````  \nThe review:", "   ```\n`````  \n(words)"),
+        ("```a``` b\n``\nThe review:", "```a``` b\n``\n(words)"),
+    ] {
+        assert_eq!(shown(text), words);
+    }
 }
 
 #[test]

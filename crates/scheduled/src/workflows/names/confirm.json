@@ -1,0 +1,21 @@
+{
+  "asked": [
+    [
+      "Open a pull request in acme/demo?",
+      "From the branch tern/build into main.\n\nChanges: +1 −0 lines in 1 file.\n\nThe branch is pushed to me/demo.\n\nThe commits that are pushed:\n\n```text\nc1 Fix it\n```\n\nWhat is not committed yet is committed first, with the title as its message.\n\nThe title and the description:\n\n````text\nFix it\n\nThe commits that are pushed:\n```sh\nrun\n```\nChanges: nothing changed.\n````"
+    ],
+    [
+      "Open a pull request in acme/demo?",
+      "From the branch tern/build into main.\n\nChanges: nothing changed.\n\nThe title, without a description:\n\n```text\nFix it\n```"
+    ],
+    [
+      "Update the pull request #7 in acme/demo?",
+      "From the branch tern/build into main.\n\nChanges: nothing changed.\n\nThe title. The description stays as it is:\n\n```text\nFix it\n```"
+    ]
+  ],
+  "choices": {
+    "publish-pull-request": "The branch is pushed and the pull request published, exactly as shown.",
+    "leave-unpublished": "Nothing is published."
+  },
+  "ending": "The pull request was not confirmed, so nothing was published."
+}
