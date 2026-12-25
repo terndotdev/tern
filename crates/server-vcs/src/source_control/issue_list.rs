@@ -201,6 +201,18 @@ fn entry(node: &Value, chunk: &Chunk<'_>) -> Option<Value> {
     )
 }
 
+/// Where an issue stands, from GitHub's `state` and `stateReason` of it.
+pub(super) fn state(node: &Value) -> Option<Value> {
+    match node["state"].as_str()? {
+        "OPEN" => Some(json!({"category": "open", "name": "Open"})),
+        "CLOSED" => {
+            let reason = node["stateReason"].as_str().map(str::to_lowercase);
+            Some(json!({"category": "closed", "name": "Closed", "closeReason": reason}))
+        }
+        _ => None,
+    }
+}
+
 /// An issue as a row shows it, from GitHub's issue fields: the listing's
 /// rows and the head of an issue's detail.
 pub(super) fn summary(
@@ -211,14 +223,7 @@ pub(super) fn summary(
     project_title: &str,
 ) -> Option<Value> {
     let number = node["number"].as_u64()?;
-    let state = match node["state"].as_str()? {
-        "OPEN" => json!({"category": "open", "name": "Open"}),
-        "CLOSED" => {
-            let reason = node["stateReason"].as_str().map(str::to_lowercase);
-            json!({"category": "closed", "name": "Closed", "closeReason": reason})
-        }
-        _ => return None,
-    };
+    let state = state(node)?;
     let list = |field: &str, read: &dyn Fn(&Value) -> Option<Value>| -> Vec<Value> {
         node[field]["nodes"]
             .as_array()
