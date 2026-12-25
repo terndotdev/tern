@@ -107,6 +107,22 @@ fn a_users_own_workflow_keeps_the_names_it_gives_its_steps() {
 }
 
 #[test]
+fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
+    let names = Names::of("custom/build-and-publish", KO);
+    let opens = names.question("Open a pull request in acme/demo?");
+    assert_eq!(opens, "acme/demo에 풀 리퀘스트를 열까요?");
+    let updates = names.question("Update the pull request #7 in acme/demo?");
+    assert_eq!(updates, "acme/demo의 #7 풀 리퀘스트를 업데이트할까요?");
+    let leave = choice("leave-unpublished", Some("Nothing is published."));
+    assert_eq!(names.choice(&leave.value), "게시 안 함");
+    let means = names.means(&leave);
+    assert_eq!(means.as_deref(), Some("아무것도 게시하지 않아요."));
+    // What goes out is shown as it goes out.
+    let text = "Changes: nothing changed, on the branch main.";
+    assert_eq!(names.text(text), text);
+}
+
+#[test]
 fn what_tern_does_not_know_shows_as_the_server_sent_it() {
     let newer = choice("first", Some("The first answer, which took a minute."));
     let names = Names::of(SECOND_OPINION, KO);

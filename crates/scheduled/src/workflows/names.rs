@@ -10,7 +10,10 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 use tern_providers_interface::ModelChoice;
 
-use texts::{Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts, Words};
+use texts::{
+    CONFIRM_CHOICES, CONFIRM_QUESTIONS, Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts,
+    Words,
+};
 
 mod texts;
 
@@ -150,10 +153,10 @@ impl<'a> Names<'a> {
 
     /// What a question asks, whose title the server sent.
     pub fn question<'s>(&self, title: &'s str) -> Cow<'s, str> {
-        let known = self
-            .texts
-            .map(|texts| std::slice::from_ref(&texts.question));
-        self.reworded(title, known.unwrap_or_default())
+        let known = self.texts.map_or(CONFIRM_QUESTIONS, |texts| {
+            std::slice::from_ref(&texts.question)
+        });
+        self.reworded(title, known)
     }
 
     /// What a question goes by, or a step came to, which the server sent as
@@ -174,7 +177,7 @@ impl<'a> Names<'a> {
     }
 
     fn known_choice(&self, value: &str) -> Option<&'static Choice> {
-        let choices = self.texts?.choices;
+        let choices = self.texts.map_or(CONFIRM_CHOICES, |texts| texts.choices);
         choices.iter().find(|choice| choice.value == value)
     }
 

@@ -372,6 +372,37 @@ pub(super) static PARTS: &[(&str, &[Sentence])] = &[
     ),
 ];
 
+/// What the server asks before it publishes a pull request
+/// (`crates/server-workflow-model/src/pull_request.rs`), which a user's own
+/// workflow can have it do. The text below it has the words that go out, and
+/// stays as it is.
+pub(super) static CONFIRM_QUESTIONS: &[Sentence] = &[
+    as_said(
+        "Open a pull request in {repository}?",
+        "{repository}에 풀 리퀘스트를 열까요?",
+    ),
+    as_said(
+        "Update the pull request #{number} in {repository}?",
+        "{repository}의 #{number} 풀 리퀘스트를 업데이트할까요?",
+    ),
+];
+
+pub(super) static CONFIRM_CHOICES: &[Choice] = &[
+    Choice {
+        value: "publish-pull-request",
+        name: ["Publish", "게시"],
+        means: as_said(
+            "The branch is pushed and the pull request published, exactly as shown.",
+            "보이는 그대로 브랜치를 푸시하고 풀 리퀘스트를 게시해요.",
+        ),
+    },
+    Choice {
+        value: "leave-unpublished",
+        name: ["Don't publish", "게시 안 함"],
+        means: as_said("Nothing is published.", "아무것도 게시하지 않아요."),
+    },
+];
+
 /// What the server's engine says of a run of any workflow that waits for a
 /// person or that one ended (`crates/server-scheduled/src/workflows/engine.rs`).
 /// The reason in it stays in the words of what failed.

@@ -65,6 +65,7 @@ pub(super) struct Text {
     pub in_worktree: &'static str,
     pub in_project: &'static str,
     pub publishes: &'static str,
+    pub publishes_confirmed: &'static str,
     pub for_steps: fn(&str) -> String,
     // Which content shows.
     pub sides: &'static str,
@@ -130,7 +131,7 @@ impl Text {
     }
 }
 
-static EN: Text = Text {
+pub(super) static EN: Text = Text {
     list: Words {
         loading: "Loading the workflows",
         offline_hint: "tern keeps trying. The workflows show once the server is back.",
@@ -193,6 +194,7 @@ static EN: Text = Text {
     in_worktree: "In a worktree of its own",
     in_project: "In the project's own folder",
     publishes: "May push or post without asking you",
+    publishes_confirmed: "Posts what you confirm",
     for_steps: |steps| format!("Steps: {steps}"),
     sides: "Content",
     draft_side: "File now",
@@ -230,7 +232,7 @@ static EN: Text = Text {
     not_found: "The server no longer has this workflow.",
 };
 
-static KO: Text = Text {
+pub(super) static KO: Text = Text {
     list: Words {
         loading: "워크플로우를 불러오는 중",
         offline_hint: "다시 연결하고 있어요. 연결되면 워크플로우가 보여요.",
@@ -293,6 +295,7 @@ static KO: Text = Text {
     in_worktree: "따로 만든 워크트리에서 작업해요",
     in_project: "프로젝트 폴더에서 바로 작업해요",
     publishes: "묻지 않고 푸시하거나 외부에 게시할 수 있어요",
+    publishes_confirmed: "확인한 내용만 게시해요",
     for_steps: |steps| format!("단계: {steps}"),
     sides: "보여 줄 내용",
     draft_side: "현재 파일",
