@@ -1,14 +1,21 @@
-//! The operations tern's templates use besides agent steps ([`super::agent`]). Each only reads, so
-//! an attempt the server lost sight of runs again.
+//! The operations of tern's own that steps use besides agents' turns ([`super::agent`]).
+//!
+//! All but one only read. [`CREATE`] publishes a pull request, and only ever as the last of the
+//! three steps it stands for in a definition ([`pull_request`]): one works out what would be
+//! published, a question shows a person all of it, and what they confirmed goes out as it is. Each
+//! does the same thing however many times it runs, so an attempt the server lost sight of runs
+//! again.
 
 use std::sync::Arc;
 
 use serde_json::Value;
+use tern_server_workflow_model::pull_request::{LEAVE, PUBLISH, PullRequests};
 
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
-use super::plan::{InputKind, PlanStep, Source, WORKTREES};
+use super::plan::{Ask, Choice, InputKind, PlanStep, Source, Target, Transition, WORKTREES};
 use super::templates::{compare_implementations, implement_review};
 use super::workspace::Workspaces;
+use super::workspace::publish::{CONFIRMED, DRAFT};
 use super::{StepKind, sentence};
 
 /// Reads what the run changed in a worktree ([`Workspaces::changes`]).
@@ -17,6 +24,10 @@ pub const CHANGES: &str = "worktree-changes";
 pub const SUMMARIZE: &str = "summarize-review";
 /// Reads what each of the [`compare_implementations`] changed, beside what its agent reported.
 const RESULTS: &str = "read-implementations";
+/// Opens a pull request from a worktree of the run, or updates the one its branch has.
+pub const CREATE: &str = "pull-request.create";
+/// Works out what [`CREATE`] would publish.
+const PREPARE: &str = "pull-request.prepare";
 
 const WORKTREE: &str = "worktree";
 
@@ -49,19 +60,72 @@ pub fn implementations(id: &str) -> PlanStep {
     PlanStep::new(id, StepKind::Step, RESULTS)
 }
 
+/// The first of the steps that `id` stands for, to which whatever goes on to it leads. No id of a
+/// definition has a slash.
+pub fn first_of_pull_request(id: &str) -> String {
+    format!("{id}/prepare")
+}
+
+/// The steps that publish a pull request with the changes that the step `changes` read, once a
+/// person confirmed it. Anything but that goes on to `unconfirmed`.
+pub fn pull_request(
+    id: &str,
+    changes: &str,
+    words: [(&str, Option<Source>); 3],
+    next: Transition,
+    unconfirmed: Target,
+) -> [PlanStep; 3] {
+    let (first, confirm) = (first_of_pull_request(id), format!("{id}/confirm"));
+    let mut prepare = PlanStep::new(&first, StepKind::Step, PREPARE)
+        .after(changes)
+        .input("changes", InputKind::Object, Source::output(changes, ""));
+    for (name, from) in words {
+        let Some(from) = from else { continue };
+        if let Source::Output { step, .. } = &from
+            && !prepare.after.contains(step)
+        {
+            prepare = prepare.after(&step.clone());
+        }
+        prepare = prepare.input(name, InputKind::Text, from);
+    }
+    let publish = Choice::new(PUBLISH)
+        .description("The branch is pushed and the pull request published, exactly as shown.")
+        .approves(Source::output(&first, &format!("/{DRAFT}")));
+    let leave = Choice::new(LEAVE).description("Nothing is published.");
+    let ask = Ask::new(Source::output(&first, "/title"), vec![publish, leave])
+        .text(Source::output(&first, "/text"));
+    let leads = vec![(PUBLISH, Target::step(id)), (LEAVE, unconfirmed.clone())];
+    [
+        prepare.then(Transition::To(Target::step(&confirm))),
+        PlanStep::ask(&confirm, ask)
+            .after(&first)
+            .then(Transition::choices(leads, unconfirmed)),
+        PlanStep::new(id, StepKind::Step, CREATE)
+            .after(&confirm)
+            .input(CONFIRMED, InputKind::Object, Source::output(&confirm, ""))
+            .publishes()
+            .then(next),
+    ]
+}
+
 pub struct BuiltinSteps {
     workspaces: Arc<Workspaces>,
+    pull_requests: Arc<dyn PullRequests>,
 }
 
 impl BuiltinSteps {
-    pub fn new(workspaces: Arc<Workspaces>) -> Self {
-        Self { workspaces }
+    pub fn new(workspaces: Arc<Workspaces>, pull_requests: Arc<dyn PullRequests>) -> Self {
+        Self {
+            workspaces,
+            pull_requests,
+        }
     }
 }
 
 impl Executor for BuiltinSteps {
     fn execute(&self, call: StepCall) -> Boxed<StepOutcome> {
         let workspaces = self.workspaces.clone();
+        let pull_requests = self.pull_requests.clone();
         Box::pin(async move {
             let done = match call.operation.as_str() {
                 CHANGES => match call.input.get(WORKTREES).and_then(Value::as_array) {
@@ -76,6 +140,8 @@ impl Executor for BuiltinSteps {
                 },
                 SUMMARIZE => Ok(implement_review::summary(&call.input)),
                 RESULTS => compare_implementations::results(&workspaces, &call).await,
+                PREPARE => workspaces.prepared(&*pull_requests, &call).await,
+                CREATE => workspaces.published(&*pull_requests, &call).await,
                 other => Err(format!(
                     "this version of tern has no operation named {other}. Update tern, or cancel \
                      the run."

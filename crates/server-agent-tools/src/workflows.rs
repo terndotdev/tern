@@ -11,7 +11,9 @@
 use serde_json::{Map, Value, json};
 use tern_protocol::workflow::{WorkflowDefinitionContent, WorkflowPlan, WorkflowRun};
 use tern_server_scheduled::workflows::coordinators::{CONTROL_RUN, Coordinator, READ_RUN, Refused};
-use tern_server_scheduled::workflows::definitions::{self, DEFINED, EXAMPLE, GUIDE, SPLIT};
+use tern_server_scheduled::workflows::definitions::{
+    self, DEFINED, EXAMPLE, GUIDE, PUBLISHING, SPLIT,
+};
 use tern_server_scheduled::workflows::engine::EngineError;
 use tern_server_scheduled::workflows::questions::{Question, Respondent};
 use tern_server_scheduled::workflows::requests::coordinator::{self, Asked, Refusal};
@@ -145,7 +147,7 @@ impl AgentTools<'_> {
         match name {
             LIST => self.list_workflows().await,
             HOW_TO => {
-                let examples = [EXAMPLE, SPLIT]
+                let examples = [EXAMPLE, SPLIT, PUBLISHING]
                     .map(|example| serde_json::from_str::<Value>(example).unwrap_or_default());
                 Ok(json!({ "guide": GUIDE, "examples": examples }))
             }

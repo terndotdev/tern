@@ -23,8 +23,8 @@
 //!   ([`agents`]).
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
-//! - What else a template needs done, such as reading what a run changed, is one of tern's own
-//!   operations ([`builtin`]).
+//! - What else a step needs done, such as reading what a run changed or publishing it as a pull
+//!   request that a person confirmed, is one of tern's own operations ([`builtin`]).
 //! - A template's saved inputs can start a run by themselves, every so often or at a time of day
 //!   ([`triggers`]).
 //! - The agent of a thread can start a run too, within what its thread may do. It is told when the

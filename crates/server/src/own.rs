@@ -367,7 +367,7 @@ impl Own {
                 Arc::new(move || {
                     environment::environment_id(&state).map_err(|error| error.to_string())
                 }),
-                Arc::new(builtin::BuiltinSteps::new(worktrees.clone())),
+                Arc::new(builtin::BuiltinSteps::new(worktrees.clone(), vcs.clone())),
             );
             // What people and agents define stays beside the settings.
             let templates = templates.with_definitions(workflow_definitions);

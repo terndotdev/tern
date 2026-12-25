@@ -4,6 +4,9 @@
 //! - A definition is data. Its steps are an agent's turn, a question to a person and tern's own
 //!   operations ([`Do`]), so nothing in one is run as a command or a script, and a field this
 //!   version does not know is refused rather than left out of what a person approves.
+//! - One operation publishes something, a pull request, and stands for the steps that have a person
+//!   confirm exactly that first ([`builtin::pull_request`]). A definition cannot leave the question
+//!   out or answer it.
 //! - An agent's prompt is fixed words. What the run was started with and what earlier steps
 //!   produced is quoted after them, each in a tag, so whoever approves a definition reads all that
 //!   an agent is told besides the material it works on. Characters that show nothing of what they
@@ -26,14 +29,13 @@ use sha2::{Digest, Sha256};
 use tern_server_threads::turns::intake::model_selection;
 use tern_server_workflow_model::unseen::is_hidden;
 
-use crate::workflows::StepKind;
 use crate::workflows::agent::{
     AgentStep, StepWorktree, continuing, quoting, quoting_data, returning,
 };
 use crate::workflows::builtin;
 use crate::workflows::engine::{Parameter, ParameterKind, Start};
 use crate::workflows::plan::{
-    Ask, Choice, Each, End, Ending, Plan, PlanStep, Source, Target, Transition, WORKERS_MAX,
+    Ask, Choice, Each, End, Ending, Fork, Plan, PlanStep, Source, Target, Transition, WORKERS_MAX,
 };
 use crate::workflows::returns::{RETURNS, Returns, Shape, pointer};
 use crate::workflows::templates::implement_review;
@@ -66,6 +68,7 @@ const ACCESS: [(&str, bool); 4] = [
 const OWN: &str = "own";
 
 const UNANSWERED: &str = "The question ended without a decision.";
+const UNCONFIRMED: &str = "The pull request was not confirmed, so nothing was published.";
 
 /// A definition that a run could follow.
 #[derive(Debug, Clone, PartialEq)]
@@ -213,6 +216,8 @@ struct StepPart {
     r#do: Option<String>,
     with: Option<Value>,
     next: Option<Value>,
+    /// Where a run goes on when no one confirms what the step would publish.
+    unconfirmed: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -285,6 +290,8 @@ enum Do {
     Changes(ChangesPart),
     /// Says how a round of work, its changes and their review went ([`builtin::SUMMARIZE`]).
     Summarize(SummaryPart),
+    /// Publishes a pull request ([`builtin::CREATE`]).
+    PullRequest(Box<PullRequestPart>),
 }
 
 #[derive(Deserialize)]
@@ -301,6 +308,18 @@ struct SummaryPart {
     review: String,
     #[serde(default)]
     last: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PullRequestPart {
+    /// The step that read the changes it has.
+    changes: String,
+    title: Value,
+    body: Option<Value>,
+    base: Option<Value>,
+    #[serde(skip)]
+    unconfirmed: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -389,6 +408,16 @@ impl Work {
                 ("verification", Holds::Text),
                 ("review", Holds::Text),
                 ("text", Holds::Text),
+            ],
+            Self::Do(Do::PullRequest(_)) => &[
+                ("result", Holds::Text),
+                ("url", Holds::Text),
+                ("number", Holds::Other),
+                ("repository", Holds::Text),
+                ("branch", Holds::Text),
+                ("base", Holds::Text),
+                ("commit", Holds::Text),
+                ("title", Holds::Text),
             ],
         }
     }
@@ -480,7 +509,8 @@ pub fn read(content: Value) -> Result<Definition, String> {
     };
     let start = compiler.target("its start", document.start)?;
     let steps = steps.iter().map(|step| compiler.step(step));
-    let plan = Plan::new(start, steps.collect::<Result<_, _>>()?);
+    let steps: Vec<Vec<PlanStep>> = steps.collect::<Result<_, _>>()?;
+    let plan = Plan::new(start, steps.concat());
     plan.validate().map_err(|error| format!("{error}."))?;
     Ok(Definition {
         hash: hash(&content),
@@ -718,6 +748,12 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
             }
             (from, at_once) => from.map(|from| List { from, at_once }),
         };
+        if step.unconfirmed.is_some() && step.r#do.as_deref() != Some(builtin::CREATE) {
+            return Err(format!(
+                "{what} has \"unconfirmed\", which goes with \"do\": \"{}\" alone.",
+                builtin::CREATE
+            ));
+        }
         let mut work = match (step.agent, step.ask, step.r#do) {
             (Some(agent), None, None) => Work::Agent(part(&what, agent)?),
             (None, Some(ask), None) => Work::Ask(part(&what, ask)?),
@@ -730,6 +766,10 @@ fn steps(steps: Vec<Value>) -> Result<Vec<Step>, String> {
         };
         let returns = match &mut work {
             Work::Agent(agent) => agent.returns.take(),
+            Work::Do(Do::PullRequest(pull)) => {
+                pull.unconfirmed = step.unconfirmed;
+                None
+            }
             _ => None,
         };
         let returns = returns.map(|schema| Returns::read(&schema)).transpose();
@@ -749,11 +789,11 @@ fn operation(what: &str, name: &str, with: Option<Value>) -> Result<Do, String> 
     match name {
         builtin::CHANGES => part(what, with).map(Do::Changes),
         builtin::SUMMARIZE => part(what, with).map(Do::Summarize),
+        builtin::CREATE => part(what, with).map(|with| Do::PullRequest(Box::new(with))),
         _ => Err(format!(
-            "{what} does {name:?}, which is none of tern's operations: {}, {}. A definition runs \
-             no command and no script.",
-            builtin::CHANGES,
-            builtin::SUMMARIZE
+            "{what} does {name:?}, which is none of tern's operations: {}. A definition runs no \
+             command and no script.",
+            [builtin::CHANGES, builtin::SUMMARIZE, builtin::CREATE].join(", ")
         )),
     }
 }
@@ -773,7 +813,8 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
-    fn step(&self, step: &Step) -> Result<PlanStep, String> {
+    /// The step of the plan that `step` is, or those it stands for.
+    fn step(&self, step: &Step) -> Result<Vec<PlanStep>, String> {
         let (id, what) = (&step.id, format!("step {}", step.id));
         let next = match &step.next {
             Some(next) => self.transition(&what, step, next.clone())?,
@@ -783,9 +824,10 @@ impl Compiler<'_> {
             Work::Ask(_) if step.next.is_some() => Err(format!(
                 "{what} is a question, which goes on by its choices and has no \"next\"."
             )),
-            Work::Ask(ask) => self.ask(id, &what, ask),
-            Work::Agent(agent) => Ok(self.agent(step, &what, agent)?.then(next)),
-            Work::Do(does) => Ok(self.does(id, &what, does)?.then(next)),
+            Work::Ask(ask) => self.ask(id, &what, ask).map(|ask| vec![ask]),
+            Work::Agent(agent) => Ok(vec![self.agent(step, &what, agent)?.then(next)]),
+            Work::Do(Do::PullRequest(pull)) => self.pull_request(id, &what, pull, next),
+            Work::Do(does) => Ok(vec![self.does(id, &what, does)?.then(next)]),
         }
     }
 
@@ -961,8 +1003,37 @@ impl Compiler<'_> {
         Ok((each, items))
     }
 
+    fn pull_request(
+        &self,
+        id: &str,
+        what: &str,
+        pull: &PullRequestPart,
+        next: Transition,
+    ) -> Result<Vec<PlanStep>, String> {
+        self.one_worktree(what, &pull.changes)?;
+        let words = |words: &Option<Value>| match words {
+            Some(words) => self.words(what, words),
+            None => Ok(None),
+        };
+        let Some(title) = self.words(what, &pull.title)? else {
+            return Err(format!("{what} has no title for the pull request."));
+        };
+        let unconfirmed = match &pull.unconfirmed {
+            Some(next) => self.target(what, next.clone())?,
+            None => Target::End(End::new(Ending::Stopped).detail(UNCONFIRMED)),
+        };
+        let words = [
+            ("title", Some(title)),
+            ("body", words(&pull.body)?),
+            ("base", words(&pull.base)?),
+        ];
+        let steps = builtin::pull_request(id, &pull.changes, words, next, unconfirmed);
+        Ok(steps.into())
+    }
+
     fn does(&self, id: &str, what: &str, does: &Do) -> Result<PlanStep, String> {
         match does {
+            Do::PullRequest(_) => Err(format!("{what} stands for more than one step.")),
             Do::Changes(ChangesPart { step }) => match self.earlier(what, step)? {
                 Step {
                     work:
@@ -1032,29 +1103,35 @@ impl Compiler<'_> {
         }
         let mut question = Ask::new(Source::Value(json!(ask.title)), choices);
         question.references.clone_from(&ask.references);
-        question.text = match ask.text.clone() {
+        question.text = match &ask.text {
+            Some(text) => self.words(what, text)?,
             None => None,
-            Some(Value::String(text)) if text.trim().is_empty() => None,
-            Some(text @ Value::String(_)) => Some(Source::Value(text)),
-            Some(text) => {
-                let from: From = part(what, text)?;
-                let (source, holds) = self.source(what, &from)?;
-                if holds != Holds::Text || from.optional {
-                    return Err(format!(
-                        "{what} shows what is not always text. Name a field that is, such as the \
-                         answer of an agent's step."
-                    ));
-                }
-                read.extend(from.step);
-                Some(source)
-            }
         };
+        if let Some(Source::Output { step, .. }) = &question.text {
+            read.push(step.clone());
+        }
         let unanswered = match &ask.unanswered {
             Some(next) => self.target(what, next.clone())?,
             None => Target::End(End::new(Ending::Stopped).detail(UNANSWERED)),
         };
         let step = PlanStep::ask(id, question).then(Transition::choices(leads, unanswered));
         Ok(read.iter().fold(step, |step, of| after(step, of)))
+    }
+
+    /// Fixed words, or where the words an input or an earlier step has are. `None` for no words.
+    fn words(&self, what: &str, words: &Value) -> Result<Option<Source>, String> {
+        if let Value::String(fixed) = words {
+            return Ok((!fixed.trim().is_empty()).then(|| Source::Value(words.clone())));
+        }
+        let from: From = part(what, words.clone())?;
+        let (source, holds) = self.source(what, &from)?;
+        if holds != Holds::Text || from.optional {
+            return Err(format!(
+                "{what} shows what is not always text. Name a field that is, such as the answer of \
+                 an agent's step."
+            ));
+        }
+        Ok(Some(source))
     }
 
     fn earlier(&self, what: &str, step: &str) -> Result<&Step, String> {
@@ -1187,15 +1264,26 @@ impl Compiler<'_> {
         })
     }
 
+    /// What leads to `step` leads to the first of those it stands for.
+    fn first_of(&self, step: String) -> String {
+        match self.steps.get(step.as_str()).map(|step| &step.work) {
+            Some(Work::Do(Do::PullRequest(_))) => builtin::first_of_pull_request(&step),
+            _ => step,
+        }
+    }
+
     /// A step by its id, branches that join, or how the run ends.
     fn target(&self, what: &str, target: Value) -> Result<Target, String> {
         if let Value::String(step) = target {
-            return Ok(Target::Step(step));
+            return Ok(Target::Step(self.first_of(step)));
         }
         if target.get("branches").is_some() {
             let ForkPart { branches, join } = part(what, target)?;
-            let branches: Vec<&str> = branches.iter().map(String::as_str).collect();
-            return Ok(Target::fork(&branches, &join));
+            let branches = branches.into_iter().map(|step| self.first_of(step));
+            return Ok(Target::Fork(Fork {
+                branches: branches.collect(),
+                join: self.first_of(join),
+            }));
         }
         if target.get("end").is_none() {
             return Err(format!(
@@ -1273,9 +1361,7 @@ pub(super) fn given(plan: &Plan, parameters: &[Parameter], input: &Value) -> Res
         if let Some(ask) = &mut step.ask {
             ask.text = ask.text.take().filter(reads);
         }
-        if step.kind == StepKind::Agent {
-            step.inputs.retain(|input| reads(&input.from));
-        }
+        step.inputs.retain(|input| reads(&input.from));
     }
     Ok(plan)
 }

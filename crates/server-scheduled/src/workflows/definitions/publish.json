@@ -1,0 +1,47 @@
+{
+  "format": 1,
+  "name": "build-and-publish",
+  "title": "Build and publish",
+  "description": "One agent does what the brief describes in a worktree, and it goes out as a pull request once you confirm it.",
+  "inputs": [
+    { "name": "project", "type": "project" },
+    { "name": "brief", "type": "text", "maxLength": 8000, "description": "What to make." },
+    { "name": "base", "type": "text", "required": false, "maxLength": 200, "description": "The branch the pull request goes into." }
+  ],
+  "roles": [{ "name": "builder", "description": "Makes the change." }],
+  "start": "build",
+  "steps": [
+    {
+      "id": "build",
+      "agent": {
+        "role": "builder",
+        "access": "auto-accept-edits",
+        "worktree": "build",
+        "prompt": "Do what the brief below describes, in the folder you are in. Check your work, and publish nothing. Return a title and a description for the pull request it goes in.",
+        "quotes": [{ "tag": "brief", "from": { "input": "brief" } }],
+        "returns": {
+          "type": "object",
+          "properties": {
+            "title": { "type": "string", "maxLength": 100 },
+            "description": { "type": "string" }
+          },
+          "required": ["title", "description"]
+        }
+      },
+      "next": "changes"
+    },
+    { "id": "changes", "do": "worktree-changes", "with": { "step": "build" }, "next": "open" },
+    {
+      "id": "open",
+      "do": "pull-request.create",
+      "with": {
+        "changes": "changes",
+        "title": { "step": "build", "field": "returns.title" },
+        "body": { "step": "build", "field": "returns.description" },
+        "base": { "input": "base" }
+      },
+      "unconfirmed": { "end": "stopped", "detail": "You left the pull request." },
+      "next": { "end": "completed", "result": { "step": "open" } }
+    }
+  ]
+}
