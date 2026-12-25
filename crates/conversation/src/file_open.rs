@@ -13,6 +13,8 @@ use std::path::Path;
 use tern_core::paths;
 use tern_protocol::project::ReadFileFailure;
 
+use crate::file_links::FileLink;
+
 /// The most bytes of a file tern reads as text, as many as the server sends
 /// before it cuts a file short (upstream's `PROJECT_READ_FILE_MAX_BYTES`).
 pub const READ_MAX_BYTES: usize = 1024 * 1024;
@@ -67,44 +69,60 @@ pub enum Opening {
     DefaultApp,
     /// In the browser, from the server's media URL.
     BrowserFromServer,
+    /// As a page in a browser tab of the panel, read from this Mac.
+    TabHere,
+    /// As a page in a browser tab of the panel, from where the server
+    /// serves it.
+    TabFromServer,
     /// In the file panel, read from this Mac.
     PanelHere,
     /// In the file panel, read by the server.
     PanelFromServer,
 }
 
-/// How to open the file at `path`, absolute, from a thread working in
+/// How to open `file`, which a link names, from a thread working in
 /// `folder`. `here` says whether the server runs on this Mac and the file is
-/// there, so tern can read it itself.
+/// there, so tern can read it itself, and `browser_tab` whether the panel has
+/// a browser tab on this platform.
 ///
-/// Media goes to the image viewer or its own app, from this Mac or from the
-/// server's media URL, which takes a file anywhere on the server's machine.
-/// Text goes to the file panel: the server reads it inside the thread's
-/// folder, and tern reads it from this Mac outside it, where the server
-/// will not. Outside the folder on a remote server, the server is still
-/// asked, and its refusal is what the user sees.
-pub fn opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
-    match (media_kind(path), here) {
-        (Some(MediaKind::Image), true) => Opening::ViewerHere,
-        (Some(MediaKind::Image), false) => Opening::ViewerFromServer,
-        (Some(_), true) => Opening::DefaultApp,
-        (Some(_), false) => Opening::BrowserFromServer,
-        (None, _) => text_opening(path, folder, here),
+/// An HTML file shows as a page in a browser tab. Without one, or when the
+/// link names a line, which only the source has, it shows its source in the
+/// file panel, as a Markdown file does for a line. It never leaves tern.
+///
+/// Other media goes to the image viewer or its own app, from this Mac or from
+/// the server's media URL, which takes a file anywhere on the server's
+/// machine. Text goes to the file panel, as [`source_opening`] says.
+pub fn opening(file: &FileLink, folder: Option<&str>, here: bool, browser_tab: bool) -> Opening {
+    match media_kind(&file.path) {
+        Some(MediaKind::Html) if browser_tab && file.line.is_none() => {
+            if here {
+                Opening::TabHere
+            } else {
+                Opening::TabFromServer
+            }
+        }
+        _ => files_tab_opening(&file.path, folder, here),
     }
 }
 
 /// How a Files tab opens the file at `path`: as [`opening`] does, except
 /// that an HTML file shows its source in the file panel, whose header opens
-/// it in a browser tab, instead of leaving tern for the default browser.
+/// it in a browser tab.
 pub fn files_tab_opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
-    match media_kind(path) {
-        Some(MediaKind::Html) => text_opening(path, folder, here),
-        _ => opening(path, folder, here),
+    match (media_kind(path), here) {
+        (None | Some(MediaKind::Html), _) => source_opening(path, folder, here),
+        (Some(MediaKind::Image), true) => Opening::ViewerHere,
+        (Some(MediaKind::Image), false) => Opening::ViewerFromServer,
+        (Some(_), true) => Opening::DefaultApp,
+        (Some(_), false) => Opening::BrowserFromServer,
     }
 }
 
-/// Where the file panel reads the file at `path` from.
-fn text_opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
+/// Where the file panel reads the file at `path` from: the server reads it
+/// inside the thread's folder, and tern reads it from this Mac outside it,
+/// where the server will not. Outside the folder on a remote server, the
+/// server is still asked, and its refusal is what the user sees.
+pub fn source_opening(path: &str, folder: Option<&str>, here: bool) -> Opening {
     if here && !inside(path, folder) {
         Opening::PanelHere
     } else {
@@ -244,6 +262,45 @@ mod tests {
         assert!(!inside("src/x", folder));
     }
 
+    /// How a link to `path` opens from `/work/app` where the panel has a
+    /// browser tab.
+    fn linked(path: &str, here: bool) -> Opening {
+        opening(&link(path, None), Some("/work/app"), here, true)
+    }
+
+    fn link(path: &str, line: Option<u32>) -> FileLink {
+        FileLink {
+            path: path.into(),
+            line,
+        }
+    }
+
+    #[test]
+    fn a_link_to_an_html_file_stays_in_tern() {
+        let folder = Some("/work/app");
+        let page = "/work/app/site/index.html";
+        let elsewhere = "/Volumes/tmp/report.HTM";
+        for path in [page, elsewhere] {
+            assert_eq!(linked(path, true), Opening::TabHere, "{path}");
+            assert_eq!(linked(path, false), Opening::TabFromServer, "{path}");
+        }
+        // Without a browser tab its source shows, as for a line of it.
+        for (line, browser_tab) in [(None, false), (Some(12), true), (Some(12), false)] {
+            for (path, here, expected) in [
+                (page, true, Opening::PanelFromServer),
+                (page, false, Opening::PanelFromServer),
+                (elsewhere, true, Opening::PanelHere),
+                (elsewhere, false, Opening::PanelFromServer),
+            ] {
+                assert_eq!(
+                    opening(&link(path, line), folder, here, browser_tab),
+                    expected,
+                    "{path} {line:?} {here} {browser_tab}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_files_tab_shows_an_html_file_in_the_panel() {
         let folder = Some("/work/app");
@@ -263,10 +320,7 @@ mod tests {
             files_tab_opening(elsewhere, folder, true),
             Opening::PanelHere
         );
-        // A link still opens it in the browser.
-        assert_eq!(opening(page, folder, true), Opening::DefaultApp);
-        assert_eq!(opening(page, folder, false), Opening::BrowserFromServer);
-        // Other media opens from a Files tab as from a link.
+        // Other files open from a Files tab as from a link.
         for (path, here) in [
             ("/work/app/a.png", true),
             ("/work/app/a.png", false),
@@ -276,7 +330,7 @@ mod tests {
         ] {
             assert_eq!(
                 files_tab_opening(path, folder, here),
-                opening(path, folder, here),
+                linked(path, here),
                 "{path}"
             );
         }
@@ -284,39 +338,28 @@ mod tests {
 
     #[test]
     fn media_opens_from_this_mac_or_the_server() {
-        let folder = Some("/work/app");
         let outside = "/Volumes/tmp/scratchpad/shots/x.png";
-        assert_eq!(opening(outside, folder, true), Opening::ViewerHere);
-        assert_eq!(opening(outside, folder, false), Opening::ViewerFromServer);
-        assert_eq!(
-            opening("/work/app/a.png", folder, false),
-            Opening::ViewerFromServer
-        );
-        assert_eq!(opening("/tmp/clip.mp4", folder, true), Opening::DefaultApp);
-        assert_eq!(
-            opening("/tmp/report.pdf", folder, false),
-            Opening::BrowserFromServer
-        );
-        assert_eq!(
-            opening("/tmp/photo.heic", folder, true),
-            Opening::DefaultApp
-        );
+        assert_eq!(linked(outside, true), Opening::ViewerHere);
+        assert_eq!(linked(outside, false), Opening::ViewerFromServer);
+        assert_eq!(linked("/work/app/a.png", false), Opening::ViewerFromServer);
+        assert_eq!(linked("/tmp/clip.mp4", true), Opening::DefaultApp);
+        assert_eq!(linked("/tmp/report.pdf", false), Opening::BrowserFromServer);
+        assert_eq!(linked("/tmp/photo.heic", true), Opening::DefaultApp);
     }
 
     #[test]
     fn text_outside_the_folder_is_read_here_when_it_can_be() {
-        let folder = Some("/work/app");
-        assert_eq!(opening("/tmp/notes.txt", folder, true), Opening::PanelHere);
+        assert_eq!(linked("/tmp/notes.txt", true), Opening::PanelHere);
+        assert_eq!(linked("/tmp/notes.txt", false), Opening::PanelFromServer);
         assert_eq!(
-            opening("/tmp/notes.txt", folder, false),
+            linked("/work/app/src/main.rs", true),
             Opening::PanelFromServer
         );
+        assert_eq!(linked("/tmp/logo.svg", true), Opening::PanelHere);
         assert_eq!(
-            opening("/work/app/src/main.rs", folder, true),
-            Opening::PanelFromServer
+            opening(&link("/tmp/notes.txt", None), None, true, true),
+            Opening::PanelHere
         );
-        assert_eq!(opening("/tmp/logo.svg", folder, true), Opening::PanelHere);
-        assert_eq!(opening("/tmp/notes.txt", None, true), Opening::PanelHere);
     }
 
     #[test]

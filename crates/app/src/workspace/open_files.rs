@@ -1,23 +1,57 @@
-//! Opening a file a link in the conversation names in tern: media in the
-//! image viewer or its own app, text in the file panel, from this Mac or
-//! from the server as `tern_conversation::file_open` chooses, and the short
-//! notice a file that could not open leaves.
+//! Opening a file a link in the conversation names in tern: an HTML file in
+//! a browser tab, other media in the image viewer or its own app, text in the
+//! file panel, from this Mac or from the server as
+//! `tern_conversation::file_open` chooses, and the short notice a file that
+//! could not open leaves.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use tern_conversation::file_links::FileLink;
+use tern_conversation::file_links::{FileLink, OpenHtmlWith};
 use tern_conversation::file_open::{self, Opening, ReadError, Refused, Why};
 use tern_conversation_view::file_panel::FilePanel;
 use tern_conversation_view::images::{ImageHost as _, Items, ViewerItem};
 use tern_conversation_view::notice::{self, FileNotice};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::panel::owners::Owner;
+use tern_preview::address::Target;
+use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::project::ReadFileError;
 
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 impl Workspace {
+    /// Whether the file at `path`, absolute on the server's machine, is on
+    /// this Mac.
+    fn is_here(&self, path: &str) -> bool {
+        self.on_this_mac() && std::path::Path::new(path).exists()
+    }
+
+    /// Opens `file`, an HTML file a link in the thread working in `folder`
+    /// names, where the user opens HTML files, or the other way with
+    /// `other_way`.
+    pub(super) fn open_html_link(
+        &mut self,
+        file: FileLink,
+        folder: Option<String>,
+        other_way: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match prefs::get(cx).open_html_files_with.for_click(other_way) {
+            OpenHtmlWith::Tern => self.open_in_tern(file, folder, window, cx),
+            OpenHtmlWith::Browser if self.is_here(&file.path) => {
+                file_panel::open_in_browser(std::path::Path::new(&file.path), window, cx)
+            }
+            OpenHtmlWith::Browser => {
+                self.open_as(Opening::BrowserFromServer, file, folder, window, cx)
+            }
+        }
+    }
+
     /// Opens `file`, which a link in the thread working in `folder` names,
     /// in tern.
     pub(super) fn open_in_tern(
@@ -27,13 +61,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let here = self.on_this_mac() && std::path::Path::new(&file.path).exists();
-        let opening = file_open::opening(&file.path, folder.as_deref(), here);
+        let here = self.is_here(&file.path);
+        let browser_tab = tern_preview_view::host::SUPPORTED;
+        let opening = file_open::opening(&file, folder.as_deref(), here, browser_tab);
         self.open_as(opening, file, folder, window, cx);
     }
 
     /// Opens `file`, picked in a Files tab of the thread working in
-    /// `folder`: as a link opens it, but an HTML file shows its source.
+    /// `folder`: as a link opens it in tern, but an HTML file shows its
+    /// source.
     pub(super) fn open_from_files_tab(
         &mut self,
         file: FileLink,
@@ -41,7 +77,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let here = self.on_this_mac() && std::path::Path::new(&file.path).exists();
+        let here = self.is_here(&file.path);
         let opening = file_open::files_tab_opening(&file.path, folder.as_deref(), here);
         self.open_as(opening, file, folder, window, cx);
     }
@@ -75,12 +111,82 @@ impl Workspace {
                     backend.media_url(thread, file.path);
                 }
             }
+            Opening::TabHere => match self.page_target(&file.path, folder.as_deref()) {
+                Ok(page) => self.open_in_preview(page, window, cx),
+                // A tab cannot open it, such as one on a network share on
+                // Windows.
+                Err(_) => self.show_source(file, folder, true, window, cx),
+            },
+            Opening::TabFromServer => self.ask_for_page(file, folder, window, cx),
             Opening::PanelHere => self.read_here(file, self.panels.on_screen().clone(), cx),
             Opening::PanelFromServer => {
                 // A path that is already absolute needs no folder.
                 let cwd = folder.unwrap_or_else(|| "/".into());
                 self.read_for_panel(cwd, file.path, file.line);
             }
+        }
+    }
+
+    /// Shows the source of `file`, an HTML file no browser tab opens, in the
+    /// file panel, which says why when it cannot read it either.
+    fn show_source(
+        &mut self,
+        file: FileLink,
+        folder: Option<String>,
+        here: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opening = file_open::source_opening(&file.path, folder.as_deref(), here);
+        self.open_as(opening, file, folder, window, cx);
+    }
+
+    /// Asks the server where it serves `file`, an HTML file on its computer,
+    /// and opens it there in a browser tab.
+    fn ask_for_page(
+        &mut self,
+        file: FileLink,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(backend), Some(thread)) = (self.backend(), self.selected.as_ref()) else {
+            return self.show_source(file, folder, false, window, cx);
+        };
+        let page = if file_open::inside(&file.path, folder.as_deref()) {
+            // This URL also serves what the page loads from the folder.
+            CreateAssetUrlInput::workspace_file(thread.as_str(), &file.path)
+        } else {
+            CreateAssetUrlInput::media_file(thread.as_str(), &file.path)
+        };
+        let answer = backend.asset_url(page);
+        let owner = self.panels.on_screen().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let url = answer.await.ok().and_then(Result::ok);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.served_page(url, file, folder, owner, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// The server said where it serves `file`, which opens in a browser tab
+    /// of `owner`'s panel, or that it does not, as an older server, and its
+    /// source shows there instead.
+    fn served_page(
+        &mut self,
+        url: Option<String>,
+        file: FileLink,
+        folder: Option<String>,
+        owner: Owner,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match url {
+            Some(url) => self.open_in_preview_of(owner, Target::Web(url), window, cx),
+            None => self.on_panel_of(owner, cx, |this, cx| {
+                this.show_source(file, folder, false, window, cx)
+            }),
         }
     }
 
