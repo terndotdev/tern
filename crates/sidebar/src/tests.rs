@@ -83,6 +83,7 @@ struct Fixture {
 impl Fixture {
     fn view(&self) -> View<'_> {
         View {
+            origin: "one",
             settings: &self.settings,
             query: &self.query,
             shelves: self.shelves,
@@ -547,3 +548,5 @@ fn a_thread_was_last_active_at_its_latest_message_or_run() {
     // With neither, its last update.
     assert_eq!(active(json!({"updatedAt": at(9)})), time(9));
 }
+
+mod reorder;

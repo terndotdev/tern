@@ -136,6 +136,7 @@ impl Example {
             .zip(&self.servers)
             .map(|(place, server)| Listed {
                 server: place,
+                origin: <Self as list::Host>::origin(place),
                 shell: &server.shell,
                 connected: server.connected,
             })

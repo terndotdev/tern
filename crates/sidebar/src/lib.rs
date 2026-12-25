@@ -31,6 +31,7 @@ pub mod snooze;
 pub mod status;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod thread_order;
 pub mod title;
 pub mod undo;
 pub mod visits;
@@ -49,6 +50,8 @@ use tern_core::{Shell, matches_query};
 /// What the list depends on besides the shell.
 #[derive(Debug, Clone, Copy)]
 pub struct View<'a> {
+    /// The server whose thread order applies to this listing.
+    pub origin: &'a str,
     pub settings: &'a SidebarSettings,
     /// Narrows the list to the threads whose title matches.
     pub query: &'a str,
@@ -222,7 +225,11 @@ impl ShellSidebar for Shell {
             if searching && threads.is_empty() {
                 continue;
             }
-            groups::sort_threads(&mut threads, view.settings.thread_sort);
+            groups::sort_threads(
+                &mut threads,
+                view.settings.thread_sort,
+                view.settings.order(view.origin, &group.key),
+            );
             let collapsed = !searching && view.collapsed.contains(&group.key);
             let representative = group.representative();
             entries.push(Entry::Group(Group {

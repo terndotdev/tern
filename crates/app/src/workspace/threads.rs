@@ -153,6 +153,7 @@ impl Workspace {
             let prefs = prefs::get(cx);
             let query = self.search.read(cx).value();
             let view = tern_sidebar::View {
+                origin: self.servers.active_key().map_or("", ServerKey::origin),
                 settings: &prefs.sidebar,
                 query: &query,
                 shelves: tern_sidebar::rows::shelves_shown(self.shelves, &query),

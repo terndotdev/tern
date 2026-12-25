@@ -62,6 +62,7 @@ pub struct Key<S> {
 #[derive(Debug, Clone, Copy)]
 pub struct Listed<'a, S> {
     pub server: &'a S,
+    pub origin: &'a str,
     pub shell: &'a Shell,
     pub connected: bool,
 }
@@ -101,6 +102,7 @@ impl<S: Clone + PartialEq> Key<S> {
                 rows.push(Row::ServerNote(server.clone()));
             }
             let listing = shell.sidebar(&View {
+                origin: listed.origin,
                 settings: &self.settings,
                 query: &self.query,
                 shelves,
@@ -261,6 +263,7 @@ mod tests {
         connected: bool,
     ) -> Listed<'a, &'static str> {
         Listed {
+            origin: server,
             server,
             shell,
             connected,

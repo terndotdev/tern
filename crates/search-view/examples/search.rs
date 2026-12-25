@@ -71,6 +71,7 @@ impl Example {
 
     fn listing(&self) -> tern_sidebar::Listing {
         self.shell.sidebar(&View {
+            origin: "example",
             settings: &self.settings,
             query: "",
             shelves: Shelves {

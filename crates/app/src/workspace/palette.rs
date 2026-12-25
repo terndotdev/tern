@@ -382,6 +382,7 @@ impl Host for Workspace {
         let shell = self.shell();
         let prefs = prefs::get(cx);
         let everything = shell.sidebar(&tern_sidebar::View {
+            origin: self.servers.active_key().map_or("", ServerKey::origin),
             settings: &prefs.sidebar,
             query: "",
             shelves: Shelves {
