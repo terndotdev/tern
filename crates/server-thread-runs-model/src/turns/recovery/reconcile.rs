@@ -4,7 +4,9 @@
 //! the provider (`unstarted`), what their user messages say of them (`Prompts`) and when that
 //! leaves the thread as it is (`left_queued`), and, through `Reconcile`, the events that send
 //! unsent prompts back to the held queue, end the work under way with a notice, end the
-//! background work left open, idle provider threads, stop sessions and note the cut work.
+//! background work left open, idle provider threads, stop sessions and note the cut work. A
+//! thread left as it is still drops the background tasks its provider threads list
+//! (`Reconcile::ended_tasks`).
 //!
 //! `tern-server-threads`' `recovery` reads the records in the order upstream does, hands them in
 //! here between its reads, ends the native subagents itself (that reads the store) and commits
@@ -47,6 +49,14 @@ fn with(record: &Record, changes: &[(&str, Value)]) -> Record {
         out.insert((*key).to_owned(), value.clone());
     }
     out
+}
+
+/// Whether the provider thread lists background tasks.
+fn lists_tasks(provider_thread: &Record) -> bool {
+    provider_thread
+        .get("pendingBackgroundTasks")
+        .and_then(Value::as_array)
+        .is_some_and(|tasks| !tasks.is_empty())
 }
 
 fn instance(record: &Record) -> Option<String> {
@@ -774,45 +784,56 @@ impl Reconcile<'_> {
     /// An active provider thread goes idle, and one with a background roster drops it, its
     /// tasks recorded in `lost`.
     pub fn provider_threads(&self, projection: &Projection, lost: &mut LostWork) -> Vec<Event> {
-        let mut events = Vec::new();
-        for provider_thread in &projection.provider_threads {
-            let idle = status(provider_thread) == "active";
-            let roster = provider_thread
-                .get("pendingBackgroundTasks")
-                .and_then(Value::as_array)
-                .is_some_and(|tasks| !tasks.is_empty());
-            if !idle && !roster {
-                continue;
-            }
-            lost.record_roster(provider_thread);
-            let mut payload = with(
-                provider_thread,
-                &[
-                    (
-                        "status",
-                        if idle {
-                            json!("idle")
-                        } else {
-                            provider_thread["status"].clone()
-                        },
-                    ),
-                    ("pendingBackgroundTasks", json!([])),
-                    ("updatedAt", json!(self.now)),
-                ],
-            );
-            payload = schemas::provider_thread(&payload).unwrap_or(payload);
-            events.push(Event {
-                driver: text(provider_thread, "driver").map(str::to_owned),
-                ..self.event(
-                    "provider-thread.updated",
-                    None,
-                    None,
-                    instance(provider_thread),
-                    payload,
-                )
-            });
+        projection
+            .provider_threads
+            .iter()
+            .filter(|thread| status(thread) == "active" || lists_tasks(thread))
+            .map(|thread| {
+                let idle = status(thread) == "active";
+                let status = if idle {
+                    json!("idle")
+                } else {
+                    thread["status"].clone()
+                };
+                self.released(thread, status, lost)
+            })
+            .collect()
+    }
+
+    /// The background rosters alone, for a thread the reconcile leaves as it is: the processes
+    /// that ran the tasks are gone there too, and nothing else would ever clear a list that
+    /// keeps the thread waiting. The tasks are recorded in `lost`.
+    pub fn ended_tasks(&self, projection: &Projection, lost: &mut LostWork) -> Vec<Event> {
+        projection
+            .provider_threads
+            .iter()
+            .filter(|thread| lists_tasks(thread))
+            .map(|thread| self.released(thread, thread["status"].clone(), lost))
+            .collect()
+    }
+
+    /// `provider_thread` as `status` with no background task, its tasks recorded in `lost`.
+    fn released(&self, provider_thread: &Record, status: Value, lost: &mut LostWork) -> Event {
+        lost.record_roster(provider_thread);
+        let mut payload = with(
+            provider_thread,
+            &[
+                ("status", status),
+                ("pendingBackgroundTasks", json!([])),
+                ("updatedAt", json!(self.now)),
+            ],
+        );
+        payload = schemas::provider_thread(&payload).unwrap_or(payload);
+        Event {
+            driver: text(provider_thread, "driver").map(str::to_owned),
+            ..self.event(
+                "provider-thread.updated",
+                None,
+                None,
+                instance(provider_thread),
+                payload,
+            )
         }
-        events
     }
 
     /// A live session stops; an errored one with extension statuses keeps its error and drops

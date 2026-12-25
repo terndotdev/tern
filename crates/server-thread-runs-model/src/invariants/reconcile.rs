@@ -590,6 +590,25 @@ fn invariant_provider_threads_go_idle_and_drop_their_roster() {
             };
             assert_eq!(status(&event.payload), expected);
         }
+        // A thread left as it is drops the rosters alone, and notes the same cut work.
+        let mut left = LostWork::default();
+        let dropped = decide(trigger).ended_tasks(&projection, &mut left);
+        let rosters: Vec<&Record> = projection
+            .provider_threads
+            .iter()
+            .filter(|thread| {
+                thread["pendingBackgroundTasks"]
+                    .as_array()
+                    .is_some_and(|tasks| !tasks.is_empty())
+            })
+            .collect();
+        assert_eq!(dropped.len(), rosters.len());
+        for (event, before) in dropped.iter().zip(rosters) {
+            assert_eq!(event.payload.get("id"), before.get("id"));
+            assert_eq!(event.payload["pendingBackgroundTasks"], json!([]));
+            assert_eq!(status(&event.payload), status(before));
+        }
+        assert_eq!(left.notes(&projection.runs), lost.notes(&projection.runs));
     }
 }
 

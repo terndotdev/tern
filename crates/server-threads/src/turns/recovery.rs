@@ -20,7 +20,14 @@
 //! when such work was what it waited on.
 //!
 //! Local delegations keep their task rows and completion wakes. Unrecognized child
-//! lineages and unsent scheduled or agent prompts keep the conservative recovery path.
+//! lineages and unsent scheduled or agent prompts keep the conservative recovery path: the
+//! thread stays as it is, but the background tasks its provider threads list are dropped, since
+//! the processes that ran them are gone and the list would keep the thread waiting for good. A
+//! pull request watch is not in such a list (the shell reads it from the thread's links), so it
+//! goes on.
+//!
+//! Each thread is reconciled in a write of its own. One that fails is logged and left for the
+//! next restart, and the others still recover.
 //!
 //! What recovery decides of the records it reads (the runs it rewinds, what it leaves, the held
 //! queue's order, how items end, the cut work it notes and the run that continues) is
@@ -384,6 +391,23 @@ fn user_messages(
         .collect())
 }
 
+/// The command for a thread recovery leaves as it is: the background tasks its provider threads
+/// list ended with their processes, so the lists are cleared and the runs that waited on them
+/// note what was cut.
+fn left_as_it_is(decide: &Reconcile<'_>, projection: &Projection) -> Option<(String, Plan)> {
+    let mut lost = LostWork::default();
+    let mut events = decide.ended_tasks(projection, &mut lost);
+    if events.is_empty() {
+        return None;
+    }
+    events.extend(decide.notes(&lost, &projection.runs));
+    let plan = Plan {
+        events,
+        ..Plan::default()
+    };
+    Some((decide.command_id(), plan))
+}
+
 /// `reconcileProjection` for one thread: the command it commits, or `None` when nothing changes.
 fn reconcile(
     transaction: &Transaction<'_>,
@@ -432,20 +456,20 @@ fn reconcile(
                 projection.thread["forkedFrom"]["nodeId"].as_str()
             ])?;
     let local = local_delegation(&projection, local_child);
-    if !local && let Some(what) = unported(&projection, &live) {
-        tracing::warn!(
-            thread = thread_id,
-            "recovery leaves a thread holding {what} as it is"
-        );
-        return Ok(None);
-    }
-    let requests = reconcile::requests(&projection);
     let decide = Reconcile {
         thread_id,
         trigger,
         now: now.clone(),
         signal: ids::run_signal_item,
     };
+    if !local && let Some(what) = unported(&projection, &live) {
+        tracing::warn!(
+            thread = thread_id,
+            "recovery leaves a thread holding {what} as it is"
+        );
+        return Ok(left_as_it_is(&decide, &projection));
+    }
+    let requests = reconcile::requests(&projection);
     let detail = decide.detail();
     let detail = detail.as_str();
     let command_id = decide.command_id();
@@ -476,7 +500,7 @@ fn reconcile(
             thread = thread_id,
             "recovery leaves a thread with {what} as it is"
         );
-        return Ok(None);
+        return Ok(left_as_it_is(&decide, &projection));
     }
     let retryable_runs = reconcile::retryable_runs(&unstarted, prompts);
     events.extend(decide.retried(&retryable_runs, &projection));
@@ -599,7 +623,7 @@ pub fn recover(
             .collect::<rusqlite::Result<Vec<String>>>()
     })?;
     for thread_id in &threads {
-        db.write(|transaction| {
+        let reconciled = db.write(|transaction| {
             let project: Option<String> = transaction
                 .prepare_cached(
                     "SELECT project_id FROM orchestration_v2_projection_threads WHERE thread_id = ?1",
@@ -621,7 +645,10 @@ pub fn recover(
                 )?;
             }
             Ok::<_, rusqlite::Error>(())
-        })?;
+        });
+        if let Err(error) = reconciled {
+            tracing::error!(thread = thread_id, %error, "a thread was not recovered");
+        }
     }
     db.write(|transaction| {
         reconcile_outbox(transaction, &iso(Timestamp::now().as_millisecond()))?;
