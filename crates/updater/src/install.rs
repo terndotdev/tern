@@ -157,20 +157,34 @@ pub fn swap(bundle: &Path, new_app: &Path, staging: &Path) -> Result<(), Install
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(any(
+    target_os = "macos",
+    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+))]
 mod tool;
 #[cfg(target_os = "macos")]
 pub use macos::{asset, availability, install, outcome, relaunch, start};
 
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+)))]
 mod other;
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(any(
+    target_os = "macos",
+    all(any(windows, target_os = "linux"), target_arch = "x86_64")
+)))]
 pub use other::{asset, availability, install as start, outcome};
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use linux::{asset, availability, install as start, outcome};
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod windows;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use windows::{asset, availability, install as start, outcome};
 
 #[cfg(test)]
 mod tests;
