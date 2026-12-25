@@ -1,6 +1,7 @@
 //! A page over the whole window, as upstream's `HtmlRenderDialog.tsx`: on a
-//! card that scrolls, with its title and its zoom under it. Escape, the button
-//! in the corner and a click beside the card close it.
+//! card that scrolls over the shared dialog backdrop, with its title and its
+//! zoom under it. Escape, the button in the corner and a click beside the card
+//! close it.
 
 use std::rc::Rc;
 
@@ -10,7 +11,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use tern_ui::look::{self, Lucide};
-use tern_ui::theme::page_viewer_backdrop;
 
 use super::{FrameEvent, PageFrame};
 use crate::text::t;
@@ -101,19 +101,17 @@ impl Focusable for PageViewer {
 impl Render for PageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (look, t) = (cx.theme(), t(cx));
-        let (backdrop, ink) = page_viewer_backdrop();
         let viewport = window.viewport_size();
         let width = (viewport.width * 0.92).min(px(WIDEST));
         let height = (viewport.height * 0.86)
             .min(viewport.height - TITLE_BAR_HEIGHT - px(2. * ROOM))
             .max(px(0.));
         let zoom = self.zoom;
-        let button = |id, icon, label| look::icon_button(id, icon, label).text_color(ink);
         let controls = h_flex()
             .flex_none()
             .gap_1()
             .child(
-                button("page-zoom-out", Lucide::Minus, t.zoom_out)
+                look::icon_button("page-zoom-out", Lucide::Minus, t.zoom_out)
                     .disabled(zoom == ZOOMS.0)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.zoom_to(zoom - ZOOM_STEP, cx)),
@@ -123,13 +121,12 @@ impl Render for PageViewer {
                 Button::new("page-zoom-reset")
                     .ghost()
                     .small()
-                    .text_color(ink)
                     .label(format!("{zoom}%"))
                     .tooltip(t.zoom_reset)
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(100, cx))),
             )
             .child(
-                button("page-zoom-in", Lucide::Plus, t.zoom_in)
+                look::icon_button("page-zoom-in", Lucide::Plus, t.zoom_in)
                     .disabled(zoom == ZOOMS.1)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.zoom_to(zoom + ZOOM_STEP, cx)),
@@ -155,21 +152,28 @@ impl Render for PageViewer {
             cx.listener(|_, _, _, cx| cx.emit(ViewerEvent::Close)),
             cx,
         );
+        // On a surface of its own, as the image viewer's caption is, so it
+        // reads over any backdrop a theme sets.
+        let caption = h_flex()
+            .id("page-viewer-caption")
+            .max_w_full()
+            .gap_3()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(look.border)
+            .bg(look.popover)
+            .text_xs()
+            .text_color(look.popover_foreground)
+            .child(div().min_w_0().truncate().child(self.title.clone()))
+            .child(controls);
         let shown = v_flex()
             .w(width)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(h_flex().h(px(ROOM)).justify_end().child(close))
             .child(card)
-            .child(
-                h_flex()
-                    .h(px(ROOM))
-                    .justify_center()
-                    .gap_3()
-                    .text_xs()
-                    .text_color(ink)
-                    .child(div().min_w_0().truncate().child(self.title.clone()))
-                    .child(controls),
-            );
+            .child(h_flex().h(px(ROOM)).justify_center().child(caption));
         anchored().position(point(px(0.), px(0.))).child(
             v_flex()
                 .id("page-viewer")
@@ -181,7 +185,7 @@ impl Render for PageViewer {
                 .pt(TITLE_BAR_HEIGHT)
                 .items_center()
                 .justify_center()
-                .bg(backdrop)
+                .bg(look.overlay)
                 .on_action(cx.listener(|_, _: &ClosePageViewer, _, cx| cx.emit(ViewerEvent::Close)))
                 .on_mouse_down(
                     MouseButton::Left,
