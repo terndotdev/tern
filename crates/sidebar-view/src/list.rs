@@ -56,6 +56,12 @@ impl<S: PartialEq> SidebarList<S> {
         self.key.as_ref() == Some(key)
     }
 
+    /// Whether the list has a card of `thread`, one of the active server's.
+    pub fn lists(&self, thread: &ThreadId) -> bool {
+        let active = self.key.as_ref().and_then(|key| key.active.as_ref());
+        active.is_some_and(|active| rows::lists(&self.rows, active, thread))
+    }
+
     /// Shows `rows`, worked out from `key`, splicing in only those that
     /// differ.
     pub fn show(&mut self, key: Key<S>, rows: Vec<Row<S>>) {
