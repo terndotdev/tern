@@ -12,7 +12,7 @@ use gpui_kit::component::scroll::{ScrollableElement as _, ScrollableMask, Scroll
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_scheduled::workflows::layout;
-use tern_scheduled::workflows::viewport::{Extent, Viewport, Zoom};
+use tern_scheduled::workflows::viewport::{Extent, Map, Viewport, Zoom};
 use tern_ui::look::{self, Lucide};
 
 use super::super::stops::Stops;
@@ -30,6 +30,8 @@ pub(in super::super) struct FlowView {
     zoom: Cell<Zoom>,
     pub(super) scroll: ScrollHandle,
     drag: Cell<Option<Drag>>,
+    /// Whether the pointer was pressed on the map and is still down.
+    on_map: Cell<bool>,
     /// How the flow was last drawn.
     drawn: Cell<Option<Viewport>>,
     /// The step that had the focus then, and the one that was picked.
@@ -56,6 +58,7 @@ impl FlowView {
             zoom: Cell::default(),
             scroll: ScrollHandle::new(),
             drag: Cell::default(),
+            on_map: Cell::default(),
             drawn: Cell::default(),
             focused: Cell::default(),
             picked: Cell::default(),
@@ -68,6 +71,7 @@ impl FlowView {
     pub(in super::super) fn turn(&self) {
         self.zoom.take();
         self.drag.take();
+        self.on_map.take();
         self.drawn.take();
         self.focused.take();
         self.picked.take();
@@ -116,7 +120,7 @@ impl FlowView {
     }
 
     /// The place that is at the frame's top left.
-    fn at(&self) -> layout::Point {
+    pub(super) fn at(&self) -> layout::Point {
         let offset = self.scroll.offset();
         layout::Point {
             x: -f32::from(offset.x),
@@ -135,16 +139,13 @@ impl FlowView {
             return;
         };
         let now = before.zoomed(zoom);
-        let (origin, frame) = (self.scroll.bounds().origin, now.frame());
+        let origin = self.scroll.bounds().origin;
         let fixed = match fixed {
             Some(fixed) => layout::Point {
                 x: f32::from(fixed.x - origin.x),
                 y: f32::from(fixed.y - origin.y),
             },
-            None => layout::Point {
-                x: frame.width / 2.,
-                y: frame.height / 2.,
-            },
+            None => now.middle(),
         };
         self.move_to(now.keep(&before, before.within(self.at()), fixed));
         self.zoom.set(zoom);
@@ -161,6 +162,22 @@ impl FlowView {
         };
         self.zoom_to(viewport.times(times), Some(fixed), cx);
         true
+    }
+
+    pub(super) fn hold_map(&self, held: bool) {
+        self.on_map.set(held);
+    }
+
+    pub(super) fn holds_map(&self) -> bool {
+        self.on_map.get()
+    }
+
+    /// Moves what is at `on` on the `map` to the middle of the frame.
+    pub(super) fn center(&self, map: &Map, on: layout::Point, cx: &mut App) {
+        if let Some(viewport) = self.drawn.get() {
+            self.move_to(map.center(&viewport, on));
+            cx.notify(self.page);
+        }
     }
 
     fn press(&self, at: Point<Pixels>, cx: &mut App) {
@@ -202,11 +219,12 @@ impl FlowView {
     }
 
     /// The `flow`, as large as all that can be moved into its frame, in the
-    /// frame of `viewport`.
+    /// frame of `viewport`, with the `map` over it.
     pub(super) fn frame(
         self: &Rc<Self>,
         viewport: &Viewport,
         flow: impl IntoElement,
+        map: Option<AnyElement>,
     ) -> Stateful<Div> {
         let frame = viewport.frame();
         let flow = div()
@@ -245,6 +263,7 @@ impl FlowView {
             .child(ScrollableMask::new(Axis::Vertical, &self.scroll))
             .child(ScrollableMask::new(Axis::Horizontal, &self.scroll))
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
+            .children(map)
             // The step under the pointer is not picked once it is let go of.
             .children(moved.then(|| div().absolute().inset_0().occlude()))
             .children(self.drag.get().map(|_| self.clone().follow_drag(moved)))

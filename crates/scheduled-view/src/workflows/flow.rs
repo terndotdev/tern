@@ -6,10 +6,11 @@
 //!
 //! The cards are large enough to read, however long the flow is. One that is
 //! too large for the page has a frame that the user moves it around in and
-//! zooms ([`FlowView`]).
+//! zooms ([`FlowView`]), with a map of where that is ([`map`]).
 
 use std::rc::Rc;
 
+use gpui_kit::base::RoundedFrameCover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -28,6 +29,9 @@ use super::{WorkflowsPage, agents, marks};
 
 pub(super) use view::FlowView;
 
+use map::Drawn;
+
+mod map;
 mod view;
 
 /// A flow at its full size, with 16px text. Three columns fit in the width of
@@ -86,18 +90,21 @@ pub(super) struct Around<'a> {
     pub(super) picked: Option<usize>,
     /// The step that is in the frame when the flow opens, else the first.
     pub(super) opens_at: Option<usize>,
+    /// What tells the state of each on the map, as on its card.
+    pub(super) colors: Vec<Hsla>,
 }
 
 /// `flow` in its box, with one of `cards` for each of its steps.
 pub(super) fn render_box<S>(
     flow: &Flow<S>,
     cards: impl IntoIterator<Item = Stateful<Div>>,
-    around: &Around,
+    around: Around,
     window: &Window,
     cx: &App,
 ) -> AnyElement {
     let (rem, view) = (window.rem_size(), around.view);
-    let viewport = viewport(flow, around.room, rem).zoomed(view.zoom());
+    let (viewport, map) = viewport(flow, around.room, rem);
+    let viewport = viewport.zoomed(view.zoom());
     view.draw(viewport);
     // Each says once what it is asked for.
     let opens_at = view.opens().then(|| around.opens_at.unwrap_or(0));
@@ -140,21 +147,39 @@ pub(super) fn render_box<S>(
                 .w(at(flow.metrics.step_width))
                 .h(at(flow.metrics.step_height))
         }));
+    // On the map, the picked step is told by its color alone.
+    let mut colors = around.colors;
+    for (index, color) in colors.iter_mut().enumerate() {
+        *color = match around.picked == Some(index) {
+            true => theme.foreground,
+            false => color.opacity(0.7),
+        };
+    }
+    let map = map.and_then(|map| map.render(view, &viewport, colors, cx));
     let content = div()
         .relative()
         .w(px(content.width))
         .h(px(content.height))
         .child(zoomed(at(16.), steps));
-    v_flex()
+    // What moves in the frame is cut straight, also where the box is round.
+    let corners = viewport.moves().then(|| {
+        RoundedFrameCover::uniform(theme.radius_lg)
+            .frame_border(px(BORDERS / 2.))
+            .backdrop(theme.background)
+    });
+    // The corners go over what is before them, as in a block.
+    div()
         .debug_selector(|| "workflow-flow".into())
+        .relative()
         .w(px(viewport.frame().width + BORDERS))
         .mx_auto()
         .rounded(theme.radius_lg)
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
-        .child(view.frame(&viewport, content))
+        .child(view.frame(&viewport, content, map))
         .children(view.controls(&viewport, around.stops, cx))
+        .children(corners)
         .into_any_element()
 }
 
@@ -164,26 +189,39 @@ fn length(full: f32, rem: Pixels) -> f32 {
     f32::from(rem) * full / 16.
 }
 
-/// `flow` as it opens in the `room` of a page.
-fn viewport<S>(flow: &Flow<S>, room: gpui_kit::Size<Pixels>, rem: Pixels) -> Viewport {
-    let full = |across: f32| length(across + 2. * PADDING, rem);
+/// `flow` as it opens in the `room` of a page, and its map where there is room
+/// for one.
+fn viewport<S>(
+    flow: &Flow<S>,
+    room: gpui_kit::Size<Pixels>,
+    rem: Pixels,
+) -> (Viewport, Option<Drawn>) {
+    let padded = |across: f32| length(across + 2. * PADDING, rem);
     let [across, down] = VIEW_PADDING.map(|padding| f32::from(rem) * padding + BORDERS);
-    let room = Room {
-        most: Extent {
-            width: f32::from(room.width) - across,
-            height: f32::from(room.height) - down,
-        },
-        least: Extent {
-            width: WIDTH - BORDERS,
-            height: full(flow.metrics.step_height),
-        },
-        controls: view::CONTROLS,
+    let most = Extent {
+        width: f32::from(room.width) - across,
+        height: f32::from(room.height) - down,
+    };
+    let least = Extent {
+        width: WIDTH - BORDERS,
+        height: padded(flow.metrics.step_height),
     };
     let full = Extent {
-        width: full(flow.width),
-        height: full(flow.height),
+        width: padded(flow.width),
+        height: padded(flow.height),
     };
-    Viewport::new(full, room, Zoom::Opening)
+    let at_least = Extent {
+        width: most.width.min(least.width),
+        height: most.height,
+    };
+    let map = Drawn::new(flow, full, at_least, rem);
+    let room = Room {
+        most,
+        least,
+        controls: view::CONTROLS,
+        map: map.as_ref().map_or_else(Extent::default, Drawn::takes),
+    };
+    (Viewport::new(full, room, Zoom::Opening), map)
 }
 
 /// The base of a step's card.
@@ -285,6 +323,8 @@ impl WorkflowsPage {
         let named = |name: &str| flow.nodes.iter().position(|node| node.step.name == name);
         let picked = shown.picked.and_then(named);
         let current = || detail.run.current_steps.iter().find_map(|step| named(step));
+        let states = flow.nodes.iter().map(|node| node.step.state);
+        let colors = states.map(|state| marks::step_color(state, cx)).collect();
         let around = Around {
             label: t(cx).steps,
             room: self.view.size,
@@ -293,8 +333,9 @@ impl WorkflowsPage {
             stops: &self.stops,
             picked,
             opens_at: picked.or_else(current),
+            colors,
         };
-        render_box(&flow, cards, &around, window, cx)
+        render_box(&flow, cards, around, window, cx)
     }
 
     /// A step: its name and the thread it works in, then how far it is and

@@ -665,8 +665,10 @@ impl LibraryPane {
             stops: &self.stops,
             picked,
             opens_at: picked,
+            // Nothing ran yet.
+            colors: vec![cx.theme().muted_foreground; flow.nodes.len()],
         };
-        parts.push(flow::render_box(&flow, cards, &around, window, cx));
+        parts.push(flow::render_box(&flow, cards, around, window, cx));
         let steps = steps::planned(plan);
         let picked = steps
             .into_iter()

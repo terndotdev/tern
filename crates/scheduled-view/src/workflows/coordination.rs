@@ -229,6 +229,8 @@ impl WorkflowsPage {
         let cards: Vec<_> = cards
             .map(|(thread, focus)| self.render_thread(thread, shown, focus, cx))
             .collect();
+        let states = flow.nodes.iter().map(|node| state(node.step));
+        let colors = states.map(|state| marks::step_color(state, cx)).collect();
         let around = flow::Around {
             label: text.threads,
             room: self.view.size,
@@ -237,8 +239,9 @@ impl WorkflowsPage {
             stops: &self.stops,
             picked: None,
             opens_at: None,
+            colors,
         };
-        parts.push(flow::render_box(&flow, cards, &around, window, cx));
+        parts.push(flow::render_box(&flow, cards, around, window, cx));
         if graph.older > 0 {
             let older = div()
                 .debug_selector(|| "workflow-graph-older".into())

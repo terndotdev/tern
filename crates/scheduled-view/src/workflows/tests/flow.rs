@@ -1,8 +1,8 @@
 //! The steps of the open run as a flow.
 
 use gpui_kit::{
-    Bounds, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext, point, px,
-    size,
+    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, point,
+    px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
@@ -12,6 +12,8 @@ use tern_scheduled::testing;
 use tern_scheduled::workflows::state::Workflows;
 
 use super::Shown;
+
+mod map;
 
 const JOINED: [&str; 7] = [
     "workflow-step-first-setup",
