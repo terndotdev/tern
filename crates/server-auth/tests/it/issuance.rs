@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tern_server_auth::access::Access;
 use tern_server_auth::access::http::{self, Body, Request};
+use tern_server_auth::remote::Reach;
 use tern_server_auth::{self as auth, Upgrade};
 use tern_server_store::db::Database;
 
@@ -161,6 +162,7 @@ fn replay(access: &Access, case: &Case) -> TestResult<Option<String>> {
             headers: &headers,
             body: case.body.as_deref().unwrap_or_default().as_bytes(),
             peer: "127.0.0.1".parse().ok(),
+            reach: Reach::Local,
         },
         case.at,
     );

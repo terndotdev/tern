@@ -38,11 +38,23 @@ pub enum PairingError {
     Expired,
     #[error("the server refused the pairing code: {0}")]
     Refused(String),
+    /// This network has tried too often, and may again after this many seconds.
+    #[error("too many attempts to pair; try again in {}", wait(*.0))]
+    Limited(u64),
     #[error("could not reach the server: {0}")]
     Unreachable(String),
     /// The address or the server's TLS does not let tern send it a code.
     #[error(transparent)]
     Reach(ReachError),
+}
+
+/// How long to wait, in seconds up to a minute and in whole minutes after it.
+fn wait(seconds: u64) -> String {
+    match seconds {
+        1 => "1 second".to_owned(),
+        2..=60 => format!("{seconds} seconds"),
+        _ => format!("{} minutes", seconds.div_ceil(60)),
+    }
 }
 
 impl From<ReachError> for PairingError {
@@ -202,6 +214,13 @@ pub fn pair(target: &PairingTarget, label: &str) -> Result<Endpoint, PairingErro
         response = send(FORMER_BOOTSTRAP_TOKEN_TYPE)?;
     }
     let status = response.status();
+    if status.as_u16() == 429 {
+        let seconds = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok()?.parse().ok());
+        return Err(PairingError::Limited(seconds.unwrap_or(60)));
+    }
     let body = response.body_mut().read_to_string()?;
     if status.as_u16() == 401 {
         return Err(PairingError::Expired);
@@ -297,6 +316,24 @@ mod tests {
     fn says_what_is_missing() {
         assert_eq!(parse("", "CODE"), Err(PairingError::NoServer));
         assert_eq!(parse("127.0.0.1:3773", " "), Err(PairingError::NoCode));
+    }
+
+    #[test]
+    fn says_how_long_to_wait() {
+        let said = |seconds| PairingError::Limited(seconds).to_string();
+        assert_eq!(
+            said(30),
+            "too many attempts to pair; try again in 30 seconds"
+        );
+        assert_eq!(said(1), "too many attempts to pair; try again in 1 second");
+        assert_eq!(
+            said(61),
+            "too many attempts to pair; try again in 2 minutes"
+        );
+        assert_eq!(
+            said(3600),
+            "too many attempts to pair; try again in 60 minutes"
+        );
     }
 
     #[test]

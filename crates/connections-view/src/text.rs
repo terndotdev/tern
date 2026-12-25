@@ -191,6 +191,13 @@ static KO: Text = Text {
         PairingError::BadServer(server) => format!("“{server}”은(는) 올바른 서버 주소가 아니에요"),
         PairingError::Expired => "페어링 코드가 틀렸거나 이미 쓰였거나 만료됐어요".to_owned(),
         PairingError::Refused(reason) => format!("서버가 페어링 코드를 거부했어요: {reason}"),
+        PairingError::Limited(seconds) if *seconds <= 60 => {
+            format!("페어링을 너무 많이 시도했어요. {seconds}초 뒤에 다시 시도하세요")
+        }
+        PairingError::Limited(seconds) => format!(
+            "페어링을 너무 많이 시도했어요. {}분 뒤에 다시 시도하세요",
+            seconds.div_ceil(60)
+        ),
         PairingError::Unreachable(reason) => format!("서버에 연결할 수 없어요: {reason}"),
         PairingError::Reach(error) => match error {
             ReachError::Invalid(server) => {

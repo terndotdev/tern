@@ -28,12 +28,32 @@ async fn start(dir: &Path) -> TestResult<(Arc<Own>, u16)> {
 
 /// One HTTP request: the status and body of its answer.
 async fn http(port: u16, method: &str, path: &str, body: &str) -> TestResult<(u16, String)> {
+    let (status, _, body) = http_with(port, method, path, &[], body).await?;
+    Ok((status, body))
+}
+
+/// One HTTP request with `headers`: the status, head and body of its answer.
+pub async fn http_with(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> TestResult<(u16, String, String)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
-         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+    let mut request = format!(
+        "{method} {path} HTTP/1.1\r\nConnection: close\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n",
         body.len()
     );
+    if !headers.iter().any(|(name, _)| *name == "Host") {
+        request.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+    }
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(body);
     stream.write_all(request.as_bytes()).await?;
     let mut response = String::new();
     tokio::time::timeout(
@@ -50,12 +70,18 @@ async fn http(port: u16, method: &str, path: &str, body: &str) -> TestResult<(u1
         .nth(1)
         .ok_or("test HTTP response has no status code")?
         .parse()?;
-    Ok((status, body.to_owned()))
+    Ok((status, head.to_owned(), body.to_owned()))
 }
 
 /// Trades `code` for a session as tern's connect form does.
 async fn pair(port: u16, code: &str) -> TestResult<(u16, Value)> {
-    let form = url::form_urlencoded::Serializer::new(String::new())
+    let (status, body) = http(port, "POST", "/oauth/token", &pairing_form(code)).await?;
+    Ok((status, serde_json::from_str(&body)?))
+}
+
+/// What tern's connect form sends to pair with `code`.
+pub fn pairing_form(code: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
         .append_pair(
             "grant_type",
             "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -72,13 +98,11 @@ async fn pair(port: u16, code: &str) -> TestResult<(u16, Value)> {
         .append_pair("client_label", "tern")
         .append_pair("client_device_type", "desktop")
         .append_pair("client_os", "macOS")
-        .finish();
-    let (status, body) = http(port, "POST", "/oauth/token", &form).await?;
-    Ok((status, serde_json::from_str(&body)?))
+        .finish()
 }
 
 /// The session id a token names.
-fn session_id(token: &str) -> TestResult<String> {
+pub fn session_id(token: &str) -> TestResult<String> {
     let (payload, _) = token
         .split_once('.')
         .ok_or("test session token has no separator")?;

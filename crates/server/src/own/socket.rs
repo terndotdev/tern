@@ -21,6 +21,7 @@ use tern_protocol::backup::{
     DISCARD_BACKUP, EXPORT_BACKUP, IMPORT_BACKUP, INSPECT_BACKUP, LAST_BACKUP_IMPORT, SURVEY_BACKUP,
 };
 use tern_protocol::workflow;
+use tern_server_auth::remote::{self, Reach};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tokio::task::AbortHandle;
@@ -62,6 +63,7 @@ struct Socket {
     /// The scopes of the session that opened the socket, as upstream captures them at the
     /// upgrade.
     scopes: Vec<String>,
+    reach: Reach,
     /// The session and the socket, which provider sign-in flows and client activity leases are
     /// keyed by.
     caller: providers::Caller,
@@ -107,13 +109,14 @@ impl Socket {
     }
 }
 
-pub async fn serve<S>(socket: WebSocketStream<S>, own: Arc<Own>, verified: Verified)
+pub async fn serve<S>(socket: WebSocketStream<S>, own: Arc<Own>, verified: Verified, reach: Reach)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let Verified {
         session_id: session,
         scopes,
+        ..
     } = verified;
     let access = own.access.clone();
     {
@@ -142,6 +145,7 @@ where
     let socket = Arc::new(Socket {
         own,
         scopes,
+        reach,
         caller,
         out,
         calls: Mutex::default(),
@@ -215,6 +219,14 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         socket
             .send(envelope::failure_exit(id, &scopes::refusal(&scope)))
             .await;
+        return;
+    }
+    if socket.reach == Reach::Remote && remote::local_only(tag) {
+        let error = json!({
+            "_tag": "MacAppError",
+            "message": "Only the tern app on the server's own computer can do this.",
+        });
+        socket.send(envelope::failure_exit(id, &error)).await;
         return;
     }
     match tag {
@@ -1620,6 +1632,7 @@ mod tests {
         let socket = Arc::new(Socket {
             own,
             scopes: vec!["orchestration:read".into()],
+            reach: Reach::Local,
             caller: providers::Caller {
                 auth_session_id: "fixture".into(),
                 rpc_client_id: 1,

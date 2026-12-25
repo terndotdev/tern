@@ -94,6 +94,20 @@ fn is_loopback(address: &str) -> bool {
     }
 }
 
+/// The address a request came from, as [`Client::ip_address`] records it.
+pub fn address(headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+    client_ip(Some(peer), forwarded_for(headers))
+        .and_then(|address| address.parse().ok())
+        .unwrap_or(peer)
+}
+
+/// The last `X-Forwarded-For`: a proxy may add its own after the one a visitor sent, which
+/// Node reads as one list.
+fn forwarded_for(headers: &HeaderMap) -> Option<&str> {
+    let last = headers.get_all("x-forwarded-for").iter().next_back()?;
+    last.to_str().ok()
+}
+
 /// `resolveClientIpAddress`: the peer, or behind a loopback proxy the address it appended.
 fn client_ip(peer: Option<IpAddr>, forwarded_for: Option<&str>) -> Option<String> {
     let peer = normalize_ip(&peer?.to_string())?;
@@ -170,7 +184,7 @@ impl Client {
         let agent = user_agent.as_deref();
         Self {
             label: presented.label.clone(),
-            ip_address: client_ip(peer, header("x-forwarded-for")),
+            ip_address: client_ip(peer, forwarded_for(headers)),
             device_type: presented
                 .device_type
                 .clone()
