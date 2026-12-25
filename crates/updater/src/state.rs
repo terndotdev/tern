@@ -112,10 +112,9 @@ impl Phase {
         }
     }
 
-    /// Whether the sidebar shows the update button: only once there is a
-    /// release to get, as upstream's pill.
+    /// Also surface an installer failure after the original window closed.
     pub fn in_sidebar(&self) -> bool {
-        self.release().is_some()
+        self.release().is_some() || matches!(self, Self::Restarted(Err(_)))
     }
 
     /// Whether a timed check may replace this state. It may not while a

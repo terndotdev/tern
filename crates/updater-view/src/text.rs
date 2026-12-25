@@ -88,6 +88,7 @@ pub struct Text {
     // The dialog before tern restarts.
     pub confirm_title: fn(&str) -> String,
     pub confirm_body: fn(&str) -> String,
+    pub authorize_package: &'static str,
     pub confirm_ok: &'static str,
     pub later: &'static str,
 }
@@ -167,6 +168,7 @@ pub static EN: Text = Text {
             "You’re using tern {running}. Restarting stops running agents. Wait for them to finish first."
         )
     },
+    authorize_package: "After tern closes, your system will ask for permission to update the package.",
     confirm_ok: "Restart",
     later: "Later",
 };
@@ -252,6 +254,7 @@ pub static KO: Text = Text {
             "현재 버전은 {running}이에요. 다시 시작하면 에이전트가 멈춰요. 진행 중인 작업이 없는지 먼저 확인하세요."
         )
     },
+    authorize_package: "tern을 종료한 뒤 시스템에서 패키지 업데이트 권한을 요청해요.",
     confirm_ok: "다시 시작",
     later: "나중에",
 };

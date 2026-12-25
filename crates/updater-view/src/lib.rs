@@ -234,7 +234,7 @@ pub fn version_control(
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let t = t(cx);
-    let failed = matches!(phase, Phase::Failed(_) | Phase::Restarted(Err(_)));
+    let failed = matches!(phase, Phase::Failed(_));
     let label = match (phase.action(), phase) {
         (_, Phase::Checking) => t.checking_button,
         (_, Phase::Downloading { .. }) => t.downloading_button,
@@ -264,9 +264,14 @@ pub fn sidebar_button(
     cx: &App,
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
-    let release = phase.release()?;
+    if !phase.in_sidebar() {
+        return None;
+    }
     let t = t(cx);
-    let version = release.version.to_string();
+    let version = phase
+        .release()
+        .map(|release| release.version.to_string())
+        .unwrap_or_default();
     let (icon, tooltip) = match phase {
         Phase::Downloading { .. } => {
             let share = phase.progress().unwrap_or(0.);
@@ -280,6 +285,7 @@ pub fn sidebar_button(
             (Lucide::RefreshCw, (t.tip_ready)(&version))
         }
         // Nothing to click when only restarting failed: say what to do.
+        Phase::Restarted(Err(_)) => (Lucide::TriangleAlert, status(phase, t)),
         Phase::Failed(_) if phase.action() == Action::None => {
             (Lucide::TriangleAlert, status(phase, t))
         }
@@ -325,6 +331,14 @@ pub fn confirm_install(
     restart: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let title = (t(cx).confirm_title)(version);
+    let mut body = (t(cx).confirm_body)(updater::running());
+    if matches!(
+        updater::phase(cx).release().map(|release| release.asset),
+        Some(tern_updater::Asset::Deb | tern_updater::Asset::Arch)
+    ) {
+        body.push(' ');
+        body.push_str(t(cx).authorize_package);
+    }
     let restart = Rc::new(restart);
     let (later_focus, restart_focus) = (cx.focus_handle(), cx.focus_handle());
     window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -333,7 +347,7 @@ pub fn confirm_install(
         let (later_focus, restart_focus) = (later_focus.clone(), restart_focus.clone());
         tern_ui::surfaces::alert(alert, cx)
             .title(title.clone())
-            .description((t.confirm_body)(updater::running()))
+            .description(body.clone())
             .footer(
                 DialogFooter::new()
                     .child(tern_ui::surfaces::dialog_cancel(t.later).track_focus(&later_focus))
@@ -457,6 +471,7 @@ mod tests {
                 let phase = Phase::Restarted(Err(error));
                 assert_eq!(status(&phase, t), words);
                 assert_eq!(phase.action(), tern_updater::Action::Check);
+                assert!(phase.in_sidebar());
             }
         }
     }
