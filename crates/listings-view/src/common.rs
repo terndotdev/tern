@@ -190,7 +190,7 @@ pub(crate) fn empty(
     let state = look::empty_state(icon, title, None, cx).h_auto().child(
         div()
             .debug_selector(|| "listing-empty-hint".into())
-            .max_w(px(320.))
+            .max_w(rems(20.))
             .text_xs()
             .text_center()
             .text_color(cx.theme().muted_foreground)

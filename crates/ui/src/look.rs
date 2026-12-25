@@ -575,7 +575,9 @@ pub fn empty_state(
         .when_some(hint, |this, hint| {
             this.child(
                 div()
-                    .max_w(px(320.))
+                    // Grows with the text, so that a line holds about as much
+                    // at every text size.
+                    .max_w(rems(20.))
                     .text_xs()
                     .text_center()
                     .text_color(theme.muted_foreground)
