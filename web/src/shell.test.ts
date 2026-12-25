@@ -3,7 +3,7 @@ import type {
 	shell$ProjectShell,
 	shell$ThreadShell,
 } from "./protocol/generated";
-import { activity, isUnread, Shell } from "./shell";
+import { activity, hasLiveRun, isUnread, Shell } from "./shell";
 
 const date = "2026-12-01T00:00:00Z";
 const project: shell$ProjectShell = {
@@ -112,4 +112,42 @@ test("sorts by user activity and distinguishes approvals and unread completions"
 	expect(activity(completed)).toBe("done");
 	expect(isUnread(completed)).toBe(true);
 	expect(isUnread({ ...completed, status: "cancelled" })).toBe(false);
+});
+
+test("a completed thread waits on background work that wakes it", () => {
+	const completed = {
+		...thread,
+		status: "completed",
+		lastVisitedAt: date,
+		latestRunCompletedAt: "2026-12-02T00:00:00Z",
+	};
+	const watch = {
+		taskId: "pull-request-watch:github.com/o/r#1",
+		kind: "monitor",
+		awaited: true,
+	};
+	const build = { taskId: "build", kind: "command", awaited: true };
+	const subagent = { taskId: "agent", kind: "subagent" };
+	for (const task of [watch, build, subagent]) {
+		const waiting = { ...completed, pendingBackgroundTasks: [task] };
+		expect(activity(waiting)).toBe("waiting");
+		// A reply starts at once: no run is there to queue behind.
+		expect(hasLiveRun(waiting)).toBe(false);
+		expect(activity({ ...waiting, status: "failed" })).toBe("failed");
+		const shell = new Shell();
+		shell.apply({
+			kind: "snapshot",
+			snapshot: {
+				schemaVersion: 2,
+				snapshotSequence: 1,
+				projects: [project],
+				threads: [waiting],
+			},
+		});
+		expect(shell.groups().working).toEqual([waiting]);
+	}
+	const server = { taskId: "dev-server", kind: "command" };
+	for (const pendingBackgroundTasks of [[], [server]]) {
+		expect(activity({ ...completed, pendingBackgroundTasks })).toBe("done");
+	}
 });

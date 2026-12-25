@@ -9,7 +9,7 @@ import {
 	type thread$ThreadHistoryPage,
 } from "./protocol/generated";
 import { type RpcConnection, RpcError } from "./rpc";
-import { activity } from "./shell";
+import { activity, hasLiveRun } from "./shell";
 import type { messages } from "./status";
 import {
 	canAnswer,
@@ -270,7 +270,8 @@ export function ThreadView({
 		rpc && loadedRpc === rpc && view.synchronized && !streamError,
 	);
 	const state = activity(thread);
-	const running = state === "running";
+	// A thread that only waits on background work has no run to queue behind.
+	const running = !thread.pendingRuntimeRequest && hasLiveRun(thread);
 	const closed = view.closed || Boolean(thread.archivedAt || thread.deletedAt);
 	const reason = replyBlocked(
 		connected,

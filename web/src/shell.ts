@@ -117,7 +117,8 @@ export class Shell {
 			if (isSnoozed(thread)) snoozed.push(thread);
 			else if (thread.settledOverride === "settled") settled.push(thread);
 			else if (thread.pinnedAt) pinned.push(thread);
-			else if (activity(thread) === "running") working.push(thread);
+			else if (["running", "waiting"].includes(activity(thread)))
+				working.push(thread);
 			else group.threads.push(thread);
 		}
 		for (const group of groups.values()) {
@@ -245,18 +246,31 @@ export function isUnread(thread: Thread) {
 	);
 }
 
+export function hasLiveRun(thread: Thread) {
+	return ["queued", "preparing", "starting", "running", "waiting"].includes(
+		thread.status,
+	);
+}
+
+/** The rule of `waits_on_background_work` in crates/core/src/shell.rs. */
+function waitsOnBackgroundWork(thread: Thread) {
+	return (
+		thread.status !== "failed" &&
+		(thread.pendingBackgroundTasks ?? []).some(
+			(task) => task.awaited || task.kind === "subagent",
+		)
+	);
+}
+
 export function activity(thread: Thread) {
 	if (thread.pendingRuntimeRequest) {
 		return thread.pendingRuntimeRequest.kind === "user_input"
 			? "needsInput"
 			: "approval";
 	}
-	if (
-		["queued", "preparing", "starting", "running", "waiting"].includes(
-			thread.status,
-		)
-	)
-		return "running";
+	if (thread.status === "waiting" || waitsOnBackgroundWork(thread))
+		return "waiting";
+	if (hasLiveRun(thread)) return "running";
 	if (thread.status === "failed") return "failed";
 	if (thread.status === "completed" || thread.settledOverride === "settled")
 		return "done";
