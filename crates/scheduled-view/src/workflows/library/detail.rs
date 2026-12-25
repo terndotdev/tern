@@ -30,7 +30,7 @@ use super::super::run::{column, fact, facts, note, section, skeleton};
 use super::super::steps::{INDENT, stands_for};
 use super::super::text::t as page;
 use super::super::{Leave, flow, launcher, list, marks, names, open_pane, tabs};
-use super::text::t;
+use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
 
@@ -96,7 +96,10 @@ impl Shown<'_> {
                 let choices = choices.map_or(0, |question| question.choices.len());
                 [text.you_decide.into(), (text.choice_count)(choices)]
             }
-            WorkflowStepKind::Step => [kind(), text.only_reads.into()],
+            WorkflowStepKind::Step => {
+                let does = publishes(step, text).unwrap_or(text.only_reads);
+                [kind(), does.into()]
+            }
             _ => [kind(), String::new()],
         }
     }
@@ -126,8 +129,14 @@ fn mode_label(id: Option<&str>, cx: &App) -> String {
         .to_owned()
 }
 
-fn publishes(step: &WorkflowPlanStep) -> bool {
-    step.access.as_ref().is_some_and(|access| access.publishes)
+/// What is to be known of a `step` that can send something where others see it.
+/// The server itself only does right after a person confirmed what goes out.
+fn publishes(step: &WorkflowPlanStep, text: &Text) -> Option<&'static str> {
+    let access = step.access.as_ref().filter(|access| access.publishes);
+    access.map(|_| match step.kind {
+        WorkflowStepKind::Step => text.publishes_confirmed,
+        _ => text.publishes,
+    })
 }
 
 impl LibraryPane {
@@ -681,12 +690,12 @@ impl LibraryPane {
         let picked = shown.open.step() == Some(&step.name);
         let name = shown.names.step(&step.name).into_owned();
         let [may, who] = shown.lines(step, cx);
-        let publishes = publishes(step);
+        let publishes = publishes(step, text);
         let kind = (page(cx).step_kind)(step.kind).to_owned();
         let mut said = vec![name.clone(), kind, may.clone(), who.clone()];
         said.dedup();
         said.extend(stands_for.clone());
-        said.extend(publishes.then(|| text.publishes.to_owned()));
+        said.extend(publishes.filter(|words| *words != who).map(str::to_owned));
         said.retain(|line| !line.is_empty());
         let app = self.app.clone();
         // Picked again, it is let go of.
@@ -716,7 +725,7 @@ impl LibraryPane {
                     name,
                     theme.foreground,
                 )
-                .children(publishes.then(|| icon(Lucide::ShieldAlert, theme.warning))),
+                .children(publishes.map(|_| icon(Lucide::ShieldAlert, theme.warning))),
             )
             .child(line(may).children(stands_for.map(|many| div().flex_none().child(many))))
             .child(line(who))
@@ -886,7 +895,7 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
         (text.place, place),
         (
             text.publishing,
-            publishes(step).then(|| div().text_color(theme.warning).child(text.publishes)),
+            publishes(step, text).map(|words| div().text_color(theme.warning).child(words)),
         ),
         (text.question, asked),
         (text.choices, choices),
@@ -973,4 +982,29 @@ fn render_inputs(shown: &Shown, cx: &App) -> impl Iterator<Item = Div> + use<> {
         })
     });
     groups.into_iter().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::text::{EN, KO};
+    use super::{WorkflowPlanStep, publishes};
+
+    #[test]
+    fn a_step_says_whether_it_publishes_and_whether_a_person_confirms_it() {
+        let step = |kind: &str, publishes: bool| -> WorkflowPlanStep {
+            let access = json!({ "publishes": publishes });
+            let step = json!({ "name": "open", "kind": kind, "access": access, "next": [] });
+            serde_json::from_value(step).unwrap()
+        };
+        for text in [&EN, &KO] {
+            assert_eq!(publishes(&step("step", false), text), None);
+            assert_eq!(publishes(&step("agent", false), text), None);
+            let confirmed = publishes(&step("step", true), text);
+            assert_eq!(confirmed, Some(text.publishes_confirmed));
+            let unasked = publishes(&step("agent", true), text);
+            assert_eq!(unasked, Some(text.publishes));
+        }
+    }
 }

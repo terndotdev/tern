@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::TokioIo;
 use jiff::{SignedDuration, Timestamp};
@@ -27,7 +27,7 @@ const SAVE: &str = "workflows.saveTrigger";
 const TOKEN: &str = "fixture-token";
 
 /// What the lock holds, also once a test failed with it.
-fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -67,6 +67,70 @@ impl Item {
     }
 }
 
+/// What a GitHub of the test's own is asked.
+pub(super) struct Asked {
+    pub(super) method: Method,
+    /// Such as `{REPOSITORY}/issues`, and `/api/graphql`.
+    pub(super) path: String,
+    pub(super) query: String,
+    pub(super) body: Value,
+}
+
+/// The path of `acme/demo` in the REST API of a GitHub Enterprise.
+pub(super) const REPOSITORY: &str = "/api/v3/repos/acme/demo";
+
+/// Answers as a GitHub Enterprise on loopback what `about` has, and nothing it has none for.
+/// Returns its host with the client that reads it and nothing else.
+pub(super) async fn loopback(
+    about: impl Fn(&Asked) -> Option<Value> + Send + Sync + 'static,
+) -> TestResult<(String, GitHub)> {
+    let (roots, acceptor) = tls::loopback()?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let host = listener.local_addr()?.to_string();
+    let about = Arc::new(about);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, about) = (acceptor.clone(), about.clone());
+            tokio::spawn(async move {
+                let stream = acceptor.accept(stream).await?;
+                let service = service_fn(|request| answer(request, &*about));
+                let served = http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(TokioIo::new(stream), service);
+                served.await.map_err(std::io::Error::other)
+            });
+        }
+    });
+    // Its own environment, in which no sign-in of this computer is.
+    let credentials = [("GH_HOST", host.as_str()), ("GH_ENTERPRISE_TOKEN", TOKEN)];
+    let credentials = credentials.map(|(name, value)| (name.into(), OsString::from(value)));
+    let http = Http::new(roots, Matcher::builder().build());
+    Ok((host, GitHub::new(http, Credentials::new(credentials, None))))
+}
+
+async fn answer(
+    request: Request<Incoming>,
+    about: impl Fn(&Asked) -> Option<Value>,
+) -> Result<Response<Full<Bytes>>, hyper::Error> {
+    let signed = request.headers()["authorization"] == format!("Bearer {TOKEN}").as_str();
+    let (parts, body) = request.into_parts();
+    let body = body.collect().await?.to_bytes();
+    let asked = Asked {
+        method: parts.method,
+        path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or_default().to_owned(),
+        body: serde_json::from_slice(&body).unwrap_or_default(),
+    };
+    let answer = signed.then(|| about(&asked)).flatten();
+    let mut response = Response::new(Full::new(Bytes::from(
+        answer.clone().unwrap_or_default().to_string(),
+    )));
+    if answer.is_none() {
+        *response.status_mut() = StatusCode::NOT_FOUND;
+    }
+    Ok(response)
+}
+
 /// The repository `acme/demo` on a GitHub Enterprise of the test's own, where `owner` can write.
 #[derive(Default)]
 struct Forge {
@@ -76,58 +140,18 @@ struct Forge {
 }
 
 impl Forge {
-    /// Serves it on loopback, and returns its host with the client that reads it and nothing else.
-    async fn serve(self: &Arc<Self>) -> TestResult<(String, GitHub)> {
-        let (roots, acceptor) = tls::loopback()?;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let host = listener.local_addr()?.to_string();
-        let forge = self.clone();
-        tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let (acceptor, forge) = (acceptor.clone(), forge.clone());
-                tokio::spawn(async move {
-                    let stream = acceptor.accept(stream).await?;
-                    let service = service_fn(|request| forge.answer(request));
-                    let served = http1::Builder::new()
-                        .keep_alive(false)
-                        .serve_connection(TokioIo::new(stream), service);
-                    served.await.map_err(std::io::Error::other)
-                });
-            }
-        });
-        // Its own environment, in which no sign-in of this computer is.
-        let credentials = [("GH_HOST", host.as_str()), ("GH_ENTERPRISE_TOKEN", TOKEN)];
-        let credentials = credentials.map(|(name, value)| (name.into(), OsString::from(value)));
-        let http = Http::new(roots, Matcher::builder().build());
-        Ok((host, GitHub::new(http, Credentials::new(credentials, None))))
-    }
-
-    async fn answer(
-        &self,
-        request: Request<Incoming>,
-    ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-        let signed = request.headers()["authorization"] == format!("Bearer {TOKEN}").as_str();
-        let (parts, body) = request.into_parts();
-        let body = body.collect().await?.to_bytes();
-        let body = serde_json::from_slice(&body).unwrap_or_default();
-        let path = parts.uri.path().replacen("/api/v3/repos/acme/demo/", "", 1);
-        let query = parts.uri.query().unwrap_or_default();
-        let answer = signed.then(|| self.about(&path, query, &body)).flatten();
-        let mut response = Response::new(Full::new(Bytes::from(
-            answer.clone().unwrap_or_default().to_string(),
-        )));
-        if answer.is_none() {
-            *response.status_mut() = StatusCode::NOT_FOUND;
-        }
-        Ok(response)
-    }
-
     fn at(&self, seconds: i64) -> Timestamp {
         *locked(&self.since) + SignedDuration::from_secs(seconds)
     }
 
-    fn about(&self, path: &str, query: &str, body: &Value) -> Option<Value> {
-        if path == "issues" {
+    fn about(
+        &self,
+        Asked {
+            path, query, body, ..
+        }: &Asked,
+    ) -> Option<Value> {
+        let path = path.replacen(REPOSITORY, "", 1);
+        if path == "/issues" {
             return self.page(query);
         }
         if path == "/api/graphql" {
@@ -145,7 +169,7 @@ impl Forge {
             return Some(json!({ "data": { "repository": { "issueOrPullRequest": item } } }));
         }
         let login = path
-            .strip_prefix("collaborators/")?
+            .strip_prefix("/collaborators/")?
             .strip_suffix("/permission")?;
         let permission = if login == "owner" { "write" } else { "read" };
         Some(json!({ "permission": permission }))
@@ -234,7 +258,8 @@ fn labelled(more: Value) -> Value {
 /// and the client that reads it.
 async fn watched(root: &Path) -> TestResult<(Server, Arc<Forge>, String, GitHub)> {
     let forge = Arc::new(Forge::default());
-    let (host, github) = forge.serve().await?;
+    let answers = forge.clone();
+    let (host, github) = loopback(move |asked| answers.about(asked)).await?;
     let server = Server::start(root, templates(), true).await?;
     server.own.source_control.enable_github(github.clone());
     let project = root.join("p");

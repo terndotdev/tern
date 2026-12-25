@@ -185,6 +185,10 @@ impl Executor for Fake {
         })
     }
 
+    fn unchanged(&self, _run_id: String, _approved: Value) -> Boxed<Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn stop(&self, thread: StepThread) -> Boxed<()> {
         self.stopped.lock().unwrap().push(thread);
         Box::pin(async {})
@@ -252,6 +256,7 @@ fn templates(versions: &[u32]) -> Templates {
     all.push(fan_out_tests::template());
     all.extend(pools_tests::templates());
     all.extend(triggers_tests::templates());
+    all.push(publishing_tests::template());
     Templates::new(all)
 }
 
@@ -885,6 +890,9 @@ mod parallel_tests;
 #[cfg(test)]
 #[path = "pools_tests.rs"]
 mod pools_tests;
+#[cfg(test)]
+#[path = "publishing_tests.rs"]
+mod publishing_tests;
 #[cfg(test)]
 #[path = "questions_tests.rs"]
 mod question_tests;

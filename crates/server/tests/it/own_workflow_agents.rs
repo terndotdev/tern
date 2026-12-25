@@ -103,7 +103,7 @@ impl Server {
             store.clone(),
             worktrees.clone(),
             environment,
-            Arc::new(BuiltinSteps::new(worktrees.clone())),
+            Arc::new(BuiltinSteps::new(worktrees.clone(), own.vcs.clone())),
         );
         let template = |workflow, plan: fn(&Value) -> Result<Plan, String>| {
             Template::new(workflow, 1, &[], plan)

@@ -26,7 +26,7 @@ impl Upstream {
 pub(super) struct Destination {
     pub remote: String,
     pub branch: String,
-    track: bool,
+    pub track: bool,
     separate: bool,
     upstream: Option<Upstream>,
 }

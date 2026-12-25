@@ -12,6 +12,7 @@ use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::decisions::{Evidence, Finding, Stage};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
+use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide, SkeletonShape};
 
 use super::Decisions;
@@ -145,9 +146,7 @@ impl Decisions {
             .children(question.text.as_ref().map(|body| {
                 let id = format!("workflow-question-text-{}", question.question_id);
                 let names = self.names(&question.run_id, cx);
-                let body =
-                    TextView::markdown(SharedString::from(id), names.text(body).into_owned());
-                div().text_sm().child(words(body))
+                render_text(id.into(), names.text(body).into_owned(), cx)
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))
@@ -350,6 +349,25 @@ impl Decisions {
             .children(body.map(|body| div().w_full().text_sm().child(body)))
             .children(fold.map(|fold| h_flex().child(fold)))
     }
+}
+
+/// The Markdown `text` of a question, its code in the conversation's blocks,
+/// whose buttons are stops of the page.
+fn render_text(id: SharedString, text: String, cx: &Context<Decisions>) -> Div {
+    let decisions = cx.weak_entity();
+    let document = id.clone();
+    let body = TextView::markdown(id, text)
+        .markdown_block_parser(code_block::parse)
+        .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
+            let block = code_block::render(&document, node, Extras::default(), window, cx);
+            let Some(decisions) = decisions.upgrade() else {
+                return block;
+            };
+            let id = format!("{document}-code-{}", code_block::start(node));
+            let block = decisions.read(cx).stops.group(id, block, cx);
+            block.into_any_element()
+        });
+    div().text_sm().child(words(body))
 }
 
 fn title(question: &WorkflowQuestion, names: Names) -> Div {

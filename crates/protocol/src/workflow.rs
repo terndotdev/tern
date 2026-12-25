@@ -435,7 +435,7 @@ pub struct WorkflowFanOut {
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowStepAccess {
     /// The access mode its agent works in. `None` for work the server does
-    /// itself, which only reads, and when an earlier step decides it.
+    /// itself, and when an earlier step decides it.
     #[serde(default)]
     pub runtime_mode: Option<String>,
     /// The run's own worktree its agent works in, by the plan's name for it.
@@ -444,8 +444,10 @@ pub struct WorkflowStepAccess {
     /// the step and the worker's number.
     #[serde(default)]
     pub worktree: Option<String>,
-    /// Whether it may send something where others see it without a person
-    /// being asked then, so no schedule starts its workflow.
+    /// Whether it may send something where others see it, so no schedule starts
+    /// its workflow. An agent's step does so without a person being asked
+    /// then. Work the server does itself comes right after a question whose
+    /// answer confirms what is sent, and otherwise only reads.
     pub publishes: bool,
 }
 

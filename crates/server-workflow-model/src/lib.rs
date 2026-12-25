@@ -1,11 +1,13 @@
 //! What tern's workflows decide without I/O (`pure`): the execution [`plan`] a run follows, the
 //! shape an agent step [`returns`] its result in, which issues and pull requests on [`github`]
-//! start one, and the names the records of runs, steps and worktrees are kept under.
+//! start one, what a [`pull_request`] of its own is published as, and the names the
+//! records of runs, steps and worktrees are kept under.
 //! `tern-server-scheduled` builds the plans, carries them out and re-exports these where it uses
 //! them.
 
 pub mod github;
 pub mod plan;
+pub mod pull_request;
 pub mod returns;
 pub mod unseen;
 

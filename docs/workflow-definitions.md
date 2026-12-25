@@ -2,9 +2,9 @@
 
 A workflow definition is a JSON file that says which agents work on something, in which order, and what a person decides on the way. tern compiles it to the same plan its own workflows have ([Second opinion](server-orchestration.md#the-second-opinion-workflow) and the others), so one engine carries both out.
 
-A definition is data. Its steps are an agent's turn, a question to a person, or one of two operations tern has. None is a shell command, a Node program or a script, and a field tern does not know is refused.
+A definition is data. Its steps are an agent's turn, a question to a person, or one of tern's own operations. None is a shell command, a Node program or a script, and a field tern does not know is refused.
 
-[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json) and [`split.json`](../crates/server-scheduled/src/workflows/definitions/split.json), which has one agent split the work and one make each part, are whole ones, and tern's tests compile them. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
+[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json), [`split.json`](../crates/server-scheduled/src/workflows/definitions/split.json), which has one agent split the work and one make each part, and [`publish.json`](../crates/server-scheduled/src/workflows/definitions/publish.json), which opens a pull request, are whole ones, and tern's tests compile them. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
 
 ## Drafts and approval
 
@@ -23,6 +23,16 @@ A run keeps the definition it started with, and its hash, in tern's column `tern
 
 A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule, GitHub and an agent start only what publishes nothing, an agent also nothing above its own thread's mode, and a person can give steps other agents.
 
+## Publishing
+
+One operation sends something where others see it: `pull-request.create`. Its definition cannot make it do so by itself, however it is written.
+
+- **The question is part of the plan.** The compiler puts `<id>/prepare` and the question `<id>/confirm` before the step that publishes, and `Plan::validate` refuses a plan in which anything but a choice that approves something leads to a step of the server's own that publishes. So the steps a person approves the definition by, and the flow of each run, show the question before the step marked as publishing (`access.publishes`).
+- **What is confirmed is what goes out.** The answer keeps the draft: the repository, the branches, the title, the text, the commit and the tree of the worktree's files. It is refused when any file changed since the question was asked, and what is pushed is that tree, whatever happened in the worktree afterwards.
+- **Only a person starts it**, as [any workflow that publishes](#runs).
+
+How it is pushed is in [Pull requests a run publishes](server-orchestration.md#pull-requests-a-run-publishes).
+
 ## The file
 
-[`guide.md`](../crates/server-scheduled/src/workflows/definitions/guide.md) describes every field, and how a definition gets from a draft to a run. Agents read the same text with the tool `workflow_guide`, together with the two examples above, so there is one description of the format. Change it there when the format changes.
+[`guide.md`](../crates/server-scheduled/src/workflows/definitions/guide.md) describes every field, and how a definition gets from a draft to a run. Agents read the same text with the tool `workflow_guide`, together with the examples above, so there is one description of the format. Change it there when the format changes.

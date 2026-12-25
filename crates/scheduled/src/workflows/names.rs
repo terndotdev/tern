@@ -10,7 +10,10 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 use tern_providers_interface::ModelChoice;
 
-use texts::{Choice, HELD, NUMBERED, PARTS, Sentence, TEXTS, Texts, Words};
+use texts::{
+    CONFIRM_CHOICES, CONFIRM_ENDINGS, CONFIRM_LINES, CONFIRM_QUESTIONS, Choice, HELD, NUMBERED,
+    PARTS, Sentence, TEXTS, Texts, Words,
+};
 
 mod texts;
 
@@ -150,31 +153,39 @@ impl<'a> Names<'a> {
 
     /// What a question asks, whose title the server sent.
     pub fn question<'s>(&self, title: &'s str) -> Cow<'s, str> {
-        let known = self
-            .texts
-            .map(|texts| std::slice::from_ref(&texts.question));
-        self.reworded(title, known.unwrap_or_default())
+        let known = self.texts.map_or(CONFIRM_QUESTIONS, |texts| {
+            std::slice::from_ref(&texts.question)
+        });
+        self.reworded(title, known)
     }
 
     /// What a question goes by, or a step came to, which the server sent as
     /// `text`: Markdown, in which each line that is the server's own stays one.
-    /// What an agent wrote in it stays as it is.
+    /// What an agent wrote in it stays as it is, and so does all that is in a
+    /// code fence.
     pub fn text<'s>(&self, text: &'s str) -> Cow<'s, str> {
-        let known = self.texts.map_or(&[][..], |texts| texts.lines);
+        let known = match self.texts {
+            Some(texts) => texts.lines,
+            None if is_confirmed(text) => CONFIRM_LINES,
+            None => &[],
+        };
         if known.is_empty() {
             return text.into();
         }
-        let lines = text
-            .split('\n')
-            .map(|line| match self.reworded(line, known) {
-                Cow::Owned(words) => Cow::Owned(words + LINE_BREAK),
-                line => line,
-            });
+        let mut fence = None;
+        let lines = text.split('\n').map(|line| {
+            let is_code = fence.is_some();
+            fence = fence_after(fence, line);
+            match self.reworded(line, known) {
+                Cow::Owned(words) if !is_code => Cow::Owned(words + LINE_BREAK),
+                _ => Cow::Borrowed(line),
+            }
+        });
         lines.collect::<Vec<_>>().join("\n").into()
     }
 
     fn known_choice(&self, value: &str) -> Option<&'static Choice> {
-        let choices = self.texts?.choices;
+        let choices = self.texts.map_or(CONFIRM_CHOICES, |texts| texts.choices);
         choices.iter().find(|choice| choice.value == value)
     }
 
@@ -199,7 +210,7 @@ impl<'a> Names<'a> {
 
     /// Why the run ended or waits, which the server sent as `detail`.
     pub fn detail<'s>(&self, detail: &'s str) -> Cow<'s, str> {
-        let endings = self.texts.map_or(&[][..], |texts| texts.endings);
+        let endings = self.texts.map_or(CONFIRM_ENDINGS, |texts| texts.endings);
         self.reworded(detail, endings.iter().chain(HELD))
     }
 
@@ -247,6 +258,35 @@ impl<'a> Names<'a> {
     {
         let model = self.models.iter().find(|model| model.slug == slug);
         model.map_or(slug, |model| &model.name)
+    }
+}
+
+/// Whether `text` is what the server has a person confirm before it publishes,
+/// which starts with where that goes. Any other text of a user's own workflow
+/// is the user's or an agent's.
+fn is_confirmed(text: &str) -> bool {
+    let first = text.split('\n').next().zip(CONFIRM_LINES.first());
+    first.is_some_and(|(line, where_to)| read(where_to.said, line).is_some())
+}
+
+/// The marks of the code fence that is open after `line`, when `open` was
+/// before it, as Markdown has it.
+fn fence_after<'s>(open: Option<&'s str>, line: &'s str) -> Option<&'s str> {
+    let bare = line.trim_start_matches(' ');
+    let mark = bare.chars().next().filter(|mark| matches!(mark, '`' | '~'));
+    // Further in, it is a line of code of its own.
+    let mark = mark.filter(|_| line.len() - bare.len() <= 3);
+    let after = mark.map_or(bare, |mark| bare.trim_start_matches(mark));
+    let marks = &bare[..bare.len() - after.len()];
+    match open {
+        Some(open) => {
+            let closes = marks.starts_with(open) && after.trim().is_empty();
+            (!closes).then_some(open)
+        }
+        None => {
+            let opens = marks.len() >= 3 && !(mark == Some('`') && after.contains('`'));
+            opens.then_some(marks)
+        }
     }
 }
 

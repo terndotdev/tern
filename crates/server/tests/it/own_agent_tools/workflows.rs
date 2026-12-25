@@ -220,7 +220,7 @@ async fn an_agent_drafts_a_definition_that_starts_nothing_until_a_person_approve
     let guide = success(&guide);
     assert!(text(&guide["guide"]).contains("forEach"));
     let mut whole = guide["examples"].as_array().ok_or("no examples")?.clone();
-    assert_eq!(whole.len(), 2);
+    assert_eq!(whole.len(), 3);
     whole.push(note("note", "approval-required"));
     let save = "save_workflow_draft";
     let only_check = |definition: Value| json!({ "definition": definition, "validateOnly": true });

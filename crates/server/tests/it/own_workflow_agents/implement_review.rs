@@ -7,9 +7,9 @@ use tern_server_scheduled::workflows::templates::implement_review::{
     ACCEPT, ANOTHER, CHANGES, DECIDE, IMPLEMENT, REVIEW, STOP, WORKFLOW,
 };
 
-use super::worktrees::{Repository, said};
+use super::worktrees::Repository;
 use super::*;
-use crate::common::git;
+use crate::common::{git, said};
 
 const BRIEF: &str = "Greet people by name.";
 const CHECK: &str = "Run the greeting's tests.";

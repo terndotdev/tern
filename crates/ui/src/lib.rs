@@ -10,6 +10,7 @@
 pub mod assets;
 pub mod avatar;
 pub mod banner;
+pub mod code_block;
 pub mod copy_feedback;
 pub mod find_bar;
 pub mod github_label;

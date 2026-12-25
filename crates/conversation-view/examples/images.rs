@@ -16,7 +16,8 @@ use gpui_kit::*;
 use tern_conversation::image_viewer::{self as logic, ImageFacts};
 use tern_conversation_view::file_panel::{FileMenu, FilePanel, ToggleFilePreview};
 use tern_conversation_view::images::{self, ImageHost, Items, SentImages, Source, ViewerItem};
-use tern_conversation_view::{code_block, viewer};
+use tern_conversation_view::viewer;
+use tern_ui::code_block::{self, Extras};
 use tern_ui::text;
 
 /// An answer with a code block and images, as an agent writes one. The
@@ -218,7 +219,7 @@ impl Render for Example {
             ))
             .markdown_block_parser(code_block::parse)
             .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-                code_block::render(&message, node, None, None, window, cx)
+                code_block::render(&message, node, Extras::default(), window, cx)
             })
             .plugin(images::InlineMedia::new(media.clone()))
             .markdown_block_parser(images::parse_media)

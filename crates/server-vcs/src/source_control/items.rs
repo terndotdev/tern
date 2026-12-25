@@ -88,7 +88,7 @@ impl GitHub for Items {
 
 impl Repository {
     /// `owner/name`, behind its host when that is not github.com.
-    fn in_full(&self) -> String {
+    pub(super) fn in_full(&self) -> String {
         let Self { host, owner, name } = self;
         match host.as_str() {
             "github.com" => format!("{owner}/{name}"),

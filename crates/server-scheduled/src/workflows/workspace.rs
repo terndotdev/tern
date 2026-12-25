@@ -14,10 +14,12 @@
 //!   something else checked out fails the step: nothing is put in its place.
 //! - What a run changed in one is read, and checked before a person's approval of it counts, by the
 //!   exact contents ([`changes`]).
+//! - A pull request goes out from one only as a person confirmed it ([`publish`]).
 //! - What a run made stays when it ends, however it ends. Only a person removes it, one at a time
 //!   ([`Workspaces::remove`]), and only when nothing in it can be lost.
 
 pub mod changes;
+pub mod publish;
 mod record;
 
 use std::collections::HashSet;

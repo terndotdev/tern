@@ -372,6 +372,68 @@ pub(super) static PARTS: &[(&str, &[Sentence])] = &[
     ),
 ];
 
+/// What the server asks before it publishes a pull request
+/// (`crates/server-workflow-model/src/pull_request.rs`), which a user's own
+/// workflow can have it do. `confirm.json` has all that it asks, so a test
+/// there and one here fail when one side misses something of the other.
+pub(super) static CONFIRM_QUESTIONS: &[Sentence] = &[
+    as_said(
+        "Open a pull request in {repository}?",
+        "{repository}에 풀 리퀘스트를 열까요?",
+    ),
+    as_said(
+        "Update the pull request #{number} in {repository}?",
+        "{repository}의 #{number} 풀 리퀘스트를 업데이트할까요?",
+    ),
+];
+
+/// What the server says around what goes out, which is in code fences. The first
+/// one starts every such text.
+pub(super) static CONFIRM_LINES: &[Sentence] = &[
+    as_said(
+        "From the branch {branch} into {base}.",
+        "브랜치: {branch} → {base}",
+    ),
+    as_said("Changes: {size}.", "변경 내용: {size}"),
+    as_said(
+        "The branch is pushed to {head}.",
+        "{head}에 브랜치를 푸시해요.",
+    ),
+    as_said("The commits that are pushed:", "푸시할 커밋:"),
+    as_said(
+        "What is not committed yet is committed first, with the title as its message.",
+        "아직 커밋하지 않은 변경 사항은 풀 리퀘스트 제목을 커밋 메시지로 먼저 커밋해요.",
+    ),
+    as_said("The title and the description:", "제목과 설명:"),
+    as_said("The title, without a description:", "제목 (설명 없음):"),
+    as_said(
+        "The title. The description stays as it is:",
+        "제목 (기존 설명 유지):",
+    ),
+];
+
+pub(super) static CONFIRM_CHOICES: &[Choice] = &[
+    Choice {
+        value: "publish-pull-request",
+        name: ["Publish", "게시"],
+        means: as_said(
+            "The branch is pushed and the pull request published, exactly as shown.",
+            "확인한 내용 그대로 브랜치를 푸시하고 풀 리퀘스트를 게시해요.",
+        ),
+    },
+    Choice {
+        value: "leave-unpublished",
+        name: ["Don't publish", "게시 안 함"],
+        means: as_said("Nothing is published.", "아무것도 게시하지 않아요."),
+    },
+];
+
+/// Why a run ended that asked and was not told to publish.
+pub(super) static CONFIRM_ENDINGS: &[Sentence] = &[as_said(
+    "The pull request was not confirmed, so nothing was published.",
+    "풀 리퀘스트 게시가 확인되지 않아 아무것도 게시하지 않았어요.",
+)];
+
 /// What the server's engine says of a run of any workflow that waits for a
 /// person or that one ended (`crates/server-scheduled/src/workflows/engine.rs`).
 /// The reason in it stays in the words of what failed.

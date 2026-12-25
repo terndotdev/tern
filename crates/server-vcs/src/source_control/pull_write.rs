@@ -1,8 +1,11 @@
-//! GitHub repository selection, open-PR lookup and creation for the Git action.
+//! GitHub repository selection, open-PR lookup, creation and update for the Git action and for
+//! workflows.
 
 use std::sync::Arc;
 
+use hyper::Method;
 use serde_json::{Value, json};
+use tern_server_workflow_model::pull_request::Draft;
 
 use super::github::Error;
 use super::repository::{Reads, Repository};
@@ -115,25 +118,12 @@ impl PullWriter {
     }
 
     pub async fn create(&self, base: &str, generated: &Value) -> Result<Value, Error> {
-        let head = if self.cross_repository() {
-            format!("{}:{}", self.head.owner, self.branch)
-        } else {
-            self.branch.clone()
-        };
-        let mut body = json!({"base": base, "head": head, "title": generated["title"], "body": generated["body"], "maintainer_can_modify": true});
-        if self.cross_repository() && self.head.owner.eq_ignore_ascii_case(&self.target.owner) {
-            body["head_repo"] = json!(self.head.name);
-        }
-        let response = self
-            .reads
-            .client
-            .post(&self.target.host, &format!("{}/pulls", self.path()), body)
+        let row = self
+            .open(base, &generated["title"], &generated["body"])
             .await?;
         let mut result = json!({"status": "created"});
-        if let (Some(number), Some(url)) = (
-            response.body["number"].as_u64(),
-            response.body["html_url"].as_str(),
-        ) && number > 0
+        if let (Some(number), Some(url)) = (row["number"].as_u64(), row["html_url"].as_str())
+            && number > 0
             && !url.is_empty()
         {
             result["url"] = json!(url);
@@ -143,5 +133,66 @@ impl PullWriter {
         result["headBranch"] = json!(self.branch);
         result["title"] = generated["title"].clone();
         Ok(result)
+    }
+
+    /// Opens the pull request, and answers it as GitHub's REST API has it.
+    async fn open(&self, base: &str, title: &Value, body: &Value) -> Result<Value, Error> {
+        let head = if self.cross_repository() {
+            format!("{}:{}", self.head.owner, self.branch)
+        } else {
+            self.branch.clone()
+        };
+        let mut request = json!({"base": base, "head": head, "title": title, "body": body, "maintainer_can_modify": true});
+        if self.cross_repository() && self.head.owner.eq_ignore_ascii_case(&self.target.owner) {
+            request["head_repo"] = json!(self.head.name);
+        }
+        let response = self
+            .reads
+            .client
+            .post(
+                &self.target.host,
+                &format!("{}/pulls", self.path()),
+                request,
+            )
+            .await?;
+        Ok(response.body)
+    }
+
+    /// The repository the pull request is in, and the one its branch is pushed to.
+    pub fn repositories(&self) -> [String; 2] {
+        [self.target.in_full(), self.head.in_full()]
+    }
+
+    /// Whether the pull request's repository has the branch `name`.
+    pub async fn has_branch(&self, name: &str) -> Result<bool, Error> {
+        let query = "query PullRequestBase($owner:String!,$name:String!,$branch:String!){\
+            repository(owner:$owner name:$name){ref(qualifiedName:$branch){name}}}";
+        let variables = json!({
+            "owner": self.target.owner, "name": self.target.name,
+            "branch": format!("refs/heads/{name}"),
+        });
+        let client = &self.reads.client;
+        let answer = client.graphql(&self.target.host, query, variables).await?;
+        Ok(!answer.body["data"]["repository"]["ref"].is_null())
+    }
+
+    /// Has the pull request of the branch say what the `draft` does, and answers it as GitHub's
+    /// REST API has it. Updates the one that is `existing`, and opens one otherwise.
+    pub async fn save(&self, existing: Option<&Value>, draft: &Draft) -> Result<Value, Error> {
+        let (base, title, body) = (&draft.route.base, json!(draft.title), json!(draft.body));
+        let Some(existing) = existing else {
+            return self.open(base, &title, &body).await;
+        };
+        let mut request = json!({ "title": title });
+        if !draft.body.is_empty() {
+            request["body"] = body;
+        }
+        if existing["baseBranch"] != *base {
+            request["base"] = json!(base);
+        }
+        let path = format!("{}/pulls/{}", self.path(), existing["number"]);
+        let client = self.reads.client.authorize(&self.target.host).await?;
+        let response = client.write_issue(&path, Method::PATCH, request).await?;
+        Ok(response.body)
     }
 }

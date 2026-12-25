@@ -43,6 +43,8 @@ pub const GUIDE: &str = include_str!("definitions/guide.md");
 pub const EXAMPLE: &str = include_str!("definitions/example.json");
 /// Another, in which one agent splits the work and one makes each part.
 pub const SPLIT: &str = include_str!("definitions/split.json");
+/// One whose agent's work goes out as a pull request that a person confirms.
+pub const PUBLISHING: &str = include_str!("definitions/publish.json");
 
 /// What the name of a defined workflow starts with.
 pub const DEFINED: &str = "custom/";

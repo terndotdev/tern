@@ -1,6 +1,6 @@
 # Writing a workflow
 
-A workflow definition is a JSON file that says which agents work on something, in which order, and what a person decides on the way. It is data: its steps are an agent's turn, a question to a person, or one of two operations tern has. None is a shell command, a Node program or a script, and a field tern does not know is refused.
+A workflow definition is a JSON file that says which agents work on something, in which order, and what a person decides on the way. It is data: its steps are an agent's turn, a question to a person, or one of tern's own operations. None is a shell command, a Node program or a script, and a field tern does not know is refused.
 
 ## From draft to run
 
@@ -18,6 +18,7 @@ To change a definition, read it with `read_workflow_definition`, change its `con
 - **Let each agent do as little as its step needs.** Give a step that only reads `approval-required`. You can start a run only when none of its agents works in a mode above your own thread's, and none can publish.
 - **Put what the run works on in `quotes`, not in the prompt.** The prompt is what the person approves, so it has to say by itself what the agent does.
 - **Ask a person before what cannot be taken back**, and let an `ask` step name what it approves.
+- **Leave publishing to `pull-request.create`**, which has a person confirm exactly what goes out. Tell the agents before it to publish nothing.
 - **Agents who answer the same question work apart**, in `branches`, so one does not follow the other. A step after the `join` compares them.
 - **Work that falls into parts goes to one agent for each**, with `forEach`, when only an earlier agent can say what the parts are. Give each `"worktree": "own"` if it changes files, and have a later step merge them.
 - **Say what each step hands on**: how the answer is laid out, and what to say when there is nothing to find. Use `returns` when a later step reads a part of it, or the run goes on by it.
@@ -33,7 +34,7 @@ To change a definition, read it with `read_workflow_definition`, change its `con
 | `inputs` | What a start gives: `name`, `type` (`project` or `text`), `required`, `maxLength` and `description`. A definition with an agent has one `project`. |
 | `roles` | The agents, by `name`, with a `description`. `agent` is the one the role has when a start names no other (`instanceId`, `model` and `options`); a role without it takes the project's own model. A start gives a role another agent as an input of its name. |
 | `start` | The first step, or branches (see Next) |
-| `steps` | At most 50, each with an `id` and exactly one of `agent`, `ask` and `do`. One with `agent` can have `forEach`. |
+| `steps` | At most 50, each with an `id` and exactly one of `agent`, `ask` and `do`. One with `agent` can have `forEach`, and one that does `pull-request.create` can have `unconfirmed`. |
 
 A definition is at most 100 KiB long. It has nothing in it that an agent reads and a person would not see, so control characters, the characters that turn the direction of text and Unicode's invisible tags are refused.
 
@@ -108,6 +109,10 @@ A question to a person. It has a `title`, a `text` (words, or where they are fro
 
 - `worktree-changes` with `{ "step": … }` reads what that agent's worktree holds: `patch`, `files`, `added`, `deleted`, `branch`, `baseRef` and `baseCommit`. Of a step with `forEach` it has the first four, for all the worktrees together, and no question can approve it: have an agent merge them first.
 - `summarize-review` with `{ "work": …, "changes": …, "review": …, "last": false }` says how a round of work and its review went, as Implement and review does. It reads the last lines of the two agents, `Verification: passed`, `failed` or `not run` and `Review: clean` or `findings`, so their prompts ask for them. An agent whose step `returns` something says it there instead, in a required text `verification` or `review` whose `enum` has only those words. Its fields are `result` (`to-fix`, `clean` or `unclear`), `verification`, `review` and `text`, which is what a person reads. With `last`, the text says that no round follows.
+- `pull-request.create` with `{ "changes": …, "title": …, "body": …, "base": … }` publishes what a `worktree-changes` step read as a pull request on GitHub, or updates the open one of the worktree's branch. `title`, `body` and `base` are words or where they are from, and the last two can be left out: an open pull request then keeps its description and its base, and a new one has none and goes into the branch the worktree started from.
+  - **A person confirms each one first.** The step stands for three in the plan: `<id>/prepare` works out what would go out, `<id>/confirm` shows a person where it goes, its commits, how much changed, its title and its text, and `<id>` publishes exactly that. Nothing leaves out the question or answers it for them, so only a person starts a definition with this step: no schedule, GitHub trigger or agent does.
+  - `unconfirmed` beside `with` is where the run goes when they leave it or the question is withdrawn. It stops without one.
+  - tern commits what is not committed yet, with the title as the message, and pushes without force and without the repository's Git hooks. Its fields are `result` (`opened` or `updated`), `url`, `number`, `repository`, `branch`, `base`, `commit` and `title`.
 
 ### Next
 

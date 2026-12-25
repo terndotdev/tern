@@ -185,7 +185,7 @@ impl Workspaces {
     }
 
     /// The run's worktree `name`, once it is surely still the run's.
-    async fn usable(&self, run_id: &str, name: &str) -> Result<Worktree, String> {
+    pub(super) async fn usable(&self, run_id: &str, name: &str) -> Result<Worktree, String> {
         let worktree = self.current(run_id, name).await?;
         let project = self
             .project(&worktree.project_id)

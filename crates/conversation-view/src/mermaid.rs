@@ -13,11 +13,12 @@ use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, markdown_ast
 use gpui_kit::component::{ActiveTheme as _, Selectable as _};
 use gpui_kit::*;
 use tern_conversation::mermaid::{self, Palette};
+use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide};
 use tern_ui::pictures::{Key, Picture};
 
-use crate::code_block::{self, CodeFind, Extras};
 use crate::file_panel::drawing;
+use crate::find_marks::CodeFind;
 use crate::text::t;
 
 /// The name diagrams parse under.
@@ -42,7 +43,7 @@ struct Diagram {
 /// nodes are left to the next parser.
 pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
     let source = mermaid::source(node)?;
-    let code = crate::code_block::parse(node, parse)?;
+    let code = code_block::parse(node, parse)?;
     let markdown = parse.node_source(node).unwrap_or_default().to_owned();
     let closed = code_block::is_closed(&markdown, source);
     Some(
@@ -70,19 +71,14 @@ pub fn render(
     let Some(diagram) = node.data::<Diagram>() else {
         return div().into_any_element();
     };
-    let start = node.source_range().map_or(0, |range| range.start);
+    let start = code_block::start(node);
     let picture = picture(&diagram.source, window, cx);
     if picture.failed {
-        return code_block::render_at(
-            document,
-            &diagram.code,
-            start,
-            None,
-            None,
-            Extras::default(),
-            window,
-            cx,
-        );
+        let extras = Extras {
+            start: Some(start),
+            ..Extras::default()
+        };
+        return code_block::render(document, &diagram.code, extras, window, cx);
     }
     match drawn(&picture) {
         Some(drawn) => surface(cx)
@@ -167,13 +163,13 @@ pub fn render_in_chat(
     let Some(diagram) = node.data::<Diagram>() else {
         return div().into_any_element();
     };
-    let start = node.source_range().map_or(0, |range| range.start);
+    let start = code_block::start(node);
     let key = (message.clone(), start);
     let chosen = cx
         .try_global::<Chosen>()
         .and_then(|chosen| chosen.0.get(&key).copied());
     let complete = diagram.closed || !diagrams.streaming;
-    let found = find.is_some_and(|find| find.blocks.contains(&start));
+    let found = find.is_some_and(|find| find.is_in(start));
     let (view, switchable) = shown(chosen, diagrams.by_default, complete, found);
     let id = SharedString::from(format!("{message}-diagram-{start}"));
     let toggle = |view: View, cx: &App| {
@@ -195,16 +191,14 @@ pub fn render_in_chat(
     };
     let code = |note: Option<SharedString>, window: &mut Window, cx: &mut App| {
         let action = switchable.then(|| toggle(view, cx));
-        code_block::render_at(
-            message,
-            &diagram.code,
-            start,
-            None,
-            find,
-            Extras { action, note },
-            window,
-            cx,
-        )
+        let extras = Extras {
+            start: Some(start),
+            action,
+            note,
+            drawn: find.and_then(|find| find.drawn(start)),
+            ..Extras::default()
+        };
+        code_block::render(message, &diagram.code, extras, window, cx)
     };
     if view == View::Code {
         return code(None, window, cx);
@@ -318,7 +312,7 @@ fn picture(source: &SharedString, window: &mut Window, cx: &mut App) -> Picture 
 #[cfg(test)]
 mod tests {
     use super::{View, shown};
-    use crate::code_block::is_closed;
+    use tern_ui::code_block::is_closed;
 
     #[test]
     fn a_fence_with_no_closing_line_is_still_streaming_in() {

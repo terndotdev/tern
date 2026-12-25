@@ -1,7 +1,8 @@
 //! What a definition compiles to, and what is refused before anything can run from it.
 
 use super::*;
-use crate::workflows::definitions::{EXAMPLE, SPLIT};
+use crate::workflows::StepKind;
+use crate::workflows::definitions::{EXAMPLE, PUBLISHING, SPLIT};
 use crate::workflows::plan::InputKind;
 
 fn example() -> Value {
@@ -554,4 +555,138 @@ fn an_agent_that_can_publish_without_asking_is_said_to() {
     let mut content = example();
     step(&mut content, "review")["agent"]["publishes"] = json!(true);
     assert!(read(content).unwrap().plan.publishes());
+}
+
+/// One agent builds, and a person confirms the pull request.
+fn publishing() -> Value {
+    serde_json::from_str(PUBLISHING).unwrap()
+}
+
+#[test]
+fn a_pull_request_is_published_only_from_a_question_that_shows_all_of_it() {
+    let plan = read(publishing()).unwrap().plan;
+    assert!(plan.publishes());
+    let published: Vec<&str> = plan
+        .steps
+        .iter()
+        .filter(|step| step.publishes)
+        .map(|step| step.id.as_str())
+        .collect();
+    assert_eq!(published, ["open"]);
+
+    // Whatever leads to the step leads to what works out what a person is asked.
+    let to = |step: &str| Transition::To(Target::step(step));
+    assert_eq!(plan.step("changes").unwrap().next, to("open/prepare"));
+    let prepare = plan.step("open/prepare").unwrap();
+    assert_eq!(prepare.after, ["changes", "build"]);
+    assert!(!prepare.publishes && prepare.next == to("open/confirm"));
+    let confirm = plan.step("open/confirm").unwrap();
+    let choices = &confirm.ask.as_ref().unwrap().choices;
+    let approves: Vec<_> = choices.iter().map(|choice| &choice.approves).collect();
+    let draft = Source::output("open/prepare", "/draft");
+    assert_eq!(approves, [&Some(draft), &None]);
+    let next = |output: Value| confirm.next.target(&output);
+    let picked = json!({ "choice": "publish-pull-request" });
+    assert_eq!(next(picked), &Target::step("open"));
+    for other in [
+        json!({ "choice": "leave-unpublished" }),
+        json!({ "outcome": "withdrawn" }),
+        json!({ "outcome": "expired" }),
+    ] {
+        let Target::End(end) = next(other) else {
+            panic!("the run goes on unconfirmed");
+        };
+        assert_eq!(end.detail.as_deref(), Some("You left the pull request."));
+    }
+    let confirmed = Some(&Source::output("open/confirm", ""));
+    assert_eq!(reads(&plan, "open", "confirmed"), confirmed);
+
+    // Not even a question of the definition's own, whose choice approves the changes, goes past it.
+    let mut content = publishing();
+    step(&mut content, "changes")["next"] = json!("decide");
+    let decide = json!({ "id": "decide", "ask": { "title": "Publish?", "choices": [
+        { "value": "yes", "approves": "changes", "next": "open" },
+    ] } });
+    content["steps"].as_array_mut().unwrap().push(decide);
+    let plan = read(content).unwrap().plan;
+    let asked = &plan.step("decide").unwrap().next;
+    let yes = asked.target(&json!({ "choice": "yes" }));
+    assert_eq!(yes, &Target::step("open/prepare"));
+}
+
+#[test]
+fn the_app_has_words_for_the_choices_and_for_a_run_that_publishes_nothing() {
+    let known = include_str!("../../../../scheduled/src/workflows/names/confirm.json");
+    let known: Value = serde_json::from_str(known).unwrap();
+    let mut content = publishing();
+    let open = step(&mut content, "open").as_object_mut().unwrap();
+    open.remove("unconfirmed");
+    let plan = read(content).unwrap().plan;
+    let confirm = plan.step("open/confirm").unwrap();
+    let choices = &confirm.ask.as_ref().unwrap().choices;
+    let said = choices
+        .iter()
+        .map(|choice| (choice.value.clone(), json!(choice.description)));
+    assert_eq!(Value::Object(said.collect()), known["choices"]);
+    let left = confirm
+        .next
+        .target(&json!({ "choice": "leave-unpublished" }));
+    let Target::End(end) = left else {
+        panic!("the run goes on");
+    };
+    assert_eq!(json!(end.detail), known["ending"]);
+}
+
+#[test]
+fn a_start_that_gives_no_base_leaves_it_to_the_worktree() {
+    let definition = read(publishing()).unwrap();
+    let has_base = |input: Value| {
+        let plan = given(&definition.plan, &definition.parameters, &input).unwrap();
+        reads(&plan, "open/prepare", "base").is_some()
+    };
+    let mut input = json!({ "project": "p", "brief": "b", "builder": {} });
+    assert!(!has_base(input.clone()));
+    input["base"] = json!("next");
+    assert!(has_base(input));
+}
+
+#[test]
+fn a_pull_request_that_nobody_could_be_asked_about_is_refused() {
+    for (id, field, value, says) in [
+        (
+            "changes",
+            "unconfirmed",
+            json!("open"),
+            "goes with \"do\": \"pull-request.create\"",
+        ),
+        (
+            "open",
+            "with",
+            json!({ "changes": "build", "title": "T" }),
+            "worktree-changes",
+        ),
+        (
+            "open",
+            "with",
+            json!({ "changes": "changes", "title": " " }),
+            "no title",
+        ),
+        (
+            "open",
+            "with",
+            json!({ "changes": "changes", "title": "T", "ask": false }),
+            "unknown field `ask`",
+        ),
+        (
+            "open",
+            "publishes",
+            json!(false),
+            "unknown field `publishes`",
+        ),
+    ] {
+        let mut content = publishing();
+        step(&mut content, id)[field] = value;
+        let why = read(content).unwrap_err();
+        assert!(why.contains(says), "{says}: {why}");
+    }
 }

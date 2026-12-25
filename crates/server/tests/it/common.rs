@@ -43,6 +43,16 @@ pub fn git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
     run_git(Command::new("git"), dir, args)
 }
 
+/// What Git answers in `dir`.
+pub fn said(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let output = Command::new("git").arg("-C").arg(dir).args(args).output()?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("git {args:?} in {}: {error}", dir.display()).into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
 /// Fixed dates keep the commits in both recorded workspaces identical.
 pub fn recorded_git(dir: &Path, args: &[&str]) -> std::io::Result<()> {
     let mut command = Command::new("git");

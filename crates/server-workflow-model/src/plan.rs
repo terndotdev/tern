@@ -30,12 +30,16 @@
 //! picking it approves ([`Choice::approves`]), and is refused once that is no longer as it was
 //! when the question was asked.
 //!
+//! A step of the server's own that [publishes](PlanStep::publishes) something is only ever led to by
+//! a choice that approves it, so no run of any plan does that without a person having confirmed it.
+//!
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
 //! step that reads a step that may not have run before it, branches that are not independent or do
 //! not join, a step that would wait for a pool it already holds, branches that would work in one
 //! worktree at the same time, a list that could be worked through in no way or by steps whose names
-//! others have, or a question whose choices its transition does not each lead from.
+//! others have, a question whose choices its transition does not each lead from, or a step that
+//! would publish something no one confirmed.
 
 mod fan_out;
 
@@ -94,7 +98,8 @@ pub struct PlanStep {
     /// Set on one of the steps such a step became.
     pub worker: Option<Worker>,
     /// Whether the step sends something where others see it, such as a push, a pull request or a
-    /// comment. A person confirms each start of a run that does, so no schedule starts one.
+    /// comment. A person confirms each start of a run that does, so no schedule starts one. What the
+    /// server itself sends they confirm once more in the run, as it is then sent.
     pub publishes: bool,
     pub next: Transition,
 }
@@ -703,6 +708,8 @@ pub enum PlanError {
     },
     /// `what` reads an item, but works through no list.
     NoItem(String),
+    /// The server would publish something by itself, without a choice that approves it right before.
+    Unconfirmed(String),
 }
 
 impl fmt::Display for PlanError {
@@ -821,6 +828,10 @@ impl fmt::Display for PlanError {
             Self::NoItem(what) => write!(
                 f,
                 "{what} reads an item of a list, but the step works through none"
+            ),
+            Self::Unconfirmed(step) => write!(
+                f,
+                "step {step} publishes something, but not only a choice that approves it leads there"
             ),
         }
     }
@@ -957,7 +968,51 @@ impl Plan {
             self.check_step(step, &known)?;
         }
         self.check_lists()?;
+        self.check_confirmed()?;
         self.check_order()
+    }
+
+    /// Checks that nothing but a choice that approves something leads to a step with which the
+    /// server itself publishes. An agent's step is not one: its access says what it may do.
+    fn check_confirmed(&self) -> Result<(), PlanError> {
+        let unconfirmed = |steps: &[String]| {
+            let mut steps = steps.iter().filter_map(|id| self.step(id));
+            match steps.find(|step| step.publishes && step.kind == StepKind::Step) {
+                Some(step) => Err(PlanError::Unconfirmed(step.id.clone())),
+                None => Ok(()),
+            }
+        };
+        let joined = |target: &Target| match target {
+            Target::Fork(fork) => unconfirmed(std::slice::from_ref(&fork.join)),
+            _ => Ok(()),
+        };
+        unconfirmed(self.start.steps())?;
+        joined(&self.start)?;
+        for step in &self.steps {
+            let choices = step.ask.iter().flat_map(|ask| &ask.choices);
+            let approving: Vec<&str> = choices
+                .filter(|choice| choice.approves.is_some())
+                .map(|choice| choice.value.as_str())
+                .collect();
+            let (cases, otherwise): (&[_], _) = match &step.next {
+                Transition::To(target) => (&[], target),
+                Transition::Branch {
+                    cases, otherwise, ..
+                } => (cases, otherwise),
+            };
+            unconfirmed(otherwise.steps())?;
+            joined(otherwise)?;
+            for (value, target) in cases {
+                if !value
+                    .as_str()
+                    .is_some_and(|value| approving.contains(&value))
+                {
+                    unconfirmed(target.steps())?;
+                }
+                joined(target)?;
+            }
+        }
+        Ok(())
     }
 
     fn check_step(
@@ -1943,6 +1998,64 @@ mod tests {
             Err(PlanError::PoolWhileAsking("decide".into()))
         );
         assert_eq!(review().agent_limit(0).validate(), Err(PlanError::NoAgents));
+    }
+
+    #[test]
+    fn the_server_publishes_only_what_a_choice_right_before_approved() {
+        let asked = |ship: Choice| {
+            let choices = vec![ship, Choice::new("hold")];
+            let mut plan = approval(
+                Ask::new(Source::Value(json!("Ship it?")), choices),
+                Transition::choices(
+                    vec![("ship", Target::step("publish")), ("hold", unanswered())],
+                    unanswered(),
+                ),
+            );
+            plan.steps[2].publishes = true;
+            plan
+        };
+        let refused = Err(PlanError::Unconfirmed("publish".into()));
+        let approved = asked(Choice::new("ship").approves(Source::output("draft", "")));
+        assert_eq!(approved.validate(), Ok(()));
+        assert_eq!(asked(Choice::new("ship")).validate(), refused);
+
+        // No other way leads there: not a question no one answered, another choice, the start,
+        // another step, nor the end of branches beside each other.
+        let with = |change: &dyn Fn(&mut Plan)| {
+            let mut plan = approved.clone();
+            change(&mut plan);
+            plan.validate()
+        };
+        let lead = |plan: &mut Plan, unanswered: Target, hold: Target| {
+            plan.steps[1].next = Transition::choices(
+                vec![("ship", Target::step("publish")), ("hold", hold)],
+                unanswered,
+            );
+        };
+        let publish = || Target::step("publish");
+        assert_eq!(with(&|plan| lead(plan, publish(), unanswered())), refused);
+        assert_eq!(with(&|plan| lead(plan, unanswered(), publish())), refused);
+        assert_eq!(with(&|plan| plan.start = publish()), refused);
+        assert_eq!(with(&|plan| plan.steps[0].next = to("publish")), refused);
+        assert_eq!(
+            with(&|plan| {
+                plan.steps[1].next = Transition::choices(
+                    vec![
+                        ("ship", Target::fork(&["note"], "publish")),
+                        ("hold", unanswered()),
+                    ],
+                    unanswered(),
+                );
+                plan.steps.push(step("note").then(to("publish")));
+            }),
+            refused
+        );
+        // What an agent may do is up to its access, which is shown before a start.
+        let agent = with(&|plan| {
+            plan.steps[2].kind = StepKind::Agent;
+            lead(plan, publish(), publish());
+        });
+        assert_eq!(agent, Ok(()));
     }
 
     /// Draft, then ask whether to ship it, with `next` as the question's transition.
