@@ -3,13 +3,14 @@ use tern_server_agent_tools::{AgentTools, Caller, Exposure, Mode};
 use tern_server_mcp::ThreadCaller;
 
 const TOOL: &str = "create_threads";
-const PARENT: &str = "batch-parent";
-const PROJECT: &str = "batch-project";
+pub(super) const PARENT: &str = "batch-parent";
+pub(super) const PROJECT: &str = "batch-project";
 
 pub(super) struct Fixture {
     base: tempfile::TempDir,
     pub(super) own: std::sync::Arc<Own>,
-    socket: Socket,
+    pub(super) socket: Socket,
+    pub(super) address: String,
     port: u16,
     caller: ThreadCaller,
     pub(super) providers: Value,
@@ -23,9 +24,22 @@ impl Fixture {
 
     /// A fixture whose calling thread runs in `runtime`, the ceiling of what it launches.
     pub(super) async fn open_with_runtime(runtime: &str) -> TestResult<Self> {
+        let (fixture, ()) = Self::open_on(runtime, fake_provider::attach_paused).await?;
+        Ok(fixture)
+    }
+
+    /// A fixture whose turns the test ends, one at a time, as they come.
+    pub(super) async fn open_controlled() -> TestResult<(
+        Self,
+        tokio::sync::mpsc::UnboundedReceiver<fake_provider::Turn>,
+    )> {
+        Self::open_on("approval-required", fake_provider::controlled).await
+    }
+
+    async fn open_on<T>(runtime: &str, attach: impl FnOnce(&Own) -> T) -> TestResult<(Self, T)> {
         let base = tempfile::tempdir()?;
         let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
-        fake_provider::attach_paused(&own);
+        let attached = attach(&own);
         let mut socket = open(&address).await?;
         project(&mut socket, base.path(), PROJECT, "Batch project").await?;
         let worktree = base.path().join("existing-checkout");
@@ -46,15 +60,17 @@ impl Fixture {
             "supportedRuntimeModes": ["approval-required", "full-access"],
             "models": [{"slug": "gpt-5.4"}, {"slug": "fixture-secondary"}],
         }]);
-        Ok(Self {
+        let fixture = Self {
             base,
             own,
             socket,
             port: port(&address)?,
+            address,
             caller,
             providers,
             exposure: Exposure::default(),
-        })
+        };
+        Ok((fixture, attached))
     }
 
     pub(super) async fn start(&mut self) -> TestResult {

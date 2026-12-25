@@ -3,6 +3,7 @@
 
 mod background_wait;
 mod batch_creation;
+mod coordination;
 mod delegated_progress;
 mod delegated_wait;
 mod interrupt;

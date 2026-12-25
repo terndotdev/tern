@@ -87,6 +87,51 @@ impl Turn {
         self.end("completed", None).await
     }
 
+    /// Asks the user `question` with `options` to choose from, as a provider whose question the
+    /// next message answers does. The turn goes on.
+    pub async fn ask(&self, id: &str, question: &str, options: &[&str]) -> super::TestResult {
+        let (run, root) = (&self.input["runId"], &self.input["rootNodeId"]);
+        let provider_thread = &self.input["providerThread"]["id"];
+        let node = format!("fake-node-{id}");
+        let options = options.iter();
+        let options: Vec<Value> = options
+            .map(|label| json!({ "label": label, "description": label }))
+            .collect();
+        let questions = json!([{
+            "id": "question-1", "header": "Question", "question": question, "options": options,
+        }]);
+        for event in [
+            json!({"type": "node.updated", "node": {
+                "id": node, "threadId": self.thread, "runId": run, "parentNodeId": root,
+                "rootNodeId": root, "kind": "user_input_request", "status": "waiting",
+                "countsForRun": false, "providerThreadId": provider_thread,
+                "providerTurnId": null, "nativeItemRef": null, "runtimeRequestId": id,
+                "checkpointScopeId": null, "startedAt": AT, "completedAt": null,
+            }}),
+            json!({"type": "turn_item.updated", "turnItem": {
+                "id": format!("fake-item-{id}"), "threadId": self.thread, "runId": run,
+                "nodeId": node, "providerThreadId": provider_thread, "providerTurnId": null,
+                "nativeItemRef": null, "parentItemId": null, "ordinal": 1, "status": "waiting",
+                "title": null, "startedAt": AT, "completedAt": null, "updatedAt": AT,
+                "type": "user_input_request", "requestId": id, "questions": questions,
+            }}),
+            json!({
+                "type": "runtime_request.updated", "threadId": self.thread,
+                "runtimeRequest": {
+                    "id": id, "nodeId": node, "providerTurnId": null, "nativeRequestRef": null,
+                    "kind": "user_input", "status": "pending",
+                    "responseCapability": {"type": "message"},
+                    "createdAt": AT, "resolvedAt": null,
+                },
+            }),
+        ] {
+            let mut event = event;
+            event["driver"] = json!("codex");
+            self.send(event).await?;
+        }
+        Ok(())
+    }
+
     /// Ends the turn as a provider that reports `failure` does.
     pub async fn fail(self, failure: Value) -> super::TestResult {
         self.end("failed", Some(failure)).await
