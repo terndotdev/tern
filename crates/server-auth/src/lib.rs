@@ -14,6 +14,7 @@
 
 pub mod access;
 pub mod dpop;
+pub mod remote;
 pub mod scopes;
 pub use tern_server_wire::encoding;
 
@@ -160,6 +161,8 @@ fn request_url(host: Option<&str>, forwarded_proto: Option<&str>, path: &str) ->
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verified {
     pub session_id: String,
+    /// Whose session it is, such as [`access::APP_SUBJECT`].
+    pub subject: String,
     /// The scopes upstream gives the socket: the row's, not the token's.
     pub scopes: Vec<String>,
 }
@@ -220,6 +223,8 @@ pub enum Cause {
     Replay,
     /// A renewal of a token not issued as renewable, or for another key.
     NotRenewable,
+    /// The session of tern's app on this computer, presented from another one.
+    LocalOnly,
 }
 
 impl Refusal {
@@ -401,7 +406,7 @@ fn check(
         .filter(|(ticket, _)| !js_trim(ticket).is_empty())
     {
         let session = verify_ticket(&ticket, sessions, now_ms)?;
-        if session.subject == MCP_CLIENT_SUBJECT {
+        if session.verified.subject == MCP_CLIENT_SUBJECT {
             return refuse(Cause::McpClient);
         }
         if session
@@ -441,7 +446,7 @@ fn check(
         return refuse(Cause::MissingCredential);
     };
     let session = verify_token(&token, sessions, now_ms)?;
-    if session.subject == MCP_CLIENT_SUBJECT {
+    if session.verified.subject == MCP_CLIENT_SUBJECT {
         return refuse(Cause::McpClient);
     }
     let proven = match (&session.thumbprint, dpop_token) {
@@ -458,7 +463,6 @@ fn check(
 /// A verified token or ticket, before the checks the upgrade adds.
 struct Checked {
     verified: Verified,
-    subject: String,
     audience: Option<String>,
     thumbprint: Option<String>,
 }
@@ -609,9 +613,9 @@ fn verify_token(token: &str, sessions: &impl Sessions, now_ms: i64) -> Result<Ch
     Ok(Checked {
         verified: Verified {
             session_id: claims.session_id,
+            subject: claims.subject,
             scopes: row.scopes,
         },
-        subject: claims.subject,
         audience: None,
         // An empty `jkt` binds nothing, as upstream reads it.
         thumbprint: claims.jkt.filter(|jkt| !jkt.is_empty()),
@@ -653,9 +657,9 @@ fn verify_ticket(ticket: &str, sessions: &impl Sessions, now_ms: i64) -> Result<
     Ok(Checked {
         verified: Verified {
             session_id,
+            subject: row.subject,
             scopes: row.scopes,
         },
-        subject: row.subject,
         audience,
         thumbprint: jkt.filter(|jkt| !jkt.is_empty()),
     })

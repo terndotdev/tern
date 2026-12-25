@@ -114,6 +114,7 @@ where
     let Verified {
         session_id: session,
         scopes,
+        ..
     } = verified;
     let access = own.access.clone();
     {
