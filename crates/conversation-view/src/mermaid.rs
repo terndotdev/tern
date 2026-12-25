@@ -234,7 +234,7 @@ pub fn render_in_chat(
         "mermaid",
         None,
         [toggle(view, cx)],
-        diagram.source.clone(),
+        Some(diagram.source.clone()),
         cx,
     );
     code_block::frame(cx)

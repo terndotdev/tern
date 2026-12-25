@@ -192,6 +192,29 @@ fn all_of_what_a_step_said_opens_in_its_box(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keyboard_comes_to_the_buttons_of_code_once_all_of_it_shows(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1000., "run-10", cx);
+    shown.resize(1000., 1200.);
+    let long = "a line\n".repeat(60);
+    shown.receive(|detail| detail.steps[0].said = Some(format!("```text\n{long}```")));
+    shown.click("workflow-step-first-setup");
+    let on_code = |shown: &mut Shown| {
+        let tabs = (0..60).filter(|_| {
+            shown.press("tab");
+            let page = shown.page.clone();
+            shown.cx.update(|window, cx| {
+                let stop = page.read(cx).stops.focused(window, cx);
+                stop.is_some_and(|(_, at)| at.size.height > px(600.))
+            })
+        });
+        tabs.count()
+    };
+    assert_eq!(on_code(&mut shown), 0);
+    shown.click("workflow-result-fold");
+    assert!(on_code(&mut shown) >= 2);
+}
+
+#[gpui_kit::test]
 fn the_arrows_reach_every_step_and_follow_the_lines(cx: &mut TestAppContext) {
     let mut shown = Shown::at(1000., "run-10", cx);
     shown.click("workflow-step-second-implementation");

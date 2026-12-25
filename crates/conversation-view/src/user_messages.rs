@@ -269,19 +269,7 @@ pub fn message<V: Host>(
                     .when(fold.is_none(), |this| this.child(measure)),
             )
             .when(collapsed, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(rems(user_message::FOLD_FADE_REMS))
-                        .bg(linear_gradient(
-                            180.,
-                            linear_color_stop(surface.opacity(0.), 0.),
-                            linear_color_stop(surface, 1.),
-                        )),
-                )
+                this.child(look::foot_fade(surface).h(rems(user_message::FOLD_FADE_REMS)))
             })
     });
     let show_more = foldable.then(|| {

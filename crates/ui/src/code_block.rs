@@ -52,6 +52,9 @@ pub struct Extras<'a> {
     pub note: Option<SharedString>,
     /// The code's state, in place of one of the block's own.
     pub drawn: Option<Drawn<'a>>,
+    /// Whether the view shows only the first lines of what the block is in. It
+    /// has no buttons then: the keyboard would come to some that nobody sees.
+    pub cut: bool,
 }
 
 /// A code fence as parsed.
@@ -149,15 +152,13 @@ pub fn render(
         window.refresh();
     })
     .into_any_element();
-    let actions = [Some(wrap_button), run, extras.action]
-        .into_iter()
-        .flatten();
+    let actions = [Some(wrap_button), run, extras.action];
     let header = header(
         &id,
         &fence.lang,
         extras.note,
-        actions,
-        fence.code.clone(),
+        actions.into_iter().flatten().filter(|_| !extras.cut),
+        (!extras.cut).then(|| fence.code.clone()),
         cx,
     );
 
@@ -222,14 +223,14 @@ pub fn frame(cx: &App) -> Div {
 }
 
 /// The row over a code block: the language's badge and `note` on the left,
-/// `actions` and the button that copies `code` on the right. `id` names the
-/// block.
+/// `actions` and the button that copies `code`, if it can be copied, on the
+/// right. `id` names the block.
 pub fn header(
     id: &SharedString,
     lang: &str,
     note: Option<SharedString>,
     actions: impl IntoIterator<Item = AnyElement>,
-    code: SharedString,
+    code: Option<SharedString>,
     cx: &App,
 ) -> Div {
     let note = note.map(|note| {
@@ -261,11 +262,13 @@ pub fn header(
                 .flex_none()
                 .gap_0p5()
                 .children(actions)
-                .child(CopyButton::new(
-                    SharedString::from(format!("{id}-copy")),
-                    pick(cx, "Copy code", "코드 복사"),
-                    code,
-                )),
+                .children(code.map(|code| {
+                    CopyButton::new(
+                        SharedString::from(format!("{id}-copy")),
+                        pick(cx, "Copy code", "코드 복사"),
+                        code,
+                    )
+                })),
         )
 }
 

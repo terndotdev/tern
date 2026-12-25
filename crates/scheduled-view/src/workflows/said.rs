@@ -5,10 +5,17 @@ use std::cell::Cell;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::text::{TextView, TextViewState};
-use gpui_kit::component::{IconName, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
 use gpui_kit::*;
+use tern_ui::code_block::{self, Extras};
+use tern_ui::look;
 
+use super::question::Decisions;
 use super::text::t;
+
+/// How much of the foot fades out when there is more: a line, since one of code
+/// may be cut in the middle of its letters.
+const FADE: Rems = rems(1.25);
 
 /// `view` of words that came from the server. It only opens a link to the web:
 /// a step names files of its server's machine, which its thread opens.
@@ -17,6 +24,32 @@ pub(super) fn words(view: TextView) -> TextView {
         let web = link.url.starts_with("https://") || link.url.starts_with("http://");
         web.then(|| link.clone())
     })
+}
+
+/// `view` with its code in the conversation's blocks, whose buttons are stops
+/// of the page that `decisions` are on. Code that is `cut` short has none. No
+/// other view on screen is named `document`.
+pub(super) fn coded(
+    view: TextView,
+    document: SharedString,
+    cut: bool,
+    decisions: WeakEntity<Decisions>,
+) -> TextView {
+    view.markdown_block_parser(code_block::parse)
+        .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
+            let extras = Extras {
+                cut,
+                ..Extras::default()
+            };
+            let block = code_block::render(&document, node, extras, window, cx);
+            let decisions = decisions.upgrade().filter(|_| !cut);
+            let Some(decisions) = decisions else {
+                return block;
+            };
+            let id = format!("{document}-code-{}", code_block::start(node));
+            let block = decisions.read(cx).stops.group(id, block, cx);
+            block.into_any_element()
+        })
 }
 
 pub(super) struct Said {
@@ -69,13 +102,18 @@ impl Said {
         self.folds.get() == self.folds(cx)
     }
 
-    /// All of it, or `lines` lines.
-    pub(super) fn text(&self, lines: usize) -> TextView {
+    /// All of it, or `lines` lines, on the page that `decisions` are on.
+    pub(super) fn text(&self, lines: usize, decisions: WeakEntity<Decisions>, cx: &App) -> Div {
+        let document = format!("workflow-said-{}", self.view.entity_id());
+        let cut = !self.whole && self.folds(cx);
         let view = words(TextView::new(&self.view));
-        match self.whole {
+        let view = coded(view, document.into(), cut, decisions);
+        let view = match self.whole {
             true => view,
             false => view.max_lines(lines),
-        }
+        };
+        let fade = cut.then(|| look::foot_fade(cx.theme().background).h(FADE));
+        div().relative().child(view).children(fade)
     }
 
     /// The button that shows all of what `step` came to, or less of it. `None`

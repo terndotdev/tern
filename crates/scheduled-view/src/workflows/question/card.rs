@@ -12,12 +12,11 @@ use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::decisions::{Evidence, Finding, Stage};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, Failure};
-use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide, SkeletonShape};
 
 use super::Decisions;
 use super::text::t;
-use crate::workflows::said::words;
+use crate::workflows::said::{coded, words};
 
 /// How much of a step's result shows until the user asks for all of it.
 const RESULT_LINES: usize = 4;
@@ -320,7 +319,10 @@ impl Decisions {
             (Finding::Unread, _) if unread => None,
             (Finding::Unread, _) => Some(loading(text.loading_result, id("loading"), cx)),
             (Finding::Nothing, _) => Some(aside(text.no_result, cx).into_any_element()),
-            (Finding::Text(_), said) => said.map(|said| said.text(RESULT_LINES).into_any_element()),
+            (Finding::Text(_), said) => said.map(|said| {
+                let said = said.text(RESULT_LINES, cx.weak_entity(), cx);
+                said.into_any_element()
+            }),
         };
         v_flex()
             .w_full()
@@ -351,23 +353,11 @@ impl Decisions {
     }
 }
 
-/// The Markdown `text` of a question, its code in the conversation's blocks,
-/// whose buttons are stops of the page.
+/// The Markdown `text` of a question.
 fn render_text(id: SharedString, text: String, cx: &Context<Decisions>) -> Div {
-    let decisions = cx.weak_entity();
-    let document = id.clone();
-    let body = TextView::markdown(id, text)
-        .markdown_block_parser(code_block::parse)
-        .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-            let block = code_block::render(&document, node, Extras::default(), window, cx);
-            let Some(decisions) = decisions.upgrade() else {
-                return block;
-            };
-            let id = format!("{document}-code-{}", code_block::start(node));
-            let block = decisions.read(cx).stops.group(id, block, cx);
-            block.into_any_element()
-        });
-    div().text_sm().child(words(body))
+    let body = TextView::markdown(id.clone(), text);
+    let body = coded(words(body), id, false, cx.weak_entity());
+    div().text_sm().child(body)
 }
 
 fn title(question: &WorkflowQuestion, names: Names) -> Div {
