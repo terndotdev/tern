@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+import math
 from pathlib import Path
+import re
 import shutil
 import struct
 import tempfile
@@ -77,6 +79,25 @@ class NativeIcons(unittest.TestCase):
             self.assertIn(path, mark)
         self.assertNotIn("<rect", mark)
 
+    def assert_maskable(self, directory):
+        source = (directory / "web/tern-maskable.svg").read_text()
+        # The background reaches every edge, so no system draws its own frame
+        # around a transparent corner.
+        self.assertIn('<rect width="1024" height="1024" fill="#0b0b0c"/>', source)
+        self.assertIn('fill="#fafafa"', source)
+        # A curve stays within its control points, so when they are all in the
+        # safe zone, no mask cuts the mark.
+        scale = float(re.search(r"scale\(([\d.]+)\)", source)[1])
+        paths = re.findall(r'<path d="([^"]+)"', source)
+        self.assertEqual(paths, list(icons.read_mark("dark")[3]))
+        for path in paths:
+            # Every number is an absolute coordinate in these commands.
+            self.assertLessEqual(set(re.findall("[A-Za-z]", path)), set("MCLZ"))
+            numbers = [float(number) for number in re.findall(r"-?[\d.]+", path)]
+            self.assertEqual(len(numbers) % 2, 0)
+            for x, y in zip(numbers[::2], numbers[1::2]):
+                self.assertLessEqual(math.dist((x, y), (512, 512)) * scale, 1024 * 0.4)
+
     def test_icon_composer_alone_needs_no_renderer(self):
         def render(source, size):
             raise AssertionError("tern.icon must not need rsvg-convert")
@@ -97,7 +118,7 @@ class NativeIcons(unittest.TestCase):
                 icons.write_icon_composer(Path(tmp))
 
     def test_both_variants_render_with_light_icns_and_dark_ico(self):
-        def render(source, size):
+        def render(source, size, color_types=None):
             return f"{source.name} {size}".encode()
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(icons, "render_png", render):
@@ -110,6 +131,10 @@ class NativeIcons(unittest.TestCase):
             self.assert_icns(directory)
             self.assert_ico(directory)
             self.assert_icon_composer(directory)
+            self.assert_maskable(directory)
+            self.assertEqual(
+                (directory / "web/tern-maskable-512.png").read_bytes(), b"tern-maskable.svg 512"
+            )
 
     @unittest.skipUnless(shutil.which("rsvg-convert"), "requires librsvg's rsvg-convert")
     def test_render_is_repeatable(self):

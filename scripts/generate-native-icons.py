@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ElementTree
 
 SOURCES = Path(__file__).resolve().parents[1] / "assets/icons"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# PNG color types.
+RGB, RGBA = 2, 6
 
 # The @2x types have the same pixels as the corresponding larger 1x sizes.
 ICNS_SLOTS = (
@@ -28,20 +30,29 @@ ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
 SVG = "{http://www.w3.org/2000/svg}"
 # Icon Composer draws its layers on a 1024-point canvas that the system masks.
 CANVAS = 1024
+# The mark's scale in the web client's maskable icon. A mask may cut anything
+# outside a circle whose radius is 40% of the icon's width
+# (https://www.w3.org/TR/appmanifest/#icon-masks), so the wing tips stay inside.
+MASKABLE_SCALE = 0.92
+MASKABLE_SIZE = 512
 SIZES = sorted(set(ICO_SIZES) | {size for _, size in ICNS_SLOTS})
 
 
-def render_png(source, size):
+def render_png(source, size, color_types=(RGBA,)):
     png = subprocess.run(
         ["rsvg-convert", "--format=png", "-w", str(size), "-h", str(size), str(source)],
         stdout=subprocess.PIPE,
         timeout=30,
         check=True,
     ).stdout
-    # PNG IHDR: width, height, 8 bits per channel, RGBA color type.
-    header = PNG_SIGNATURE + struct.pack(">I4sIIBB", 13, b"IHDR", size, size, 8, 6)
-    if not png.startswith(header):
-        raise ValueError(f"{source.name}: expected a {size} × {size} RGBA PNG")
+    # PNG IHDR: width, height, 8 bits per channel, color type.
+    headers = tuple(
+        PNG_SIGNATURE + struct.pack(">I4sIIBB", 13, b"IHDR", size, size, 8, color_type)
+        for color_type in color_types
+    )
+    if not png.startswith(headers):
+        names = " or ".join("RGBA" if color_type == RGBA else "RGB" for color_type in color_types)
+        raise ValueError(f"{source.name}: expected a {size} × {size} {names} PNG")
     return png
 
 
@@ -150,6 +161,32 @@ def write_icon_composer(output):
     (document / "icon.json").write_text(json.dumps(icon, indent=2) + "\n")
 
 
+def write_maskable(output):
+    """Write the web client's maskable icon: the dark artwork to every edge.
+
+    The system or browser cuts the shape out. Safari frames an icon that has
+    transparent corners in white, which macOS turns black together with the
+    white mark when Dock icons are dark. The dark background keeps the mark
+    white there, while a light one would turn black under its dark mark.
+    """
+    _, background, mark, paths = read_mark("dark")
+    center = CANVAS / 2
+    drawn = "\n".join(f'    <path d="{path}"/>' for path in paths)
+    output.mkdir(parents=True, exist_ok=True)
+    source = output / "tern-maskable.svg"
+    source.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{CANVAS}" height="{CANVAS}" '
+        f'viewBox="0 0 {CANVAS} {CANVAS}">\n'
+        f'  <rect width="{CANVAS}" height="{CANVAS}" fill="{background}"/>\n'
+        f'  <g fill="{mark}" transform="translate({center:g} {center:g}) '
+        f'scale({MASKABLE_SCALE}) translate({-center:g} {-center:g})">\n'
+        f"{drawn}\n  </g>\n</svg>\n"
+    )
+    # rsvg-convert leaves the alpha channel out of an opaque image.
+    png = render_png(source, MASKABLE_SIZE, (RGB, RGBA))
+    (output / f"tern-maskable-{MASKABLE_SIZE}.png").write_bytes(png)
+
+
 def generate(output):
     variants = {
         theme: {size: render_png(SOURCES / f"tern-{theme}.svg", size) for size in SIZES}
@@ -166,11 +203,12 @@ def generate(output):
     (output / "tern.icns").write_bytes(encode_icns(variants["light"]))
     (output / "tern.ico").write_bytes(encode_ico(variants["dark"]))
     write_icon_composer(output)
+    write_maskable(output / "web")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="directory for the PNGs, ICNS, ICO and tern.icon")
+    parser.add_argument("output", type=Path, help="directory for the PNGs, ICNS, ICO, tern.icon and web icon")
     parser.add_argument(
         "--icon-composer",
         action="store_true",
