@@ -14,13 +14,18 @@ impl Workspace {
     }
 
     fn task_choices(&self) -> TaskChoices {
+        let mut projects: Vec<_> = self
+            .shell()
+            .projects
+            .iter()
+            .filter(|project| project.archived_at.is_none())
+            .collect();
+        // A new task starts with the first, which is a project if there is one.
+        projects.sort_by_key(|project| self.is_no_project_here(project));
         TaskChoices {
             connected: self.status() == Some(&ConnectionStatus::Connected),
-            projects: self
-                .shell()
-                .projects
-                .iter()
-                .filter(|project| project.archived_at.is_none())
+            projects: projects
+                .into_iter()
                 .map(|project| TaskProject {
                     id: project.id.clone(),
                     title: project.title.clone(),

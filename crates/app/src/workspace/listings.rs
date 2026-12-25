@@ -206,6 +206,8 @@ impl Workspace {
             .projects
             .iter()
             .filter(|project| project.archived_at.is_none())
+            // It has no repository to list anything of.
+            .filter(|project| !self.is_no_project_here(project))
             .map(|project| ListProject {
                 id: project.id.clone(),
                 title: project.title.clone(),

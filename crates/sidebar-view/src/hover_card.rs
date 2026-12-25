@@ -12,13 +12,16 @@ use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::hover_card::{self as facts, Checkout, Failure};
 use tern_ui::hover_card::{HoverCard, line};
 
-use crate::card::project_badge_sized;
+use crate::card::{Badge, project_badge_sized};
 use crate::text::t;
 
 /// What a thread's card shows beyond the thread, read when it opens.
 pub struct ThreadHover<'a> {
     pub thread: &'a ThreadShell,
     pub project: Option<&'a ProjectShell>,
+    /// Whether that is the No project, whose threads have a plain folder
+    /// each and no worktree.
+    pub no_project: bool,
     /// The name of the machine the thread runs on.
     pub machine: Option<String>,
     pub checkout: Checkout<'a>,
@@ -81,6 +84,7 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
     let ThreadHover {
         thread,
         project,
+        no_project,
         machine,
         checkout,
         agent,
@@ -97,7 +101,7 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
             h_flex()
                 .min_w_0()
                 .gap_2()
-                .child(project_badge_sized(&project.title, 14., cx))
+                .child(project_badge_sized(Badge::of(project, no_project), 14., cx))
                 .child(
                     div()
                         .min_w_0()
@@ -127,11 +131,12 @@ pub fn thread_hover_card(hover: ThreadHover<'_>, cx: &App) -> HoverCard {
         .as_deref()
         .and_then(facts::worktree_name)
     {
-        card = card.line(line(
-            icon("icons/folder-git-2.svg"),
-            worktree.to_owned(),
-            cx,
-        ));
+        let folder = if no_project {
+            "icons/folder.svg"
+        } else {
+            "icons/folder-git-2.svg"
+        };
+        card = card.line(line(icon(folder), worktree.to_owned(), cx));
     }
     if let Some(AgentModel {
         mark,

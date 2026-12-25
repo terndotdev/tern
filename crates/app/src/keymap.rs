@@ -107,7 +107,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 81] = [
+pub static SHORTCUTS: [Shortcut; 82] = [
     shortcut!(
         General,
         "app.quit",
@@ -184,6 +184,14 @@ pub static SHORTCUTS: [Shortcut; 81] = [
         None,
         NewThread,
         |t| t.menu_new_thread
+    ),
+    shortcut!(
+        Threads,
+        "chat.newWithoutProject",
+        Some(primary_key!("alt-n")),
+        None,
+        NewThreadWithoutProject,
+        |t| t.menu_new_thread_without_project
     ),
     // Upstream's `mod+f`. The surface with focus decides where it finds
     // (`workspace/find.rs`).

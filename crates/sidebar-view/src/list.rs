@@ -19,14 +19,14 @@ use gpui_kit::*;
 use tern_core::Shell;
 use tern_core::shell::Shelves;
 use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::shell::ThreadShell;
+use tern_protocol::shell::{ProjectShell, ThreadShell};
 use tern_sidebar::hover_card::Checkout;
 use tern_sidebar::rows::{self, Key, Row};
 use tern_sidebar::{Entry, Group, Heading};
 use tern_ui::hover_card::{OnRest, hover_card_on};
 use tern_ui::look;
 
-use crate::card::{self, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
+use crate::card::{self, Badge, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
 use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use crate::menus;
 use crate::text::t;
@@ -102,6 +102,9 @@ pub trait Host: menus::Host {
     /// Whether the server is the one on screen.
     fn is_active(&self, server: &Self::Server) -> bool;
     fn name_of(&self, server: &Self::Server) -> Option<String>;
+    /// Whether a project of the server is its No project
+    /// (`tern_sidebar::no_project`).
+    fn is_no_project(&self, server: &Self::Server, project: &ProjectShell) -> bool;
     /// How the server's connection is, in words.
     fn status_of(&self, server: &Self::Server, cx: &App) -> Option<SharedString>;
     /// The color of the dot beside the server's name.
@@ -399,13 +402,16 @@ fn group_row<H: Host>(
 ) -> AnyElement {
     let theme = cx.theme();
     let origin = H::origin(server);
-    let menu = host
-        .shell_of(server)
+    let project = host.shell_of(server).and_then(|shell| {
+        let mut projects = shell.projects.iter();
+        projects.find(|project| project.id == group.project)
+    });
+    let badge = match project {
+        Some(project) if host.is_no_project(server, project) => Badge::NoProject,
+        _ => Badge::Project(&group.title),
+    };
+    let menu = project
         .filter(|_| host.is_active(server))
-        .and_then(|shell| {
-            let mut projects = shell.projects.iter();
-            projects.find(|project| project.id == group.project)
-        })
         .map(|project| menus::of_project(host.project_menu(server, project), cx.weak_entity()));
     let id = |part: &str| SharedString::from(format!("{part}-{origin}-{}", group.key));
     let hover = id("group");
@@ -426,7 +432,7 @@ fn group_row<H: Host>(
         .cursor_pointer()
         .text_sm()
         .hover(|this| this.bg(theme.sidebar_accent.opacity(0.5)))
-        .child(card::project_badge(&group.title, cx))
+        .child(card::project_badge(badge, cx))
         .child(
             div()
                 .flex_1()
@@ -508,6 +514,7 @@ fn thread_row<H: Host>(
         .projects
         .iter()
         .find(|project| project.id == thread.project_id);
+    let no_project = project.is_some_and(|project| host.is_no_project(server, project));
     let machine = host.name_of(server);
     let checkout = host.checkout_of(server, thread);
     let card_id = SharedString::from(format!("card-{}-{}", H::origin(server), thread.id));
@@ -517,6 +524,7 @@ fn thread_row<H: Host>(
             thread,
             branch: branch_label(thread, checkout, cx),
             project,
+            no_project,
             machine: machine.clone().unwrap_or_default(),
             agent: &|cx| host.agent_mark(server, thread, cx),
             settings: &key.settings,
@@ -541,6 +549,7 @@ fn thread_row<H: Host>(
         let hover = ThreadHover {
             thread,
             project,
+            no_project,
             machine,
             checkout,
             agent: facts.agent,

@@ -13,6 +13,8 @@ use crate::{SendAlternate, keymap};
 use super::*;
 
 #[cfg(test)]
+mod carried_tests;
+#[cfg(test)]
 mod list_tests;
 
 impl ThreadView {
@@ -331,6 +333,7 @@ impl ThreadView {
         let place = match (&self.open, &self.draft) {
             (Some(thread), _) => Some(Place::Thread(thread.clone())),
             (None, Some(NewThread::InProject(project))) => Some(Place::New(project.clone())),
+            (None, Some(NewThread::WithoutProject)) => Some(Place::NewWithoutProject),
             (None, Some(NewThread::Subagent { parent, .. })) => {
                 Some(Place::NewSubagent(parent.clone()))
             }
@@ -339,6 +342,35 @@ impl ThreadView {
         if self.held.move_to(place, cx) {
             self.attach_error = None;
             cx.notify();
+        }
+    }
+
+    /// Takes what the composer holds for the new thread on screen, for
+    /// another to take in.
+    pub fn take_draft(&mut self, cx: &mut Context<Self>) -> Option<Carried> {
+        if !matches!(
+            self.held.place(),
+            Some(Place::New(_) | Place::NewWithoutProject)
+        ) {
+            return None;
+        }
+        self.held.end_browsing();
+        let from = self.held.place()?.clone();
+        let draft = self.held.take(cx);
+        // The field shows the text until the next render, which is not to be
+        // kept as this new thread's too.
+        self.held.put_text(String::new());
+        Some(Carried { from, draft })
+    }
+
+    /// Holds what was `carried` for the new thread on screen, unless one was
+    /// typed for it before: then that stays, and the other goes back.
+    pub(super) fn take_in(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        let Carried { from, draft } = carried;
+        if self.held.text(cx).trim().is_empty() && self.held.attachments.is_empty() {
+            self.held.hold(draft);
+        } else {
+            self.held.give_back(from, draft, cx);
         }
     }
 

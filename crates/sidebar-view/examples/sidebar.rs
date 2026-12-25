@@ -257,6 +257,10 @@ impl list::Host for Example {
         self.active == *server
     }
 
+    fn is_no_project(&self, _: &Server, _: &ProjectShell) -> bool {
+        false
+    }
+
     fn name_of(&self, server: &Server) -> Option<String> {
         self.servers.get(*server).map(|server| server.name.into())
     }

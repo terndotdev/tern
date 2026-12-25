@@ -32,7 +32,7 @@ use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{CommandId, MessageId, ProjectId, RunId, ThreadId};
-use tern_protocol::project::ProjectMutation;
+use tern_protocol::project::{ProjectMutation, SearchEntriesResult};
 use tern_protocol::search::ThreadSearchMatch;
 use tern_protocol::server::{ServerConfig, ServerSettings, SettingsPatch};
 use tern_protocol::shell::ModelSelection;
@@ -59,13 +59,13 @@ use crate::thread_view::{
     CommandCatalog, ComposerParts, SideChatDraft, ThreadView, ThreadViewEvent,
 };
 use crate::{
-    AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread, NextThread,
-    OpenIssues, OpenPullRequestInNewThread, OpenPullRequests, OpenUsage, OpenWorkflows,
-    PreviousThread, RegenerateTitle, StashChanges, SteerQueued, ToggleBranchPicker, ToggleChanges,
-    ToggleDevices, ToggleDocker, ToggleModePicker, ToggleModelPicker, TogglePin,
-    ToggleProjectSearch, TogglePullRequest, ToggleSettle, ToggleSidebar, ToggleSourceControl,
-    ToggleSuggestions, ToggleThreadPanel, ToggleWorkspacePicker, UndoThreadAction,
-    UsePreviousWorktree,
+    AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
+    NewThreadWithoutProject, NextThread, OpenIssues, OpenPullRequestInNewThread, OpenPullRequests,
+    OpenUsage, OpenWorkflows, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
+    ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
+    ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
+    ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
+    ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
 };
 use tern_backend::{Backend, ConnectionStatus, Event};
 use tern_conversation_view::file_panel::{self, FilePanel};
@@ -118,6 +118,7 @@ mod mini_player;
 mod model_options;
 mod model_picker;
 mod new_subagent;
+mod no_project;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
@@ -231,6 +232,8 @@ pub struct Workspace {
     /// A thread the server started for us that the shell has not listed yet.
     /// It opens once it is listed.
     launched: Option<ThreadId>,
+    /// The new thread waiting for the server's No project.
+    no_project: Option<no_project::Opening>,
     /// The models the server can start a thread with.
     models: Vec<ModelChoice>,
     /// What the user chose for the new thread.
@@ -629,6 +632,7 @@ impl Workspace {
             picked: Selection::default(),
             draft: None,
             launched: None,
+            no_project: None,
             error: None,
             notice: None,
             notice_email: None,
@@ -905,6 +909,7 @@ impl Workspace {
                 command,
                 text,
             } => this.start_new_subagent(parent, command, text, cx),
+            ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
             ThreadViewEvent::Answer(command, attached) => {
                 if let Some(backend) = this.backend() {
                     backend.answer(command.clone(), attached.clone());
@@ -952,8 +957,17 @@ impl Workspace {
                 }
             }
             ThreadViewEvent::SearchFiles(query) => {
-                if let (Some(backend), Some(cwd)) = (this.backend(), this.composer_folder()) {
-                    backend.search_entries(cwd, query.clone());
+                match (this.backend(), this.composer_folder()) {
+                    (Some(backend), Some(cwd)) => backend.search_entries(cwd, query.clone()),
+                    // A new thread without a project has no folder yet.
+                    (Some(_), None) => view.update(cx, |view, cx| {
+                        let none = SearchEntriesResult {
+                            entries: Vec::new(),
+                            truncated: false,
+                        };
+                        view.receive_files(query.clone(), Ok(none), cx)
+                    }),
+                    (None, _) => {}
                 }
             }
             ThreadViewEvent::McpSignIn(target, notice_at) => {
@@ -972,6 +986,13 @@ impl Workspace {
             return;
         }
         self.locale = locale;
+        let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+        for key in keys {
+            if let Some(server) = self.servers.get_mut(&key) {
+                server.name_no_project(locale);
+            }
+        }
+        self.sidebar_epoch += 1;
         self.connect_form.relocalize(locale, window, cx);
         self.search.update(cx, |input, cx| {
             input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
@@ -1152,6 +1173,7 @@ impl Workspace {
         self.reset_git();
         self.stashes = stash::ThreadStashes::default();
         self.launched = None;
+        self.no_project = None;
         self.moving_from = None;
         self.undos.clear();
         self.regenerating.clear();
@@ -1214,8 +1236,11 @@ impl Workspace {
         // `/side` asks the server to fork a side chat, which not every
         // server can.
         let side_chats = self.side_chat_support();
-        self.thread_view
-            .update(cx, |view, _| view.set_side_chat_support(side_chats));
+        let no_project = self.offers_no_project();
+        self.thread_view.update(cx, |view, cx| {
+            view.set_side_chat_support(side_chats);
+            view.set_offers_no_project(no_project, cx);
+        });
     }
 
     /// Whether the active server forks side chats, once it said so.
@@ -1684,7 +1709,7 @@ impl Workspace {
             // the sidebar footer already says why.
             None => return main,
             Some(_) if !shell.synchronized => return main,
-            Some(_) if shell.projects.is_empty() => (Lucide::FolderPlus, t.add_a_project),
+            Some(_) if self.has_no_projects() => return main.child(self.render_no_projects(cx)),
             Some(_) if shell.threads.is_empty() => (Lucide::MessagesSquare, t.no_threads_yet),
             Some(_) => (Lucide::MessagesSquare, t.select_a_thread),
         };
@@ -1791,6 +1816,9 @@ impl Render for Workspace {
             .child(self.presence.pointer_listener())
             .child(text_selection::release_listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
+            .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {
+                this.new_thread_without_project(false, cx)
+            }))
             .on_action(cx.listener(|this, _: &file_panel::CopyFilePath, _, cx| {
                 this.file_action(FileAction::CopyPath, cx)
             }))

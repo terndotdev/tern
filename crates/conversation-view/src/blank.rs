@@ -14,6 +14,8 @@ use crate::text::t;
 pub enum Blank<'a> {
     /// The first message starts a thread in this project.
     NewThread(&'a str),
+    /// The first message starts a thread without a project.
+    NewThreadWithoutProject,
     /// The first message starts a subagent of the thread with this title.
     NewSubagent(&'a str),
     /// The thread's snapshot is on its way, which lasts a moment, so nothing
@@ -23,14 +25,23 @@ pub enum Blank<'a> {
     NoMessages,
 }
 
-/// What shows in the conversation's place.
-pub fn blank(blank: Blank<'_>, cx: &App) -> AnyElement {
+/// What shows in the conversation's place, with `action` under it, such as
+/// another way to start.
+pub fn blank(blank: Blank<'_>, action: Option<AnyElement>, cx: &App) -> AnyElement {
     let t = t(cx);
+    let mut hint = None;
     let (icon, text) = match blank {
         Blank::NewThread(project) => (
             Lucide::MessagesSquare,
             SharedString::from((t.start_thread_in)(project)),
         ),
+        Blank::NewThreadWithoutProject => {
+            hint = Some(t.no_project_folder.into());
+            (
+                Lucide::MessageSquareDashed,
+                t.start_thread_without_project.into(),
+            )
+        }
         Blank::NewSubagent(parent) => {
             (Lucide::MessagesSquare, (t.start_subagent_of)(parent).into())
         }
@@ -38,7 +49,9 @@ pub fn blank(blank: Blank<'_>, cx: &App) -> AnyElement {
         Blank::NotLoaded => (Lucide::CircleAlert, t.thread_not_loaded.into()),
         Blank::NoMessages => (Lucide::MessagesSquare, t.no_messages_yet.into()),
     };
-    look::empty_state(icon, text, None, cx).into_any_element()
+    look::empty_state(icon, text, hint, cx)
+        .children(action)
+        .into_any_element()
 }
 
 /// Under the conversation, in a lane `width` wide: why its thread's stream

@@ -55,6 +55,8 @@ gpui_kit::actions!(
         OpenWorkflows,
         /// Opens a new thread in the project on screen.
         NewThread,
+        /// Opens a new thread that belongs to no project.
+        NewThreadWithoutProject,
         /// Opens the connect form to pair with one more server.
         AddServer,
         /// Moves focus to the thread search.
@@ -228,6 +230,7 @@ pub(crate) fn set_menus(cx: &mut App) {
         ]),
         Menu::new(t.menu_file).items([
             MenuItem::action(t.menu_new_thread, NewThread),
+            MenuItem::action(t.menu_new_thread_without_project, NewThreadWithoutProject),
             MenuItem::separator(),
             MenuItem::action(t.menu_add_server, AddServer),
         ]),

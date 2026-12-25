@@ -113,8 +113,18 @@ impl Workspace {
         let projects = &self.shell().projects;
         match id {
             Some(id) => projects.iter().find(|project| project.id == id),
-            None => projects.first(),
+            None => self.first_project(),
         }
+    }
+
+    /// The first project the server lists. The No project comes after every
+    /// other.
+    pub(super) fn first_project(&self) -> Option<&ProjectShell> {
+        let projects = &self.shell().projects;
+        projects
+            .iter()
+            .find(|project| !self.is_no_project_here(project))
+            .or(projects.first())
     }
 
     /// Opens the dialog that checks a pull request out for a new thread in

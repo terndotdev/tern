@@ -60,13 +60,16 @@ impl DraftGit {
 }
 
 impl Workspace {
-    /// The folder of the project the new thread starts in.
+    /// The folder of the project the new thread starts in. One without a
+    /// project has none until it starts: the No project's holds the folders
+    /// of the other threads.
     pub(super) fn draft_root(&self) -> Option<String> {
         let draft = self.draft.as_ref()?;
         self.shell()
             .projects
             .iter()
             .find(|project| &project.id == draft)
+            .filter(|project| !self.is_no_project_here(project))
             .map(|project| project.workspace_root.clone())
     }
 
@@ -79,7 +82,13 @@ impl Workspace {
             .projects
             .iter()
             .find(|project| &project.id == draft);
-        let mode = tern_composer::new_thread::default_workspace(project, self.server_config());
+        // A thread without a project gets a folder of its own, and has no
+        // repository to make a worktree of.
+        let mode = if project.is_some_and(|project| self.is_no_project_here(project)) {
+            None
+        } else {
+            tern_composer::new_thread::default_workspace(project, self.server_config())
+        };
         self.git.draft.take_default(mode);
     }
 
