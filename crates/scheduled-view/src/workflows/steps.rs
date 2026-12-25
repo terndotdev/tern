@@ -230,7 +230,7 @@ impl WorkflowsPage {
             let Produced::Words(words) = step.result()? else {
                 return None;
             };
-            let words = names(&detail.run.workflow, cx).text(words).into_owned();
+            let words = names(&detail.run.workflow, cx).text(words).text.into_owned();
             Some(((open.id().clone(), step.name.to_owned()), words))
         });
         let before = self.result.take();

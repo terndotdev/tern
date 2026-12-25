@@ -145,7 +145,7 @@ impl Decisions {
             .children(question.text.as_ref().map(|body| {
                 let id = format!("workflow-question-text-{}", question.question_id);
                 let names = self.names(&question.run_id, cx);
-                render_text(id.into(), names.text(body).into_owned(), cx)
+                render_text(id.into(), names.text(body).text.into_owned(), cx)
             }))
             .children(self.render_evidence(workflows, question, cx))
             .child(self.render_choices(question, picked, can_answer, cx))

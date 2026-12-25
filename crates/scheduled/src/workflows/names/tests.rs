@@ -53,7 +53,7 @@ fn all_that_the_servers_own_workflows_say_has_words_in_korean() {
             assert!(is_korean(&names.question(&title)), "{workflow}: {title}");
         }
         for line in texts(&said["lines"]) {
-            let shown = names.text(&line);
+            let shown = names.text(&line).text;
             assert!(is_korean(&shown) && !has_english(&shown), "{line}: {shown}");
             assert_eq!(shown.contains("{branch}"), line.contains("{branch}"));
         }
@@ -121,7 +121,7 @@ fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
     let asked: Vec<[String; 2]> = serde_json::from_value(confirm["asked"].clone()).unwrap();
     let shown = asked.iter().map(|[title, text]| {
         // Two spaces only end a line of Markdown.
-        let text = names.text(text).replace("  \n", "\n");
+        let text = names.text(text).text.replace("  \n", "\n");
         [names.question(title).into_owned(), text]
     });
     // What goes out shows as it goes out, also where it reads as the server's words.
@@ -172,7 +172,35 @@ fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
     );
     // Here the user or an agent says it.
     let text = "The title and the description:\n\nChanges: nothing changed.";
-    assert_eq!(names.text(text), text);
+    assert_eq!(names.text(text).text, text);
+}
+
+#[test]
+fn a_description_and_a_review_are_markdown_and_a_title_and_commits_are_not() {
+    let confirm: Value = serde_json::from_str(CONFIRM).unwrap();
+    let asked: Vec<[String; 2]> = serde_json::from_value(confirm["asked"].clone()).unwrap();
+    let asked = asked.into_iter().map(|[_, text]| text);
+    let awaited: Vec<String> = serde_json::from_str(AWAITED).unwrap();
+    let texts: Vec<String> = asked.chain(awaited).collect();
+    let description = "````text\nFix it\n\nThe commits that are pushed:";
+    let review = "```text\nRename it.\n\nann wrote:\n```";
+    for locale in [EN, KO] {
+        let names = Names::of("custom/build-and-publish", locale);
+        let mut found = Vec::new();
+        for text in &texts {
+            let shown = names.text(text);
+            for start in shown.markdown {
+                let code = &shown.text[start..];
+                let known = [description, review].into_iter();
+                found.extend(known.filter(|known| code.starts_with(known)));
+            }
+        }
+        assert_eq!(found, [description, review, review], "{locale:?}");
+    }
+    // An agent's own words and code are not the server's to tell of.
+    let names = Names::of("custom/build-and-publish", KO);
+    let text = "As we agreed:\n\nann wrote:\n\n```text\nRename it.\n```";
+    assert!(names.text(text).markdown.is_empty());
 }
 
 #[test]
@@ -183,6 +211,7 @@ fn a_users_own_workflow_says_in_terns_words_what_became_of_a_pull_request() {
         let text = text.replace("https://github.com/acme/demo/pull/7", "URL");
         names
             .text(&text)
+            .text
             .replace("  \n", "\n")
             .trim_end()
             .to_owned()
@@ -212,15 +241,15 @@ fn a_users_own_workflow_says_in_terns_words_what_became_of_a_pull_request() {
         "Two or three of the checks failed:",
         "The pull request: URL",
     ] {
-        assert_eq!(names.text(text), text);
+        assert_eq!(names.text(text).text, text);
     }
 }
 
 #[test]
 fn a_line_of_code_stays_as_it_is() {
     let shown = |text: &str| {
-        let shown = Names::of("implement-review", KO).text(text).into_owned();
-        shown.replace("리뷰 내용:  ", "(words)")
+        let shown = Names::of("implement-review", KO).text(text);
+        shown.text.replace("리뷰 내용:  ", "(words)")
     };
     // Each as Markdown reads it: what opens a fence, closes it or is in it.
     for (text, words) in [
@@ -284,7 +313,7 @@ fn a_question_says_what_the_run_found_and_keeps_the_agents_words() {
                   On the changes:\n\nVerification: passed";
     // Two spaces keep Markdown from joining the next line to it.
     assert_eq!(
-        Names::of("implement-review", KO).text(review),
+        Names::of("implement-review", KO).text(review).text,
         "변경 사항: 파일 3개에서 +120 −8줄, 브랜치 tern/list  \n\
          검증: 구현한 에이전트가 통과했다고 해요.  \n\
          리뷰: 리뷰한 에이전트가 고칠 점이 있다고 해요.  \n\n\
@@ -294,18 +323,18 @@ fn a_question_says_what_the_run_found_and_keeps_the_agents_words() {
     let results = "A: +3 −1 lines in 1 file, on the branch tern/a. Verification passed, says its agent.\n\
                    B: nothing changed, on the branch tern/b. Verification failed, says its agent.";
     assert_eq!(
-        Names::of("compare-implementations", KO).text(results),
+        Names::of("compare-implementations", KO).text(results).text,
         "구현 A: 파일 1개에서 +3 −1줄, 브랜치 tern/a. 에이전트가 검증을 통과했다고 해요.  \n\
          구현 B: 바뀐 것 없음, 브랜치 tern/b. 에이전트가 검증에 실패했다고 해요.  "
     );
     // In English the words are the server's, and the lines stay apart too.
     assert_eq!(
-        Names::of("compare-implementations", EN).text(results),
+        Names::of("compare-implementations", EN).text(results).text,
         format!("{}  ", results.replace('\n', "  \n"))
     );
     // Here the user asked it.
     let own = "The review:\nis it right?";
-    assert_eq!(Names::of(SECOND_OPINION, KO).text(own), own);
+    assert_eq!(Names::of(SECOND_OPINION, KO).text(own).text, own);
 }
 
 #[test]

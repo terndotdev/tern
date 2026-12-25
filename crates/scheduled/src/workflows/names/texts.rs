@@ -393,6 +393,9 @@ pub(super) struct Own {
     /// What such a text starts with.
     pub starts: &'static [Sentence],
     pub goes_on: &'static [Sentence],
+    /// Those of them that come before a code fence of Markdown, as GitHub takes
+    /// it or a reviewer wrote it there.
+    pub before_markdown: &'static [&'static str],
 }
 
 pub(super) static OWN: &[Own] = &[CONFIRM, AWAITED];
@@ -421,6 +424,8 @@ const CONFIRM: Own = Own {
             "제목 (기존 설명 유지):",
         ),
     ],
+    // The commits and a title alone are plain text.
+    before_markdown: &["The title and the description:"],
 };
 
 /// What became of a pull request that a step waited for
@@ -482,6 +487,7 @@ const AWAITED: Own = Own {
         ),
         as_said("The pull request: {url}", "풀 리퀘스트: {url}"),
     ],
+    before_markdown: &["Changes were requested. {name} wrote:", "{name} wrote:"],
 };
 
 /// The blanks that are one word: the rest of a sentence around them is little,
