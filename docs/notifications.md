@@ -7,7 +7,9 @@ How tern tells the user that a thread finished or needs them, or that a workflow
 Ported from `createThreadNotificationGate` in `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts` and `ThreadNotificationCoordinator.tsx`:
 
 - A thread tells the user when its run completes, fails or stops on a usage limit, and when it starts waiting for an approval or a question. Each request tells once, even as runs queue behind it.
-- What tern sees when it connects is not news. Subagents and side chats tell their parent's view, not the user. A snoozed thread keeps its completions quiet but still says when it needs the user.
+- A run that ends but leaves work its thread waits on tells nothing: the thread shows **Waiting**, not **Done**. That work is a subagent, or a command, a monitor or a pull request watch the agent awaits. A command it only left running, such as a dev server, holds nothing back. The rule is `tern_core::waits_on_background_work`, the one the thread's row goes by ([ui.md](ui.md), "Waiting"). A failure, a usage limit, an approval and a question still tell at once.
+- The thread tells that it completed once nothing it waits on is left. Mostly that is when the run the work woke ends. When the work ends without waking a run, as when the user stops it, the completion that was held back tells 5 seconds later. A run that starts in those 5 seconds tells in its place, so the moment between the end of the work and the run it wakes raises no early alert. The 5 seconds are upstream's `RELEASED_COMPLETION_GRACE_MS`. They start anew when the connection is lost meanwhile, as a run may have started unseen.
+- What tern sees when it connects is not news, though a thread that waits then tells once it is done. Subagents and side chats tell their parent's view, not the user. A snoozed thread keeps its completions quiet but still says when it needs the user.
 - A thread the user muted from its menu says nothing.
 
 ## When a workflow run tells the user

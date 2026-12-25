@@ -34,6 +34,33 @@ impl Workspace {
         toast::show(alerts, key, focus, self.usage.is_some(), cx);
     }
 
+    /// Tells of the threads of the server at `from` that finished or came to
+    /// need the user since the last time.
+    pub(super) fn tell_of_threads(
+        &mut self,
+        from: &ServerKey,
+        now: Timestamp,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        let alerts = server.notifier.observe(&server.shell, now);
+        // A completion it held back is due even when no thread changes.
+        server.notifier_timer = server.notifier.due().map(|due| {
+            let from = from.clone();
+            let wait = due.duration_since(now).unsigned_abs();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                // The timer has the last word: the computer's clock may have
+                // been set back meanwhile.
+                let now = due.max(Timestamp::now());
+                let _ = this.update(cx, |this, cx| this.tell_of_threads(&from, now, cx));
+            })
+        });
+        self.tell(from, &alerts, cx);
+    }
+
     /// Tells of what the workflow runs of the server at `from` need of the
     /// user since the last time, and puts away the alerts of what they no
     /// longer do.
