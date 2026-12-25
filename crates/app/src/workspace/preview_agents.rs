@@ -50,9 +50,9 @@ struct Asked<'a> {
     thread: &'a ThreadId,
     /// The tab it names, or none for the one the agent works in.
     tab: Option<&'a str>,
-    /// Where the server serves the file the request opens, when that is on
-    /// another computer.
-    served: Option<&'a str>,
+    /// The file the request opens, by its path on the server's computer, and
+    /// where the server serves it, when that is another computer.
+    served: Option<(&'a str, &'a str)>,
     deadline: Instant,
 }
 
@@ -202,6 +202,7 @@ impl Workspace {
             deadline,
         } = asked;
         let found = self.agents_tab(thread, asked)?;
+        let served_at = served.map(|(_, url)| url);
         let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, tab) = match operation {
             Operation::Status => return Ok((found, done())),
@@ -234,7 +235,7 @@ impl Workspace {
             } => {
                 // Nothing opens for an address that will not.
                 let address = address
-                    .map(|address| self.reachable(thread, &address, served))
+                    .map(|address| self.reachable(thread, &address, served_at))
                     .transpose()?;
                 let kept = found.filter(|_| reuse);
                 let tab = self.open_agents_preview(thread, kept, show, window, cx)?;
@@ -243,7 +244,7 @@ impl Workspace {
             Operation::Navigate { address, readiness } => {
                 let tab = found.ok_or(NO_TAB)?;
                 (
-                    Some(self.reachable(thread, &address, served)?),
+                    Some(self.reachable(thread, &address, served_at)?),
                     readiness,
                     tab,
                 )
@@ -268,6 +269,9 @@ impl Workspace {
         self.note_agents_tab(thread, Some(tab));
         let panel = self.thread_preview(thread, tab).ok_or(NO_TAB)?;
         let loaded = panel.update(cx, |panel, cx| {
+            if let Some((path, url)) = served {
+                panel.set_served(path, url);
+            }
             panel.agent_navigate(address, readiness, deadline, window, cx)
         });
         let doing = cx.background_spawn(async move { loaded.await.map(|()| Done::Seen) });
@@ -510,7 +514,9 @@ async fn carry_out(
         _ => None,
     };
     let served = match elsewhere {
-        Some(path) => ask_served(backend, &thread, &path, deadline, cx).await?,
+        Some(path) => ask_served(backend, &thread, &path, deadline, cx)
+            .await?
+            .map(|url| (path, url)),
         None => None,
     };
     let (tab, doing) = window
@@ -523,7 +529,9 @@ async fn carry_out(
                 let asked = Asked {
                     thread: &thread,
                     tab: asked.as_deref(),
-                    served: served.as_deref(),
+                    served: served
+                        .as_ref()
+                        .map(|(path, url)| (path.as_str(), url.as_str())),
                     deadline,
                 };
                 this.start_preview_request(asked, operation, window, cx)

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_preview::address::Target;
 use tern_preview::host::HostEvent;
+use tern_preview::reopen::Reopen;
 use tern_preview::testing::{Calls, FakeWebView};
 use tern_protocol::preview_automation::Readiness;
 
@@ -54,6 +55,25 @@ fn opening_an_address_and_closing_find_return_focus_to_a_child_view(cx: &mut Tes
         calls.borrow_mut().clear();
         panel.close_find(window, cx);
         assert!(calls.borrow().iter().any(|call| call == "focus"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_page_that_shows_takes_the_keys_and_loads_only_when_asked(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        // The user is typing another address.
+        panel.focus_address_bar(window, cx);
+        for (how, loads) in [(Reopen::Show, false), (Reopen::Load, true)] {
+            calls.borrow_mut().clear();
+            panel.show(target(), how, window, cx);
+            let calls = calls.borrow();
+            assert!(calls.iter().any(|call| call == "focus"), "{how:?}");
+            let loaded = calls.iter().any(|call| call.starts_with("load "));
+            assert_eq!(loaded, loads, "{how:?}");
+        }
     });
 }
 

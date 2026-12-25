@@ -1,0 +1,254 @@
+//! A link to a page that is open in a browser tab brings that tab back. The
+//! tabs here are over fake web views, since a test window holds no real one.
+
+use gpui_kit::{AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext};
+use tern_core::panel::{PanelTab, owners::Owner};
+use tern_preview::address::Target;
+use tern_preview::host::{HostEvent, HostEvents, Navigation};
+use tern_preview::testing::{Calls, FakeWebView};
+use tern_preview_view::panel::PreviewPanel;
+use tern_protocol::ids::ThreadId;
+
+use crate::workspace::Workspace;
+use crate::workspace::test_support::{self, open_window};
+
+const FIRST: &str = "https://example.com/pull/1";
+const SECOND: &str = "https://example.com/pull/2";
+
+fn run(test: &str) {
+    test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+fn web(url: &str) -> Target {
+    Target::Web(url.into())
+}
+
+/// A browser tab over a fake web view.
+struct FakeTab {
+    tab: PanelTab,
+    calls: Calls,
+    events: HostEvents,
+}
+
+impl FakeTab {
+    /// Has the page at `url` come in the tab, as from a link in it.
+    fn arrive(&self, url: &str, cx: &mut VisualTestContext) {
+        for (loading, committed) in [(true, true), (false, false)] {
+            let navigation = Navigation {
+                url: Some(url.into()),
+                loading,
+                ..Navigation::default()
+            };
+            self.events.send(HostEvent::Navigation(navigation)).unwrap();
+            if committed {
+                self.events.send(HostEvent::Committed).unwrap();
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    /// The loads it took since it was last asked.
+    fn loads(&self) -> Vec<String> {
+        let calls = std::mem::take(&mut *self.calls.borrow_mut());
+        calls
+            .into_iter()
+            .filter_map(|call| call.strip_prefix("load ").map(str::to_owned))
+            .collect()
+    }
+}
+
+/// Opens `url` in a new browser tab in front of the panel's others.
+fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -> FakeTab {
+    let (view, calls) = FakeWebView::new();
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let tab = cx.update(|window, cx| {
+        let panel =
+            cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx));
+        panel.update(cx, |panel, cx| panel.open(web(url), window, cx));
+        workspace.update(cx, |this, cx| {
+            this.next_preview += 1;
+            let tab = PanelTab::Preview(this.next_preview);
+            let events = Subscription::new(|| {});
+            this.panel
+                .previews
+                .push((this.next_preview, panel.clone(), events));
+            this.show_preview(tab.clone(), window, cx);
+            tab
+        })
+    });
+    let opened = FakeTab { tab, calls, events };
+    opened.arrive(url, cx);
+    opened.loads();
+    opened
+}
+
+/// A window on the thread `a`, with the first page open behind the second.
+fn open_tabs(
+    cx: &mut TestAppContext,
+) -> (Entity<Workspace>, FakeTab, FakeTab, &mut VisualTestContext) {
+    let (workspace, cx) = open_window(cx);
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    let first = open_tab(&workspace, FIRST, cx);
+    let second = open_tab(&workspace, SECOND, cx);
+    (workspace, first, second, cx)
+}
+
+fn click(workspace: &Entity<Workspace>, target: Target, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_in_preview(target, window, cx));
+    });
+    cx.run_until_parked();
+}
+
+fn is_front(workspace: &Entity<Workspace>, tab: &FakeTab, cx: &mut VisualTestContext) -> bool {
+    workspace.read_with(cx, |this, _| this.panel.tabs.is_active(&tab.tab))
+}
+
+fn count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+    workspace.read_with(cx, |this, _| {
+        assert_eq!(this.panel.tabs.tabs().len(), this.panel.previews.len());
+        this.panel.previews.len()
+    })
+}
+
+/// The open tab a click on a link to `url` would bring back.
+fn found(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext) -> Option<PanelTab> {
+    let target = web(url);
+    workspace.read_with(cx, |this, cx| {
+        let open = this.preview_with(|panel| panel.reopens(&target), cx);
+        open.map(|(tab, _)| tab)
+    })
+}
+
+/// Has the server say it serves the file at `path` at `url`, for a link in
+/// the thread `a`.
+fn serve(workspace: &Entity<Workspace>, path: &str, url: &str, cx: &mut VisualTestContext) {
+    let owner = Owner::Thread(ThreadId("a".into()));
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_served_in_preview(owner, path, url.into(), window, cx)
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[test]
+fn a_link_to_an_open_page_brings_its_tab_back() {
+    run("back_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn back_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, second, cx) = open_tabs(cx);
+    assert!(is_front(&workspace, &second, cx));
+
+    click(&workspace, web(FIRST), cx);
+    assert!(is_front(&workspace, &first, cx));
+    // Again, with the tab in front already.
+    click(&workspace, web(FIRST), cx);
+    assert!(is_front(&workspace, &first, cx));
+
+    // With the panel put away.
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_right_panel(window, cx)));
+    assert!(!is_front(&workspace, &first, cx));
+    click(&workspace, web(FIRST), cx);
+    assert!(is_front(&workspace, &first, cx));
+
+    assert_eq!(count(&workspace, cx), 2);
+    assert_eq!(first.loads(), Vec::<String>::new());
+
+    // Another place in the page, which the tab goes to.
+    let place = format!("{SECOND}#files");
+    click(&workspace, web(&place), cx);
+    assert!(is_front(&workspace, &second, cx));
+    assert_eq!(count(&workspace, cx), 2);
+    assert_eq!(second.loads(), [place]);
+}
+
+#[test]
+fn a_tab_the_user_took_elsewhere_is_left_alone() {
+    run("elsewhere_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn elsewhere_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, second, cx) = open_tabs(cx);
+    let third = "https://example.com/pull/3";
+    first.arrive(third, cx);
+    assert_eq!(found(&workspace, FIRST, cx), None);
+    assert_eq!(found(&workspace, third, cx), Some(first.tab.clone()));
+    assert_eq!(found(&workspace, SECOND, cx), Some(second.tab.clone()));
+
+    // Another thread's panel has none of these tabs.
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("b".into())), cx));
+    assert_eq!(found(&workspace, SECOND, cx), None);
+}
+
+#[test]
+fn of_two_tabs_on_a_page_the_one_in_front_stays() {
+    run("two_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn two_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, second, cx) = open_tabs(cx);
+    second.arrive(FIRST, cx);
+    assert_eq!(found(&workspace, FIRST, cx), Some(second.tab.clone()));
+
+    // One already at the place a link leads to needs no load.
+    let place = format!("{FIRST}#files");
+    first.arrive(&place, cx);
+    assert_eq!(found(&workspace, &place, cx), Some(first.tab.clone()));
+}
+
+#[test]
+fn a_file_the_server_serves_is_found_by_its_path() {
+    run("served_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn served_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, second, cx) = open_tabs(cx);
+    let path = "/project/report.html";
+    // The server signs another address each time.
+    let signed = |time: u32| format!("http://server.invalid/api/assets/{time}/report.html");
+    let served = |workspace: &Entity<Workspace>, path: &str, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            let open = this.preview_with(|panel| panel.reopens_served(path), cx);
+            open.map(|(tab, _)| tab)
+        })
+    };
+    workspace.update(cx, |this, cx| {
+        let panel = this.preview(&first.tab).unwrap();
+        panel.update(cx, |panel, _| panel.set_served(path, &signed(1)));
+    });
+    first.arrive(&signed(1), cx);
+
+    serve(&workspace, path, &signed(2), cx);
+    assert!(is_front(&workspace, &first, cx));
+    assert_eq!(first.loads(), [signed(2)]);
+    first.arrive(&signed(2), cx);
+    assert_eq!(served(&workspace, "/project/other.html", cx), None);
+
+    // The user left the thread before the server answered: its tab waits in
+    // its own panel.
+    click(&workspace, web(SECOND), cx);
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("b".into())), cx));
+    serve(&workspace, path, &signed(3), cx);
+    assert_eq!(first.loads(), [signed(3)]);
+    assert_eq!(count(&workspace, cx), 0);
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    assert!(is_front(&workspace, &first, cx));
+    assert_eq!(count(&workspace, cx), 2);
+    assert_eq!(second.loads(), Vec::<String>::new());
+
+    // A tab the user took from the file to another page has it no more.
+    first.arrive(&signed(3), cx);
+    first.arrive(FIRST, cx);
+    assert_eq!(served(&workspace, path, cx), None);
+}
