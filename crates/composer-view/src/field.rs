@@ -88,8 +88,11 @@ fn decorate_block(
     label: Hsla,
 ) {
     let Some(pair) = &block.backticks else { return };
-    for ticks in pair {
-        if editing(ticks, selection) {
+    for (ticks, show) in [
+        (&pair.open, editing(&pair.open, selection)),
+        (&pair.close, pair.editing_close(selection)),
+    ] {
+        if show {
             continue;
         }
         decorations.push(TextDecoration::new(
@@ -100,7 +103,7 @@ fn decorate_block(
             },
         ));
     }
-    let info = pair[0].end..block.opening_end;
+    let info = pair.open.end..block.opening_end;
     if !info.is_empty() {
         decorations.push(TextDecoration::new(
             info,
@@ -144,9 +147,10 @@ fn code_background(
                     );
                     // The small code glyph occupies the first three hidden
                     // ticks, even on a block with no language.
-                    if let Some([open, _]) = &block.backticks
-                        && !editing(open, &selection)
-                        && let Some(slot) = field.range_to_bounds(&(open.start..open.start + 3))
+                    if let Some(pair) = &block.backticks
+                        && !editing(&pair.open, &selection)
+                        && let Some(slot) =
+                            field.range_to_bounds(&(pair.open.start..pair.open.start + 3))
                         && bounds.contains(&slot.center())
                     {
                         let side = px(14.).min(slot.size.height).min(slot.size.width);
@@ -185,7 +189,10 @@ fn code_bounds(
     if first >= end {
         return None;
     }
-    let rows = field.row_bounds(first)?.union(&field.row_bounds(end - 1)?);
+    // The closing marker can have no display row. Keep real empty
+    // lines in the body, which still have their own row bounds.
+    let last = (first..end).rev().find_map(|row| field.row_bounds(row))?;
+    let rows = field.row_bounds(first)?.union(&last);
     let bounds = rows.intersect(&viewport);
     if bounds.is_empty() {
         return None;
