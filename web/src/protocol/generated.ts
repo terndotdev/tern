@@ -871,6 +871,12 @@ export type issue_list$IssueTrackerSummary = {
   "configured": boolean;
   "detail"?: string | null;
 };
+export type issue_list$ThreadIssueLink = {
+  "tracker": string;
+  "host": string;
+  "scope": string;
+  "key": string;
+};
 
 export type mac_app$AgentRequestItem = { "type": "ready"; } | ({ "type": "request"; } & ({
   "requestId": string;
@@ -1784,6 +1790,7 @@ export type shell$ThreadShell = {
   "branch"?: string | null;
   "worktreePath"?: string | null;
   "pullRequests"?: Array<pull_request$ThreadPullRequestLink>;
+  "issues"?: Array<issue_list$ThreadIssueLink>;
   "settledOverride"?: shell$SettledOverride | null;
   "settledAt"?: string | null;
   "unsettledAt"?: string | null;

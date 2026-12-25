@@ -1,3 +1,5 @@
+use tern_protocol::shell::{ShellStreamItem, ThreadShell};
+
 use super::*;
 
 const LINK: &str = "link_issue";
@@ -35,6 +37,61 @@ fn events(own: &Own) -> TestResult<Vec<Value>> {
         .query_map([THREAD], |row| row.get::<_, String>(0))?
         .map(|row| Ok(serde_json::from_str(&row?)?))
         .collect()
+}
+
+/// The keys of the issues the thread links, as the last item of a shell stream that has the
+/// thread says to a client.
+fn streamed_links(items: &[Value]) -> TestResult<Option<Vec<String>>> {
+    let keys = |thread: &ThreadShell| {
+        let links = thread.issues.iter();
+        links.map(|link| link.key.clone()).collect()
+    };
+    let mut last = None;
+    for item in items {
+        match serde_json::from_value(item.clone())? {
+            ShellStreamItem::Snapshot { snapshot, .. } => {
+                let mut threads = snapshot.threads.iter();
+                if let Some(thread) = threads.find(|thread| thread.id.as_str() == THREAD) {
+                    last = Some(keys(thread));
+                }
+            }
+            ShellStreamItem::ThreadUpdated { thread, .. } if thread.id.as_str() == THREAD => {
+                last = Some(keys(&thread));
+            }
+            _ => {}
+        }
+    }
+    Ok(last)
+}
+
+/// Reads the shell stream until it says the thread links the issues `keys`.
+async fn follow_links(socket: &mut Socket, shell: &mut Streamed, keys: &[&str]) -> TestResult {
+    let linked = |items: &[Value]| {
+        let links = streamed_links(items).ok().flatten();
+        links.is_some_and(|links| links == keys)
+    };
+    collect(socket, 1, shell, linked, Duration::from_secs(10)).await?;
+    let links = streamed_links(&shell.items)?;
+    assert_eq!(links.as_deref().unwrap_or_default(), keys);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_stream_says_when_an_issue_is_linked_and_unlinked() -> TestResult {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address, mut socket, forge) = setup(base.path(), None).await?;
+    let mut client = live_agent(&own, &address, &mut socket).await?;
+    seed_links(&own, &json!([copied_link(&forge, 11)]))?;
+
+    let mut follower = open(&address).await?;
+    let mut shell = Streamed::default();
+    start_stream(&mut follower, 1, "orchestration.subscribeShell", &json!({})).await?;
+    follow_links(&mut follower, &mut shell, &["11"]).await?;
+
+    success(&client.invoke(LINK, json!({"key": "7"}), &[]).await?);
+    follow_links(&mut follower, &mut shell, &["11", "7"]).await?;
+    success(&client.invoke(UNLINK, json!({"key": "7"}), &[]).await?);
+    follow_links(&mut follower, &mut shell, &["11"]).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

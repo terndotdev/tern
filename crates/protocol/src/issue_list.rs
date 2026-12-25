@@ -173,6 +173,20 @@ pub struct IssueRef {
     pub key: String,
 }
 
+/// An issue linked to a thread by hand or by its agent (`link_issue`): the part
+/// of upstream's `ThreadIssueLink` tern reads.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadIssueLink {
+    pub tracker: String,
+    /// Such as `github.com`.
+    pub host: String,
+    /// `owner/name`.
+    pub scope: String,
+    /// The issue's number, as text.
+    pub key: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueComment {

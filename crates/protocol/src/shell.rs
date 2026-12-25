@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::ids::{
     CommandId, MessageId, ProjectId, RunId, RuntimeRequestId, ThreadId, WorkflowRunId,
 };
+use crate::issue_list::ThreadIssueLink;
 use crate::pull_request::ThreadPullRequestLink;
 
 /// Streams [`ShellStreamItem`]s: a snapshot first, then one item per change.
@@ -198,6 +199,9 @@ pub struct ThreadShell {
     /// not link any.
     #[serde(default)]
     pub pull_requests: Vec<ThreadPullRequestLink>,
+    /// The issues linked to the thread. Absent when none ever was.
+    #[serde(default)]
+    pub issues: Vec<ThreadIssueLink>,
     /// Whether the thread was settled or kept active by hand or by a rule,
     /// rather than left to the default.
     #[serde(default)]

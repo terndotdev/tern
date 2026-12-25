@@ -32,6 +32,7 @@ pub fn thread(id: &str, project: &str, title: &str, created: &str) -> ThreadShel
         branch: None,
         worktree_path: None,
         pull_requests: Vec::new(),
+        issues: Vec::new(),
         settled_override: None,
         settled_at: None,
         unsettled_at: None,
