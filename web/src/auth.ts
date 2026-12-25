@@ -5,6 +5,7 @@ export type ConnectionIssue =
 	| "unavailable"
 	| "refused"
 	| "expiredCode"
+	| "limited"
 	| "expiredSession"
 	| "versionMismatch"
 	| "storageUnavailable"
@@ -84,6 +85,7 @@ export async function pair(code: string, signal: AbortSignal) {
 		}),
 	});
 	if (response.status === 401) throw new ConnectionError("expiredCode");
+	if (response.status === 429) throw new ConnectionError("limited");
 	if (response.status >= 500) throw new ConnectionError("unavailable");
 	const data = response.ok ? await response.json().catch(() => null) : null;
 	if (

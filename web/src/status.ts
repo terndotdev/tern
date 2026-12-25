@@ -18,6 +18,7 @@ export const messages = {
 		refused: "The server refused pairing. Check the code or ask for a new one.",
 		expiredCode:
 			"This pairing code is invalid, expired, or already used. Try a new code.",
+		limited: "Too many attempts to connect. Wait a few minutes and try again.",
 		expiredSession:
 			"Your session ended. Enter a new pairing code to reconnect.",
 		versionMismatch:
@@ -55,6 +56,7 @@ export const messages = {
 		refused: "서버에서 연결을 거절했어요. 코드를 확인하거나 새로 발급받으세요.",
 		expiredCode:
 			"유효하지 않거나 만료된 코드예요. 이미 사용한 코드일 수도 있어요. 새 코드로 연결하세요.",
+		limited: "연결을 너무 많이 시도했어요. 몇 분 뒤에 다시 시도하세요.",
 		expiredSession: "세션이 끝났어요. 새 연결 코드를 입력하세요.",
 		versionMismatch:
 			"클라이언트와 서버의 프로토콜 버전이 달라요. 서버를 업데이트하거나 페이지를 새로고침하세요.",
