@@ -67,7 +67,7 @@ uuid.workspace = true
 [target.'cfg(windows)'.dependencies]
 # Use the same GPUI backend as the application. This revision is also the
 # workspace's gpui-kit pin (see the patch entries in the root manifest).
-gpui-webview = { git = "https://github.com/terndotdev/gpui-kit", rev = "77de69f2e8003c4013df73f3e4f215ea2b953c60" }
+gpui-webview = { git = "https://github.com/terndotdev/gpui-kit", rev = "6703950eb1a4f304533208a70a2cd4ae73f135cd" }
 webview2-com = "0.39.1"
 windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 wry = "0.57.3"

@@ -2956,7 +2956,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3000,7 +3000,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -3405,7 +3405,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -3421,7 +3421,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "anyhow",
  "gpui-pre",
@@ -3954,7 +3954,7 @@ checksum = "f0de0aaa67d6974e0983f6d4ded918b73547db6cb82b61ac2de88576a45b0e81"
 [[package]]
 name = "gpui-webview"
 version = "0.11.0"
-source = "git+https://github.com/terndotdev/gpui-kit?rev=77de69f2e8003c4013df73f3e4f215ea2b953c60#77de69f2e8003c4013df73f3e4f215ea2b953c60"
+source = "git+https://github.com/terndotdev/gpui-kit?rev=6703950eb1a4f304533208a70a2cd4ae73f135cd#6703950eb1a4f304533208a70a2cd4ae73f135cd"
 dependencies = [
  "anyhow",
  "gdkx11",
