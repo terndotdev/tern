@@ -1,10 +1,16 @@
 //! How a flow is framed, moved and zoomed.
 
 use super::super::layout::Point;
-use super::{Extent, READABLE, Room, Viewport, Zoom};
+use super::{Extent, Map, READABLE, Room, Viewport, Zoom};
 
 /// What the controls take of the height.
 const CONTROLS: f32 = 40.;
+
+/// What the map takes of the lower right corner.
+const ON_MAP: Extent = Extent {
+    width: 300.,
+    height: 70.,
+};
 
 fn extent(width: f32, height: f32) -> Extent {
     Extent { width, height }
@@ -24,6 +30,7 @@ fn within(full: Extent, most: Extent) -> Viewport {
         most,
         least: extent(700., 100.),
         controls: CONTROLS,
+        map: ON_MAP,
     };
     Viewport::new(full, room, Zoom::Opening)
 }
@@ -91,13 +98,23 @@ fn a_flow_never_opens_too_small_to_read() {
 }
 
 #[test]
-fn a_long_flow_has_a_frame_with_room_for_its_controls() {
-    assert_eq!(long().frame(), extent(1000., 100.));
+fn a_long_flow_has_a_frame_with_room_for_its_controls_and_its_map() {
+    // One row is in the middle of the room over the map, which has more than
+    // the row needs.
+    let flow = long();
+    assert_eq!(flow.frame(), extent(1000., 150. + ON_MAP.height));
+    assert!(flow.has_map());
+    assert_eq!(flow.origin(), at(0., 25.));
     let large = on_page(extent(4000., 2000.));
     assert_eq!(large.frame(), extent(1000., 600. - CONTROLS));
-    // Of a low page, the frame still has a step.
+    // The end of a high one can be moved out from under the map.
+    let end = large.within(at(0., 9000.)).y + large.frame().height;
+    assert_eq!(end, 2000. + ON_MAP.height);
+    // Of a low page, the frame still has a step, and nothing over it.
     let low = within(extent(4000., 2000.), extent(1000., 90.));
     assert_eq!(low.frame().height, 100.);
+    assert!(low.moves() && !low.has_map());
+    assert_eq!(low.content(), extent(4000., 2000.));
 }
 
 #[test]
@@ -106,12 +123,16 @@ fn the_frame_stays_while_the_flow_is_zoomed() {
     for zoom in [Zoom::Whole, Zoom::At(0.5), Zoom::At(2.)] {
         assert_eq!(opened.zoomed(zoom).frame(), opened.frame());
     }
-    // Smaller than the frame, the flow is in its middle.
+    // Smaller than the frame, the flow is in its middle, where the map is not.
     let whole = long().zoomed(Zoom::Whole);
     assert_eq!(whole.scale(), 0.25);
-    assert!(!whole.moves());
+    assert!(!whole.moves() && !whole.has_map());
     assert_eq!(whole.content(), whole.frame());
-    assert_eq!(whole.origin(), at(0., 37.5));
+    assert_eq!(whole.origin(), at(0., (220. - 25.) / 2.));
+    // Half as large, a part is out of sight, and the map is back.
+    let half = long().zoomed(Zoom::At(0.5));
+    assert!(half.has_map());
+    assert_eq!(half.origin(), at(0., 50.));
 }
 
 #[test]
@@ -145,6 +166,7 @@ fn what_is_under_the_pointer_stays_there_while_it_zooms() {
     let (from, pointer) = (at(800., 300.), at(250., 400.));
     let after = before.zoomed(Zoom::At(1.5));
     let to = after.keep(&before, from, pointer);
+    assert_eq!(after.origin(), at(0., 0.));
     // The same part of the flow, one and a half times as far from its start.
     assert_eq!(to.x + pointer.x, (from.x + pointer.x) * 1.5);
     assert_eq!(to.y + pointer.y, (from.y + pointer.y) * 1.5);
@@ -176,8 +198,111 @@ fn a_step_is_brought_into_the_frame_with_what_is_beside_it() {
     assert_eq!(reveal(500., 10.), 0.);
     assert_eq!(reveal(500., 3790.), 3000.);
 
+    // Over the map a step comes in higher than beside it.
+    let large = on_page(extent(4000., 2000.));
+    let reveal = |x: f32| large.reveal(at(0., 0.), at(x, 900.), step, 0.).y;
+    let beside = 900. + 60. - large.frame().height;
+    // It ends 10px before the map, or 10px over it.
+    let start = 1000. - ON_MAP.width - step.width;
+    assert_eq!(reveal(start - 10.), beside);
+    assert_eq!(reveal(start + 10.), beside + ON_MAP.height);
+
     // In a frame narrower than a step, it starts where the step does.
     let narrow = within(extent(4000., 100.), extent(150., 600.));
     let shown = narrow.reveal(at(0., 0.), at(1000., 20.), step, 60.);
     assert_eq!(shown.x, 1000.);
+}
+
+/// The most and the least that a map is large.
+const MOST: Extent = Extent {
+    width: 300.,
+    height: 120.,
+};
+const LEAST: Extent = Extent {
+    width: 72.,
+    height: 44.,
+};
+
+fn map_of(full: Extent) -> Map {
+    Map::new(full, MOST, LEAST)
+}
+
+fn close(one: f32, other: f32) -> bool {
+    (one - other).abs() < 0.01
+}
+
+#[test]
+fn a_map_has_the_shape_of_its_flow_on_a_card_that_is_never_a_line() {
+    for full in [
+        // A row of steps, branches in rounds, and a list of threads.
+        extent(3600., 130.),
+        extent(5800., 350.),
+        extent(1000., 1500.),
+        extent(500., 9000.),
+        // One that is only a little too large has a small map.
+        extent(1200., 100.),
+    ] {
+        let map = map_of(full);
+        let size = map.size();
+        assert!(size.width <= MOST.width + 0.01 && size.height <= MOST.height + 0.01);
+        assert!(size.width >= LEAST.width && size.height >= LEAST.height);
+        // As far from the one side as from the other.
+        let (start, end) = (
+            map.on_map(at(0., 0.)),
+            map.on_map(at(full.width, full.height)),
+        );
+        assert!(
+            start.x >= -0.01 && close(start.x, size.width - end.x),
+            "{full:?}"
+        );
+        assert!(
+            start.y >= -0.01 && close(start.y, size.height - end.y),
+            "{full:?}"
+        );
+        let (across, down) = (end.x - start.x, end.y - start.y);
+        assert!(close(across / full.width, map.scale()) && close(down / full.height, map.scale()));
+    }
+    assert!(close(map_of(extent(3600., 130.)).size().width, MOST.width));
+    assert!(map_of(extent(1200., 100.)).size().width < 200.);
+}
+
+#[test]
+fn a_map_tells_what_is_in_the_frame() {
+    let flow = long();
+    let map = map_of(extent(4000., 100.));
+    let part = map.scale();
+    // A quarter of the flow shows, in the shape of the frame.
+    let (corner, seen) = map.seen(&flow, at(0., 0.));
+    assert!(close(corner.x, 0.) && close(seen.width, 75.));
+    assert!(close(corner.y, map.on_map(at(0., -25.)).y));
+    assert!(close(seen.height, flow.frame().height * part));
+    // At its end, that quarter is the last one, however far it was moved.
+    let (corner, seen) = map.seen(&flow, at(9000., 0.));
+    assert!(close(corner.x + seen.width, 300.) && close(seen.width, 75.));
+    // Twice as large, half as much shows.
+    let (_, seen) = map.seen(&flow.zoomed(Zoom::At(2.)), at(0., 0.));
+    assert!(close(seen.width, 37.5));
+    assert!(close(seen.height, flow.frame().height * part / 2.));
+    // What is around a small flow ends with the map.
+    let (corner, seen) = map.seen(&flow.zoomed(Zoom::At(0.26)), at(0., 0.));
+    assert!(corner.y >= 0. && corner.y + seen.height <= map.size().height + 0.01);
+}
+
+#[test]
+fn a_place_on_the_map_comes_to_the_middle_of_the_frame() {
+    let full = extent(4000., 2000.);
+    let map = map_of(full);
+    for zoom in [Zoom::Opening, Zoom::At(0.5), Zoom::At(2.)] {
+        let flow = on_page(full).zoomed(zoom);
+        let on = at(map.size().width / 2., map.size().height * 0.6);
+        let to = map.center(&flow, on);
+        // In the middle of what the map does not cover.
+        let place = |flow_at: f32| flow_at / flow.scale() * map.scale();
+        assert!(close(place(to.x + 500.), on.x), "{zoom:?}");
+        let middle = (flow.frame().height - ON_MAP.height) / 2.;
+        assert!(close(place(to.y + middle), on.y), "{zoom:?}");
+        // A place at the edge, or past it, takes the flow to its end.
+        assert_eq!(map.center(&flow, at(-40., -5.)), at(0., 0.));
+        assert_eq!(map.center(&flow, at(900., 900.)), flow.last());
+    }
 }
