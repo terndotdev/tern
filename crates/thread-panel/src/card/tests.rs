@@ -19,7 +19,7 @@ fn the_usage_limits_heading_shows_no_usage() {
 fn a_heading_repeats_its_rows_only_while_they_are_folded() {
     for (section, summary) in [
         (Section::Workspace, "This Mac"),
-        (Section::Workflows, "Needs you"),
+        (Section::Workflows, "Needs review"),
     ] {
         let shown = |folded| heading_summary(section, Some(summary.into()), folded);
         assert_eq!(shown(true).as_deref(), Some(summary));

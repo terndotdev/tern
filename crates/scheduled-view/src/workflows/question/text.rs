@@ -96,7 +96,7 @@ impl Text {
 }
 
 static EN: Text = Text {
-    needs_you: "Needs you",
+    needs_you: "Needs review",
     asked: |ago| match ago {
         Ago::Now => "Asked just now".into(),
         Ago::Minutes(count) => format!("Asked {count}m ago"),
