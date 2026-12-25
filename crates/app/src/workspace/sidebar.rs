@@ -446,3 +446,6 @@ impl list::Host for Workspace {
         prefs::toggle_group(key, cx);
     }
 }
+
+#[cfg(test)]
+mod tests;

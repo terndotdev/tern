@@ -122,11 +122,20 @@ pub fn row(item: Item, cx: &App) -> AnyElement {
                         ThreadSort::UpdatedAt => t.order_last_message,
                         ThreadSort::CreatedAt => t.order_created,
                     };
-                    (sort, label.into())
+                    (Some(sort), label.into())
                 })
-                .to_vec(),
-            sidebar.thread_sort,
-            |sort, cx| prefs::update_sidebar(cx, |sidebar| sidebar.thread_sort = sort),
+                .into_iter()
+                .chain([(None, t.order_manual.into())])
+                .collect(),
+            (!sidebar.manual_thread_order).then_some(sidebar.thread_sort),
+            |sort, cx| {
+                prefs::update_sidebar(cx, |sidebar| {
+                    sidebar.manual_thread_order = sort.is_none();
+                    if let Some(sort) = sort {
+                        sidebar.thread_sort = sort;
+                    }
+                })
+            },
         ),
         Item::Row(item) => {
             let lines = Line::ALL

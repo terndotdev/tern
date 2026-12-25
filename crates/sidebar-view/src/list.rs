@@ -8,6 +8,8 @@
 //! clicks ask, through [`Host`], and what its menus ask through
 //! [`menus::Host`].
 
+mod reorder;
+
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -559,6 +561,16 @@ fn thread_row<H: Host>(
         Some(thread_hover_card(hover, cx).into_any_element())
     };
     let card = hover_card_on(card, card_id, on_rest, hover_card, cx);
+    // A search shows just a subset of the group, and shelves have their
+    // own ordering. Only a complete project group can be rearranged.
+    let card = if place.grouped
+        && key.query.trim().is_empty()
+        && let Some(project) = project
+    {
+        reorder::draggable(card, server, project, thread, cx)
+    } else {
+        card
+    };
     let id = id.clone();
     if !active {
         let server = server.clone();
