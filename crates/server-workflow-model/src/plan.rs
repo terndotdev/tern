@@ -32,6 +32,8 @@
 //!
 //! A step of the server's own that [publishes](PlanStep::publishes) something is only ever led to by
 //! a choice that approves it, so no run of any plan does that without a person having confirmed it.
+//! A wait step waits for something outside the server, such as a pull request's checks, and lets go
+//! of the run until then.
 //!
 //! [`Plan::validate`] refuses a plan before any run starts from it: an unsupported format,
 //! duplicate ids, a reference to a step that does not exist, a cycle, a step no path reaches, a
@@ -84,7 +86,7 @@ pub struct PlanStep {
     /// The steps that must have completed before this one starts, whose outputs it may read.
     pub after: Vec<String>,
     /// Whether the step may run again after a failure without a person deciding: only an internal
-    /// step that does the same thing however many times it runs.
+    /// step that does the same thing however many times it runs, or a wait.
     pub retryable: bool,
     /// The pools the step holds a place in while it works.
     pub pools: Vec<Pool>,
@@ -623,7 +625,7 @@ pub enum PlanError {
         step: String,
         kind: StepKind,
     },
-    /// Only an internal step runs again by itself.
+    /// Only an internal step or a wait runs again by itself.
     RetriedOutsideServer(String),
     /// `what` names a step that does not exist.
     UnknownStep {
@@ -659,8 +661,8 @@ pub enum PlanError {
         step: String,
         pool: String,
     },
-    /// An ask step takes a pool, and would hold a place while it waits for a person.
-    PoolWhileAsking(String),
+    /// An ask or a wait step takes a pool, and would hold a place while it waits.
+    PoolWhileWaiting(String),
     /// The plan lets none of its agent steps work.
     NoAgents,
     /// The step names a worktree by something else than its plain name.
@@ -769,10 +771,10 @@ impl fmt::Display for PlanError {
                 "step {step} takes the pool {pool} while it holds a place in it already, so it \
                  could wait for itself"
             ),
-            Self::PoolWhileAsking(step) => write!(
+            Self::PoolWhileWaiting(step) => write!(
                 f,
-                "step {step} takes a pool, but a question would hold its place for as long as a \
-                 person takes to answer"
+                "step {step} takes a pool, but would hold its place for as long as it waits for an \
+                 answer or a signal"
             ),
             Self::NoAgents => {
                 f.write_str("its limit of agent steps is 0, so none of them would ever start")
@@ -1037,13 +1039,13 @@ impl Plan {
                 _ => Ok(()),
             }
         };
-        if !matches!(step.kind, StepKind::Step | StepKind::Agent | StepKind::Ask) {
+        if matches!(step.kind, StepKind::Sleep | StepKind::Queue) {
             return Err(PlanError::UnsupportedKind {
                 step: id.clone(),
                 kind: step.kind,
             });
         }
-        if step.retryable && step.kind != StepKind::Step {
+        if step.retryable && !matches!(step.kind, StepKind::Step | StepKind::Wait) {
             return Err(PlanError::RetriedOutsideServer(id.clone()));
         }
         for after in &step.after {
@@ -1339,8 +1341,8 @@ fn check_target(
 }
 
 fn check_pools(step: &PlanStep) -> Result<(), PlanError> {
-    if step.kind == StepKind::Ask && !step.pools.is_empty() {
-        return Err(PlanError::PoolWhileAsking(step.id.clone()));
+    if matches!(step.kind, StepKind::Ask | StepKind::Wait) && !step.pools.is_empty() {
+        return Err(PlanError::PoolWhileWaiting(step.id.clone()));
     }
     let mut held = HashSet::new();
     for Pool { name, limit } in &step.pools {
@@ -1995,7 +1997,7 @@ mod tests {
         asks.steps[1].pools.push(Pool::new("builds", 1));
         assert_eq!(
             asks.validate(),
-            Err(PlanError::PoolWhileAsking("decide".into()))
+            Err(PlanError::PoolWhileWaiting("decide".into()))
         );
         assert_eq!(review().agent_limit(0).validate(), Err(PlanError::NoAgents));
     }

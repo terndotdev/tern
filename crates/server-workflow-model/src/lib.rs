@@ -1,6 +1,6 @@
 //! What tern's workflows decide without I/O (`pure`): the execution [`plan`] a run follows, the
 //! shape an agent step [`returns`] its result in, which issues and pull requests on [`github`]
-//! start one, what a [`pull_request`] of its own is published as, and the names the
+//! start one, what a [`pull_request`] of its own is published as and waited for, and the names the
 //! records of runs, steps and worktrees are kept under.
 //! `tern-server-scheduled` builds the plans, carries them out and re-exports these where it uses
 //! them.
@@ -79,7 +79,7 @@ names! {
     StepKind {
         /// Work the server does itself.
         Step => "step",
-        /// Waiting for a signal.
+        /// Waiting for something outside the server, such as a pull request's checks.
         Wait => "wait",
         /// An agent's turn in a thread.
         Agent => "agent",

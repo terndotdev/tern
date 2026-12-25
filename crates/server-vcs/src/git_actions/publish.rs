@@ -11,8 +11,10 @@
 //!   next one.
 
 use tern_server_files::wire;
-use tern_server_workflow_model::github::Boxed;
-use tern_server_workflow_model::pull_request::{Draft, Planned, Published, PullRequests, Route};
+use tern_server_workflow_model::github::{Boxed, Unread};
+use tern_server_workflow_model::pull_request::{
+    Draft, Planned, Published, PullRequests, Route, Seen, Watch,
+};
 
 use super::pull::PullPlan;
 use super::push::Destination;
@@ -138,6 +140,10 @@ impl PullRequests for Vcs {
                 "GitHub took the pull request, but did not say which one it is.".to_owned()
             })
         })
+    }
+
+    fn look<'a>(&'a self, watch: &'a Watch) -> Boxed<'a, Result<Seen, Unread>> {
+        Box::pin(self.source_control.awaited(watch))
     }
 }
 

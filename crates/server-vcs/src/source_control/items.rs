@@ -97,7 +97,7 @@ impl Repository {
     }
 
     /// The repository that [`Self::in_full`] names so.
-    fn of_full(full: &str) -> Result<Self, Unread> {
+    pub(super) fn of_full(full: &str) -> Result<Self, Unread> {
         let (host, name) = match full.split_once('/') {
             Some((host, name)) if name.contains('/') => (host, name),
             _ => ("github.com", full),
@@ -211,7 +211,7 @@ impl Reads {
     }
 }
 
-fn unread(error: &Error) -> Unread {
+pub(super) fn unread(error: &Error) -> Unread {
     let retry_at = match error {
         Error::RateLimit { retry_at } => retry_at.and_then(|at| i64::try_from(at).ok()),
         _ => None,
@@ -220,7 +220,7 @@ fn unread(error: &Error) -> Unread {
         why: match error {
             Error::Response(status) if status.is_redirection() => {
                 "The repository has another address now. Point the project's remote at it, and \
-                 save the trigger again."
+                 save the trigger again or start a new run."
                     .to_owned()
             }
             Error::NotFound => {
