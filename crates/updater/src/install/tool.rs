@@ -105,7 +105,7 @@ fn stop(mut child: Child) {
         .spawn(move || child.wait());
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::fs;
 
