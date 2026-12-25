@@ -877,6 +877,9 @@ mod definitions_tests;
 #[path = "fan_out_tests.rs"]
 mod fan_out_tests;
 #[cfg(test)]
+#[path = "github_tests.rs"]
+mod github_tests;
+#[cfg(test)]
 #[path = "parallel_tests.rs"]
 mod parallel_tests;
 #[cfg(test)]

@@ -4209,6 +4209,7 @@ type workflow::WorkflowStartInput (read and written) = {
 type workflow::WorkflowStartKind (read and written) = one of {
   "manual"
   "schedule"
+  "github"
   "unknown" and any other
 }
 type workflow::WorkflowStartResult (read and written) = {
@@ -4275,6 +4276,8 @@ type workflow::WorkflowTemplate (read and written) = {
   starts: array<workflow::WorkflowStartKind> (as written)
   schedule?: scheduled_task::Schedule | null (as read)
   schedule: scheduled_task::Schedule | null (as written)
+  githubInput?: string | null (as read)
+  githubInput: string | null (as written)
 }
 type workflow::WorkflowTemplateInput (read and written) = {
   name: string
@@ -4407,10 +4410,28 @@ type workflow::definitions::WorkflowDraftInput (read and written) = {
   madeFrom?: string | null (as read)
   madeFrom?: string (as written)
 }
+type workflow::triggers::WorkflowGithubEvent (read and written) = one of {
+  "issues.opened"
+  "issues.labeled"
+  "pull_requests.opened"
+  "pull_requests.labeled"
+  "unknown" and any other
+}
+type workflow::triggers::WorkflowGithubFilter (read and written) = {
+  repository?: string | null (as read)
+  repository?: string (as written)
+  events: array<workflow::triggers::WorkflowGithubEvent>
+  labels?: array<string> (as read)
+  labels: array<string> (as written)
+  authors?: array<string> (as read)
+  authors: array<string> (as written)
+}
 type workflow::triggers::WorkflowSkipReason (read and written) = one of {
   "missed"
   "overlap"
   "refused"
+  "untrusted"
+  "unread"
   "unknown" and any other
 }
 type workflow::triggers::WorkflowSkippedOccurrence (read and written) = {
@@ -4430,6 +4451,8 @@ type workflow::triggers::WorkflowTrigger (read and written) = {
   subject?: workflow::WorkflowRunSubject | null (as read)
   subject: workflow::WorkflowRunSubject | null (as written)
   schedule: scheduled_task::Schedule
+  github?: workflow::triggers::WorkflowGithubFilter | null (as read)
+  github: workflow::triggers::WorkflowGithubFilter | null (as written)
   enabled: bool
   retired: bool
   nextAt?: string | null (as read)
@@ -4457,6 +4480,8 @@ type workflow::triggers::WorkflowTriggerSaveInput (read and written) = {
   title?: string | null (as read)
   title?: string (as written)
   schedule: scheduled_task::Schedule
+  github?: workflow::triggers::WorkflowGithubFilter | null (as read)
+  github?: workflow::triggers::WorkflowGithubFilter (as written)
   enabled: bool
 }
 type workflow::triggers::WorkflowTriggerSwitchInput (read and written) = {

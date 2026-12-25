@@ -14,7 +14,7 @@ use super::{Checked, carried, checked, invalid, refused, title};
 use crate::workflows::agents::{Agents, Assigned};
 use crate::workflows::coordinators::{Coordinator, Refused, modes};
 use crate::workflows::definitions::DefinitionError;
-use crate::workflows::engine::{Engine, EngineError, ParameterKind, Template};
+use crate::workflows::engine::{Engine, EngineError, ParameterKind, Start, Template};
 use crate::workflows::store::StoreError;
 use crate::workflows::{NewRun, Run};
 
@@ -126,7 +126,7 @@ pub async fn start(
             template,
             inputs,
             subject,
-        } = checked(&engine, &threads, &workflow, version, input).await?;
+        } = checked(&engine, &threads, &workflow, version, input, Start::Manual).await?;
         hold_to_modes(&threads, &template, &inputs, &named)?;
         let run = NewRun {
             title: title(asked.title.as_deref(), subject.as_ref(), &template),

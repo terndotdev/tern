@@ -325,6 +325,10 @@ pub(super) fn trigger(saved: Trigger, offered: &[Template]) -> WorkflowTrigger {
         input: by_name(kept.input),
         subject: kept.subject.map(subject),
         schedule: serde_json::from_value(kept.schedule).unwrap_or(Schedule::Other),
+        github: kept.github.map(|filter| {
+            let filter = serde_json::to_value(filter).and_then(serde_json::from_value);
+            filter.unwrap_or_default()
+        }),
         enabled: kept.enabled,
         next_at: saved.next_at.map(iso),
         last_run: saved.last_run.map(|last| WorkflowTriggerRun {
@@ -344,6 +348,8 @@ fn skipped(skipped: Skipped) -> WorkflowSkippedOccurrence {
             SkipReason::Missed => WorkflowSkipReason::Missed,
             SkipReason::Overlap => WorkflowSkipReason::Overlap,
             SkipReason::Refused => WorkflowSkipReason::Refused,
+            SkipReason::Untrusted => WorkflowSkipReason::Untrusted,
+            SkipReason::Unread => WorkflowSkipReason::Unread,
         },
         detail: skipped.detail,
         run_id: skipped.run_id.map(WorkflowRunId),

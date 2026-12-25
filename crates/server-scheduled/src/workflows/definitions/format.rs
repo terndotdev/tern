@@ -80,6 +80,8 @@ pub struct Definition {
     pub starts: Vec<Start>,
     /// When it says a schedule could start it. It starts nothing: a person saves the schedule.
     pub schedule: Option<Value>,
+    /// The input that GitHub fills in with an issue or a pull request, when one may start it.
+    pub github: Option<String>,
     pub parameters: Vec<Parameter>,
     /// The plan of a run that was given every input.
     pub plan: Plan,
@@ -161,6 +163,7 @@ struct Document {
 enum StartType {
     Manual,
     Schedule,
+    Github,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +171,7 @@ enum StartType {
 struct StartPart {
     r#type: StartType,
     schedule: Option<Value>,
+    input: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -452,10 +456,20 @@ pub fn read(content: Value) -> Result<Definition, String> {
             "its title is longer than {TITLE_LIMIT} characters."
         ));
     }
-    let (starts, schedule) = starts(document.on)?;
+    let (starts, schedule, github) = starts(document.on)?;
     let inputs: Vec<InputPart> = listed("input", document.inputs)?;
     let roles: Vec<RolePart> = listed("role", document.roles)?;
     let parameters = parameters(inputs, roles)?;
+    let is_text = |has: &Parameter| matches!(has.kind, ParameterKind::Text { .. });
+    if let Some(input) = &github
+        && !parameters
+            .iter()
+            .any(|has| has.name == *input && is_text(has))
+    {
+        return Err(format!(
+            "its trigger of type github names the input {input:?}, which is no input of type text."
+        ));
+    }
     if document.steps.len() > STEPS_LIMIT {
         return Err(format!("it has more than {STEPS_LIMIT} steps."));
     }
@@ -476,6 +490,7 @@ pub fn read(content: Value) -> Result<Definition, String> {
         description: said(document.description),
         starts,
         schedule,
+        github,
         parameters,
         plan,
     })
@@ -494,18 +509,30 @@ fn hiding(value: &Value) -> Option<&str> {
     }
 }
 
-/// What may start it, and the schedule it names. A person starts one that does not say.
-fn starts(on: Vec<Value>) -> Result<(Vec<Start>, Option<Value>), String> {
-    let (mut starts, mut suggested) = (Vec::new(), None);
+/// What starts a definition's runs, the schedule it names, and the input GitHub fills in.
+type Starts = (Vec<Start>, Option<Value>, Option<String>);
+
+/// What may start it. A person starts one that does not say.
+fn starts(on: Vec<Value>) -> Result<Starts, String> {
+    let (mut starts, mut suggested, mut filled) = (Vec::new(), None, None);
     for part in listed::<StartPart>("trigger", on)? {
         let start = match part.r#type {
             StartType::Manual => Start::Manual,
             StartType::Schedule => Start::Schedule,
+            StartType::Github => Start::Github,
         };
         if starts.contains(&start) {
             return Err("its \"on\" names one trigger twice.".to_owned());
         }
         starts.push(start);
+        if (start == Start::Github) != part.input.is_some() {
+            return Err(
+                "a trigger of type github needs an \"input\", the name of the one its issue or pull \
+                 request goes in, and no other has one."
+                    .to_owned(),
+            );
+        }
+        filled = filled.or(part.input);
         if let Some(schedule) = part.schedule {
             if start != Start::Schedule {
                 return Err("only a trigger of type schedule has a schedule.".to_owned());
@@ -519,7 +546,7 @@ fn starts(on: Vec<Value>) -> Result<(Vec<Start>, Option<Value>), String> {
     if starts.is_empty() {
         starts.push(Start::Manual);
     }
-    Ok((starts, suggested))
+    Ok((starts, suggested, filled))
 }
 
 /// The inputs a start gives, the roles' agents last: one left out can be the project's own model,

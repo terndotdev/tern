@@ -2631,7 +2631,7 @@ export type workflow$WorkflowStartInput = {
   "idempotencyKey": string;
   "title"?: string;
 };
-export type workflow$WorkflowStartKind = "manual" | "schedule" | "unknown";
+export type workflow$WorkflowStartKind = "manual" | "schedule" | "github" | "unknown";
 export type workflow$WorkflowStartResult = { "runId": ids$WorkflowRunId; "started": boolean; };
 export type workflow$WorkflowStep = {
   "name": string;
@@ -2663,6 +2663,7 @@ export type workflow$WorkflowTemplate = {
   "inputs": Array<workflow$WorkflowTemplateInput>;
   "starts": Array<workflow$WorkflowStartKind>;
   "schedule": scheduled_task$Schedule | null;
+  "githubInput": string | null;
 };
 export type workflow$WorkflowTemplateInput = {
   "name": string;
@@ -2744,7 +2745,14 @@ export type workflow$definitions$WorkflowDefinitionsSnapshot = {
 };
 export type workflow$definitions$WorkflowDraftInput = { "content": Record<string, JsonValue>; "madeFrom"?: string; };
 
-export type workflow$triggers$WorkflowSkipReason = "missed" | "overlap" | "refused" | "unknown";
+export type workflow$triggers$WorkflowGithubEvent = "issues.opened" | "issues.labeled" | "pull_requests.opened" | "pull_requests.labeled" | "unknown";
+export type workflow$triggers$WorkflowGithubFilter = {
+  "repository"?: string;
+  "events": Array<workflow$triggers$WorkflowGithubEvent>;
+  "labels": Array<string>;
+  "authors": Array<string>;
+};
+export type workflow$triggers$WorkflowSkipReason = "missed" | "overlap" | "refused" | "untrusted" | "unread" | "unknown";
 export type workflow$triggers$WorkflowSkippedOccurrence = {
   "dueAt": string;
   "reason": workflow$triggers$WorkflowSkipReason;
@@ -2760,6 +2768,7 @@ export type workflow$triggers$WorkflowTrigger = {
   "input": Record<string, JsonValue>;
   "subject": workflow$WorkflowRunSubject | null;
   "schedule": scheduled_task$Schedule;
+  "github": workflow$triggers$WorkflowGithubFilter | null;
   "enabled": boolean;
   "retired": boolean;
   "nextAt": string | null;
@@ -2778,6 +2787,7 @@ export type workflow$triggers$WorkflowTriggerSaveInput = {
   "input": Record<string, JsonValue>;
   "title"?: string;
   "schedule": scheduled_task$Schedule;
+  "github"?: workflow$triggers$WorkflowGithubFilter;
   "enabled": boolean;
 };
 export type workflow$triggers$WorkflowTriggerSwitchInput = { "triggerId": ids$WorkflowTriggerId; "enabled": boolean; };

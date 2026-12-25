@@ -6,7 +6,7 @@ use crate::workflows::Subject;
 use crate::workflows::templates::{implement_review, second_opinion};
 use crate::workflows::triggers::{Configuration, SkipReason, Trigger, TriggerError};
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
 pub(super) const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -44,6 +44,7 @@ fn configuration(workflow: &str, schedule: Value) -> Configuration {
         input: json!({ "question": "why" }),
         subject: None,
         schedule,
+        github: None,
         enabled: true,
     }
 }
@@ -640,7 +641,7 @@ fn a_record_tern_cannot_read_and_rows_of_t3_code_hold_nothing_back() {
             .write(|tx| {
                 tx.execute_batch(
                     "UPDATE workflow_triggers \
-                     SET tern_trigger_json = json_set(tern_trigger_json, '$.format', 2) \
+                     SET tern_trigger_json = json_set(tern_trigger_json, '$.format', 3) \
                      WHERE trigger_id = 'newer'; \
                      INSERT INTO workflow_triggers (trigger_id, next_at) \
                      VALUES ('nightly/0', '2026-12-20T09:30:00.000Z')",

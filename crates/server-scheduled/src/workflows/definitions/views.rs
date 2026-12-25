@@ -203,6 +203,7 @@ pub fn template(template: Template) -> WorkflowTemplate {
     let starts = starts.into_iter().map(|start| match start {
         Start::Manual => WorkflowStartKind::Manual,
         Start::Schedule => WorkflowStartKind::Schedule,
+        Start::Github => WorkflowStartKind::Github,
     });
     let of = |field: fn(super::Defined) -> Option<String>| defined.clone().and_then(field);
     WorkflowTemplate {
@@ -211,6 +212,7 @@ pub fn template(template: Template) -> WorkflowTemplate {
         title: of(|defined| defined.title),
         description: of(|defined| defined.description),
         definition_hash: of(|defined| Some(defined.hash)),
+        github_input: of(|defined| defined.github),
         inputs: template.parameters.into_iter().map(input).collect(),
         starts: starts.collect(),
         schedule: defined

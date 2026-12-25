@@ -449,6 +449,8 @@ impl Scheduling {
             input,
             title: Some(title.trim().to_owned()).filter(|title| !title.is_empty()),
             schedule,
+            // No form fills in a filter yet, and the server refuses an edit that drops one.
+            github: None,
             enabled: self.enabled,
         }
     }

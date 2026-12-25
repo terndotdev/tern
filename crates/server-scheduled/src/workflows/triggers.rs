@@ -17,11 +17,14 @@
 //!   such as one that waits for a person, is skipped.
 //! - A skipped occurrence is recorded with why ([`Skipped`]).
 //! - A definition says whether a schedule may start it at all ([`Start::Schedule`]).
+//! - [`github`] has the triggers that look for issues and pull requests on GitHub instead.
 //! - A plan that publishes something ([`super::plan::Plan::publishes`]) is never scheduled, since
 //!   a person confirms each start of one.
 //!
 //! The record is a row of upstream's `workflow_triggers` with a column of tern's own beside the
 //! next occurrence. A row without that column is one of T3 Code's and is left alone.
+
+mod github;
 
 use std::fmt;
 use std::sync::Arc;
@@ -32,8 +35,9 @@ use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tern_protocol::workflow::MAX_WORKFLOW_INTERVAL_MS;
+use tern_server_workflow_model::github::{Filter, Watch};
 
-use super::engine::{Engine, EngineError, Start};
+use super::engine::{Engine, EngineError, Start, Template};
 use super::store::{self, Json, StoreError, TITLE_KEPT, WorkflowStore, cut};
 use super::{NewRun, RunStatus, RunSummary, Subject};
 use crate::schedule::{
@@ -41,8 +45,11 @@ use crate::schedule::{
 };
 use crate::zone_name;
 
-/// The record format this version writes and reads.
+/// The record format of a schedule.
 const TRIGGER_FORMAT: u64 = 1;
+/// The format of a trigger that looks at GitHub, which a tern that knows nothing of its filter
+/// would start on every interval.
+const GITHUB_FORMAT: u64 = 2;
 
 /// How many skipped occurrences a trigger keeps, the latest ones.
 const SKIPS_KEPT: usize = 20;
@@ -65,6 +72,8 @@ pub struct Configuration {
     pub subject: Option<Subject>,
     /// An `interval` or a `fixed_time`, as a scheduled task's schedule is written.
     pub schedule: Value,
+    /// What on GitHub starts its runs, which it then looks for on its schedule.
+    pub github: Option<Filter>,
     pub enabled: bool,
 }
 
@@ -99,6 +108,8 @@ pub struct Trigger {
     pub next_at: Option<Timestamp>,
     /// The run it started last.
     pub last_run: Option<LastRun>,
+    /// How far it has read GitHub, when it looks there.
+    pub watch: Option<Watch>,
     /// The latest occurrences that started no run, oldest first.
     pub skipped: Vec<Skipped>,
     pub created_at: String,
@@ -135,6 +146,10 @@ pub enum SkipReason {
     Overlap,
     /// What it starts cannot start, such as a template this tern lacks or a deleted project.
     Refused,
+    /// Nobody who is trusted stands behind what it found on GitHub.
+    Untrusted,
+    /// GitHub could not be read.
+    Unread,
 }
 
 impl Trigger {
@@ -144,9 +159,11 @@ impl Trigger {
     }
 
     /// Whether a sweep has something to do for it: an occurrence is due, or the server moved to
-    /// another zone.
+    /// another zone. One that looks at GitHub has a loop of its own.
     fn waits_for_sweep(&self, now: Timestamp, zone: &str) -> bool {
-        self.configuration.enabled && (self.due(now).is_some() || self.time_zone != zone)
+        self.configuration.enabled
+            && self.configuration.github.is_none()
+            && (self.due(now).is_some() || self.time_zone != zone)
     }
 
     /// Takes what a person changed. The next occurrence stays unless the schedule or the switch
@@ -161,9 +178,14 @@ impl Trigger {
         if self.configuration == configuration {
             return false;
         }
-        let kept = self.configuration.enabled == configuration.enabled
-            && is_same_schedule(&self.configuration.schedule, &configuration.schedule);
-        self.configuration = configuration;
+        let watched = self.configuration.enabled == configuration.enabled
+            && self.configuration.github == configuration.github;
+        let kept =
+            watched && is_same_schedule(&self.configuration.schedule, &configuration.schedule);
+        let before = std::mem::replace(&mut self.configuration, configuration);
+        if !watched {
+            self.watch_from(now, before.github.as_ref());
+        }
         self.version += 1;
         self.updated_at = iso(now);
         if !kept {
@@ -249,6 +271,10 @@ pub enum TriggerError {
     },
     /// The schedule is neither an interval in range nor a time of day.
     Schedule,
+    /// What is wrong with what it looks for on GitHub, for whoever saved it.
+    Github(String),
+    /// An edit made a schedule of one that looks at GitHub, or the other way around.
+    OtherKind,
     NoTrigger(String),
     /// It was changed since the version the edit was made from.
     Changed(String),
@@ -261,11 +287,16 @@ impl fmt::Display for TriggerError {
             Self::Publishes { workflow } => write!(
                 f,
                 "The {workflow} workflow publishes something, so a person has to confirm each of \
-                 its runs, and it cannot run on a schedule. Start it yourself instead."
+                 its runs, and it cannot start by itself. Start it yourself instead."
             ),
             Self::Schedule => f.write_str(
                 "A workflow runs at an interval of a minute to a year, or at a time of day. Pick \
                  one of the two.",
+            ),
+            Self::Github(why) => f.write_str(why),
+            Self::OtherKind => f.write_str(
+                "An edit cannot turn a schedule into a trigger that looks at GitHub, or back, so \
+                 nothing was saved. Update tern where you made the edit, or make a new one.",
             ),
             Self::NoTrigger(id) => {
                 write!(
@@ -322,7 +353,10 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<Trigger> {
         ),
     };
     let Json(mut kept) = row.get(2)?;
-    if kept["format"].as_u64() != Some(TRIGGER_FORMAT) {
+    if !matches!(
+        kept["format"].as_u64(),
+        Some(TRIGGER_FORMAT | GITHUB_FORMAT)
+    ) {
         return Err(unreadable(2, format!("is in format {}", kept["format"])));
     }
     let trigger: Trigger = serde_json::from_value(kept["trigger"].take())
@@ -364,7 +398,11 @@ pub(super) fn all(transaction: &Transaction<'_>) -> Result<Vec<Trigger>, StoreEr
 }
 
 fn save(transaction: &Transaction<'_>, trigger: &Trigger) -> Result<(), StoreError> {
-    let kept = json!({ "format": TRIGGER_FORMAT, "trigger": trigger });
+    let format = match trigger.configuration.github {
+        Some(_) => GITHUB_FORMAT,
+        None => TRIGGER_FORMAT,
+    };
+    let kept = json!({ "format": format, "trigger": trigger });
     transaction
         .prepare_cached(
             "INSERT INTO workflow_triggers (trigger_id, next_at, tern_trigger_json) \
@@ -507,11 +545,13 @@ impl WorkflowStore {
                         time_zone: String::new(),
                         next_at: None,
                         last_run: None,
+                        watch: None,
                         skipped: Vec::new(),
                         created_at: iso(now),
                         updated_at: iso(now),
                     };
                     trigger.count_from(now, &zone);
+                    trigger.watch_from(now, None);
                     trigger
                 }
             };
@@ -616,6 +656,9 @@ impl Engine {
         }
         configuration.title = cut(&configuration.title, TITLE_KEPT).to_owned();
         self.schedulable(&configuration).await?;
+        if let Some(filter) = configuration.github.take() {
+            configuration.github = Some(self.github_filter(&configuration, filter).await?);
+        }
         let id = id.to_owned();
         self.store()
             .blocking_with(move |store| store.trigger_saved(&id, version, configuration))
@@ -631,7 +674,11 @@ impl Engine {
                 .blocking(move |store| store.trigger(&named))
                 .await?
                 .ok_or_else(|| TriggerError::NoTrigger(id.to_owned()))?;
-            self.schedulable(&trigger.configuration).await?;
+            let configuration = trigger.configuration;
+            self.schedulable(&configuration).await?;
+            if let Some(filter) = configuration.github.clone() {
+                self.github_filter(&configuration, filter).await?;
+            }
         }
         let id = id.to_owned();
         self.store()
@@ -647,20 +694,28 @@ impl Engine {
             .await
     }
 
-    /// Whether a schedule may start it: this tern has the template, which takes the inputs and
-    /// publishes nothing.
-    async fn schedulable(&self, configuration: &Configuration) -> Result<(), TriggerError> {
+    /// The template of what the trigger starts. `Err` unless this tern has it, and it may start so,
+    /// takes the inputs and publishes nothing.
+    async fn schedulable(&self, configuration: &Configuration) -> Result<Template, TriggerError> {
         let template = self
             .template(&configuration.workflow, configuration.template_version)
             .await?;
-        template.startable(Start::Schedule)?;
-        let plan = template.plan(&configuration.input)?;
+        let plan = match configuration.github {
+            None => {
+                template.startable(Start::Schedule)?;
+                template.plan(&configuration.input)?
+            }
+            Some(_) => {
+                template.startable(Start::Github)?;
+                template.plan(&template.about(configuration.input.clone(), "Issue"))?
+            }
+        };
         if plan.publishes() {
             return Err(TriggerError::Publishes {
                 workflow: configuration.workflow.clone(),
             });
         }
-        Ok(())
+        Ok(template)
     }
 
     /// Starts what the schedules are due for. One that fails keeps none of the others back.

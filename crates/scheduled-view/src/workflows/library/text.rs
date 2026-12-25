@@ -39,6 +39,7 @@ pub(super) struct Text {
     pub starts: &'static str,
     by_you: &'static str,
     by_schedule: &'static str,
+    by_github: &'static str,
     pub start: &'static str,
     pub schedule: &'static str,
     // What keeps it from being used as its file has it.
@@ -116,6 +117,7 @@ impl Text {
         match start {
             WorkflowStartKind::Manual => Some(self.by_you),
             WorkflowStartKind::Schedule => Some(self.by_schedule),
+            WorkflowStartKind::Github => Some(self.by_github),
             WorkflowStartKind::Unknown => None,
         }
     }
@@ -166,6 +168,7 @@ static EN: Text = Text {
     starts: "How it starts",
     by_you: "Manual",
     by_schedule: "Schedule",
+    by_github: "GitHub",
     start: "Start…",
     schedule: "Schedule…",
     invalid: "No run can follow this file. Fix it, then refresh the list.",
@@ -265,6 +268,7 @@ static KO: Text = Text {
     starts: "시작 방법",
     by_you: "직접 시작",
     by_schedule: "일정",
+    by_github: "GitHub",
     start: "시작…",
     schedule: "일정 만들기…",
     invalid: "이 파일로는 실행할 수 없어요. 파일을 고친 뒤 목록을 새로고침하세요.",
