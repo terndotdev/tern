@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Compares what scripts/benchmark.py measured on two builds of tern, the
+reference (A) and the candidate (B), and prints the difference as Markdown.
+
+Each side is one or more results the script kept, all of one commit. They have to
+come from one machine, and a workload is compared only with itself: the same
+versions, unit, counts, fixture and build profile (docs/performance.md,
+"Comparing two results"). What cannot be compared is named under the table with
+the reason, and has no numbers.
+
+A time is the median of every sample of its side. The noise is how far apart the
+middle half of a side's samples is, or its runs' medians, whichever is most. A
+change is called slower or faster only when it is larger than that and every run
+of one side is on the same side of every run of the other.
+
+The exit code is 1 when anything could not be compared. A slower candidate is no
+failure: the numbers are for a person to judge.
+
+usage: scripts/benchmark_report.py --reference <result>... --candidate <result>...
+"""
+
+import argparse
+import json
+import os
+import statistics
+import sys
+
+# The scripts it imports would leave a __pycache__ in the tree.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import benchmark  # noqa: E402
+
+# What names the machine a result was measured on.
+MACHINE = ("os", "arch", "cpu", "cores", "runner_image")
+# What has to be the same for the comparison to say something about the code.
+BUILD = ("version", "profile")
+WORK = ("version", "unit", "counts", "passes", "fixture_sha256")
+SYSTEMS = {"Darwin": "macOS"}
+
+
+class Refused(Exception):
+    """Why two results, or a part of them, cannot be compared."""
+
+
+# --- Reading the results ----------------------------------------------------
+
+
+class Run:
+    """One result scripts/benchmark.py kept."""
+
+    def __init__(self, side, path):
+        self.name = f"the {side}'s {os.path.basename(path)}"
+        try:
+            with open(path, encoding="utf-8") as file:
+                kept = json.load(file)
+        except OSError as error:
+            raise Refused(
+                f"Could not read {path}: {error.strerror}. If scripts/benchmark.py was to write "
+                "it, what that run printed says why it did not"
+            ) from None
+        except ValueError as error:
+            raise Refused(f"{path} is not a result: {error}") from None
+        found = kept.get("format") if isinstance(kept, dict) else None
+        if found != benchmark.FORMAT:
+            raise Refused(
+                f"{path} has the format {found!r}, and this script reads {benchmark.FORMAT}"
+            )
+        try:
+            self.on = {field: kept["metadata"][field] for field in MACHINE}
+            self.commit = kept["metadata"]["commit"]
+            self.uncommitted = kept["metadata"]["uncommitted_changes"]
+            self.flags = kept["metadata"]["compiler_flags"]
+            self.rustc = kept["metadata"]["rustc"]
+            self.measured = {found["benchmark"]: found for found in kept["benchmarks"]}
+            self.invalid = {failed["benchmark"]: failed["reason"] for failed in kept["invalid"]}
+        except (KeyError, TypeError) as error:
+            raise Refused(f"{path} is not a whole result: {error} is missing or wrong") from None
+
+    def names(self):
+        return {*self.measured, *self.invalid}
+
+    def result(self, name):
+        """What it measured of the benchmark `name`, checked again."""
+        if name in self.invalid:
+            raise Refused(f"{self.name} is invalid: {self.invalid[name]}")
+        if name not in self.measured:
+            raise Refused(f"{self.name} lacks it")
+        try:
+            return benchmark.validated(self.measured[name], name)
+        except benchmark.Invalid as problem:
+            raise Refused(f"{self.name} is invalid: {problem}") from None
+
+
+def agree(runs, what, value):
+    """Refuses the runs unless `value` says the same of each."""
+    first = runs[0]
+    for run in runs[1:]:
+        if value(run) != value(first):
+            raise Refused(
+                f"{what} is {shown(value(first))} in {first.name} "
+                f"and {shown(value(run))} in {run.name}"
+            )
+
+
+def shown(value):
+    return json.dumps(value) if isinstance(value, (dict, list)) else str(value)
+
+
+def read(side, paths):
+    runs = [Run(side, path) for path in paths]
+    # One commit and one compiler, or the runs are not of one build.
+    agree(runs, "The commit", lambda run: run.commit)
+    agree(runs, "The compiler", lambda run: run.rustc)
+    return runs
+
+
+# --- Comparing them ---------------------------------------------------------
+
+
+def spread(samples):
+    """How far apart the middle half of the samples is."""
+    if len(samples) < 2:
+        return 0
+    low, _, high = statistics.quantiles(samples, n=4, method="inclusive")
+    return high - low
+
+
+class Side:
+    """The times of one pass of a workload that every run of a build measured."""
+
+    def __init__(self, workloads):
+        runs = [[time / work["passes"] for time in work["samples"]] for work in workloads]
+        self.samples = [time for run in runs for time in run]
+        self.medians = [statistics.median(run) for run in runs]
+        self.time = statistics.median(self.samples)
+        self.noise = max(spread(self.samples), max(self.medians) - min(self.medians))
+
+
+class Change:
+    """What the candidate changed in one workload."""
+
+    def __init__(self, name, workload, reference, candidate):
+        self.benchmark, self.workload = name, workload
+        self.reference, self.candidate = reference, candidate
+        self.time = candidate.time - reference.time
+        self.noise = max(reference.noise, candidate.noise)
+
+    def assessment(self):
+        before, after = self.reference.medians, self.candidate.medians
+        if min(len(before), len(after)) < 2:
+            # One run does not show how far two runs of one build differ.
+            return "needs a second run"
+        apart = min(after) > max(before) or max(after) < min(before)
+        if abs(self.time) <= self.noise or not apart:
+            return "within noise"
+        return "**slower**" if self.time > 0 else "**faster**"
+
+    def row(self):
+        sign = "-" if self.time < 0 else "+"
+        cells = [
+            self.benchmark,
+            self.workload,
+            benchmark.duration(self.reference.time),
+            benchmark.duration(self.candidate.time),
+            f"{sign}{benchmark.duration(abs(self.time))}",
+            f"{self.time / self.reference.time:+.1%}",
+            f"{self.noise / self.reference.time:.1%}",
+            f"{len(self.reference.samples)} + {len(self.candidate.samples)}",
+            self.assessment(),
+        ]
+        return f"| {' | '.join(cells)} |"
+
+
+def compare(name, reference, candidate):
+    """What changed in the benchmark's workloads, and why some have no answer."""
+    for side, runs in (("reference", reference), ("candidate", candidate)):
+        if not any(name in run.names() for run in runs):
+            raise Refused(f"the {side} does not have it")
+    runs = [*reference, *candidate]
+    results = {run: run.result(name) for run in runs}
+    for field in BUILD:
+        agree(runs, f"its {field}", lambda run: results[run].get(field))
+    works = {
+        run: {work["id"]: work for work in result["workloads"]} for run, result in results.items()
+    }
+    changes, refused = [], []
+    for identity in dict.fromkeys(identity for run in runs for identity in works[run]):
+        try:
+            for run in runs:
+                if identity not in works[run]:
+                    raise Refused(f"{run.name} lacks it")
+            for field in WORK:
+                agree(runs, f"its {field}", lambda run: works[run][identity].get(field))
+        except Refused as problem:
+            refused.append((f"{name} {identity}", str(problem)))
+            continue
+        sides = [Side([works[run][identity] for run in side]) for side in (reference, candidate)]
+        changes.append(Change(name, identity, *sides))
+    return changes, refused
+
+
+def compare_all(reference, candidate):
+    runs = [*reference, *candidate]
+    for field in MACHINE:
+        agree(runs, f"These are from two machines: {field}", lambda run: run.on[field])
+    agree(runs, "These are from two kinds of build: compiler_flags", lambda run: run.flags)
+    names = sorted({name for run in runs for name in run.names()})
+    if not names:
+        raise Refused("Neither build measured a benchmark")
+    changes, refused = [], []
+    for name in names:
+        try:
+            found, without = compare(name, reference, candidate)
+        except Refused as problem:
+            refused.append((name, str(problem)))
+        else:
+            changes += found
+            refused += without
+    return changes, refused
+
+
+# --- The report -------------------------------------------------------------
+
+
+def seconds(runs, field, total):
+    """The seconds of the runs' benchmarks, or None when no run says."""
+    by_name = {}
+    for run in runs:
+        for name, result in run.measured.items():
+            if isinstance(result.get(field), (int, float)):
+                by_name.setdefault(name, []).append(result[field])
+    return sum(total(found) for found in by_name.values()) if by_name else None
+
+
+def took(runs):
+    # Every run of a build says how long that one build took.
+    parts = [("built in", "build_seconds", max), ("measured in", "run_seconds", sum)]
+    found = [(text, seconds(runs, field, total)) for text, field, total in parts]
+    return "".join(f", {text} {time:.0f} s" for text, time in found if time is not None)
+
+
+def described(side, runs):
+    changes = " with uncommitted changes" if any(run.uncommitted for run in runs) else ""
+    count = f"{len(runs)} run" + ("s" if len(runs) > 1 else "")
+    return f"- {side}: {runs[0].commit}{changes}, {runs[0].rustc}, {count}{took(runs)}"
+
+
+def report(reference, candidate, changes, refused):
+    on = reference[0].on
+    system, _, release = on["os"].partition(" ")
+    runner = f", runner image {on['runner_image']}" if on["runner_image"] else ""
+    lines = [
+        f"## Benchmarks on {SYSTEMS.get(system, system)}",
+        "",
+        f"{on['cpu']}, {on['cores']} cores, {system} {release} {on['arch']}{runner}. "
+        "These numbers compare with no other system's.",
+        "",
+        described("Reference", reference),
+        described("Candidate", candidate),
+    ]
+    if changes:
+        lines += [
+            "",
+            "| Benchmark | Workload | Reference | Candidate | Change | Change, % | Noise "
+            "| Samples | Assessment |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            *(change.row() for change in changes),
+        ]
+    if refused:
+        lines += ["", "Not compared, so these have no numbers:", ""]
+        lines += [f"- {name}: {' '.join(reason.split())}" for name, reason in refused]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    for side, letter in (("reference", "A"), ("candidate", "B")):
+        parser.add_argument(
+            f"--{side}",
+            nargs="+",
+            required=True,
+            metavar="result",
+            help=f"the results of the {side} ({letter})",
+        )
+    options = parser.parse_args()
+    try:
+        reference = read("reference", options.reference)
+        candidate = read("candidate", options.candidate)
+        changes, refused = compare_all(reference, candidate)
+    except Refused as problem:
+        print(f"## Benchmarks\n\nNothing was compared. {problem}.")
+        return 1
+    print(report(reference, candidate, changes, refused), end="")
+    return 1 if refused else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

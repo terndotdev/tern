@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/cut-release.yml` runs by hand and `.github/workflows/tag-release.yml` after a push to `main` ([Cut release and Tag release](#cut-release-and-tag-release)).
+`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/cut-release.yml` runs by hand and `.github/workflows/tag-release.yml` after a push to `main` ([Cut release and Tag release](#cut-release-and-tag-release)). `.github/workflows/benchmarks.yml` runs by hand ([Benchmarks workflow](#benchmarks-workflow)).
 
 ## The required check
 
@@ -140,7 +140,7 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `.claude/` | common-lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `.claude/` | common-lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |
@@ -203,6 +203,40 @@ The packaged adapter folder holds tern's compiled adapter, its AGPL-3.0-only lic
 
 The optional Claude Code platform packages are never installed. The adapter runs a user's separately installed `claude`. Anthropic documents conditional use of an unmodified CLI with its original authentication methods and direct end-user billing. Review any app-level Claude login against Anthropic's separate authentication rules before publication. [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance#legal-agreements)
 
+## Benchmarks workflow
+
+`.github/workflows/benchmarks.yml` says whether a change made tern faster or slower: it builds the revision before the change (the reference, A) and the one after it (the candidate, B), runs the benchmarks of both and reports the difference, on macOS, Linux and Windows alike. Start it with **Run workflow** in Actions, or:
+
+```sh
+gh workflow run benchmarks.yml -f candidate=<branch>
+gh workflow run benchmarks.yml -f candidate=refs/pull/<number>/head -f reference=<commit>
+```
+
+- **candidate** is a branch, a tag, a commit or `refs/pull/<number>/head`, which is how a fork's pull request is named.
+- **reference** is named the same way. Left empty, it is the commit where the candidate left `main`, its merge base. A commit already on `main` is its own merge base, so the run warns that it compares one build with itself: name the commit before it, `<commit>^`. A comparison of a build with itself on purpose shows the noise of the runners.
+
+`revisions` turns both into commits, so every system builds the same two even when a branch moves. Then each system has a job on an image the workflow names, which does all of this on the one runner:
+
+1. `scripts/benchmark.py --ab` builds both with `--locked`, optimized as a release is, and runs them by turns ([Comparing two builds](performance.md#comparing-two-builds)). The scripts are the ones of the branch the run was started on, `main` unless **Use workflow from** says otherwise. When the candidate changes the result format as well, start the run on its branch.
+2. `scripts/benchmark_report.py` writes a table to the run's summary: each workload's time in the reference and the candidate, the change, the samples behind it and whether it is more than noise. How long building and measuring took stands above it, apart.
+3. The raw results of every turn and the table are kept as the artifact `benchmarks-<system>`, for as long as the repository keeps artifacts.
+
+Nothing compares one system with another: each table holds two builds from one runner. A job fails when a benchmark fails, or when something could not be compared, such as a workload whose version differs or that only one side has. The table still shows the rest, and names what is missing with the reason. A slower candidate does not fail the job. A reference from before a benchmark was added has nothing to compare it with, so name a later one.
+
+The workflow runs code from the revisions it is given, so its token has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). It neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each run compiles everything twice on each system. With the one benchmark there is, a job takes about four minutes, half of them building. It is not part of `check`, no event but a person starts it, and only someone who can write to the repository can. GitHub lists it once it is on `main`.
+
+The runners share their hardware, so what a run can see depends on the system. A build compared with itself four times on one runner of each on 2026-12-25, which is 24 rows a system, was within noise in every row:
+
+| System | Noise, median (range) | Largest change shown |
+| --- | --- | --- |
+| macOS | 25% (8% to 36%) | 11.6% |
+| Linux | 1.8% (0.6% to 9.8%) | 2.6% |
+| Windows | 3.7% (1.7% to 54%) | 21.9% |
+
+A loop added to `decode_frame` for a test was compared four times as well. The two workloads it cost about a tenth or less were called slower in 7 of 8 rows on Linux, 5 of 8 on Windows and none on macOS, and the one it about doubled in 11 of 12 over all three. So "within noise" does not say that nothing changed, least of all on macOS, where a slowdown of a tenth does not show. For a smaller one, compare the two builds [on a computer of your own](performance.md#comparing-two-builds).
+
+`scripts/test_benchmark_report.py` runs the comparison on written results, and the choice of the two commits without GitHub.
+
 ## Tests that need Node
 
 A few of `tern-server`'s tests run Node: the Rust Codex client, its sessions and own mode's Codex controls on a fake app-server (`tests/it/codex_app_server.rs`), the Claude adapter's pipe (`tests/it/claude_pipe.rs`), and the terminals scenario, whose local server runs on Node (`tests/it/terminals.rs`). Some attach the Claude adapter from source, so they need its packages in `bridge/`. They are `#[ignore]`, so `cargo test` and the first `cargo nextest` skip them, and the `linux-server`, `macos` and `windows-server-test` jobs run them after they install Node and the packages (`scripts/ci-rust.sh node`, which runs only `tern-server`'s ignored tests, with the crates the job already built). They run when `tern-server` is affected or `bridge/` changed. While `scripts/windows-test-skips.txt` leaves out every one, `windows-server-test` installs neither Node nor the packages, and a change to `bridge/` alone does not start it. Once a line leaves the list, `scripts/ci-changes.py` turns those steps on again by itself.
@@ -217,7 +251,7 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 - **The recorded fixtures** in `crates/server/tests/fixtures/own-*.json`. Nothing records them again since the harnesses are gone, so a pull request that changes what own mode answers on purpose updates the fixture by hand and says why.
 - **The two tests that write fixtures to `TERN_SEED_DIR`** (`crates/server-files/tests/it/reads.rs` and `refs.rs`), which record a seed rather than check one.
 - **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).
-- **Speed at run time.** CI compiles the benchmarks and does not run them. `scripts/benchmark.py` runs them by hand ([Performance](performance.md)).
+- **Speed at run time.** `check` compiles the benchmarks and does not run them. The [Benchmarks workflow](#benchmarks-workflow) compares two builds when someone starts it.
 - **Real providers.** No job signs in to a provider or sends a paid model message; the tests run fake providers and stand-ins.
 - **Signing.** The bundle and the released disk image are signed ad hoc and not notarized; signing with a certificate needs the developer's Keychain. The README tells people what macOS shows on first launch ([macOS에 설치하기](../README.md#macos에-설치하기)).
 - **Merge queue recovery after CI fails.** For a runner shortage that the [macOS retry](#macos-runner-shortages) could not recover, verify that the pull request is still on the intended head and re-queue it by hand.

@@ -1,0 +1,158 @@
+name: Benchmarks
+
+# Says whether a change made tern faster or slower (docs/ci.md, "Benchmarks
+# workflow"): it builds the revision before the change (the reference, A) and
+# the one after it (the candidate, B) on the same runner, runs the benchmarks of
+# both by turns and reports the difference, on macOS, Linux and Windows alike.
+# Each system compares its own two builds, and no two systems are compared.
+#
+# It runs by hand alone and is not part of `check`. It builds and runs whatever
+# revision it is given, a pull request's from a fork too, so its token only
+# reads, no secret reaches it, and it saves no cache: one it saved on `main`
+# would be restored by the jobs that build what ships.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: The build after the change (B), as a branch, a tag, a commit or refs/pull/<number>/head.
+        type: string
+        required: true
+      reference:
+        description: The build before it (A), named the same way. Empty takes the commit where the candidate left main.
+        type: string
+        required: false
+
+run-name: Benchmarks of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # The two commits, so every system builds the same ones even when a branch
+  # moves meanwhile. It checks out nothing.
+  revisions:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      reference: ${{ steps.revisions.outputs.reference }}
+      candidate: ${{ steps.revisions.outputs.candidate }}
+    steps:
+      - name: Find the two commits
+        id: revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          REFERENCE: ${{ inputs.reference }}
+        shell: python
+        run: |
+          import os
+          import subprocess
+          import sys
+          from urllib.parse import quote
+
+          REPO = f"repos/{os.environ['GITHUB_REPOSITORY']}"
+
+          def api(endpoint, field):
+              """The field of what GitHub answers. A failure raises with what it said."""
+              result = subprocess.run(["gh", "api", endpoint, "--jq", field],
+                                      capture_output=True, text=True, timeout=60)
+              if result.returncode != 0:
+                  raise OSError(result.stderr.strip() or f"gh exited with {result.returncode}")
+              return result.stdout.strip()
+
+          def commit(side, name):
+              try:
+                  return api(f"{REPO}/commits/{quote(name, safe='')}", ".sha")
+              except (OSError, subprocess.TimeoutExpired) as error:
+                  sys.exit(f"Could not find the {side} {name!r}: {error}\n"
+                           "Name a branch, a tag, a commit or refs/pull/<number>/head of this repository.")
+
+          def left_main(candidate):
+              try:
+                  return api(f"{REPO}/compare/main...{candidate}?per_page=1", ".merge_base_commit.sha")
+              except (OSError, subprocess.TimeoutExpired) as error:
+                  sys.exit(f"Could not find where {candidate} left main: {error}\n"
+                           "Run this again, or name the reference.")
+
+          def main():
+              candidate = commit("candidate", os.environ["CANDIDATE"].strip())
+              named = os.environ["REFERENCE"].strip()
+              reference = commit("reference", named) if named else left_main(candidate)
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"reference={reference}\ncandidate={candidate}", file=output)
+              print(f"The reference is {reference}, and the candidate {candidate}.")
+              if reference == candidate:
+                  print("::warning title=One build compared with itself::The reference and the candidate are the "
+                        f"same commit, {candidate}, so every difference is noise. To see what a commit that is on "
+                        f"main already changed, name the one before it as the reference: {candidate}^")
+
+          if __name__ == "__main__":
+              main()
+
+  compare:
+    needs: revisions
+    name: ${{ matrix.system }}
+    strategy:
+      # A system that fails says nothing about the others.
+      fail-fast: false
+      matrix:
+        # Spelled out rather than -latest, so moving to a new image is a change
+        # here: what ci.yml's macOS and Windows labels name today, and the Linux
+        # image tern's packages are built on (release-linux.yml).
+        include:
+          - system: macOS
+            image: macos-26
+            python: python3
+          - system: Linux
+            image: ubuntu-24.04
+            python: python3
+          - system: Windows
+            image: windows-2025-vs2026
+            python: python
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      # Nothing else builds on the runner, so a build takes every core.
+      TERN_CARGO_SLOTS: "0"
+    steps:
+      # Windows checks out text with CRLF line ends unless told not to, and the
+      # benchmarks count the bytes of their fixtures.
+      - run: git config --global core.autocrlf false
+      # Both builds are measured by the scripts of the branch the run was started
+      # on, so the way of measuring never differs between them.
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revisions.outputs.reference }}
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revisions.outputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - name: Build both and run their benchmarks by turns
+        run: ${{ matrix.python }} tools/scripts/benchmark.py --ab reference candidate --output results
+      # Also after a benchmark failed: the report names it with the reason, and
+      # compares the others.
+      - name: Compare them
+        if: ${{ !cancelled() }}
+        run: |
+          ${{ matrix.python }} tools/scripts/benchmark_report.py \
+            --reference results/*-reference.json --candidate results/*-candidate.json |
+            tee results.md "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmarks-${{ matrix.system }}
+          path: |
+            results/
+            results.md
+          if-no-files-found: error
