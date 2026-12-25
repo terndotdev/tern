@@ -16,6 +16,8 @@ use tern_updater_view::updater;
 
 use super::*;
 
+mod rename;
+
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
     pub(super) fn sidebar_width(&self, window: &Window, cx: &App) -> f32 {
@@ -172,6 +174,12 @@ impl Workspace {
             footer: footer::footer(self.sidebar_footer(cx), cx).into_any_element(),
         };
         list::sidebar(self, frame, cx)
+            .on_action(
+                cx.listener(|this, _: &RenameThread, window, cx| this.press_rename(window, cx)),
+            )
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.rename_key_down(event, window, cx)),
+            )
     }
 
     /// The sidebar's right edge.

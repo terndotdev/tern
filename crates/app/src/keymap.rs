@@ -96,6 +96,10 @@ macro_rules! primary_key {
 
 pub(crate) use primary_key;
 
+/// The key that renames what is selected in a list, as in the desktop's file
+/// manager: Return on macOS, F2 on Linux and Windows.
+pub(crate) const RENAME_KEY: &str = if PRIMARY_IS_CONTROL { "f2" } else { "enter" };
+
 /// The primary modifier held during a mouse gesture.
 pub fn primary_modifier(modifiers: Modifiers) -> bool {
     if PRIMARY_IS_CONTROL {
@@ -107,7 +111,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 82] = [
+pub static SHORTCUTS: [Shortcut; 83] = [
     shortcut!(
         General,
         "app.quit",
@@ -332,6 +336,16 @@ pub static SHORTCUTS: [Shortcut; 82] = [
         None,
         RegenerateTitle,
         |locale l| tern_sidebar_view::text::text(l).regenerate_title
+    ),
+    // The sidebar's search field and buttons are in its context too, and keep
+    // the key (`workspace/sidebar/rename.rs`).
+    shortcut!(
+        Threads,
+        "thread.rename",
+        Some(RENAME_KEY),
+        Some(workspace::SIDEBAR_CONTEXT),
+        RenameThread,
+        |locale l| tern_sidebar_view::text::text(l).rename_selected_thread
     ),
     shortcut!(
         Threads,

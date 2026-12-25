@@ -96,6 +96,8 @@ gpui_kit::actions!(
         TogglePin,
         /// Asks the server for a title that fits the thread on screen.
         RegenerateTitle,
+        /// Asks for a new title for the thread selected in the sidebar.
+        RenameThread,
         /// Settles the thread on screen and opens the next, or unsettles it.
         ToggleSettle,
         /// Sends the next queued message into the run under way.
