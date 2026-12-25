@@ -61,8 +61,8 @@ use crate::thread_view::{
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
     NewThreadWithoutProject, NextThread, OpenIssues, OpenPullRequestInNewThread, OpenPullRequests,
-    OpenUsage, OpenWorkflows, PreviousThread, RegenerateTitle, StashChanges, SteerQueued,
-    ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
+    OpenUsage, OpenWorkflows, PreviousThread, RegenerateTitle, RenameThread, StashChanges,
+    SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
     ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
     ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
     ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
@@ -157,6 +157,7 @@ pub const CONTEXT: &str = "Workspace";
 pub use file_saves::{
     auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved,
 };
+pub(crate) use find::SIDEBAR_CONTEXT;
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
@@ -287,8 +288,11 @@ pub struct Workspace {
     /// Holds focus when no field does, so shortcuts still reach the workspace.
     focus_handle: FocusHandle,
     /// Holds focus after a press on the sidebar, so Cmd-F searches the
-    /// threads.
+    /// threads and the rename key renames the selected one.
     sidebar_focus: FocusHandle,
+    /// A press of the shortcut that renames the selected thread, waiting for
+    /// the key event that says whether the key repeats.
+    rename_press: tern_core::panel::close_key::Press,
     /// Holds focus after a press on a file the panel shows, so Cmd-F finds
     /// in it.
     file_focus: FocusHandle,
@@ -662,6 +666,7 @@ impl Workspace {
             focus_before_picker: None,
             focus_handle,
             sidebar_focus: cx.focus_handle(),
+            rename_press: Default::default(),
             file_focus: cx.focus_handle(),
             panel_focus: cx.focus_handle(),
             close_tab_press: Default::default(),

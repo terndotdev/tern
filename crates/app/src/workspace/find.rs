@@ -5,7 +5,7 @@
 use super::*;
 
 /// The key context of the sidebar.
-pub(super) const SIDEBAR_CONTEXT: &str = "Sidebar";
+pub(crate) const SIDEBAR_CONTEXT: &str = "Sidebar";
 
 /// A surface that Cmd-F finds in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

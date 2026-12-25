@@ -162,6 +162,23 @@ pub fn none_match<S>(rows: &[Row<S>], query: &str) -> bool {
     !query.trim().is_empty() && !rows.iter().any(thread)
 }
 
+/// Whether one of `rows` is a card of `thread` on the server `active`, the one
+/// that found the threads listed for their messages. A thread the search or a
+/// folded group leaves out has none.
+pub fn lists<S: PartialEq>(rows: &[Row<S>], active: &S, thread: &ThreadId) -> bool {
+    rows.iter().any(|row| match row {
+        Row::Entry { server, entry, .. } => {
+            server == active
+                && matches!(
+                    entry,
+                    Entry::Working(id) | Entry::Thread { id, .. } if id == thread
+                )
+        }
+        Row::Found { id, .. } => id == thread,
+        Row::Server(_) | Row::ServerNote(_) | Row::FoundHeading => false,
+    })
+}
+
 /// The part of a list that differs from what it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
@@ -334,12 +351,22 @@ mod tests {
         assert!(!none_match(&rows, "words"));
         assert!(none_match(&rows[..2], "words"));
         assert!(!none_match(&rows[..2], " "));
+        assert!(lists(&rows, &"two", &ThreadId("b".into())));
+        assert!(!lists(&rows[..2], &"two", &ThreadId("b".into())));
     }
 
     #[test]
     fn a_folded_group_keeps_its_header() {
         let shell = shell(&["a"]);
         let mut key = key("one", "");
+        let a = ThreadId("a".into());
+        let open = key.rows(
+            &[listed(&"one", &shell, true)],
+            NOW.parse().unwrap(),
+            |_, _, _| 1,
+        );
+        assert!(lists(&open, &"one", &a));
+        assert!(!lists(&open, &"two", &a));
         key.collapsed = [groups::group_projects(&shell.projects, &key.settings)[0]
             .key
             .clone()]
@@ -350,6 +377,7 @@ mod tests {
             |_, _, _| 1,
         );
         assert_eq!(short(&rows), ["group Project", "settled false"]);
+        assert!(!lists(&rows, &"one", &a));
     }
 
     #[test]

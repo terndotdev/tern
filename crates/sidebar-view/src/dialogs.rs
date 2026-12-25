@@ -46,13 +46,24 @@ fn rename(
     let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
     let focus = Cell::new(true);
     let save = Rc::new(save);
+    // Return can open the dialog, from the sidebar or its menu, and also saves
+    // in it. Held a moment too long it repeats, which must not save the old
+    // title and close the dialog again, so it saves only once it was let go.
+    let held = window.last_input_was_keyboard() && !window.modifiers().modified();
+    let held = Rc::new(Cell::new(held));
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
             input.focus_handle(cx).focus(window, cx);
             // Typing replaces the old title, as in other rename fields.
             input.update(cx, |input, cx| input.select_all(window, cx));
         }
-        let field = Input::new(&input);
+        let field = div()
+            .capture_key_up({
+                let held = held.clone();
+                move |_, _, _| held.set(false)
+            })
+            .child(Input::new(&input));
+        let held = held.clone();
         let (input, save) = (input.clone(), save.clone());
         let confirm = move |window: &mut Window, cx: &mut App| {
             let value = input.read(cx).value();
@@ -63,7 +74,9 @@ fn rename(
         tern_ui::surfaces::dialog(dialog, heading, field, cx)
             // A plain dialog draws no buttons of its own, but Enter confirms it.
             .on_ok(move |_, window, cx| {
-                confirm(window, cx);
+                if !held.get() {
+                    confirm(window, cx);
+                }
                 false
             })
             .footer(
