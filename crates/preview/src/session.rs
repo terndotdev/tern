@@ -7,6 +7,8 @@
 //! failure in its place. The empty tab, a failure and the platform's want
 //! of a web view are drawn by the tab itself.
 
+use std::time::SystemTime;
+
 use tern_protocol::preview_automation::{Dialog, Screenshot};
 use tokio::sync::oneshot;
 
@@ -15,6 +17,7 @@ use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, FindBar, Marks};
 use crate::host::{Detail, Edit, Frame, HostEvent, Navigation, WebView};
+use crate::reopen::{Reopen, place, same_page};
 
 /// Whether the web view can take calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,20 @@ pub enum Progress {
     Loaded,
 }
 
+/// Where the load the tab started last came out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Landing {
+    /// It is on its way, or it failed.
+    Pending,
+    /// Its page came at this address, which need not be the one asked for: a
+    /// site sends a link elsewhere, and WebKit spells a file's name its own
+    /// way, such as a Korean one in decomposed letters.
+    At(String),
+    /// No page came for it, and the tab has another: it moved within the page
+    /// that is there, was a download, or was left by going back.
+    Nowhere,
+}
+
 pub struct Session {
     view: Box<dyn WebView>,
     readiness: Readiness,
@@ -66,6 +83,9 @@ pub struct Session {
     navigation: Navigation,
     /// The page the last load asked for came.
     committed: bool,
+    landing: Landing,
+    /// When the file the tab loaded was last written, as it was read.
+    written: Option<SystemTime>,
     /// Some page came and is still there, whatever a later load came to.
     document: bool,
     /// The size the page has of its own, and how large it is drawn.
@@ -92,6 +112,8 @@ impl Session {
             target: None,
             navigation: Navigation::default(),
             committed: false,
+            landing: Landing::Nowhere,
+            written: None,
             document: false,
             viewport: (None, 1.),
             failure: None,
@@ -148,6 +170,9 @@ impl Session {
                     self.failure = None;
                 }
                 self.navigation = navigation;
+                if !self.navigation.loading && self.document {
+                    self.leave_load();
+                }
                 if self.search_again && !self.navigation.loading {
                     self.search_again = false;
                     let query = self.find.query.clone();
@@ -157,6 +182,10 @@ impl Session {
             }
             HostEvent::Dialog(dialog) => self.dialog = Some(dialog),
             HostEvent::Committed => {
+                if self.landing == Landing::Pending {
+                    let url = self.navigation.url.clone();
+                    self.landing = url.map_or(Landing::Nowhere, Landing::At);
+                }
                 self.committed = true;
                 self.document = true;
             }
@@ -187,6 +216,8 @@ impl Session {
         self.target = Some(target.clone());
         self.failure = None;
         self.committed = false;
+        self.landing = Landing::Pending;
+        self.written = written(&target);
         self.call(Call::Load(target));
         self.sync_visible();
     }
@@ -215,6 +246,68 @@ impl Session {
             return false;
         };
         there.is_some_and(|there| there.split('#').next() == Some(page))
+    }
+
+    /// How the tab shows `asked` again when it has that page, or none when it
+    /// is blank or has another one. The page it has is the one there now,
+    /// wherever the user went in the tab. That page also counts as the one the
+    /// tab was asked for while it is still where that load came out.
+    pub fn reopens(&self, asked: &Target) -> Option<Reopen> {
+        if matches!(
+            self.readiness,
+            Readiness::Unavailable | Readiness::WebView2Missing
+        ) {
+            // This tab gets no web view any more. A new one asks for it again,
+            // as after the user installed WebView2.
+            return None;
+        }
+        let address = asked.address();
+        let here = self.page_url();
+        let still_there = match &self.landing {
+            Landing::Pending => true,
+            Landing::At(landed) => here.is_some_and(|here| same_page(landed, here)),
+            Landing::Nowhere => false,
+        };
+        let loaded = self
+            .target
+            .as_ref()
+            .filter(|_| still_there)
+            .map(Target::address);
+        let mut names = here.into_iter().chain(loaded.as_deref());
+        if !names.any(|name| same_page(name, &address)) {
+            return None;
+        }
+        let no_page = !self.document && !self.navigation.loading;
+        let elsewhere = place(&address)
+            .is_some_and(|asked| here.or(loaded.as_deref()).and_then(place) != Some(asked));
+        Some(if no_page || elsewhere || self.rereads(asked) {
+            Reopen::Load
+        } else {
+            Reopen::Show
+        })
+    }
+
+    /// The page that comes next is not the last load's.
+    fn leave_load(&mut self) {
+        if self.landing == Landing::Pending {
+            self.landing = Landing::Nowhere;
+        }
+    }
+
+    /// Whether the file `asked` names, which the tab has, shows as asked only
+    /// once it is read again: it was written since, as by an agent, or its
+    /// page may read another folder now.
+    fn rereads(&self, asked: &Target) -> bool {
+        let Target::File { path, root } = asked else {
+            return false;
+        };
+        match &self.target {
+            Some(Target::File {
+                path: loaded,
+                root: allowed,
+            }) => allowed != root || (loaded == path && self.written != written(asked)),
+            _ => true,
+        }
     }
 
     /// The address that failed, else the page's. Unlike [`Self::address`], a
@@ -282,6 +375,7 @@ impl Session {
     pub fn go_back(&mut self) {
         if self.navigation.can_go_back {
             self.failure = None;
+            self.leave_load();
             self.call(Call::Back);
         }
     }
@@ -289,6 +383,7 @@ impl Session {
     pub fn go_forward(&mut self) {
         if self.navigation.can_go_forward {
             self.failure = None;
+            self.leave_load();
             self.call(Call::Forward);
         }
     }
@@ -296,6 +391,7 @@ impl Session {
     /// Loads the page again. After a failure it tries the address that
     /// failed, as upstream's "Try again".
     pub fn reload(&mut self) {
+        self.written = self.target.as_ref().and_then(written);
         match self.failure.take() {
             Some((url, _)) if self.navigation.url.as_deref() != Some(url.as_str()) => {
                 let target = match &self.target {
@@ -511,6 +607,14 @@ impl Session {
             self.view.set_visible(visible);
         }
     }
+}
+
+/// When the file `target` names was last written, none for a web page.
+fn written(target: &Target) -> Option<SystemTime> {
+    let Target::File { path, .. } = target else {
+        return None;
+    };
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 /// A path segment with its `%XX` escapes read, for a file's name.

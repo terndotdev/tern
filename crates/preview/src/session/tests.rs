@@ -324,3 +324,223 @@ fn only_the_current_focus_request_reaches_the_visible_page() {
         assert_eq!(taken(&calls), expected);
     }
 }
+
+/// Has the page `session` loads come at `url`, whole.
+fn arrive(session: &mut Session, url: &str) {
+    session.apply(at(url, true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    session.apply(at(url, false), &marks());
+}
+
+fn failed(url: &str) -> HostEvent {
+    HostEvent::Failed {
+        url: url.into(),
+        failure: Failure::Refused,
+    }
+}
+
+#[test]
+fn a_page_that_is_open_shows_again_as_it_is() {
+    let (mut session, _) = session();
+    let page = web("https://example.com/pull/1");
+    assert_eq!(session.reopens(&page), None, "a blank tab has no page");
+    session.apply(HostEvent::Ready, &marks());
+    session.load(page.clone());
+    session.apply(at("https://example.com/pull/1", true), &marks());
+    assert_eq!(session.reopens(&page), Some(Reopen::Show), "on its way");
+    arrive(&mut session, "https://example.com/pull/1");
+    assert_eq!(session.reopens(&page), Some(Reopen::Show));
+    let slash = web("https://example.com/pull/1/");
+    assert_eq!(session.reopens(&slash), Some(Reopen::Show));
+    assert_eq!(session.reopens(&web("https://example.com/pull/2")), None);
+}
+
+#[test]
+fn a_link_to_a_place_in_the_open_page_goes_there() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let (page, part) = (web("http://localhost:1/a"), web("http://localhost:1/a#b"));
+    session.load(page.clone());
+    arrive(&mut session, "http://localhost:1/a");
+    assert_eq!(session.reopens(&part), Some(Reopen::Load));
+
+    // The move starts no load, so no page comes for it.
+    session.load(part.clone());
+    session.apply(at("http://localhost:1/a#b", false), &marks());
+    assert_eq!(session.reopens(&part), Some(Reopen::Show));
+    // A link to the page as a whole leaves the reader where they are.
+    assert_eq!(session.reopens(&page), Some(Reopen::Show));
+}
+
+#[test]
+fn a_tab_has_only_the_page_the_user_went_to() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let (first, next) = (web("https://example.com/a"), web("https://example.com/b"));
+    session.load(first.clone());
+    arrive(&mut session, "https://example.com/a");
+    session.apply(at("https://example.com/b", true), &marks());
+    assert_eq!(session.reopens(&first), None);
+    arrive(&mut session, "https://example.com/b");
+    assert_eq!(session.reopens(&first), None);
+    assert_eq!(session.reopens(&next), Some(Reopen::Show));
+    // Back on the first one.
+    arrive(&mut session, "https://example.com/a");
+    assert_eq!(session.reopens(&first), Some(Reopen::Show));
+    assert_eq!(session.reopens(&next), None);
+}
+
+#[test]
+fn a_link_its_site_sends_elsewhere_finds_the_page_it_led_to() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let link = web("http://example.com/issues/1");
+    session.load(link.clone());
+    session.apply(at("http://example.com/issues/1", true), &marks());
+    arrive(&mut session, "https://example.com/pull/1");
+    for asked in [&link, &web("https://example.com/pull/1")] {
+        assert_eq!(session.reopens(asked), Some(Reopen::Show), "{asked:?}");
+    }
+    arrive(&mut session, "https://example.com/pull/1/files");
+    assert_eq!(session.reopens(&link), None);
+}
+
+#[test]
+fn a_load_no_page_came_for_does_not_claim_the_next_page() {
+    let page = "http://localhost:1/a";
+    let next = "http://localhost:1/next";
+    let start = || {
+        let (mut session, _) = session();
+        session.apply(HostEvent::Ready, &marks());
+        session.load(web(page));
+        arrive(&mut session, page);
+        session
+    };
+    // A move within the page, which the web view may report as a load.
+    for loading in [false, true] {
+        let mut session = start();
+        let part = "http://localhost:1/a#b";
+        session.load(web(part));
+        session.apply(at(part, loading), &marks());
+        session.apply(at(part, false), &marks());
+        arrive(&mut session, next);
+        assert_eq!(session.reopens(&web(part)), None);
+        assert_eq!(session.reopens(&web(page)), None);
+        assert_eq!(session.reopens(&web(next)), Some(Reopen::Show));
+    }
+
+    // A download, which leaves the page that is there.
+    let mut session = start();
+    let download = web("http://localhost:1/a.zip");
+    session.load(download.clone());
+    session.apply(at("http://localhost:1/a.zip", true), &marks());
+    assert_eq!(session.reopens(&download), Some(Reopen::Show));
+    session.apply(at(page, false), &marks());
+    assert_eq!(session.reopens(&download), None);
+    assert_eq!(session.reopens(&web(page)), Some(Reopen::Show));
+
+    // A failure the user went back from.
+    let mut session = start();
+    let gone = "http://localhost:2/";
+    session.load(web(gone));
+    session.apply(at(gone, true), &marks());
+    session.apply(failed(gone), &marks());
+    session.apply(
+        HostEvent::Navigation(Navigation {
+            url: Some(gone.into()),
+            can_go_back: true,
+            ..Navigation::default()
+        }),
+        &marks(),
+    );
+    assert_eq!(session.reopens(&web(gone)), Some(Reopen::Load));
+    session.go_back();
+    arrive(&mut session, page);
+    assert_eq!(session.reopens(&web(gone)), None);
+    assert_eq!(session.reopens(&web(page)), Some(Reopen::Show));
+}
+
+#[test]
+fn a_page_that_did_not_come_is_tried_again() {
+    let (mut session, _) = session();
+    let page = web("http://localhost:1/");
+    session.apply(HostEvent::Ready, &marks());
+    session.load(page.clone());
+    session.apply(at("http://localhost:1/", true), &marks());
+    session.apply(failed("http://localhost:1/"), &marks());
+    assert_eq!(session.reopens(&page), Some(Reopen::Load));
+
+    // A link of the page that failed is what the tab has now.
+    session.load(page.clone());
+    arrive(&mut session, "http://localhost:1/");
+    session.apply(at("http://localhost:1/next", true), &marks());
+    session.apply(failed("http://localhost:1/next"), &marks());
+    assert_eq!(session.reopens(&page), None);
+    let next = web("http://localhost:1/next");
+    assert_eq!(session.reopens(&next), Some(Reopen::Load));
+}
+
+#[test]
+fn a_file_is_found_by_its_name_however_the_web_view_spells_it() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let folder = std::env::temp_dir();
+    let file = |name: &str, root: &std::path::Path| Target::File {
+        path: folder.join(name),
+        root: root.to_path_buf(),
+    };
+    let report = file("\u{d55c}.html", &folder);
+    session.load(report.clone());
+    // WebKit's address for it has the letters of the syllable apart.
+    let mut there = url::Url::from_file_path(folder.join("x")).unwrap();
+    there
+        .path_segments_mut()
+        .unwrap()
+        .pop()
+        .push("\u{1112}\u{1161}\u{11ab}.html");
+    arrive(&mut session, there.as_str());
+    assert_eq!(session.reopens(&report), Some(Reopen::Show));
+    assert_eq!(session.reopens(&file("other.html", &folder)), None);
+    // Opened with another folder to read, it needs a load to read it.
+    let wider = file("\u{d55c}.html", folder.parent().unwrap());
+    assert_eq!(session.reopens(&wider), Some(Reopen::Load));
+}
+
+#[test]
+fn a_tab_that_gets_no_web_view_is_not_used_again() {
+    for event in [HostEvent::Unavailable, HostEvent::WebView2Missing] {
+        let (mut session, _) = session();
+        let page = web("https://example.com/");
+        session.load(page.clone());
+        assert_eq!(session.reopens(&page), Some(Reopen::Load), "still starting");
+        session.apply(event, &marks());
+        assert_eq!(session.reopens(&page), None);
+    }
+}
+
+#[test]
+fn a_file_written_since_it_was_read_is_read_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("report.html");
+    let write = |text: &str, at: u64| {
+        std::fs::write(&path, text).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+    };
+    let report = Target::File {
+        path: path.clone(),
+        root: scratch.path().to_path_buf(),
+    };
+    write("first", 1_000);
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    session.load(report.clone());
+    arrive(&mut session, &report.address());
+    assert_eq!(session.reopens(&report), Some(Reopen::Show));
+    write("second", 2_000);
+    assert_eq!(session.reopens(&report), Some(Reopen::Load));
+    // The user's own refresh reads it too.
+    session.reload();
+    assert_eq!(session.reopens(&report), Some(Reopen::Show));
+}
