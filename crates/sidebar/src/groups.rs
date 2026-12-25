@@ -8,7 +8,7 @@
 
 use jiff::Timestamp;
 use tern_core::paths::{self, key as folder_key};
-use tern_protocol::ids::ProjectId;
+use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{ProjectShell, ThreadShell};
 
 use super::settings::{Grouping, ProjectSort, SidebarSettings, ThreadSort};
@@ -27,8 +27,9 @@ fn path_in_repository(project: &ProjectShell) -> Option<String> {
     paths::relative(&folder, &root)
 }
 
-/// The key of the group `project` joins under `grouping`.
-fn group_key(project: &ProjectShell, grouping: Grouping) -> String {
+/// The key of the group `project` joins, including its grouping override.
+pub fn group_key(project: &ProjectShell, settings: &SidebarSettings) -> String {
+    let grouping = settings.grouping_for(&project.workspace_root);
     let folder = || format!("folder:{}", folder_key(&project.workspace_root));
     if grouping == Grouping::Separate {
         return folder();
@@ -89,7 +90,7 @@ pub fn group_projects<'a>(
         .iter()
         .filter(|project| project.archived_at.is_none())
     {
-        let key = group_key(project, settings.grouping_for(&project.workspace_root));
+        let key = group_key(project, settings);
         match groups.iter_mut().find(|group| group.key == key) {
             Some(group) => group.projects.push(project),
             None => groups.push(ProjectGroup {
@@ -117,10 +118,18 @@ pub fn thread_time(thread: &ThreadShell, sort: ThreadSort) -> Option<Timestamp> 
     }
 }
 
-/// Sorts `threads` newest first by `sort`, the id breaking ties.
-pub fn sort_threads(threads: &mut [&ThreadShell], sort: ThreadSort) {
+/// New threads precede the saved order, newest first by `sort`. With
+/// no saved order this is the automatic order of the whole group.
+pub fn sort_threads(threads: &mut [&ThreadShell], sort: ThreadSort, order: Option<&[ThreadId]>) {
+    let ranks: std::collections::HashMap<_, _> = order
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(rank, id)| (id, rank))
+        .collect();
     threads.sort_by_cached_key(|thread| {
         (
+            ranks.get(&thread.id).copied(),
             std::cmp::Reverse(thread_time(thread, sort)),
             thread.id.0.clone(),
         )

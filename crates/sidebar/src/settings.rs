@@ -1,8 +1,7 @@
 //! How the user set up the sidebar, kept with tern's other settings.
 //!
-//! The fields and their stored names follow upstream's client settings in
-//! `upstream/packages/contracts/src/settings.ts`, so a value reads the same
-//! in either app.
+//! Shared settings follow the names in `upstream/packages/contracts/src/settings.ts`.
+//! Manual thread orders are local to tern.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +10,7 @@ use serde_json::{Map, Value, json};
 use tern_core::paths::key as folder_key;
 
 use super::row_layout::{Item, Line, RowLayout};
+use super::thread_order::ThreadOrders;
 
 /// Which projects share a group in the sidebar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,7 +106,10 @@ pub struct SidebarSettings {
     /// [`SidebarSettings::grouping`].
     pub grouping_overrides: BTreeMap<String, Grouping>,
     pub project_sort: ProjectSort,
+    /// Automatic order, also used in groups the user has not arranged.
     pub thread_sort: ThreadSort,
+    pub manual_thread_order: bool,
+    pub thread_orders: ThreadOrders,
 }
 
 impl Default for SidebarSettings {
@@ -118,6 +121,8 @@ impl Default for SidebarSettings {
             grouping_overrides: BTreeMap::new(),
             project_sort: ProjectSort::default(),
             thread_sort: ThreadSort::default(),
+            manual_thread_order: false,
+            thread_orders: ThreadOrders::default(),
         }
     }
 }
@@ -161,6 +166,11 @@ impl SidebarSettings {
             project_sort: key("sidebarProjectSortOrder")
                 .and_then(ProjectSort::from_key)
                 .unwrap_or_default(),
+            manual_thread_order: object
+                .get("sidebarManualThreadOrder")
+                .and_then(Value::as_bool)
+                .unwrap_or_default(),
+            thread_orders: ThreadOrders::read(object.get("sidebarThreadOrders")),
             thread_sort: key("sidebarThreadSortOrder")
                 .and_then(ThreadSort::from_key)
                 .unwrap_or_default(),
@@ -180,6 +190,8 @@ impl SidebarSettings {
             ("sidebarProjectGroupingMode", json!(self.grouping.key())),
             ("sidebarProjectGroupingOverrides", Value::Object(overrides)),
             ("sidebarProjectSortOrder", json!(self.project_sort.key())),
+            ("sidebarManualThreadOrder", json!(self.manual_thread_order)),
+            ("sidebarThreadOrders", self.thread_orders.stored()),
             ("sidebarThreadSortOrder", json!(self.thread_sort.key())),
         ];
         for (name, value) in fields {

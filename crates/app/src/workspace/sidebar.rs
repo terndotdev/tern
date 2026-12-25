@@ -108,6 +108,7 @@ impl Workspace {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value();
         self.shell().sidebar(&View {
+            origin: self.servers.active_key().map_or("", ServerKey::origin),
             settings: &prefs.sidebar,
             query: &query,
             shelves: rows::shelves_shown(self.shelves, &query),
@@ -147,6 +148,7 @@ impl Workspace {
             .iter()
             .map(|(key, server)| Listed {
                 server: key,
+                origin: key.origin(),
                 shell: &server.shell,
                 connected: matches!(server.status, ConnectionStatus::Connected),
             })
