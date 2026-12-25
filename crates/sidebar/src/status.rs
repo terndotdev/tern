@@ -10,7 +10,7 @@
 use jiff::Timestamp;
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
-use tern_core::{has_unseen_completion, is_usage_limited};
+use tern_core::{has_unseen_completion, is_usage_limited, waits_on_background_work};
 
 /// A thread's status, where a row shows one in place of its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +23,8 @@ pub enum Status {
     SettingUp,
     /// A run is under way, since this time when it is known.
     Working(Option<Timestamp>),
-    /// The run waits on something other than the user.
+    /// The run, or the thread between runs, waits on something other than the
+    /// user, such as the checks of a pull request it watches.
     Waiting,
     /// A usage limit stopped the latest run.
     Limited,
@@ -50,6 +51,8 @@ impl Status {
             ShellThreadStatus::Waiting => Self::Waiting,
             ShellThreadStatus::Failed if is_usage_limited(thread) => Self::Limited,
             ShellThreadStatus::Failed => Self::Failed,
+            // The run ended, but the thread goes on once what it left does.
+            _ if waits_on_background_work(thread) => Self::Waiting,
             _ if has_unseen_completion(thread) => Self::Done,
             _ => return None,
         })
@@ -57,12 +60,14 @@ impl Status {
 }
 
 /// Whether `thread` is at work with nothing to ask the user, which puts it
-/// on the working shelf.
+/// on the working shelf. One that waits on work it left in the background
+/// stays there.
 ///
 /// Ported from `isThreadWorking` in
 /// `upstream/packages/client-runtime/src/state/threadInbox.ts`.
 pub fn is_working(thread: &ThreadShell) -> bool {
-    thread.pending_runtime_request.is_none() && thread.status.is_live()
+    thread.pending_runtime_request.is_none()
+        && (thread.status.is_live() || waits_on_background_work(thread))
 }
 
 /// When the work under way began: the activity's start when the server

@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
-use tern_protocol::shell::{ProjectShell, ShellThreadStatus};
+use tern_protocol::ids::RuntimeRequestId;
+use tern_protocol::shell::{PendingRuntimeRequestSummary, ProjectShell, ShellThreadStatus};
 
 use super::settings::{Grouping, ProjectSort, ThreadSort};
 use super::status::{Status, is_working, working_since};
@@ -499,6 +500,57 @@ fn a_status_shows_in_place_of_the_time() {
         ),
         None
     );
+}
+
+#[test]
+fn a_thread_that_awaits_background_work_waits_instead_of_being_done() {
+    // A run that finished since the last visit and left `tasks`.
+    let left = |tasks: &Value| {
+        let ended = json!({
+            "status": "completed", "latestRunCompletedAt": at(3), "lastVisitedAt": at(2),
+            "pendingBackgroundTasks": tasks,
+        });
+        thread("t", "p", ended)
+    };
+    let watch = "pull-request-watch:github.com/o/r#1";
+    let server = json!({"taskId": "dev-server", "kind": "command"});
+    for tasks in [
+        json!([{"taskId": watch, "kind": "monitor", "awaited": true}]),
+        json!([{"taskId": "build", "kind": "command", "awaited": true, "runId": "r"}]),
+        json!([{"taskId": "agent", "kind": "subagent", "childThreadId": "c"}]),
+        json!([server, {"taskId": "build", "kind": "command", "awaited": true}]),
+    ] {
+        let mut thread = left(&tasks);
+        assert_eq!(Status::of(&thread), Some(Status::Waiting), "{tasks}");
+        assert!(is_working(&thread), "{tasks}");
+        // Seeing the thread does not end the wait.
+        thread.last_visited_at = Some(Some(at(4)));
+        assert_eq!(Status::of(&thread), Some(Status::Waiting), "{tasks}");
+        // A failure and a question need the user, who comes first.
+        thread.status = ShellThreadStatus::Failed;
+        assert_eq!(Status::of(&thread), Some(Status::Failed), "{tasks}");
+        assert!(!is_working(&thread), "{tasks}");
+        thread.status = ShellThreadStatus::Completed;
+        thread.pending_runtime_request = Some(PendingRuntimeRequestSummary {
+            id: RuntimeRequestId("r".into()),
+            kind: "user_input".into(),
+            created_at: at(4),
+        });
+        assert_eq!(Status::of(&thread), Some(Status::Input), "{tasks}");
+        assert!(!is_working(&thread), "{tasks}");
+    }
+    // Nothing left, or nothing that wakes the thread.
+    for tasks in [
+        json!([]),
+        json!([server]),
+        json!([{"taskId": watch, "kind": "monitor"}]),
+    ] {
+        let mut thread = left(&tasks);
+        assert_eq!(Status::of(&thread), Some(Status::Done), "{tasks}");
+        assert!(!is_working(&thread), "{tasks}");
+        thread.last_visited_at = Some(Some(at(4)));
+        assert_eq!(Status::of(&thread), None, "{tasks}");
+    }
 }
 
 #[test]
