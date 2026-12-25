@@ -13,6 +13,7 @@ const RUNNING: &str = "1.20261219.1";
 
 fn release() -> Release {
     Release {
+        asset: tern_updater::Asset::Mac,
         version: Version {
             major: 1,
             date: 20261226,

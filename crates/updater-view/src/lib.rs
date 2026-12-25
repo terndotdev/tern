@@ -370,6 +370,7 @@ mod tests {
 
     fn release() -> Release {
         Release {
+            asset: tern_updater::Asset::Mac,
             version: Version::parse("1.20261226.0").unwrap(),
             sha256: "a".repeat(64),
             size: 400,
