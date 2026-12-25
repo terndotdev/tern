@@ -9,6 +9,8 @@ mod issue_states;
 mod issue_write;
 pub use issue_write::{IssueMutation, IssueState, IssueWriteTarget, IssueWriter};
 mod issues;
+mod items;
+pub use items::Items;
 mod links;
 mod materialize;
 mod process;

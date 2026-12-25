@@ -10333,6 +10333,7 @@ dependencies = [
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
+ "tern-server-workflow-model",
  "thiserror 2.0.21",
  "tokio",
  "tower-service",
