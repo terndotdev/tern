@@ -1,15 +1,16 @@
 //! Runs that publish a pull request, over the connection: what a person sees before they confirm
-//! it, and what reaches the remote and a GitHub of the test's own once they did. The remote is a
-//! folder, and no request leaves this computer.
+//! it, what reaches the remote and a GitHub of the test's own once they did, and that its checks
+//! are waited for across a restart. The remote is a folder, and no request leaves this computer.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use hyper::Method;
-use tern_protocol::workflow::{WorkflowDefinitionDetail, WorkflowQuestion};
+use tern_protocol::workflow::{WorkflowDefinitionDetail, WorkflowQuestion, WorkflowWait};
+use tern_server::own::source_control::github::Client as GitHub;
 use tern_server_scheduled::workflows::definitions::PUBLISHING;
 
-use super::github::{Asked, REPOSITORY, locked, loopback};
+use super::github::{Asked, REPOSITORY, locked, loopback, restarted};
 use super::*;
 use crate::common::{git, repository, said};
 
@@ -19,6 +20,8 @@ struct Hub {
     remote: PathBuf,
     /// The writes GitHub took, with their paths.
     wrote: Mutex<Vec<(String, Value)>>,
+    /// The conclusion of the pull request's required check, once it has one.
+    check: Mutex<Option<&'static str>>,
 }
 
 impl Hub {
@@ -26,6 +29,7 @@ impl Hub {
         let path = asked.path.replacen(REPOSITORY, "", 1);
         Some(match (&asked.method, path.as_str()) {
             (&Method::GET, "") => json!({ "default_branch": "main" }),
+            (&Method::GET, "/actions/runs") => json!({ "workflow_runs": [] }),
             (&Method::POST, "/api/graphql") => {
                 json!({ "data": { "repository": self.queried(&asked.body)? } })
             }
@@ -47,9 +51,11 @@ impl Hub {
                 let is_there = body["variables"]["branch"] == "refs/heads/main";
                 json!({ "ref": is_there.then(|| json!({ "name": "main" })) })
             }
-            "PullRequestsByHead" => {
-                json!({ "pullRequests": { "nodes": Vec::from_iter(self.pull()) } })
+            "PullRequestsByHead" | "PullRequestHeads" => {
+                let open = Vec::from_iter(self.pull());
+                json!({ "pullRequests": { "nodes": open, "pageInfo": { "hasNextPage": false } } })
             }
+            "PullRequestCore" => json!({ "pullRequest": self.pull() }),
             _ => return None,
         })
     }
@@ -58,12 +64,20 @@ impl Hub {
     fn pull(&self) -> Option<Value> {
         let opened = locked(&self.wrote).first()?.1.clone();
         let branch = opened["head"].as_str()?;
+        let conclusion = *locked(&self.check);
+        let status = conclusion.map_or("IN_PROGRESS", |_| "COMPLETED");
+        let check = json!({
+            "__typename": "CheckRun", "name": "test", "status": status, "conclusion": conclusion,
+            "isRequired": true, "detailsUrl": "https://example.test/checks/1",
+        });
+        let contexts = json!({ "nodes": [check], "pageInfo": { "hasNextPage": false } });
         Some(json!({
             "number": 7, "url": "https://example.test/acme/demo/pull/7", "state": "OPEN",
             "title": opened["title"], "baseRefName": opened["base"], "headRefName": branch,
             "headRefOid": self.has(branch).ok(), "isCrossRepository": false,
             "headRepository": { "nameWithOwner": "acme/demo" },
             "headRepositoryOwner": { "login": "acme" },
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": contexts } } }] },
         }))
     }
 
@@ -79,10 +93,11 @@ impl Hub {
 }
 
 /// A server whose project `p` is a clone of the repository a fake GitHub has.
-async fn cloned(root: &Path) -> TestResult<(Server, Arc<Hub>)> {
+async fn cloned(root: &Path) -> TestResult<(Server, Arc<Hub>, GitHub)> {
     let hub = Arc::new(Hub {
         remote: root.join("원격 저장소.git"),
         wrote: Mutex::default(),
+        check: Mutex::default(),
     });
     let answers = hub.clone();
     let (host, github) = loopback(move |asked| answers.about(asked)).await?;
@@ -103,8 +118,8 @@ async fn cloned(root: &Path) -> TestResult<(Server, Arc<Hub>)> {
     git(&project, &["config", &pushes, &address])?;
     git(&project, &["push", "-q", "origin", "main"])?;
     let server = Server::start(root, templates(), true).await?;
-    server.own.source_control.enable_github(github);
-    Ok((server, hub))
+    server.own.source_control.enable_github(github.clone());
+    Ok((server, hub, github))
 }
 
 /// Saves tern's own example of a workflow that publishes, once `change` was made to it, and
@@ -180,7 +195,7 @@ async fn built(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pull_request_is_published_as_a_person_confirmed_it() -> TestResult {
     let root = tempfile::tempdir()?;
-    let (mut server, hub) = cloned(root.path()).await?;
+    let (mut server, hub, _) = cloned(root.path()).await?;
     let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
 
     // Before anyone approves it, the plan says which steps publish, and that a question comes
@@ -190,6 +205,7 @@ async fn a_pull_request_is_published_as_a_person_confirmed_it() -> TestResult {
         content["steps"][2]["next"] = json!("again");
         let steps = content["steps"].as_array_mut();
         steps.into_iter().for_each(|steps| {
+            steps.truncate(3);
             steps.extend([
                 json!({
                     "id": "again", "do": "worktree-changes", "with": { "step": "build" },
@@ -285,7 +301,7 @@ async fn a_pull_request_is_published_as_a_person_confirmed_it() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_goes_out_that_nobody_confirmed() -> TestResult {
     let root = tempfile::tempdir()?;
-    let (mut server, hub) = cloned(root.path()).await?;
+    let (mut server, hub, _) = cloned(root.path()).await?;
     let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
     // It allows for every start there is, and only a person starts it all the same.
     let saved = approved(&mut desk, |content| {
@@ -335,7 +351,7 @@ async fn nothing_goes_out_that_nobody_confirmed() -> TestResult {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pull_request_someone_opened_since_the_question_is_left_alone() -> TestResult {
     let root = tempfile::tempdir()?;
-    let (mut server, hub) = cloned(root.path()).await?;
+    let (mut server, hub, _) = cloned(root.path()).await?;
     let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
     let saved = approved(&mut desk, |_| ()).await?;
     let workflow = &saved.definition.workflow;
@@ -351,5 +367,77 @@ async fn a_pull_request_someone_opened_since_the_question_is_left_alone() -> Tes
     assert!(why.contains("someone opened the pull request #7"), "{why}");
     assert_eq!(locked(&hub.wrote).len(), 1);
     assert!(hub.has(&branch).is_err());
+    Ok(())
+}
+
+/// Looks at the waits as if the time to do so had come.
+async fn look(server: &Server) -> TestResult {
+    server.own.db.write(|transaction| {
+        transaction.execute(
+            "UPDATE workflow_waits \
+             SET watch_json = json_set(watch_json, '$.next', '2026-12-01T00:00:00Z')",
+            [],
+        )
+    })?;
+    Ok(server.own.workflows.look_at_waits().await?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waits_for_the_checks_of_its_pull_request_across_a_restart() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (mut server, hub, github) = cloned(root.path()).await?;
+    let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
+    let saved = approved(&mut desk, |_| ()).await?;
+    let workflow = &saved.definition.workflow;
+    let (run, question, folder) = built(&mut server, &mut desk, workflow).await?;
+    let publish = answer_to(&question, "publish-pull-request");
+    success::<WorkflowDecision>(&call(&mut desk, 5, "workflows.answer", &publish).await?)?;
+    let waits = |now: &WorkflowRunDetail| now.run.waits_on == Some(WorkflowWait::Signal);
+    run_is(&mut desk, 6, &run, waits).await?;
+
+    // The checks run, one of them fails, and the server stops before that was seen twice.
+    look(&server).await?;
+    *locked(&hub.check) = Some("FAILURE");
+    look(&server).await?;
+    server.own.workflows.set_enabled(false);
+    let mut server = restarted(&server, &root.path().join("again")).await?;
+    server.own.source_control.enable_github(github);
+    let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
+    run_is(&mut desk, 1, &run, waits).await?;
+    look(&server).await?;
+    let turn = server.turn().await?;
+    let prompt = turn.input["message"].to_string();
+    assert!(
+        prompt.contains("1 of the required checks failed") && prompt.contains("- test"),
+        "{prompt}"
+    );
+    look(&server).await?;
+
+    // What the agent fixed goes into the same pull request, once that was confirmed too.
+    std::fs::write(folder.join("app.txt"), "It works, and is tested.\n")?;
+    turn.answer("Fixed the test.").await?;
+    let question = asked(&mut desk, 2).await?;
+    assert!(
+        question.title.starts_with("Update the pull request #7 in "),
+        "{}",
+        question.title
+    );
+    assert_eq!(locked(&hub.wrote).len(), 1);
+    let publish = answer_to(&question, "publish-pull-request");
+    success::<WorkflowDecision>(&call(&mut desk, 3, "workflows.answer", &publish).await?)?;
+    let ended = |now: &WorkflowRunDetail| now.run.status.has_ended();
+    let last = run_is(&mut desk, 4, &run, ended).await?;
+    assert_eq!(last.run.status, WorkflowRunStatus::Completed);
+    let wrote: Vec<_> = locked(&hub.wrote)
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(wrote, ["/pulls", "/pulls/7"]);
+    let branch = said(&folder, &["branch", "--show-current"])?;
+    let fixed = format!("{branch}:app.txt");
+    assert_eq!(hub.said(&["show", &fixed])?, "It works, and is tested.");
+    let since = format!("main..{branch}");
+    let log = ["log", "--format=%s", &since];
+    assert_eq!(hub.said(&log)?, "Fix the crash\nFix the crash");
     Ok(())
 }

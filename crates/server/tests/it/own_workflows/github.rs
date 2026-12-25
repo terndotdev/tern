@@ -271,7 +271,7 @@ async fn watched(root: &Path) -> TestResult<(Server, Arc<Forge>, String, GitHub)
 
 /// The server that starts in `root` on what `server`, which still holds its own folder, has
 /// written by now.
-async fn restarted(server: &Server, root: &Path) -> TestResult<Server> {
+pub(super) async fn restarted(server: &Server, root: &Path) -> TestResult<Server> {
     let userdata = root.join("own/userdata");
     std::fs::create_dir_all(&userdata)?;
     let written = server.own.db.path();
