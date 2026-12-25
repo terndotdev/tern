@@ -5,8 +5,12 @@
 //! The threads' are ported from `createThreadNotificationGate` in
 //! `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts`
 //! and from how `ThreadNotificationCoordinator.tsx` reads each thread. The
-//! shell tern holds has no guest requests or background wakes, so those
-//! cases are left out.
+//! shell tern holds has no guest requests and does not say which runs a wake
+//! started, so those cases are left out.
+//!
+//! A run that ends but leaves work the thread waits on finished nothing yet, so
+//! its completion is held back. The run that work wakes tells in its place, or
+//! the held one does when the work ends without waking any.
 
 pub mod badge;
 pub mod coordination;
@@ -17,15 +21,21 @@ pub mod workflows;
 
 use std::collections::{HashMap, HashSet};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
-use tern_core::Shell;
-use tern_core::is_usage_limited;
 use tern_core::shell::is_snoozed;
+use tern_core::{Shell, is_usage_limited, waits_on_background_work};
 
 use workflows::Need;
+
+/// How long a completion stays held back once the work the thread waited on
+/// ended. The run that work wakes can start a moment later, and tells instead.
+///
+/// `RELEASED_COMPLETION_GRACE_MS` in
+/// `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts`.
+const RELEASE_GRACE: SignedDuration = SignedDuration::from_secs(5);
 
 /// What a notification says happened, which picks its title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +84,22 @@ struct Observation {
     request: bool,
     /// When the latest run completed, if the thread is done with it.
     completed_at: Option<Timestamp>,
+    /// When the latest run completed, if the thread waits on work it left.
+    held: Option<Timestamp>,
 }
 
 impl Observation {
     fn of(thread: &ThreadShell) -> Self {
-        let completed_at = || thread.latest_run_completed_at.as_deref()?.parse().ok();
+        let completed = (thread.status == ShellThreadStatus::Completed)
+            .then(|| thread.latest_run_completed_at.as_deref()?.parse().ok())
+            .flatten();
+        let waits = waits_on_background_work(thread);
+        let quiet = Self {
+            attention: None,
+            request: false,
+            completed_at: None,
+            held: completed.filter(|_| waits),
+        };
         if let Some(request) = &thread.pending_runtime_request {
             let kind = if request.kind == "user_input" {
                 AlertKind::Input
@@ -88,7 +109,7 @@ impl Observation {
             return Self {
                 attention: Some((kind, format!("{}:{}", request.kind, request.id.0))),
                 request: true,
-                completed_at: None,
+                ..quiet
             };
         }
         match thread.status {
@@ -107,18 +128,11 @@ impl Observation {
                             .unwrap_or_default()
                     ),
                 )),
-                request: false,
-                completed_at: None,
-            },
-            ShellThreadStatus::Completed => Self {
-                attention: None,
-                request: false,
-                completed_at: completed_at(),
+                ..quiet
             },
             _ => Self {
-                attention: None,
-                request: false,
-                completed_at: None,
+                completed_at: completed.filter(|_| !waits),
+                ..quiet
             },
         }
     }
@@ -143,6 +157,15 @@ fn snoozed_for(thread: &ThreadShell, completed_at: Option<Timestamp>, now: Times
     is_snoozed(thread, at)
 }
 
+/// A completion whose wait ended, until it is told.
+#[derive(Debug, Clone, Copy)]
+struct Release {
+    /// When the run completed.
+    at: Timestamp,
+    /// When it is told, unless a run starts before. `None` while paused.
+    due: Option<Timestamp>,
+}
+
 /// Remembers what each thread was doing, to tell when it starts needing the
 /// user or finishes a run.
 #[derive(Debug, Default)]
@@ -150,6 +173,8 @@ pub struct Notifier {
     previous: HashMap<ThreadId, Observation>,
     /// The newest completion already announced, or deliberately skipped.
     handled: HashMap<ThreadId, Timestamp>,
+    /// The completions that wait out [`RELEASE_GRACE`].
+    released: HashMap<ThreadId, Release>,
     /// The requests announced since the thread last stopped needing the user.
     attended: HashMap<ThreadId, HashSet<String>>,
 }
@@ -157,6 +182,7 @@ pub struct Notifier {
 impl Notifier {
     /// The alerts the shell's latest change raises at `now`. Threads seen
     /// for the first time only set the baseline, so connecting raises none.
+    /// [`Self::due`] says when to observe again with no change.
     pub fn observe(&mut self, shell: &Shell, now: Timestamp) -> Vec<Alert> {
         let mut alerts = Vec::new();
         let previous = std::mem::take(&mut self.previous);
@@ -166,7 +192,7 @@ impl Notifier {
             let observation = Observation::of(thread);
             let prior = previous.get(&thread.id);
             let snoozed = snoozed_for(thread, observation.completed_at, now);
-            if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed) {
+            if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed, now) {
                 alerts.push(Alert {
                     about: About::Thread(thread.id.clone()),
                     kind,
@@ -177,9 +203,24 @@ impl Notifier {
         }
         // Forget threads that left the shell, archived or deleted.
         self.handled.retain(|id, _| next.contains_key(id));
+        self.released.retain(|id, _| next.contains_key(id));
         self.attended.retain(|id, _| next.contains_key(id));
         self.previous = next;
         alerts
+    }
+
+    /// When the first completion still held back is due.
+    pub fn due(&self) -> Option<Timestamp> {
+        let released = self.released.values();
+        released.filter_map(|release| release.due).min()
+    }
+
+    /// Stops the clock of what is held back while the server is out of reach,
+    /// since a run may start there unseen. The next change starts it anew.
+    pub fn pause(&mut self) {
+        for release in self.released.values_mut() {
+            release.due = None;
+        }
     }
 
     /// Forgets every thread, as when tern leaves the server.
@@ -193,18 +234,32 @@ impl Notifier {
         prior: Option<&Observation>,
         next: &Observation,
         snoozed: bool,
+        now: Timestamp,
     ) -> Option<AlertKind> {
+        // Anything but staying done with that run ends the hold.
+        let released = self.released.remove(id);
         // The first sighting and snoozed threads never announce a completion.
         if prior.is_none() || snoozed {
             self.skip(id, next.completed_at);
         }
         let fresh = self.attend(id, prior, next);
-        prior?;
+        let prior = prior?;
         if fresh {
             return next.attention.as_ref().map(|(kind, _)| *kind);
         }
         let at = next.completed_at?;
         if self.handled.get(id).is_some_and(|handled| at <= *handled) {
+            return None;
+        }
+        let due = if prior.held == Some(at) {
+            Some(now + RELEASE_GRACE)
+        } else {
+            released
+                .filter(|release| release.at == at)
+                .map(|release| release.due.unwrap_or(now + RELEASE_GRACE))
+        };
+        if due.is_some_and(|due| now < due) {
+            self.released.insert(id.clone(), Release { at, due });
             return None;
         }
         self.handled.insert(id.clone(), at);
@@ -238,6 +293,8 @@ impl Notifier {
 
 #[cfg(test)]
 mod tests {
+    mod waits;
+
     use super::*;
     use tern_protocol::ids::RuntimeRequestId;
     use tern_protocol::shell::PendingRuntimeRequestSummary;
