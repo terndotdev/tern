@@ -1,20 +1,21 @@
-//! The list of runs, its filters, and what stands in its place while there
-//! are none to show.
+//! The list of runs and of coordinators, its filters, and what stands in its
+//! place while there are none to show.
 
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_scheduled::coordination::Coordination;
+use tern_scheduled::entries::{self, Entry, EntryId};
 use tern_scheduled::workflows::older::Older;
 use tern_scheduled::workflows::state::{Standing, Workflows};
-use tern_scheduled::workflows::{Filter, Listed};
+use tern_scheduled::workflows::{Failure, Filter, Listed};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, marks, names, tabs, workflow_title};
+use super::{Host, LIST_WIDTH, WorkflowsPage, coordination, marks, names, tabs, workflow_title};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
@@ -33,34 +34,48 @@ pub(super) fn beside(filter: Filter, key: &str) -> Option<Filter> {
     .copied()
 }
 
-/// What to say instead of the runs. `None` when there are some.
+/// Whether something may still come on this connection that the list has none
+/// of yet. It shows once all came, so that nothing on it moves.
+pub(super) fn is_on_its_way(workflows: &Workflows, coordination: Option<&Coordination>) -> bool {
+    let runs = *workflows.standing() == Standing::Loading && !workflows.has_runs();
+    runs || coordination.is_some_and(Coordination::is_on_its_way)
+}
+
+/// What to say instead of the list. `None` when there is something on it.
 pub(super) fn state(
     workflows: &Workflows,
     app: &Rc<dyn Host>,
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
-    if !workflows.list(Filter::All).is_empty() {
+    let text = t(cx);
+    let graphs = app.coordination(cx);
+    let loading = || Some(skeleton(text.loading, cx).into_any_element());
+    if is_on_its_way(workflows, graphs) {
+        return loading();
+    }
+    if !entries::list(workflows, graphs, Filter::All).is_empty() {
         return None;
     }
-    let text = t(cx);
-    let (title, hint) = match workflows.standing() {
-        Standing::Loading => return Some(skeleton(text.loading, cx).into_any_element()),
-        Standing::Unsupported => (text.unsupported, text.unsupported_hint.into()),
-        Standing::Disconnected => (text.offline, text.offline_hint.into()),
-        Standing::Failed(failure) => (text.unread, text.failure(failure)),
-        Standing::Loaded if !app.is_on(cx) => (text.off, text.off_hint.into()),
-        Standing::Loaded if workflows.templates().is_empty() => {
-            (text.no_templates, text.no_runs_hint.into())
-        }
-        Standing::Loaded => (text.no_runs, text.no_runs_hint.into()),
+    let words = coordination::text::t(cx);
+    let unread = graphs.and_then(unread);
+    // What it says of runs, and that threads show here too where they do.
+    let to_come = match graphs.map(Coordination::standing) {
+        Some(Standing::Loaded) => format!("{} {}", text.no_runs_hint, words.hint),
+        _ => text.no_runs_hint.into(),
+    };
+    let (title, hint) = match (workflows.standing(), unread) {
+        (Standing::Loading, _) => return loading(),
+        (Standing::Unsupported, _) => (text.unsupported, text.unsupported_hint.into()),
+        (Standing::Disconnected, _) => (text.offline, text.offline_hint.into()),
+        (Standing::Failed(failure), _) => (text.unread, text.failure(failure)),
+        (Standing::Loaded, Some(failure)) => (words.unread, text.failure(failure)),
+        (Standing::Loaded, _) if !app.is_on(cx) => (text.off, text.off_hint.into()),
+        (Standing::Loaded, _) if workflows.templates().is_empty() => (text.no_templates, to_come),
+        (Standing::Loaded, _) => (text.no_runs, to_come),
     };
     let next = match workflows.standing() {
-        Standing::Failed(_) => Some(try_again(
-            "workflows-reload",
-            app,
-            |app, cx| app.reload(cx),
-            cx,
-        )),
+        Standing::Failed(_) => Some(reload(app, cx)),
+        Standing::Loaded if unread.is_some() => Some(reload(app, cx)),
         Standing::Loaded if !app.is_on(cx) => Some(open_setting(app, cx)),
         _ => None,
     };
@@ -70,6 +85,19 @@ pub(super) fn state(
             .children(next)
             .into_any_element(),
     )
+}
+
+/// Why the server does not say which threads agents started.
+fn unread(coordination: &Coordination) -> Option<&Failure> {
+    match coordination.standing() {
+        Standing::Failed(failure) => Some(failure),
+        _ => None,
+    }
+}
+
+/// A button that asks for what did not come to the list.
+fn reload(app: &Rc<dyn Host>, cx: &App) -> Button {
+    try_again("workflows-reload", app, |app, cx| app.reload(cx), cx)
 }
 
 /// A button to the switch that turns workflows on.
@@ -203,17 +231,17 @@ pub(super) fn off(why: &'static str, app: &Rc<dyn Host>, cx: &App) -> Div {
         .child(open_setting(app, cx).xsmall())
 }
 
-/// A line over runs that may have changed since, which says why they are not
-/// up to date, or over runs that wait for the server's switch.
+/// A line over a list that may have changed since, which says why it is not up
+/// to date, or over runs that wait for the server's switch.
 pub(super) fn notice(
     workflows: &Workflows,
     app: &Rc<dyn Host>,
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
-    let waits = !app.is_on(cx) && !workflows.list(Filter::All).is_empty();
-    if !workflows.is_stale() && !waits {
-        return None;
-    }
+    let graphs = app.coordination(cx);
+    let lists = !entries::list(workflows, graphs, Filter::All).is_empty();
+    let is_stale = workflows.is_stale() || (lists && *workflows.standing() != Standing::Loaded);
+    let graphs = graphs.filter(|graphs| lists && !graphs.is_on_its_way());
     let text = t(cx);
     let theme = cx.theme();
     let line = notice_line(cx);
@@ -221,23 +249,179 @@ pub(super) fn notice(
         line.bg(theme.warning.opacity(0.08))
             .child(div().min_w_0().child(message))
     };
-    Some(match workflows.standing() {
-        Standing::Failed(failure) => warning(line, (text.stale_unread)(&text.failure(failure)))
-            .child(try_again(
-                "workflows-reload",
-                app,
-                |app, cx| app.reload(cx),
-                cx,
-            ))
-            .into_any_element(),
-        Standing::Disconnected => warning(line, text.stale.into()).into_any_element(),
-        _ if workflows.is_stale() => line
+    let unread = graphs.and_then(unread);
+    let updates = |graphs: &Coordination| *graphs.standing() == Standing::Loading;
+    Some(match (workflows.standing(), unread) {
+        (Standing::Failed(failure), _) if is_stale => {
+            warning(line, (text.stale_unread)(&text.failure(failure)))
+                .child(reload(app, cx))
+                .into_any_element()
+        }
+        (Standing::Disconnected, _) if is_stale => {
+            warning(line, text.stale.into()).into_any_element()
+        }
+        (_, Some(failure)) => {
+            let words = coordination::text::t(cx);
+            warning(line, (words.stale_unread)(&text.failure(failure)))
+                .child(reload(app, cx))
+                .into_any_element()
+        }
+        _ if is_stale || graphs.is_some_and(updates) => line
             .text_color(theme.muted_foreground)
             .child(look::Spinner::new().small())
             .child(text.updating)
             .into_any_element(),
-        _ => off(text.off_runs, app, cx).into_any_element(),
+        _ if !app.is_on(cx) && !workflows.list(Filter::All).is_empty() => {
+            off(text.off_runs, app, cx).into_any_element()
+        }
+        _ => return None,
     })
+}
+
+/// What is open of the list.
+pub(super) fn open_entry(
+    workflows: &Workflows,
+    coordination: Option<&Coordination>,
+) -> Option<EntryId> {
+    let run = workflows.open_run();
+    let run = run.map(|open| EntryId::Run(open.id().clone()));
+    run.or_else(|| {
+        let graph = coordination?.open_graph()?;
+        Some(EntryId::Graph(graph.id().clone()))
+    })
+}
+
+/// What a row of the list says, of a run or of a coordinator.
+pub(super) struct Row {
+    /// In the page, after what it stands for.
+    pub id: String,
+    pub icon: AnyElement,
+    pub title: String,
+    pub ago: Option<String>,
+    pub state: (&'static str, Hsla),
+    /// What it is at.
+    pub at: String,
+    /// What waits for the user.
+    pub waiting: Option<String>,
+    /// What it is about, and what it is.
+    pub about: Vec<(Lucide, String)>,
+}
+
+impl Row {
+    /// The title and the last change, then the state, what it is at and what
+    /// waits, then what it is about.
+    fn render(self, picked: bool, focus: &FocusHandle, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let ring = theme.ring;
+        let (word, color) = self.state;
+        let beside = self.waiting.as_ref().unwrap_or(&self.at);
+        let label = format!("{}. {word}. {beside}", self.title);
+        let selector = self.id.clone();
+        let row = v_flex()
+            .id(SharedString::from(self.id))
+            .debug_selector(move || selector)
+            .track_focus(focus)
+            .role(Role::ListItem)
+            .aria_label(label)
+            .aria_selected(picked)
+            .w_full()
+            .px(px(7.))
+            .py(px(7.))
+            .mb_0p5()
+            .gap_1()
+            .cursor_pointer();
+        look::picked(row, picked, cx)
+            .focus_visible(move |style| style.border_color(ring))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(self.icon)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(self.title),
+                    )
+                    .children(self.ago.map(|ago| {
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(ago)
+                    })),
+            )
+            .child(
+                h_flex()
+                    .pl(px(INDENT))
+                    .gap_2()
+                    .text_xs()
+                    .child(div().flex_none().text_color(color).child(word))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(self.at),
+                    )
+                    .children(
+                        self.waiting.map(|waiting| {
+                            div().flex_none().text_color(theme.warning).child(waiting)
+                        }),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .pl(px(INDENT))
+                    .gap_3()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .children(self.about.into_iter().map(|(icon, name)| {
+                        h_flex()
+                            .min_w_0()
+                            .gap_1()
+                            .child(Icon::new(icon).size_3().flex_none())
+                            .child(div().min_w_0().truncate().child(name))
+                    })),
+            )
+    }
+}
+
+/// The row of a run.
+fn run_row(workflows: &Workflows, listed: &Listed, cx: &App) -> Row {
+    let text = t(cx);
+    let run = listed.run;
+    let names = names(&run.workflow, cx);
+    let state = listed.state();
+    let at = match run.current_steps.is_empty() {
+        // Once it ended it says why, in as many lines as it takes.
+        true => {
+            let detail = run.detail.as_deref().map(|detail| names.detail(detail));
+            let first = detail.as_deref().and_then(|detail| detail.lines().next());
+            first.unwrap_or_default().to_owned()
+        }
+        false => names.steps(run.current_steps.iter().map(String::as_str)),
+    };
+    let waiting = listed.questions.len();
+    let subject = run.subject.as_ref().map(|subject| subject.title.clone());
+    let subject = subject.filter(|title| !title.is_empty());
+    let workflow = workflow_title(workflows, &run.workflow, cx).to_owned();
+    Row {
+        id: format!("workflow-run-{}", run.run_id),
+        icon: marks::run_icon(state, cx),
+        title: names.title(run).to_owned(),
+        ago: text.ago(&run.updated_at),
+        state: ((text.state)(state), marks::run_color(state, cx)),
+        at,
+        waiting: (waiting > 0).then(|| (text.questions_waiting)(waiting)),
+        about: subject
+            .map(|title| (Lucide::FolderOpen, title))
+            .into_iter()
+            .chain([(Lucide::Workflow, workflow)])
+            .collect(),
+    }
 }
 
 impl WorkflowsPage {
@@ -248,26 +432,32 @@ impl WorkflowsPage {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let app = self.app.clone();
+        let graphs = app.coordination(cx);
         let filter = self.filter.unwrap_or(Filter::All);
-        let runs = workflows.list(filter);
-        let open = workflows.open_run().map(|open| open.id());
-        let keys = runs
-            .iter()
-            .map(|listed| listed.run.run_id.clone())
-            .collect();
-        let focuses = self.runs.draw(keys, Place::After(0), open, window, cx);
-        let rows: Vec<AnyElement> = runs
+        let entries = entries::list(workflows, graphs, filter);
+        let open = open_entry(workflows, graphs);
+        let keys = entries.iter().map(Entry::id).collect();
+        let focuses = self
+            .entries
+            .draw(keys, Place::After(0), open.as_ref(), window, cx);
+        let rows: Vec<AnyElement> = entries
             .iter()
             .zip(focuses)
-            .map(|(listed, focus)| {
-                let picked = open == Some(&listed.run.run_id);
-                self.render_row(workflows, listed, picked, focus, narrow, cx)
+            .map(|(entry, focus)| {
+                let row = match entry {
+                    Entry::Run(listed) => run_row(workflows, listed, cx),
+                    Entry::Graph(graph) => coordination::row(graph, cx),
+                };
+                let id = entry.id();
+                let row = row.render(open.as_ref() == Some(&id), &focus, cx);
+                row.on_click(self.opens(id, narrow)).into_any_element()
             })
             .collect();
         let older = (filter == Filter::All && *workflows.standing() == Standing::Loaded)
             .then(|| self.render_older(workflows.older(), cx))
             .flatten();
-        let nothing = runs.is_empty().then(|| {
+        let nothing = entries.is_empty().then(|| {
             div()
                 .py_8()
                 .text_xs()
@@ -285,7 +475,7 @@ impl WorkflowsPage {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.runs.scroll)
+                    .track_scroll(&self.entries.scroll)
                     .px_2()
                     .pb_2()
                     .children(rows)
@@ -318,132 +508,23 @@ impl WorkflowsPage {
         div().flex_none().p_2().child(tabs.w_full())
     }
 
-    /// A run: its title and last update, then its state, what it is at and the
-    /// questions that wait, and what it is about.
-    fn render_row(
+    /// What a press on the row of `entry` does.
+    fn opens(
         &self,
-        workflows: &Workflows,
-        listed: &Listed,
-        picked: bool,
-        focus: FocusHandle,
+        entry: EntryId,
         narrow: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let text = t(cx);
-        let theme = cx.theme();
-        let run = listed.run;
-        let names = names(&run.workflow, cx);
-        let state = listed.state();
-        let word = (text.state)(state);
-        let at = match run.current_steps.is_empty() {
-            // Once it ended it says why, in as many lines as it takes.
-            true => {
-                let detail = run.detail.as_deref().map(|detail| names.detail(detail));
-                let first = detail.as_deref().and_then(|detail| detail.lines().next());
-                first.unwrap_or_default().to_owned()
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let (app, focus) = (self.app.clone(), self.focus.clone());
+        move |_, window, cx| {
+            if narrow {
+                // What is opened takes the list's place.
+                focus.focus(window, cx);
             }
-            false => names.steps(run.current_steps.iter().map(String::as_str)),
-        };
-        let waiting = listed.questions.len();
-        let waiting = (waiting > 0).then(|| (text.questions_waiting)(waiting));
-        let label = format!(
-            "{}. {word}. {}",
-            names.title(run),
-            waiting.as_deref().unwrap_or(&at)
-        );
-        let about = |icon: Lucide, name: &str| {
-            h_flex()
-                .min_w_0()
-                .gap_1()
-                .child(Icon::new(icon).size_3().flex_none())
-                .child(div().min_w_0().truncate().child(name.to_owned()))
-        };
-        let subject = run.subject.as_ref().map(|subject| subject.title.as_str());
-        let row = v_flex()
-            .id(SharedString::from(format!("workflow-run-{}", run.run_id)))
-            .debug_selector(|| format!("workflow-run-{}", run.run_id))
-            .track_focus(&focus)
-            .role(Role::ListItem)
-            .aria_label(label)
-            .aria_selected(picked)
-            .w_full()
-            .px(px(7.))
-            .py(px(7.))
-            .mb_0p5()
-            .gap_1()
-            .cursor_pointer();
-        let ring = theme.ring;
-        let (app, id) = (self.app.clone(), run.run_id.clone());
-        let page_focus = self.focus.clone();
-        look::picked(row, picked, cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(marks::run_icon(state, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(names.title(run).to_owned()),
-                    )
-                    .children(text.ago(&run.updated_at).map(|ago| {
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(ago)
-                    })),
-            )
-            .child(
-                h_flex()
-                    .pl(px(INDENT))
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(marks::run_color(state, cx))
-                            .child(word),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(at),
-                    )
-                    .children(
-                        waiting.map(|waiting| {
-                            div().flex_none().text_color(theme.warning).child(waiting)
-                        }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .pl(px(INDENT))
-                    .gap_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .when_some(subject.filter(|title| !title.is_empty()), |line, title| {
-                        line.child(about(Lucide::FolderOpen, title))
-                    })
-                    .child(about(
-                        Lucide::Workflow,
-                        workflow_title(workflows, &run.workflow, cx),
-                    )),
-            )
-            .on_click(move |_, window, cx| {
-                if narrow {
-                    // The run takes the list's place.
-                    page_focus.focus(window, cx);
-                }
-                app.open_run(Some(id.clone()), cx);
-            })
-            .into_any_element()
+            match entry.clone() {
+                EntryId::Run(run) => app.open_run(Some(run), cx),
+                EntryId::Graph(coordinator) => app.open_graph(coordinator, cx),
+            }
+        }
     }
 
     /// The end of the whole list while the server has older runs: a button,

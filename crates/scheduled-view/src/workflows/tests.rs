@@ -14,8 +14,11 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::ids::{
+    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
+};
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread};
+use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::AgentEditing;
@@ -26,6 +29,7 @@ use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
 mod agents;
+mod coordination;
 mod fan_out;
 mod first_frame;
 mod flow;
@@ -40,6 +44,8 @@ const ANSWERS_IN: Duration = Duration::from_millis(50);
 /// The app's side of the page.
 struct Fake {
     workflows: Option<Workflows>,
+    /// The threads agents started, on a server that says them.
+    coordination: Option<Coordination>,
     on: bool,
     /// What the page asked of the app beside its runs.
     asked: Vec<String>,
@@ -97,9 +103,24 @@ impl Host for FakeHost {
 
     fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
 
+    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
+        self.0.read(cx).coordination.as_ref()
+    }
+
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
-        self.change(cx, |workflows| {
-            testing::open_workflow_run(workflows, run, Timestamp::now())
+        self.update(cx, |fake| {
+            let workflows = fake.workflows.as_mut().unwrap();
+            testing::open_workflow_run(workflows, run, Timestamp::now());
+            if let Some(coordination) = &mut fake.coordination {
+                coordination.open(None);
+            }
+        });
+    }
+
+    fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
+        self.open_run(None, cx);
+        self.update(cx, |fake| {
+            fake.coordination.as_mut().unwrap().open(Some(coordinator))
         });
     }
 
@@ -107,7 +128,9 @@ impl Host for FakeHost {
         self.change(cx, |workflows| workflows.pick_step(step));
     }
 
-    fn reload(&self, _: &mut App) {}
+    fn reload(&self, cx: &mut App) {
+        self.update(cx, |fake| fake.asked.push("reload".into()));
+    }
 
     fn load_older(&self, cx: &mut App) {
         self.change(cx, |workflows| {
@@ -271,6 +294,7 @@ impl<'a> Shown<'a> {
             cx.bind_keys([KeyBinding::new("escape", CloseWorkflows, Some(CONTEXT))]);
             cx.new(|_| Fake {
                 workflows,
+                coordination: None,
                 on: true,
                 asked: Vec::new(),
                 picker_open: false,
