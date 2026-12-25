@@ -418,6 +418,7 @@ async fn a_workflow_schedule_starts_its_run_and_leaves_the_tasks_alone() {
         input: json!({}),
         subject: None,
         schedule: json!({ "type": "interval", "everyMs": 3_600_000 }),
+        github: None,
         enabled: true,
     };
     let saved = own

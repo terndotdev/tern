@@ -1,5 +1,6 @@
-//! What starts a workflow's runs on a schedule: a template's version with the
-//! inputs its runs start with, saved by a person.
+//! What starts a workflow's runs by itself: a template's version with the
+//! inputs its runs start with, saved by a person, on a schedule or for the
+//! issues and pull requests on GitHub that its schedule has the server look for.
 //!
 //! upstream's triggers are part of its workflow files, so all of this is
 //! tern's own.
@@ -42,6 +43,8 @@ pub struct WorkflowTriggersSnapshot {
 }
 
 /// A template's version that starts runs on a schedule, while workflows are on.
+/// One with a [`github`](Self::github) filter starts one for each issue or pull
+/// request that passes it, and its schedule is how often the server looks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowTrigger {
@@ -63,21 +66,65 @@ pub struct WorkflowTrigger {
     #[serde(default)]
     pub subject: Option<WorkflowRunSubject>,
     pub schedule: Schedule,
+    #[serde(default)]
+    pub github: Option<WorkflowGithubFilter>,
     pub enabled: bool,
     /// The server no longer has its version of the template, so every
     /// occurrence is skipped until a person picks another.
     pub retired: bool,
-    /// When it starts its next run. `None` while it is off. While workflows are
-    /// off nothing starts, and it can be past.
+    /// When it starts its next run, or looks at GitHub next. `None` while it is
+    /// off. While workflows are off nothing starts, and it can be past.
     #[serde(default)]
     pub next_at: Option<String>,
     #[serde(default)]
     pub last_run: Option<WorkflowTriggerRun>,
-    /// The latest occurrences that started no run, the last one first.
+    /// The latest occurrences that started no run, the last one first. Of a
+    /// GitHub filter, each reason once.
     pub skipped: Vec<WorkflowSkippedOccurrence>,
     pub created_at: String,
     /// When a person last changed it.
     pub updated_at: String,
+}
+
+/// Which issues and pull requests of its project's repository start a
+/// trigger's runs, each one at most once.
+///
+/// The server takes no word from strangers: whoever opened one has to be able
+/// to write to the repository or be in [`authors`](Self::authors), or it is an
+/// issue and someone who can write put the [`labels`](Self::labels) on it after
+/// its last edit. Nothing in a filter turns that off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowGithubFilter {
+    /// `owner/name`, behind its host when that is not github.com. A client can
+    /// leave it out, and the server refuses any but the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    pub events: Vec<WorkflowGithubEvent>,
+    /// Up to ten labels, all of which it needs.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// The logins of the only accounts whose issues and pull requests count, up
+    /// to a hundred. Empty for everyone who can write to the repository.
+    #[serde(default)]
+    pub authors: Vec<String>,
+}
+
+/// What happened to an issue or a pull request, once the trigger was turned on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkflowGithubEvent {
+    /// It was opened. With labels in the filter it counts once it has them.
+    #[serde(rename = "issues.opened")]
+    IssueOpened,
+    /// It got the last of the filter's labels, whenever it was opened.
+    #[serde(rename = "issues.labeled")]
+    IssueLabeled,
+    #[serde(rename = "pull_requests.opened")]
+    PullRequestOpened,
+    #[serde(rename = "pull_requests.labeled")]
+    PullRequestLabeled,
+    #[serde(rename = "unknown", other)]
+    Unknown,
 }
 
 /// The run a trigger started last. It may have been deleted since.
@@ -112,6 +159,11 @@ pub enum WorkflowSkipReason {
     Overlap,
     /// What it starts cannot start, as when its project was deleted.
     Refused,
+    /// An issue or a pull request has the labels, and nobody the server trusts
+    /// stands behind it.
+    Untrusted,
+    /// GitHub could not be read. What it has is found once it can be.
+    Unread,
     #[serde(other)]
     Unknown,
 }
@@ -129,14 +181,20 @@ pub struct WorkflowTriggerSaveInput {
     pub configuration_version: Option<u32>,
     pub workflow: String,
     pub version: u32,
-    /// The template's own inputs by name. The server refuses any other.
+    /// The template's own inputs by name. The server refuses any other, and with
+    /// [`github`](Self::github) the one that GitHub fills in
+    /// ([`WorkflowTemplate::github_input`](super::WorkflowTemplate::github_input)).
     pub input: Map<String, Value>,
     /// Cut to 200 characters. Absent or blank, its runs take the name of what
     /// they are about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// An interval or a time of day. The server refuses any other.
+    /// An interval or a time of day. The server refuses any other, and a time of
+    /// day with [`github`](Self::github).
     pub schedule: Schedule,
+    /// An edit neither adds one to a schedule nor takes one off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<WorkflowGithubFilter>,
     pub enabled: bool,
 }
 

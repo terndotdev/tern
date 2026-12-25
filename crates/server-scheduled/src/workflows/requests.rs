@@ -50,7 +50,7 @@ use tern_server_vcs::worktrees::project_setting;
 use tern_server_wire::schema::js_trim;
 
 use super::agents::{Agents, Assigned, When};
-use super::engine::{Engine, EngineError, Parameter, ParameterKind, Template};
+use super::engine::{Engine, EngineError, Parameter, ParameterKind, Start, Template};
 use super::questions::{self, Person, QuestionError, Respondent};
 use super::store::{StoreError, cut};
 use super::views::{decision, view_plan, worktree};
@@ -213,9 +213,11 @@ async fn plan(
     threads: &Arc<Threads>,
     input: WorkflowPlanInput,
 ) -> Asked<WorkflowPlan> {
+    let (workflow, version, by) = (&input.workflow, input.version, Start::Manual);
+    let checked = checked(engine, threads, workflow, version, input.input, by);
     let Checked {
         template, inputs, ..
-    } = checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    } = checked.await?;
     let plan = template.plan(&inputs)?;
     let agents = Agents {
         plan: &plan,
@@ -238,11 +240,13 @@ async fn start(
              not start a second run."
         )));
     }
+    let (workflow, version, by) = (&input.workflow, input.version, Start::Manual);
+    let checked = checked(engine, threads, workflow, version, input.input, by);
     let Checked {
         template,
         inputs,
         subject,
-    } = checked(engine, threads, &input.workflow, input.version, input.input).await?;
+    } = checked.await?;
     let (run, started) = engine
         .start(NewRun {
             idempotency_key: key.to_owned(),
@@ -364,15 +368,29 @@ struct Checked {
     subject: Option<Subject>,
 }
 
-/// Checks the inputs `given` for a run of the workflow.
+/// Checks the inputs `given` for a run of the workflow that `by` starts. One that GitHub fills in
+/// then is left out.
 async fn checked(
     engine: &Arc<Engine>,
     threads: &Arc<Threads>,
     workflow: &str,
     version: u32,
     mut given: Map<String, Value>,
+    by: Start,
 ) -> Asked<Checked> {
     let template = engine.template(workflow, version).await?;
+    let mut filled = None;
+    if by == Start::Github {
+        template.startable(by)?;
+        let defined = template.defined.as_ref();
+        filled = defined.and_then(|defined| defined.github.as_deref());
+    }
+    if let Some(filled) = filled.filter(|filled| given.contains_key(*filled)) {
+        return Err(invalid(format!(
+            "The input {filled} is for the issue or the pull request that starts a run. Leave it \
+             out."
+        )));
+    }
     if let Some(unknown) = given
         .keys()
         .find(|name| !template.parameters.iter().any(|known| known.name == **name))
@@ -397,7 +415,7 @@ async fn checked(
             value = Some(project_model(engine, threads, parameter, project).await?);
         }
         let Some(value) = value else {
-            if parameter.required {
+            if parameter.required && filled != Some(&*parameter.name) {
                 return Err(invalid(format!(
                     "The {workflow} workflow needs its input {}.",
                     parameter.name

@@ -10333,6 +10333,7 @@ dependencies = [
  "tern-server-store",
  "tern-server-text-generation",
  "tern-server-wire",
+ "tern-server-workflow-model",
  "thiserror 2.0.21",
  "tokio",
  "tower-service",
@@ -10359,6 +10360,8 @@ dependencies = [
 name = "tern-server-workflow-model"
 version = "1.20261219.1"
 dependencies = [
+ "jiff",
+ "serde",
  "serde_json",
 ]
 

@@ -55,7 +55,7 @@ pub(super) fn templates() -> Vec<Template> {
     ]
 }
 
-fn model(name: &str) -> Value {
+pub(super) fn model(name: &str) -> Value {
     json!({ "instanceId": name, "model": format!("{name}-1") })
 }
 
@@ -76,6 +76,7 @@ fn hourly(workflow: &str, version: u32) -> Configuration {
         input: run_of(workflow, "", version).input,
         subject: None,
         schedule: every(HOUR),
+        github: None,
         enabled: true,
     }
 }
@@ -123,7 +124,7 @@ fn a_definition_is_started_only_by_what_it_names() {
     });
 }
 
-fn an_agent() -> Respondent {
+pub(super) fn an_agent() -> Respondent {
     Respondent::Agent {
         thread_id: "thread-1".to_owned(),
     }

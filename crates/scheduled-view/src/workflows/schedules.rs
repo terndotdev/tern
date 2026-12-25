@@ -436,10 +436,12 @@ impl SchedulesPane {
                         })
                 });
             });
+        // The form has no fields for what on GitHub starts its runs yet.
+        let edit = trigger.github.is_none().then_some(edit);
         let buttons = h_flex()
             .flex_none()
             .gap_2()
-            .child(self.stops.button("workflow-schedule-edit", edit, cx))
+            .children(edit.map(|edit| self.stops.button("workflow-schedule-edit", edit, cx)))
             .child(self.stops.button("workflow-schedule-delete", delete, cx));
         let word = div()
             .text_color(marks::schedule_color(state, cx))
@@ -635,7 +637,10 @@ fn why(skipped: &WorkflowSkippedOccurrence, cx: &App) -> String {
         WorkflowSkipReason::Missed => text.missed.to_owned(),
         WorkflowSkipReason::Overlap => text.overlap.to_owned(),
         WorkflowSkipReason::Refused => (text.refused)(&skipped.detail),
-        WorkflowSkipReason::Unknown => skipped.detail.clone(),
+        // The server says which issue it is about, or what GitHub answered.
+        WorkflowSkipReason::Untrusted
+        | WorkflowSkipReason::Unread
+        | WorkflowSkipReason::Unknown => skipped.detail.clone(),
     }
 }
 

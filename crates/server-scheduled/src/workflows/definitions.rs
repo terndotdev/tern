@@ -61,6 +61,8 @@ pub struct Defined {
     pub starts: Vec<Start>,
     /// When it says a schedule could start it.
     pub schedule: Option<Value>,
+    /// The input that has the text of the issue or the pull request that started a run.
+    pub github: Option<String>,
 }
 
 /// The template that carries the `definition` out, as `version` of `workflow`.
@@ -77,6 +79,7 @@ pub fn compiled(workflow: &str, version: u32, definition: Definition) -> Templat
             description: definition.description,
             starts: definition.starts,
             schedule: definition.schedule,
+            github: definition.github,
         }),
     }
 }

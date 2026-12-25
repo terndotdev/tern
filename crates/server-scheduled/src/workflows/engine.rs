@@ -21,7 +21,7 @@
 //!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
 //!   on from it however many restarts come between. Branches beside it go on meanwhile.
 //! - The saved schedules of templates start runs by themselves ([`super::triggers`]), which each
-//!   sweep looks at, as upstream's does.
+//!   sweep looks at, as upstream's does. What comes up on GitHub does so too.
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
 //!   pauses. Existing runs are kept as they are, and their questions can still be answered.
 //!
@@ -35,11 +35,12 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
+use tern_server_workflow_model::github::GitHub;
 use tokio::sync::{Notify, watch};
 use tokio::task::{self, JoinSet};
 
@@ -122,13 +123,17 @@ impl Template {
 
     /// Whether `by` may start its runs, as its definition says.
     pub(super) fn startable(&self, by: Start) -> Result<(), EngineError> {
-        match &self.defined {
-            Some(defined) if !defined.starts.contains(&by) => Err(EngineError::NotStartedSo {
+        let starts = match &self.defined {
+            Some(defined) => defined.starts.contains(&by),
+            // None of tern's own takes the text of an issue.
+            None => by != Start::Github,
+        };
+        starts
+            .then_some(())
+            .ok_or_else(|| EngineError::NotStartedSo {
                 workflow: self.workflow.clone(),
                 by,
-            }),
-            _ => Ok(()),
-        }
+            })
     }
 }
 
@@ -139,6 +144,8 @@ pub enum Start {
     Manual,
     /// A schedule a person saved ([`super::triggers`]).
     Schedule,
+    /// An issue or a pull request that a trigger a person saved looks for.
+    Github,
 }
 
 /// One of the inputs a person gives a template.
@@ -370,8 +377,8 @@ impl std::fmt::Display for EngineError {
                 by: Start::Manual,
             } => write!(
                 f,
-                "Only a schedule starts the {workflow} workflow, as its definition says. Save a \
-                 schedule for it, or change its definition."
+                "Only a schedule or GitHub starts the {workflow} workflow, as its definition \
+                 says. Save a schedule for it, or change its definition."
             ),
             Self::NotStartedSo {
                 workflow,
@@ -380,6 +387,15 @@ impl std::fmt::Display for EngineError {
                 f,
                 "No schedule starts the {workflow} workflow, as its definition says. Start it \
                  yourself, or change its definition."
+            ),
+            Self::NotStartedSo {
+                workflow,
+                by: Start::Github,
+            } => write!(
+                f,
+                "No issue or pull request on GitHub starts the {workflow} workflow. Only a \
+                 definition that you approved can say that one does, with the input its text goes \
+                 in."
             ),
             Self::Input { workflow, why } => {
                 write!(
@@ -501,6 +517,8 @@ pub struct Engine {
     drives: Mutex<HashMap<String, Drive>>,
     /// Told whenever a drive ends.
     settled: Notify,
+    /// Where the triggers look for issues and pull requests ([`Engine::follow_github`]).
+    pub(super) github: OnceLock<Arc<dyn GitHub>>,
 }
 
 impl Engine {
@@ -529,6 +547,7 @@ impl Engine {
             enabled: watch::Sender::new(false),
             drives: Mutex::default(),
             settled: Notify::new(),
+            github: OnceLock::new(),
         })
     }
 
@@ -583,9 +602,9 @@ impl Engine {
         }
     }
 
-    /// Looks for runs to go on with now and every [`SWEEP_EVERY`], for as long as the engine
-    /// lives. First it stops what the steps of runs that have ended still do, which a server that
-    /// stopped while it cancelled a run left.
+    /// Looks for runs to go on with, and at GitHub, now and every [`SWEEP_EVERY`], for as long as
+    /// the engine lives. First it stops what the steps of runs that have ended still do, which a
+    /// server that stopped while it cancelled a run left.
     pub fn run(self: &Arc<Self>) {
         let live = self.clone();
         tokio::spawn(async move {
@@ -602,6 +621,17 @@ impl Engine {
             loop {
                 let Some(live) = engine.upgrade() else { return };
                 live.sweep_logged().await;
+                drop(live);
+                tokio::time::sleep(SWEEP_EVERY).await;
+            }
+        });
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(live) = engine.upgrade() else { return };
+                if let Err(error) = live.look_at_github().await {
+                    tracing::warn!(%error, "could not look for the triggers that watch GitHub");
+                }
                 drop(live);
                 tokio::time::sleep(SWEEP_EVERY).await;
             }

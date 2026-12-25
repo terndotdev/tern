@@ -372,6 +372,8 @@ impl Own {
             // What people and agents define stays beside the settings.
             let templates = templates.with_definitions(workflow_definitions);
             let engine = engine::Engine::new(store, templates, Arc::new(steps));
+            let items = source_control::Items::new(source_control.clone(), db.clone());
+            engine.follow_github(Arc::new(items));
             (engine, worktrees)
         };
         let file_reads = crate::reads::Reads::new(crate::reads::ServerPaths::own(

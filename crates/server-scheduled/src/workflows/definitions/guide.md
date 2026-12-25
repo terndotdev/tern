@@ -29,7 +29,7 @@ To change a definition, read it with `read_workflow_definition`, change its `con
 | `format` | `1`. A tern that reads only older formats says to update it. |
 | `name` | The name of the file: at most 40 lowercase letters, digits and hyphens |
 | `title`, `description` | For whoever picks it |
-| `on` | What may start it: `{ "type": "manual" }`, `{ "type": "schedule" }` or both. Manual alone when it is left out. A `schedule` in the second one is only a suggestion: a person saves the schedule. |
+| `on` | What may start it: `{ "type": "manual" }`, `{ "type": "schedule" }` and `{ "type": "github", "input": "<name>" }`, each at most once. Manual alone when it is left out. A `schedule` in the second one is only a suggestion: a person saves the schedule. The third is for issues and pull requests, whose text goes in that input, one of type `text`: a person saves which ones. |
 | `inputs` | What a start gives: `name`, `type` (`project` or `text`), `required`, `maxLength` and `description`. A definition with an agent has one `project`. |
 | `roles` | The agents, by `name`, with a `description`. `agent` is the one the role has when a start names no other (`instanceId`, `model` and `options`); a role without it takes the project's own model. A start gives a role another agent as an input of its name. |
 | `start` | The first step, or branches (see Next) |
@@ -42,7 +42,7 @@ A definition is at most 100 KiB long. It has nothing in it that an agent reads a
 One turn of an agent, in a thread of its own.
 
 - `role`, and `prompt`: fixed words, with nothing filled in. What the run works on goes in `quotes`, each a `tag` and where it is `from`, and is added after the prompt in that tag. So the approved prompt is all that an agent is told besides its material, and what tern says of `returns`.
-- `access`: `approval-required`, `auto-accept-edits`, `auto` or `full-access`. The last two let an agent push or post without asking, so a definition with one of them is never on a schedule. `"publishes": true` says the same of an agent whose prompt has it publish something in another mode.
+- `access`: `approval-required`, `auto-accept-edits`, `auto` or `full-access`. The last two let an agent push or post without asking, so neither a schedule nor GitHub starts a definition with one of them. `"publishes": true` says the same of an agent whose prompt has it publish something in another mode.
 - `worktree`: a name for a worktree the run owns, which steps share by naming it too. `base` is the input with the branch to start it from. Without `worktree` the agent works in the project's folder.
 - `continues`: an earlier step of the same role, access and worktree whose thread it goes on in.
 - `timeoutMinutes`: at most 1,440, which is also what it is without one.

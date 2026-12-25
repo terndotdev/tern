@@ -41,9 +41,10 @@ pub use definitions::{
 };
 pub use triggers::{
     DELETE_WORKFLOW_TRIGGER, MAX_WORKFLOW_INTERVAL_MS, SAVE_WORKFLOW_TRIGGER,
-    SET_WORKFLOW_TRIGGER_ENABLED, SUBSCRIBE_WORKFLOW_TRIGGERS, WorkflowSkipReason,
-    WorkflowSkippedOccurrence, WorkflowTrigger, WorkflowTriggerRef, WorkflowTriggerRun,
-    WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput, WorkflowTriggersSnapshot,
+    SET_WORKFLOW_TRIGGER_ENABLED, SUBSCRIBE_WORKFLOW_TRIGGERS, WorkflowGithubEvent,
+    WorkflowGithubFilter, WorkflowSkipReason, WorkflowSkippedOccurrence, WorkflowTrigger,
+    WorkflowTriggerRef, WorkflowTriggerRun, WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput,
+    WorkflowTriggersSnapshot,
 };
 
 mod agents;
@@ -132,6 +133,10 @@ pub struct WorkflowTemplate {
     /// new one. It starts nothing by itself.
     #[serde(default)]
     pub schedule: Option<Schedule>,
+    /// The input that has the text of the issue or the pull request a run was
+    /// started for. `None` when GitHub starts none.
+    #[serde(default)]
+    pub github_input: Option<String>,
 }
 
 /// What a template can be started by.
@@ -143,6 +148,9 @@ pub enum WorkflowStartKind {
     /// A [`WorkflowTrigger`]. The server refuses one all the same when a step
     /// of the plan publishes something ([`WorkflowStepAccess::publishes`]).
     Schedule,
+    /// A [`WorkflowTrigger`] with a [`WorkflowGithubFilter`], under the same
+    /// condition.
+    Github,
     #[serde(other)]
     Unknown,
 }
@@ -231,9 +239,11 @@ pub enum WorkflowWait {
 /// The one thing a run is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowRunSubject {
-    /// `project` today. A client shows a kind it does not know by its title.
+    /// `project`, or for a run that GitHub started, `issue` or `pull_request`. A
+    /// client shows a kind it does not know by its title.
     pub kind: String,
-    /// Its id in its kind, such as the project's.
+    /// Its id in its kind, such as the project's, or `owner/name#1` for an
+    /// issue.
     pub key: String,
     /// Empty when the server did not know it.
     pub title: String,

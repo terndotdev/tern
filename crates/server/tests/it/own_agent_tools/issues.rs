@@ -11,10 +11,8 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::TokioIo;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tern_server::own::source_control::github::{Client as GitHub, Credentials, Http};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 
 use super::*;
 
@@ -71,25 +69,7 @@ impl FakeGitHub {
         scratch: &Path,
         pause: Option<Arc<PauseLookup>>,
     ) -> TestResult<Self> {
-        // Use the existing loopback-only test CA and leaf, never native roots.
-        const CA: &[u8] =
-            include_bytes!("../../../../server-terminals/tests/fixtures/preview-test-ca.der");
-        const CERT: &[u8] =
-            include_bytes!("../../../../server-terminals/tests/fixtures/preview-test-cert.der");
-        const KEY: &[u8] =
-            include_bytes!("../../../../server-terminals/tests/fixtures/preview-test-key.der");
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(CertificateDer::from(CA))?;
-        let server = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(CERT)],
-            PrivatePkcs8KeyDer::from(KEY).into(),
-        )?;
-        let acceptor = TlsAcceptor::from(Arc::new(server));
+        let (roots, acceptor) = crate::common::tls::loopback()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let host = listener.local_addr()?.to_string();
         let bin = scratch.join("fake-bin");

@@ -862,21 +862,35 @@ fn a_paused_run_finishes_its_step_and_waits_for_its_resume() {
     });
 }
 
+// Only tests compile this file. Each says so again for `scripts/crate_size.py`, which looks no
+// further than the module it is declared in.
+#[cfg(test)]
 #[path = "agents_tests.rs"]
 mod agents_tests;
+#[cfg(test)]
 #[path = "coordinators_tests.rs"]
 mod coordinators_tests;
+#[cfg(test)]
 #[path = "definitions_tests.rs"]
 mod definitions_tests;
+#[cfg(test)]
 #[path = "fan_out_tests.rs"]
 mod fan_out_tests;
+#[cfg(test)]
+#[path = "github_tests.rs"]
+mod github_tests;
+#[cfg(test)]
 #[path = "parallel_tests.rs"]
 mod parallel_tests;
+#[cfg(test)]
 #[path = "pools_tests.rs"]
 mod pools_tests;
+#[cfg(test)]
 #[path = "questions_tests.rs"]
 mod question_tests;
+#[cfg(test)]
 #[path = "triggers_tests.rs"]
 mod triggers_tests;
+#[cfg(test)]
 #[path = "views_tests.rs"]
 mod views_tests;

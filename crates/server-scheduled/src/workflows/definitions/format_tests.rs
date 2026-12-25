@@ -361,6 +361,37 @@ fn branches_run_side_by_side_and_join() {
 }
 
 #[test]
+fn github_starts_a_definition_that_names_the_input_its_text_goes_in() {
+    let on = |starts: Value| {
+        let mut content = example();
+        content["on"] = starts;
+        read(content)
+    };
+    let both = json!([{ "type": "manual" }, { "type": "github", "input": "brief" }]);
+    let definition = on(both).unwrap();
+    assert_eq!(definition.starts, [Start::Manual, Start::Github]);
+    assert_eq!(definition.github.as_deref(), Some("brief"));
+    for (start, why) in [
+        (json!({ "type": "github" }), "needs an \"input\""),
+        (
+            json!({ "type": "manual", "input": "brief" }),
+            "no other has one",
+        ),
+        (
+            json!({ "type": "github", "input": "project" }),
+            "no input of type text",
+        ),
+        (
+            json!({ "type": "github", "input": "nothing" }),
+            "no input of type text",
+        ),
+    ] {
+        let refused = on(json!([start])).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
+}
+
+#[test]
 fn the_hash_is_of_what_a_definition_says_and_not_of_how_it_is_laid_out() {
     let text = EXAMPLE.replace("  ", "\t");
     let mut other: Value = serde_json::from_str(&text).unwrap();
