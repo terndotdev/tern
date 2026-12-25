@@ -73,11 +73,35 @@ For isolated tests, use `TERN_KEYCHAIN=off` with scratch `HOME`, `USERPROFILE` a
 
 tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `http://` and `ws://` go only to this computer: `localhost`, `127.0.0.0/8` and `::1`. Any other plain address is refused before anything is sent to it, on the local network too, since a session can run commands and write files.
 
-- **Setting one up.** `tern-server` itself speaks plain HTTP. Keep it on a loopback address, put a reverse proxy with a certificate in front of it that passes WebSockets on, and mint the code with `tern-server auth pairing create --base-dir <dir> --base-url https://<address>`. An address typed without a scheme is taken as `https://`.
+- **Setting one up.** `tern-server` itself speaks plain HTTP. Start it with `--listen-remote 127.0.0.1:3781` ([The remote listener](#the-remote-listener)), put a reverse proxy with a certificate in front of that address, and mint the code with `tern-server auth pairing create --base-dir <dir> --base-url https://<address>`. The proxy passes WebSockets and the `Host` header on, and adds the client's address at the end of `X-Forwarded-For`. An address typed without a scheme is taken as `https://`.
 - **Certificates.** One counts when an authority the computer trusts signed it, as the system's own store says (`SSL_CERT_FILE` and `SSL_CERT_DIR` replace the store). So a private authority works once the user adds it to the system. The store is read when a server first needs it and again after a certificate was refused, so an added authority counts without restarting tern. A removed one counts until tern restarts.
 - **A server saved with a plain address.** An earlier tern could pair with one. It stays in the list, tern does not dial it, and a notice says to remove it and pair again with an encrypted address.
 - **Redirects and proxies.** Requests to a server follow no redirect, which could lead to plain text. Requests to this computer go around the proxy that `HTTP_PROXY` and the like name.
 - **The code.** `tern_core::transport` holds the rule and opens every socket and request to a server, so a new one goes through its `websocket` or `agent` as well.
+
+### The remote listener
+
+`--listen-remote <address:port>` opens a second listener for clients on other computers (`crates/server/src/own/remote.rs`; the rules are in `crates/server-auth/src/remote.rs`). It takes only a loopback address: whatever faces the network in front of it ends TLS on this computer. The listener for this computer (`--listen`) keeps every route, so never put a proxy in front of that one.
+
+- **Its own routes.** The router names what a remote client needs: the web client, the environment descriptor, pairing, tickets, `/ws`, thread history, assets and the device hub. A route added to the other listener is not reachable here until someone adds it. `/mcp` is not here. The descriptor, which anyone may read, leaves out this computer's name and model.
+- **What a session may do.** Whatever it was granted, a session here never has `settings:write`, `providers:manage`, `environment:maintain`, `access:*` or `relay:*`, and a code traded here grants none of them. The session of tern's own app is refused, as are the calls that only the app on the server's computer makes (`macApp.share` and the like).
+- **What a device gets.** `auth pairing create` grants the least by default, and `--access` picks more:
+
+  | `--access` | Adds | Scopes |
+  | --- | --- | --- |
+  | `read` (default) | Reads projects and threads | `orchestration:read` |
+  | `reply` | Starts threads, sends messages, answers approvals. Agents it starts run in the mode it picks, so it can run code on this computer | `orchestration:operate` |
+  | `full` | Terminals, files, Git, the browser tab, usage | `terminal:*`, `filesystem:*`, `source-control:write`, `preview:operate`, `diagnostics:read` |
+
+  `--scope` grants exactly the scopes it names instead, for a client on this computer.
+- **Other sites.** A request whose `Origin` is not the server's own `https://` address is refused with 403. Apps send no `Origin`. Assets are left out of this: the signed address is their credential, and an agent's page runs with an origin of its own.
+- **Limits** (`crates/server-auth/src/remote/limits.rs`). They count by the client's address, an IPv6 one by its /64.
+  - Pairing: 10 attempts at once and 10 more a minute. After 5 wrong codes in a row the address waits 30 seconds, and twice as long after each further one, up to an hour. While it waits its codes are not looked at. All addresses together may try 120 codes at once and 120 more a minute.
+  - Credentials: a device with a good one is never kept out by what others at its address tried. After 20 refused in a row, the address is told to wait.
+  - Tickets: 120 at once and 120 more a minute.
+  - A limited request gets 429 with `Retry-After`. At most 256 connections without an open socket are served at once, and one that stays silent for 30 seconds is closed.
+  - Behind a proxy that adds no address, all clients count as one, so one of them can use up pairing for the others.
+- **Revoking** a session closes its sockets and device streams at once. The signed address of an asset works until it expires, an hour at most.
 
 ## Pages of a thread on another computer
 

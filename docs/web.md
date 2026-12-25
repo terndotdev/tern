@@ -2,14 +2,14 @@
 
 [Run the client locally](../CONTRIBUTING.md#web-client) with Vite or open the
 address of a server that ships the built client. Generate a one-time code with
-`tern-server auth pairing create --base-dir <server base folder>`. Enter that
-code in the browser, or add `--base-url <server HTTP address>` to generate a
-link that pairs on opening. The client clears the pairing code from the URL
-and saves a session for that browser origin. It requests
-`orchestration:read` and `orchestration:operate`. A read-only session still
-opens threads. To reply or respond to approvals, sign out and pair again with
-a code that grants both scopes. An expired or revoked session also needs a
-fresh pairing code.
+`tern-server auth pairing create --base-dir <server base folder> --access reply`.
+Enter that code in the browser, or add `--base-url <server HTTP address>` to
+generate a link that pairs on opening. The client clears the pairing code from
+the URL and saves a session for that browser origin. It requests
+`orchestration:read` and `orchestration:operate`. Without `--access reply` the
+code grants the first alone, and the session opens threads but cannot reply or
+respond to approvals. To do so, sign out and pair again with a code that grants
+both. An expired or revoked session also needs a fresh pairing code.
 
 The client checks the server's protocol version and fetches a fresh RPC
 ticket each time it opens a WebSocket. It subscribes to the server's shell for
@@ -63,8 +63,8 @@ older browsers differ in how they apply `'self'` to WebSockets.
 
 On localhost or HTTPS, use the browser's install or Add to Home Screen command.
 tern opens in a standalone window. Plain HTTP on a LAN still supports the
-browser client. To install from another device, use an HTTPS address provided
-by [secure remote access](https://github.com/terndotdev/tern/issues/1168).
+browser client. To install from another device, use an HTTPS address in front
+of [the remote listener](server.md#the-remote-listener).
 
 Each build caches only its public, content-hashed scripts, styles and icons.
 The starting page always comes from the server, so the next online launch
