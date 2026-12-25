@@ -1,9 +1,10 @@
 //! Workflows over the connection: what a client may ask for and what it is refused, how it follows
 //! a run through its decision, and what it holds after it was away. `definitions` has the workflows
-//! people define, `schedules` the schedules that start runs, and `worktrees` the worktrees a run
-//! made.
+//! people define, `schedules` the schedules that start runs, `github` what issues and pull
+//! requests start, and `worktrees` the worktrees a run made.
 
 mod definitions;
+mod github;
 mod schedules;
 mod worktrees;
 
