@@ -60,6 +60,53 @@ impl OpenWith {
     }
 }
 
+/// Where the user opens HTML files from the conversation, which go by a
+/// choice of their own, since tern shows them as pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OpenHtmlWith {
+    /// In tern's panel, as a page in a browser tab where it can.
+    #[default]
+    Tern,
+    /// In the system's default browser.
+    Browser,
+}
+
+impl OpenHtmlWith {
+    pub const ALL: [OpenHtmlWith; 2] = [OpenHtmlWith::Tern, OpenHtmlWith::Browser];
+
+    /// The name settings store.
+    pub fn key(self) -> &'static str {
+        match self {
+            OpenHtmlWith::Tern => "tern",
+            OpenHtmlWith::Browser => "browser",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.key() == key)
+    }
+
+    /// What stands for `files`, where all files opened before HTML files had
+    /// a choice of their own: someone who sent them to another app keeps
+    /// seeing pages in the browser.
+    pub fn carried_from(files: OpenWith) -> Self {
+        match files {
+            OpenWith::DefaultApp | OpenWith::Browser => OpenHtmlWith::Browser,
+            OpenWith::Tern | OpenWith::Finder => OpenHtmlWith::Tern,
+        }
+    }
+
+    /// Where a click opens a file, with Shift reversing the user's choice for
+    /// that click only.
+    pub fn for_click(self, other_way: bool) -> Self {
+        match (self, other_way) {
+            (choice, false) => choice,
+            (OpenHtmlWith::Tern, true) => OpenHtmlWith::Browser,
+            (OpenHtmlWith::Browser, true) => OpenHtmlWith::Tern,
+        }
+    }
+}
+
 /// The file `href` names, or `None` for a link to anything else, such as a
 /// web page. A relative path is read from `cwd`, the thread's folder.
 pub fn parse(href: &str, cwd: Option<&str>) -> Option<FileLink> {
@@ -202,6 +249,18 @@ mod tests {
             assert_eq!(OpenWith::from_key(choice.key()), Some(choice));
         }
         assert_eq!(OpenWith::from_key("vim"), None);
+    }
+
+    #[test]
+    fn shift_opens_an_html_file_the_other_way() {
+        use OpenHtmlWith::{Browser, Tern};
+        assert_eq!(OpenHtmlWith::default(), Tern);
+        for (choice, other) in [(Tern, Browser), (Browser, Tern)] {
+            assert_eq!(choice.for_click(false), choice);
+            assert_eq!(choice.for_click(true), other);
+            assert_eq!(OpenHtmlWith::from_key(choice.key()), Some(choice));
+        }
+        assert_eq!(OpenHtmlWith::from_key("finder"), None);
     }
 
     #[test]

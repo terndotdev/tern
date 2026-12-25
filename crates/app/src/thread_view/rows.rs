@@ -276,7 +276,8 @@ impl answers::Host for ThreadView {
         if message_menu::is_right_click(event) {
             message_menu::note_link(href, cx)
         } else {
-            // Shift opens a web page the other way from the user's choice.
+            // Shift opens a web page or an HTML file the other way from the
+            // user's choice.
             crate::workspace::open_link(href, event.modifiers().shift, window, cx)
         }
     }

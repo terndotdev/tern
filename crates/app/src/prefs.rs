@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::{App, Global, Window, px};
 use serde_json::json;
 use tern_composer::dispatch::FollowUp;
-use tern_conversation::file_links::OpenWith;
+use tern_conversation::file_links::{OpenHtmlWith, OpenWith};
 use tern_conversation::mcp::MutedNotices;
 use tern_conversation::width::ChatWidth;
 use tern_core::dirs;
@@ -43,6 +43,8 @@ pub struct Prefs {
     pub account_display_orders: Arc<DisplayOrders>,
     /// Where files named in the conversation open.
     pub open_files_with: OpenWith,
+    /// Where HTML files named in the conversation open.
+    pub open_html_files_with: OpenHtmlWith,
     /// Where web links in the conversation open.
     pub open_links_with: OpenLinksWith,
     /// Which project the Pull Requests and Issues pages open on.
@@ -146,6 +148,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             open_files_with: OpenWith::default(),
+            open_html_files_with: OpenHtmlWith::default(),
             open_links_with: OpenLinksWith::default(),
             listings_open_on: OpenOn::default(),
             appearance: Appearance::default(),
@@ -310,13 +313,18 @@ fn parse(text: &str) -> Prefs {
         return Prefs::default();
     };
     let key = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    let open_files_with = key("openFilesWith")
+        .and_then(OpenWith::from_key)
+        .unwrap_or_default();
     Prefs {
         account_display_orders: Arc::new(
             serde_json::from_value(value["accountDisplayOrders"].clone()).unwrap_or_default(),
         ),
-        open_files_with: key("openFilesWith")
-            .and_then(OpenWith::from_key)
-            .unwrap_or_default(),
+        open_files_with,
+        // Before it had a setting of its own, an HTML file opened as any other.
+        open_html_files_with: key("openHtmlFilesWith")
+            .and_then(OpenHtmlWith::from_key)
+            .unwrap_or_else(|| OpenHtmlWith::carried_from(open_files_with)),
         open_links_with: key("openLinksWith")
             .and_then(OpenLinksWith::from_key)
             .unwrap_or_default(),
@@ -481,6 +489,7 @@ fn written(prefs: &Prefs) -> String {
     let fields = [
         ("accountDisplayOrders", json!(*prefs.account_display_orders)),
         ("openFilesWith", json!(prefs.open_files_with.key())),
+        ("openHtmlFilesWith", json!(prefs.open_html_files_with.key())),
         ("openLinksWith", json!(prefs.open_links_with.key())),
         ("listingsOpenOn", json!(prefs.listings_open_on.key())),
         ("appearance", json!(prefs.appearance.key())),
@@ -621,6 +630,11 @@ pub fn get(cx: &App) -> Prefs {
 /// Sets where files open, and keeps it for the next launch.
 pub fn set_open_files_with(choice: OpenWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_files_with = choice);
+}
+
+/// Sets where HTML files open, and keeps it for the next launch.
+pub fn set_open_html_files_with(choice: OpenHtmlWith, cx: &mut App) {
+    update(cx, |prefs| prefs.open_html_files_with = choice);
 }
 
 /// Sets where web links open, and keeps it for the next launch.
@@ -1073,6 +1087,27 @@ mod tests {
     }
 
     #[test]
+    fn html_files_open_in_tern_until_the_user_picks_the_browser() {
+        let opens = |text: &str| parse(text).open_html_files_with;
+        assert_eq!(opens("{}"), OpenHtmlWith::Tern);
+        assert_eq!(opens(r#"{"openFilesWith": "tern"}"#), OpenHtmlWith::Tern);
+        assert_eq!(opens(r#"{"openFilesWith": "finder"}"#), OpenHtmlWith::Tern);
+        // Someone who had every file open elsewhere keeps the browser, until
+        // the setting of its own says otherwise.
+        for files in ["browser", "default-app"] {
+            let old = format!(r#"{{"openFilesWith": "{files}"}}"#);
+            assert_eq!(opens(&old), OpenHtmlWith::Browser, "{files}");
+            let new = format!(r#"{{"openFilesWith": "{files}", "openHtmlFilesWith": "tern"}}"#);
+            assert_eq!(opens(&new), OpenHtmlWith::Tern, "{files}");
+        }
+        let prefs = Prefs {
+            open_html_files_with: OpenHtmlWith::Browser,
+            ..Prefs::default()
+        };
+        assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
     fn web_links_open_in_the_browser_until_the_user_picks_tern() {
         assert_eq!(parse("{}").open_links_with, OpenLinksWith::Browser);
         let prefs = Prefs {
@@ -1119,7 +1154,7 @@ mod tests {
     #[test]
     fn unknown_values_take_their_defaults() {
         let prefs = parse(
-            r#"{"openFilesWith": "vim", "openLinksWith": "safari", "appearance": "sepia", "language": "fr",
+            r#"{"openFilesWith": "vim", "openHtmlFilesWith": "finder", "openLinksWith": "safari", "appearance": "sepia", "language": "fr",
                 "notifications": "yes", "chatWidth": "huge", "textSize": 40,
                 "panelWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1,
                 "xcodePath": ""}"#,

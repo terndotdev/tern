@@ -16,6 +16,7 @@ use tern_connections_view::presence::Watcher;
 use tern_connections_view::text::t as servers_text;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
+use tern_conversation::file_open::{self, MediaKind};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::Attempt;
 use tern_core::outgoing::Outgoing;
@@ -1566,11 +1567,12 @@ impl Workspace {
     }
 
     /// Opens a link from the conversation: a thread an agent linked to in
-    /// tern, a web page where the user chose to open links, a file where the
-    /// user chose to open files. Any other link, such as `mailto:`, goes to
-    /// the system. `other_way`, for a shift-click, opens a web page the
-    /// other way from the user's choice, for that click only; thread and file
-    /// links open as they always do.
+    /// tern, a web page where the user chose to open links, an HTML file where
+    /// the user chose to open those, any other file where the user chose to
+    /// open files. Any other link, such as `mailto:`, goes to the system.
+    /// `other_way`, for a shift-click, opens a web page or an HTML file the
+    /// other way from the user's choice, for that click only; links to
+    /// threads and other files open as they always do.
     pub fn open_link(
         &mut self,
         href: &str,
@@ -1600,6 +1602,9 @@ impl Workspace {
             }
             return;
         };
+        if file_open::media_kind(&link.path) == Some(MediaKind::Html) {
+            return self.open_html_link(link, folder, other_way, window, cx);
+        }
         let path = std::path::Path::new(&link.path);
         match prefs::get(cx).open_files_with.for_file(path.exists()) {
             OpenWith::Tern => self.open_in_tern(link, folder, window, cx),

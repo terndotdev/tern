@@ -42,6 +42,7 @@ pub struct Strings {
     pub open_with_their_app: &'static str,
     pub open_in_finder: &'static str,
     pub open_in_browser: &'static str,
+    pub menu_open_html_files: &'static str,
     pub menu_open_links: &'static str,
     pub open_in_default_browser: &'static str,
     pub thread_panel: &'static str,
@@ -151,6 +152,7 @@ pub static EN: Strings = Strings {
         "In File Manager"
     },
     open_in_browser: "In Browser",
+    menu_open_html_files: "Open HTML Files",
     menu_open_links: "Open Links",
     open_in_default_browser: "In Default Browser",
     thread_panel: "Thread Panel",
@@ -259,6 +261,7 @@ pub static KO: Strings = Strings {
         "파일 관리자에서"
     },
     open_in_browser: "브라우저에서",
+    menu_open_html_files: "HTML 파일 열기",
     menu_open_links: "링크 열기",
     open_in_default_browser: "기본 브라우저에서",
     thread_panel: "스레드 패널",

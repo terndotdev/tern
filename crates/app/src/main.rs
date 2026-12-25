@@ -17,7 +17,7 @@ mod workspace;
 use gpui_kit::*;
 use tern_composer_view::text::t as composer_text;
 use tern_connections::saved;
-use tern_conversation::file_links::OpenWith;
+use tern_conversation::file_links::{OpenHtmlWith, OpenWith};
 use tern_core::Endpoint;
 use tern_git_view::CopyPullRequestNumber;
 use tern_git_view::text::t as git_text;
@@ -129,6 +129,10 @@ gpui_kit::actions!(
         OpenFilesInFinder,
         /// Opens files named in the conversation in the default browser.
         OpenFilesInBrowser,
+        /// Opens HTML files named in the conversation in a browser tab of the panel.
+        OpenHtmlFilesInTern,
+        /// Opens HTML files named in the conversation in the default browser.
+        OpenHtmlFilesInBrowser,
         /// Opens web links in the conversation in a browser tab of the panel.
         OpenLinksInTern,
         /// Opens web links in the conversation in the default browser.
@@ -177,6 +181,7 @@ fn servers() -> saved::Saved {
 pub(crate) fn set_menus(cx: &mut App) {
     let Prefs {
         open_files_with: open_with,
+        open_html_files_with,
         open_links_with,
         appearance,
         language,
@@ -210,6 +215,14 @@ pub(crate) fn set_menus(cx: &mut App) {
             action,
             os_action: None,
             checked: open_with == choice,
+            disabled: false,
+        };
+    let html =
+        |label: &'static str, action: Box<dyn Action>, choice: OpenHtmlWith| MenuItem::Action {
+            name: label.into(),
+            action,
+            os_action: None,
+            checked: open_html_files_with == choice,
             disabled: false,
         };
     let workflows = workspace::workflows_are_on(cx).then(|| {
@@ -302,6 +315,18 @@ pub(crate) fn set_menus(cx: &mut App) {
                     t.open_in_browser,
                     Box::new(OpenFilesInBrowser),
                     OpenWith::Browser,
+                ),
+            ])),
+            MenuItem::submenu(Menu::new(t.menu_open_html_files).items([
+                html(
+                    t.open_in_tern,
+                    Box::new(OpenHtmlFilesInTern),
+                    OpenHtmlWith::Tern,
+                ),
+                html(
+                    t.open_in_default_browser,
+                    Box::new(OpenHtmlFilesInBrowser),
+                    OpenHtmlWith::Browser,
                 ),
             ])),
             MenuItem::submenu(Menu::new(t.menu_open_links).items([
@@ -526,6 +551,16 @@ fn main() -> std::process::ExitCode {
             cx.on_action(move |_: &OpenFilesInFinder, cx| finder(cx));
             let browser = choose(OpenWith::Browser);
             cx.on_action(move |_: &OpenFilesInBrowser, cx| browser(cx));
+            let open_html = |choice: OpenHtmlWith| {
+                move |cx: &mut App| {
+                    prefs::set_open_html_files_with(choice, cx);
+                    set_menus(cx);
+                }
+            };
+            let html_in_tern = open_html(OpenHtmlWith::Tern);
+            cx.on_action(move |_: &OpenHtmlFilesInTern, cx| html_in_tern(cx));
+            let html_in_browser = open_html(OpenHtmlWith::Browser);
+            cx.on_action(move |_: &OpenHtmlFilesInBrowser, cx| html_in_browser(cx));
             let open_links = |choice: OpenLinksWith| {
                 move |cx: &mut App| {
                     prefs::set_open_links_with(choice, cx);

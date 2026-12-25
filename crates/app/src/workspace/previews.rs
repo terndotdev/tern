@@ -8,8 +8,8 @@
 //! instead ([`tern_preview_view::host::COMPOSITED`] off) would cover them,
 //! so there a tab also counts as hidden while one is open.
 
-use tern_core::panel::PanelTab;
-use tern_preview::address::Target;
+use tern_core::panel::{PanelTab, owners::Owner};
+use tern_preview::address::{AddressError, Target};
 use tern_preview::discovery::PreviewEvent;
 use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
 
@@ -76,9 +76,47 @@ impl Workspace {
         }
     }
 
-    /// Opens the file at `path` in a new browser tab, as the address bar
-    /// opens it: its page may read the thread's `folder` when the file is
-    /// inside it, else its own folder. Why it cannot open shows as the
+    /// Opens `target` in a new browser tab of `owner`'s panel. Once the user
+    /// has left it, the tab waits there and the keys stay where they are.
+    pub(super) fn open_in_preview_of(
+        &mut self,
+        owner: Owner,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.panels.on_screen() == owner {
+            return self.open_in_preview(target, window, cx);
+        }
+        self.on_panel_of(owner, cx, |this, cx| {
+            let tab = PanelTab::Preview(this.add_preview(window, cx));
+            this.panel
+                .tabs
+                .open(tab.clone(), &prefs::get(cx).panel_tools);
+            if let Some(panel) = this.preview(&tab) {
+                panel.update(cx, |panel, cx| panel.open(target, window, cx));
+            }
+        });
+        cx.notify();
+    }
+
+    /// What a browser tab opens for the file at `path` on this Mac, as the
+    /// address bar opens it: its page may read the thread's `folder` when the
+    /// file is inside it, else its own folder.
+    pub(super) fn page_target(
+        &self,
+        path: &str,
+        folder: Option<&str>,
+    ) -> Result<Target, AddressError> {
+        let place = tern_preview::address::Place {
+            folder: folder.map(std::path::Path::new),
+            this_mac: self.on_this_mac(),
+        };
+        tern_preview::address::open_file(std::path::Path::new(path), place)
+    }
+
+    /// Opens the file at `path` in a new browser tab, reading what
+    /// [`Self::page_target`] lets it. Why it cannot open shows as the
     /// window's error.
     pub(super) fn open_file_in_browser_tab(
         &mut self,
@@ -87,11 +125,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let place = tern_preview::address::Place {
-            folder: folder.map(std::path::Path::new),
-            this_mac: self.on_this_mac(),
-        };
-        match tern_preview::address::open_file(std::path::Path::new(path), place) {
+        match self.page_target(path, folder) {
             Ok(target) => self.open_in_preview(target, window, cx),
             Err(error) => {
                 self.error = tern_preview_view::text::t(cx)

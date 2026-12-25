@@ -3,6 +3,7 @@
 //! `tern_search_view::palette`.
 
 use tern_backend::Backend;
+use tern_conversation::file_links::OpenHtmlWith;
 use tern_preview::links::OpenLinksWith;
 use tern_search_view::palette::{self as pickers, Host, PaletteCommand, PickerTarget};
 use tern_search_view::text::t as search_text;
@@ -12,9 +13,9 @@ use crate::prefs::{Appearance, Language};
 use crate::{
     AppearanceDark, AppearanceLight, AppearanceSystem, LanguageEnglish, LanguageKorean,
     LanguageSystem, NewScheduledTask, OpenFilesInBrowser, OpenFilesInFinder, OpenFilesInTern,
-    OpenFilesWithDefaultApp, OpenIssues, OpenLinksInBrowser, OpenLinksInTern, OpenPullRequests,
-    OpenScheduledTasks, OpenSettings, OpenUsage, OpenWorkflows, Quit, ToggleNotifications,
-    ToggleThreadPanel,
+    OpenFilesWithDefaultApp, OpenHtmlFilesInBrowser, OpenHtmlFilesInTern, OpenIssues,
+    OpenLinksInBrowser, OpenLinksInTern, OpenPullRequests, OpenScheduledTasks, OpenSettings,
+    OpenUsage, OpenWorkflows, Quit, ToggleNotifications, ToggleThreadPanel,
 };
 
 /// The commands that do something for what is on screen, in the menu bar's
@@ -228,6 +229,22 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
             t.open_in_browser,
             Box::new(OpenFilesInBrowser),
             open_with == OpenWith::Browser,
+        ),
+    ]);
+    let open = t.menu_open_html_files;
+    let open_with = prefs.open_html_files_with;
+    commands.extend([
+        choice(
+            open,
+            t.open_in_tern,
+            Box::new(OpenHtmlFilesInTern),
+            open_with == OpenHtmlWith::Tern,
+        ),
+        choice(
+            open,
+            t.open_in_default_browser,
+            Box::new(OpenHtmlFilesInBrowser),
+            open_with == OpenHtmlWith::Browser,
         ),
     ]);
     // Only a platform with a browser tab has a choice to make.

@@ -305,6 +305,10 @@ pub struct Text {
     pub open_files_with_their_app: &'static str,
     pub open_files_in_finder: &'static str,
     pub open_files_in_browser: &'static str,
+    pub setting_open_html_files: &'static str,
+    pub setting_open_html_files_help: &'static str,
+    pub setting_open_html_files_keywords: &'static str,
+    pub open_files_in_default_browser: &'static str,
     pub setting_auto_save: &'static str,
     pub setting_auto_save_help: &'static str,
     pub setting_auto_save_keywords: &'static str,
@@ -574,7 +578,7 @@ pub static EN: Text = Text {
     setting_chat_diagrams_help: "Show `mermaid` code blocks in messages as diagrams. Each block's button switches between the diagram and its code.",
     setting_chat_diagrams_keywords: "mermaid diagram chart flowchart sequence code block preview render",
     setting_open_files: "Open files",
-    setting_open_files_help: "Where files named in the conversation open.",
+    setting_open_files_help: "Where files named in the conversation open. HTML files follow ‘Open HTML files’ instead.",
     setting_open_files_keywords: if cfg!(target_os = "macos") {
         "viewer finder browser app"
     } else if cfg!(target_os = "windows") {
@@ -592,6 +596,10 @@ pub static EN: Text = Text {
         "In File Manager"
     },
     open_files_in_browser: "In Browser",
+    setting_open_html_files: "Open HTML files",
+    setting_open_html_files_help: "Where HTML files named in the conversation open. ‘In tern’ shows them in a browser tab in the panel. Shift-click a file's link to open just that file the other way.",
+    setting_open_html_files_keywords: "html htm web page file browser default preview panel tab shift",
+    open_files_in_default_browser: "In Default Browser",
     setting_auto_save: "Auto save",
     setting_auto_save_help: "Saves a file you edit in the panel once you stop typing. When off, ‘Save Changes’ saves it, and closing it asks first.",
     setting_auto_save_keywords: "autosave save file edit editor unsaved changes",
@@ -847,7 +855,7 @@ pub static KO: Text = Text {
     setting_chat_diagrams_help: "메시지의 `mermaid` 코드 블록을 다이어그램으로 표시해요. 블록마다 있는 버튼으로 다이어그램과 코드를 바꿔 볼 수 있어요.",
     setting_chat_diagrams_keywords: "머메이드 다이어그램 도표 순서도 시퀀스 코드 블록 미리 보기 mermaid diagram flowchart",
     setting_open_files: "파일 열기",
-    setting_open_files_help: "대화 속 파일 링크를 누르면 열 곳을 정해요.",
+    setting_open_files_help: "대화 속 파일 링크를 누르면 열 곳을 정해요. HTML 파일은 ‘HTML 파일 열기’에서 따로 정해요.",
     setting_open_files_keywords: if cfg!(target_os = "macos") {
         "뷰어 Finder 브라우저 앱"
     } else if cfg!(target_os = "windows") {
@@ -865,6 +873,10 @@ pub static KO: Text = Text {
         "파일 관리자에서"
     },
     open_files_in_browser: "브라우저에서",
+    setting_open_html_files: "HTML 파일 열기",
+    setting_open_html_files_help: "대화 속 HTML 파일 링크를 누르면 열 곳을 정해요. ‘tern에서’를 고르면 패널의 브라우저 탭에 열려요. Shift 키를 누른 채 링크를 클릭하면 그 파일만 반대쪽에서 열려요.",
+    setting_open_html_files_keywords: "HTML 웹 페이지 파일 브라우저 기본 브라우저 미리 보기 패널 탭 html htm web page file browser shift",
+    open_files_in_default_browser: "기본 브라우저에서",
     setting_auto_save: "자동 저장",
     setting_auto_save_help: "패널에서 편집한 파일을 입력이 멈추면 저장해요. 끄면 ‘변경 사항 저장’으로 직접 저장하고 저장하지 않은 파일은 닫기 전에 물어봐요.",
     setting_auto_save_keywords: "자동저장 저장 파일 편집 편집기 변경 사항 autosave save",
