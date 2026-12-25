@@ -21,12 +21,13 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
 const NO_STORE: &str = "no-store";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NOT_INCLUDED: &str = "This tern-server build does not include the web client.\n";
-const PUBLIC_FILES: [(&str, &str); 5] = [
+const PUBLIC_FILES: [(&str, &str); 6] = [
     ("sw.js", "text/javascript; charset=utf-8"),
     ("service-worker.js", "text/javascript; charset=utf-8"),
     ("manifest.webmanifest", "application/manifest+json"),
     ("tern-192.png", "image/png"),
     ("tern-512.png", "image/png"),
+    ("tern-maskable-512.png", "image/png"),
 ];
 
 #[derive(Default)]
@@ -288,6 +289,7 @@ mod tests {
         fs::write(dist.join("sw.js"), "// worker")?;
         fs::write(dist.join("manifest.webmanifest"), "{}")?;
         fs::write(dist.join("tern-192.png"), "icon fixture")?;
+        fs::write(dist.join("tern-maskable-512.png"), "icon fixture")?;
         fs::write(dist.join("extra.png"), "not public")?;
         fs::write(
             dist.join(".vite/manifest.json"),
@@ -346,6 +348,7 @@ mod tests {
         for (path, mime) in [
             ("/manifest.webmanifest", "application/manifest+json"),
             ("/tern-192.png", "image/png"),
+            ("/tern-maskable-512.png", "image/png"),
         ] {
             let response = client.respond(&navigation(path)).unwrap();
             assert_eq!(response.headers()[header::CACHE_CONTROL], NO_STORE);
