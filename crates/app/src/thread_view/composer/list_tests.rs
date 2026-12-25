@@ -3,7 +3,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ClipboardItem, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    ClipboardItem, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext, px,
+};
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
@@ -279,4 +281,179 @@ fn composing_in_an_empty_block_tracks_the_source_caret(cx: &mut TestAppContext) 
     cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
     assert_eq!(draft(&view, cx), text);
     assert!(sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn collapsed_closers_keep_body_rows_and_source_navigation(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let draft_text = "Before\n```rust\nx\n```\nAfter\n```\n\n```\nEnd";
+    let end = "Before\n```rust\nx".len();
+    set_draft(&view, draft_text, end..end, cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.read_with(cx, |field, _| {
+        let map = field.display_map();
+        assert_eq!(map.display_row_count(), 7);
+        assert_eq!(
+            field.row_bounds(0).unwrap().bottom() + px(16.),
+            field.row_bounds(1).unwrap().top()
+        );
+        assert_eq!(
+            field.row_bounds(1).unwrap().bottom() + px(6.),
+            field.row_bounds(2).unwrap().top()
+        );
+        assert!(map.is_buffer_line_hidden(3));
+        assert!(map.is_buffer_line_hidden(7));
+        assert_eq!(
+            field.row_bounds(2).unwrap().bottom() + px(16.),
+            field.row_bounds(4).unwrap().top()
+        );
+        assert_eq!(
+            field.row_bounds(6).unwrap().bottom() + px(16.),
+            field.row_bounds(8).unwrap().top()
+        );
+        assert_eq!(
+            field.row_bounds(6).unwrap().size.height,
+            field.line_height().unwrap()
+        );
+    });
+    cx.simulate_keystrokes("down");
+    let after = draft_text.find("After").unwrap();
+    assert!((after..=after + 5).contains(&selection(&view, cx).start));
+    cx.simulate_keystrokes("home left");
+    assert_eq!(selection(&view, cx), after - 1..after - 1);
+    field.read_with(cx, |field, _| {
+        assert_eq!(field.display_map().display_row_count(), 8);
+        assert!(field.row_bounds(3).is_some());
+    });
+    cx.simulate_keystrokes("right");
+    assert_eq!(selection(&view, cx), after..after);
+    field.read_with(cx, |field, _| assert!(field.row_bounds(3).is_none()));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(
+        draft(&view, cx),
+        draft_text.replacen("```\nAfter", "```After", 1)
+    );
+    cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
+    assert_eq!(draft(&view, cx), draft_text);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(sent.take(), [draft_text]);
+}
+
+#[gpui_kit::test]
+fn adjacent_blocks_share_one_gap_and_leave_plain_lines_unchanged(cx: &mut TestAppContext) {
+    let (view, cx, _) = thread(cx);
+    let text = "```\nx\n```\n```\n```\nA\nB";
+    set_draft(&view, text, 4..4, cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.read_with(cx, |field, _| {
+        let row = |n| field.row_bounds(n).unwrap();
+        assert_eq!(row(0).top() - field.input_bounds().top(), px(8.));
+        assert_eq!(row(3).top() - row(1).bottom(), px(24.));
+        assert_eq!(row(5).top() - row(3).bottom(), px(16.));
+        assert_eq!(row(5).bottom(), row(6).top());
+        assert_eq!(
+            field.input_bounds().size.height,
+            field.line_height().unwrap() * 5. + px(54.)
+        );
+    });
+    assert_eq!(draft(&view, cx), text);
+}
+
+#[gpui_kit::test]
+fn padded_block_scrolls_to_the_last_line_and_clears_with_the_draft(cx: &mut TestAppContext) {
+    let (view, cx, _) = thread(cx);
+    let text = format!("Before\n```rust\n{}```\nAfter", "let x = 1;\n".repeat(16));
+    let end = text.len();
+    // Loading a draft explicitly resets the scroll to the first line.
+    // Move the caret after layout, as when navigating in the field.
+    set_draft(&view, &text, 0..0, cx);
+    cx.simulate_keystrokes(crate::keymap::primary_key!("a"));
+    cx.simulate_keystrokes("right");
+    assert_eq!(selection(&view, cx), end..end);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.read_with(cx, |field, _| {
+        let viewport = field.input_bounds();
+        assert_eq!(viewport.size.height, field.line_height().unwrap() * 10.);
+        assert_eq!(field.row_bounds(19).unwrap().bottom(), viewport.bottom());
+        assert_eq!(
+            field.row_bounds(17).unwrap().bottom() + px(16.),
+            field.row_bounds(19).unwrap().top()
+        );
+        assert!(field.row_bounds(0).is_none());
+    });
+    assert_eq!(draft(&view, cx), text);
+    set_draft(&view, "A\nB", 0..0, cx);
+    field.read_with(cx, |field, _| {
+        assert_eq!(
+            field.input_bounds().size.height,
+            field.line_height().unwrap() * 2.
+        );
+        assert_eq!(
+            field.row_bounds(0).unwrap().bottom(),
+            field.row_bounds(1).unwrap().top()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn opening_fences_reserve_three_ticks_until_edited(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let text = "```rust\nx\n```\n````rust\ny\n````\n`````  \trust\nz\n`````";
+    set_draft(&view, text, 8..8, cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let starts: Vec<_> = text.match_indices("rust").map(|(i, _)| i).collect();
+    let label_x = |offset, cx: &mut VisualTestContext| {
+        field.read_with(cx, |field, _| {
+            field.range_to_bounds(&(offset..offset + 1)).unwrap().left()
+        })
+    };
+    let x = label_x(starts[0], cx);
+    let body_x = label_x(8, cx);
+    assert_eq!(label_x(0, cx) - body_x, px(4.5));
+    for &offset in &starts {
+        assert_eq!(label_x(offset, cx), x);
+        field.read_with(cx, |field, _| {
+            let cell = field.range_to_bounds(&(offset..offset + 1)).unwrap();
+            assert!(matches!(
+                field
+                    .hit_test(gpui_kit::point(cell.left() + px(0.1), cell.center().y))
+                    .unwrap()
+                    .area,
+                gpui_kit::component::input::InputHitArea::Text { offset: actual, .. } if actual == offset
+            ));
+        });
+    }
+    let at = starts[1];
+    set_draft(&view, text, at..at, cx);
+    cx.simulate_keystrokes("left");
+    assert_eq!(selection(&view, cx), at - 1..at - 1);
+    assert_eq!(label_x(at - 4, cx), body_x);
+    cx.simulate_keystrokes("shift-left");
+    assert_eq!(selection(&view, cx), at - 2..at - 1);
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(draft(&view, cx), text.replacen("````rust", "```rust", 1));
+    cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
+    assert_eq!(draft(&view, cx), text);
+    cx.simulate_keystrokes("right end");
+    assert_eq!(label_x(at, cx), x);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(sent.take(), [text]);
+}
+
+#[gpui_kit::test]
+fn a_long_language_wraps_the_same_after_short_and_long_fences(cx: &mut TestAppContext) {
+    let (view, cx, _) = thread(cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let mut heights = Vec::new();
+    for marker in ["```", "`````"] {
+        let text = format!("{marker}{}\nx\n{marker}", "rust".repeat(50));
+        set_draft(&view, &text, 0..0, cx);
+        field.read_with(cx, |field, _| {
+            let height = field.row_bounds(0).unwrap().size.height;
+            assert!(height > field.line_height().unwrap());
+            heights.push(height);
+        });
+        assert_eq!(draft(&view, cx), text);
+    }
+    assert_eq!(heights[0], heights[1]);
 }

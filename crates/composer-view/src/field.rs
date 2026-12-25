@@ -7,7 +7,6 @@ use std::ops::Range;
 use gpui_kit::component::input::{self, Enter, TextDecoration, Textarea, TextareaState};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::markdown;
@@ -44,25 +43,97 @@ pub(crate) fn render<V: intake::Host>(
     let blocks: Vec<_> = markdown::blocks(&draft).collect();
     let mut decorations = links::decorations(&draft, cx.theme().link);
     let selection = field.read(cx).selected_range();
-    for block in &blocks {
-        decorate_block(
+    let mut fonts = Vec::new();
+    let mut hidden = Vec::new();
+    let mut collapsed = Vec::new();
+    let mut surfaces = Vec::with_capacity(blocks.len());
+    let mut padding = Vec::new();
+    let spacing = cx.theme().spacing_tokens();
+    let text = field.read(cx).text();
+    for (index, block) in blocks.iter().enumerate() {
+        let icon = decorate_block(
+            &draft,
             block,
+            &mut collapsed,
             &selection,
             &mut decorations,
             cx.theme().muted_foreground,
         );
+        // Three transparent ticks leave a four-pixel optical gap in the UI
+        // font. Add 4.5 logical pixels when showing a language.
+        let label_inset = if icon.is_some()
+            && block
+                .backticks
+                .as_ref()
+                .is_some_and(|pair| !draft[pair.open.end..block.opening_end].trim().is_empty())
+        {
+            px(4.5)
+        } else {
+            px(0.)
+        };
+        surfaces.push(CodeSurface {
+            range: block.range.clone(),
+            icon,
+            label_inset,
+        });
+        let header = text.offset_to_point(block.range.start).row;
+        let end = text.offset_to_point(block.range.end).row;
+        let mut last = end;
+        if let Some(pair) = &block.backticks {
+            if !pair.body_rows.is_empty() {
+                fonts.push((pair.body_rows.clone(), cx.theme().mono_font_family.clone()));
+            }
+            if !pair.editing_close(&selection) {
+                hidden.push(last);
+                last -= 1;
+            }
+        }
+        // Each block owns the gap above it. Add a gap below only if
+        // ordinary text follows, so adjacent blocks share one gap.
+        let next_block = blocks
+            .get(index + 1)
+            .is_some_and(|next| text.offset_to_point(next.range.start).row == end + 1);
+        let top = if header == 0 {
+            spacing.sm
+        } else {
+            spacing.sm * 2.
+        };
+        let bottom = if next_block || block.range.end == draft.len() {
+            spacing.sm
+        } else {
+            spacing.sm * 2.
+        };
+        // The surface already reaches half a medium inset beyond the text.
+        let side = spacing.md.half();
+        let edges = |top, bottom| gpui_kit::Edges {
+            top,
+            bottom,
+            left: side,
+            right: side,
+        };
+        let mut head = edges(
+            top,
+            if last > header {
+                spacing.xs + spacing.xxs
+            } else {
+                bottom
+            },
+        );
+        head.left += label_inset;
+        padding.push((header..header + 1, head));
+        if last > header {
+            padding.push((header + 1..last + 1, edges(px(0.), bottom)));
+        }
     }
-    // The textarea shapes all rows in one font. Use its own layout so
-    // hit testing, soft wraps and the IME follow the displayed glyphs.
-    let mono = blocks.iter().any(|block| block.backticks.is_some());
-    field.update(cx, |field, cx| field.set_decorations(decorations, cx));
-    let background = code_background(field, blocks);
+    field.update(cx, |field, cx| {
+        field.set_line_layout(fonts, padding, hidden, cx);
+        field.set_collapsed_ranges(collapsed, cx);
+        field.set_decorations(decorations, cx);
+    });
+    let background = code_background(field, surfaces);
     let shown = field.clone();
     let textarea = Textarea::new(field)
         .appearance(false)
-        .when(mono, |text| {
-            text.font_family(cx.theme().mono_font_family.clone())
-        })
         .token(chips::token_renderer(attachments, locale))
         .on_paste(intake::paste_handler(cx.weak_entity()))
         .context_menu(move |menu, _, cx| {
@@ -82,14 +153,25 @@ fn editing(ticks: &Range<usize>, selection: &Range<usize>) -> bool {
 /// history and clipboard. Reveal a delimiter as soon as the caret enters
 /// it or a selection touches it so every source character can be edited.
 fn decorate_block(
+    draft: &str,
     block: &markdown::Block,
+    collapsed: &mut Vec<Range<usize>>,
     selection: &Range<usize>,
     decorations: &mut Vec<TextDecoration>,
     label: Hsla,
-) {
-    let Some(pair) = &block.backticks else { return };
+) -> Option<Range<usize>> {
+    let pair = block.backticks.as_ref()?;
+    // Reserve exactly three ticks for the icon. The extra ticks and the
+    // separator before the language reappear together when edited.
+    let info = &draft[pair.open.end..block.opening_end];
+    let label_start = block.opening_end - info.trim_start_matches([' ', '\t']).len();
+    let show_open = editing(&(pair.open.start..label_start), selection);
+    let slot = pair.open.start..pair.open.start + 3;
+    if !show_open && slot.end < label_start {
+        collapsed.push(slot.end..label_start);
+    }
     for (ticks, show) in [
-        (&pair.open, editing(&pair.open, selection)),
+        (&pair.open, show_open),
         (&pair.close, pair.editing_close(selection)),
     ] {
         if show {
@@ -103,7 +185,7 @@ fn decorate_block(
             },
         ));
     }
-    let info = pair.open.end..block.opening_end;
+    let info = label_start..block.opening_end;
     if !info.is_empty() {
         decorations.push(TextDecoration::new(
             info,
@@ -114,14 +196,18 @@ fn decorate_block(
             },
         ));
     }
+    (!show_open).then_some(slot)
+}
+
+struct CodeSurface {
+    range: Range<usize>,
+    icon: Option<Range<usize>>,
+    label_inset: Pixels,
 }
 
 /// Paint behind the textarea after it has laid out this frame. Its visible
 /// row bounds include soft wraps and empty lines and move with the scroll.
-fn code_background(
-    field: &Entity<TextareaState>,
-    blocks: Vec<markdown::Block>,
-) -> Option<AnyElement> {
+fn code_background(field: &Entity<TextareaState>, blocks: Vec<CodeSurface>) -> Option<AnyElement> {
     if blocks.is_empty() {
         return None;
     }
@@ -131,12 +217,14 @@ fn code_background(
             |_, _, _| (),
             move |viewport, _, window, cx| {
                 let field = field.read(cx);
-                let selection = field.selected_range();
                 // The composer itself is close to the chat code surface.
                 let tint = if cx.theme().is_dark() { 0.10 } else { 0.045 };
                 let fill_color = look::code_surface(cx).blend(cx.theme().foreground.opacity(tint));
+                let spacing = cx.theme().spacing_tokens();
                 for block in &blocks {
-                    let Some(bounds) = code_bounds(field, &block.range, viewport) else {
+                    let Some(bounds) =
+                        code_bounds(field, &block.range, viewport, spacing.sm, spacing.md.half())
+                    else {
                         continue;
                     };
                     window.paint_quad(
@@ -147,15 +235,15 @@ fn code_background(
                     );
                     // The small code glyph occupies the first three hidden
                     // ticks, even on a block with no language.
-                    if let Some(pair) = &block.backticks
-                        && !editing(&pair.open, &selection)
-                        && let Some(slot) =
-                            field.range_to_bounds(&(pair.open.start..pair.open.start + 3))
+                    if let Some(icon) = &block.icon
+                        && let Some(slot) = field.range_to_bounds(icon)
                         && bounds.contains(&slot.center())
                     {
-                        let side = px(14.).min(slot.size.height).min(slot.size.width);
+                        // The label inset moves the text, not the icon.
+                        let side = px(12.).min(slot.size.height).min(slot.size.width);
+                        let center = slot.center() - point(px(2.) + block.label_inset, px(0.));
                         let _ = window.paint_svg(
-                            Bounds::centered_at(slot.center(), size(side, side)),
+                            Bounds::centered_at(center, size(side, side)),
                             look::Lucide::CodeXml.path(),
                             None,
                             Default::default(),
@@ -178,6 +266,8 @@ fn code_bounds(
     field: &TextareaState,
     range: &Range<usize>,
     viewport: Bounds<Pixels>,
+    vertical: Pixels,
+    side: Pixels,
 ) -> Option<Bounds<Pixels>> {
     let visible = field.visible_row_range()?;
     let first = field
@@ -193,13 +283,19 @@ fn code_bounds(
     // lines in the body, which still have their own row bounds.
     let last = (first..end).rev().find_map(|row| field.row_bounds(row))?;
     let rows = field.row_bounds(first)?.union(&last);
-    let bounds = rows.intersect(&viewport);
+    let bounds = rows
+        .extend(gpui_kit::Edges {
+            top: vertical,
+            bottom: vertical,
+            ..Default::default()
+        })
+        .intersect(&viewport);
     if bounds.is_empty() {
         return None;
     }
     Some(bounds.extend(gpui_kit::Edges {
-        left: px(6.),
-        right: px(6.),
+        left: side,
+        right: side,
         ..Default::default()
     }))
 }
@@ -286,7 +382,7 @@ pub(crate) fn take_suggestion(
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{EntityInputHandler as _, TestAppContext};
+    use gpui_kit::{EntityInputHandler as _, TestAppContext, px};
 
     use super::{Enter, TextareaState, code_bounds, markdown_newline, new};
 
@@ -297,19 +393,31 @@ mod tests {
         let (field, cx) =
             cx.add_window_view(|window, cx| TextareaState::new(window, cx).auto_grow(2, 10));
         cx.update(|window, cx| {
-            field.update(cx, |field, cx| field.set_value(draft, window, cx));
+            field.update(cx, |field, cx| {
+                field.set_value(draft, window, cx);
+                let edges = gpui_kit::Edges {
+                    top: px(16.),
+                    bottom: px(16.),
+                    ..Default::default()
+                };
+                field.set_line_layout(vec![], vec![(1..4, edges)], vec![], cx);
+            });
         });
         cx.run_until_parked();
         field.read_with(cx, |field, _| {
             let range = tern_composer::markdown::code_ranges(draft).next().unwrap();
-            let bounds = code_bounds(field, &range, field.input_bounds()).unwrap();
-            assert_eq!(bounds.top(), field.row_bounds(1).unwrap().top());
-            assert_eq!(bounds.bottom(), field.row_bounds(3).unwrap().bottom());
+            let surface = |viewport| code_bounds(field, &range, viewport, px(8.), px(6.));
+            let bounds = surface(field.input_bounds()).unwrap();
+            assert_eq!(bounds.top(), field.row_bounds(1).unwrap().top() - px(8.));
+            assert_eq!(
+                bounds.bottom(),
+                field.row_bounds(3).unwrap().bottom() + px(8.)
+            );
             let middle = field.row_bounds(2).unwrap();
-            let clipped = code_bounds(field, &range, middle).unwrap();
+            let clipped = surface(middle).unwrap();
             assert_eq!(clipped.top(), middle.top());
             assert_eq!(clipped.bottom(), middle.bottom());
-            assert!(code_bounds(field, &range, field.row_bounds(4).unwrap()).is_none());
+            assert!(surface(field.row_bounds(4).unwrap()).is_none());
         });
     }
 
