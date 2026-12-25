@@ -35,6 +35,25 @@ pub fn thread_title(thread: &ThreadShell, locale: Locale) -> Cow<'_, str> {
     }
 }
 
+/// What the server sent for a person to read, in tern's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worded<'s> {
+    /// Markdown, in which each line that is the server's own stays one.
+    pub text: Cow<'s, str>,
+    /// Where the code fences start in it whose code is Markdown itself: what
+    /// goes out as a pull request's description, or what a reviewer wrote.
+    pub markdown: Vec<usize>,
+}
+
+impl Worded<'_> {
+    pub fn into_owned(self) -> Worded<'static> {
+        Worded {
+            text: self.text.into_owned().into(),
+            markdown: self.markdown,
+        }
+    }
+}
+
 /// What one workflow's parts are called in the user's language.
 #[derive(Clone, Copy)]
 pub struct Names<'a> {
@@ -160,27 +179,49 @@ impl<'a> Names<'a> {
     }
 
     /// What a question goes by, or a step came to, which the server sent as
-    /// `text`: Markdown, in which each line that is the server's own stays one.
-    /// What an agent wrote in it stays as it is, and so does all that is in a
-    /// code fence.
-    pub fn text<'s>(&self, text: &'s str) -> Cow<'s, str> {
-        let known = match self.texts {
-            Some(texts) => [texts.lines, &[]],
-            None => own_lines(text),
+    /// `text`. What an agent wrote in it stays as it is, and so does all that is
+    /// in a code fence.
+    pub fn text<'s>(&self, text: &'s str) -> Worded<'s> {
+        let (known, before_markdown) = match (self.texts, own(text)) {
+            (Some(texts), _) => ([texts.lines, &[]], &[][..]),
+            (None, Some(own)) => ([own.starts, own.goes_on], own.before_markdown),
+            (None, None) => ([&[][..], &[]], &[][..]),
         };
+        let mut markdown = Vec::new();
         if known.iter().all(|lines| lines.is_empty()) {
-            return text.into();
+            let text = text.into();
+            return Worded { text, markdown };
         }
+        let mut worded = String::with_capacity(text.len());
         let mut fence = None;
-        let lines = text.split('\n').map(|line| {
+        // Whether the last words outside a fence come before one of Markdown.
+        let mut introduced = false;
+        for (at, line) in text.split('\n').enumerate() {
+            if at > 0 {
+                worded.push('\n');
+            }
             let is_code = fence.is_some();
             fence = fence_after(fence, line);
-            match self.reworded(line, known.into_iter().flatten()) {
-                Cow::Owned(words) if !is_code => Cow::Owned(words + LINE_BREAK),
-                _ => Cow::Borrowed(line),
+            if is_code {
+                worded.push_str(line);
+                continue;
             }
-        });
-        lines.collect::<Vec<_>>().join("\n").into()
+            if fence.is_some() {
+                markdown.extend(introduced.then_some(worded.len()));
+                introduced = false;
+            } else if !line.trim().is_empty() {
+                let mut before = before_markdown.iter();
+                introduced = before.any(|sentence| read(sentence, line).is_some());
+            }
+            match self.reworded(line, known.into_iter().flatten()) {
+                Cow::Owned(words) => worded.extend([&words, LINE_BREAK]),
+                Cow::Borrowed(line) => worded.push_str(line),
+            }
+        }
+        Worded {
+            text: worded.into(),
+            markdown,
+        }
     }
 
     fn known_choice(&self, value: &str) -> Option<&'static Choice> {
@@ -261,12 +302,12 @@ impl<'a> Names<'a> {
 }
 
 /// What the server itself says in `text` of a user's own workflow, which is told
-/// by how it starts. Any other text is the user's or an agent's.
-fn own_lines(text: &str) -> [&'static [Sentence]; 2] {
+/// by how it starts. `None` for any other text, which is the user's or an
+/// agent's.
+fn own(text: &str) -> Option<&'static Own> {
     let first = text.split('\n').next().unwrap_or_default();
     let starts = |own: &&Own| own.starts.iter().any(|at| read(at.said, first).is_some());
-    let own = OWN.iter().find(starts);
-    own.map_or([&[], &[]], |own| [own.starts, own.goes_on])
+    OWN.iter().find(starts)
 }
 
 /// The marks of the code fence that is open after `line`, when `open` was

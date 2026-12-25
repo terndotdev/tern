@@ -1,7 +1,7 @@
 //! How markdown looks wherever tern draws it as the conversation does, as
 //! upstream's `.chat-markdown` (`index.css`): the conversation's answers
 //! and a markdown file's preview, which upstream draws with the same
-//! `ChatMarkdown`.
+//! `ChatMarkdown`, and the preview of a code block that holds Markdown.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;

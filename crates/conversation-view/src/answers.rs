@@ -52,7 +52,7 @@ pub trait Host: ImageHost {
 /// Mermaid fences by [`mermaid::render_in_chat`], images
 /// on lines of their own drawn by [`images::render_media`] and the others by
 /// [`images::InlineMedia`], in the style
-/// [`chat_style`](crate::markdown_style::chat_style) gives
+/// [`chat_style`](tern_ui::markdown_style::chat_style) gives
 /// it. The body text is `foreground`.
 pub fn markdown<V: Host>(
     id: SharedString,
@@ -84,7 +84,7 @@ pub fn markdown<V: Host>(
         folder,
         view: view.clone(),
     };
-    let style = crate::markdown_style::chat_style(foreground, cx);
+    let style = tern_ui::markdown_style::chat_style(foreground, cx);
     let message = id.clone();
     let code_find = marks.and_then(|marks| marks.code.clone());
     let diagram_message = id.clone();

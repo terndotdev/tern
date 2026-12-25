@@ -214,6 +214,85 @@ fn the_keyboard_comes_to_the_buttons_of_code_once_all_of_it_shows(cx: &mut TestA
     assert!(on_code(&mut shown) >= 2);
 }
 
+/// What a step that waited for a review came to, as the server words it.
+fn reviewed(review: &str) -> impl FnOnce(&mut WorkflowRunDetail) {
+    let said = format!("Changes were requested. ann wrote:\n\n```text\n{review}\n```");
+    move |detail| {
+        // The user's own workflow.
+        detail.run.workflow = "publish".into();
+        detail.steps[0].said = Some(said);
+    }
+}
+
+impl Shown<'_> {
+    /// Whether the picked step's result shows a review as it reads.
+    fn previews(&mut self) -> bool {
+        self.page.read_with(self.cx, |page, cx| {
+            let (_, said) = page.result.as_ref().unwrap();
+            said.is_previewed(cx)
+        })
+    }
+
+    /// Goes with Tab to the first button over the code of the picked step's
+    /// result. `None` when there is none.
+    fn go_to_code(&mut self) -> Option<()> {
+        (0..60).find_map(|_| {
+            self.press("tab");
+            let page = self.page.clone();
+            let focused = self
+                .cx
+                .update(|window, cx| page.read(cx).stops.focused(window, cx));
+            let (_, at) = focused?;
+            // The other stops are buttons.
+            (at.size.width > px(400.)).then_some(())
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn a_review_reads_as_markdown_only_while_all_of_it_shows(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1000., "run-10", cx);
+    // All of the review fits, and the button under it with it.
+    shown.resize(1000., 4000.);
+    shown.receive(reviewed(&"- A line of the review.\n".repeat(60)));
+    shown.click("workflow-step-first-setup");
+    assert_eq!(shown.go_to_code(), None, "it is folded");
+
+    shown.click("workflow-result-fold");
+    assert!(!shown.previews(), "it opens as it was written");
+    shown.go_to_code().unwrap();
+    // Past the button that wraps its lines.
+    shown.press("tab enter");
+    assert!(shown.previews());
+    shown.press("enter");
+    assert!(!shown.previews());
+
+    // Folded, it has no button that would go back, so it goes back itself.
+    shown.press("enter");
+    shown.click("workflow-result-fold");
+    assert!(!shown.previews());
+    assert_eq!(shown.go_to_code(), None);
+}
+
+#[gpui_kit::test]
+fn a_short_review_stays_whole_when_it_reads_longer_than_it_is_written(cx: &mut TestAppContext) {
+    let mut shown = Shown::at(1000., "run-10", cx);
+    shown.resize(1000., 1200.);
+    shown.receive(reviewed(&"# A\n".repeat(14)));
+    shown.click("workflow-step-first-setup");
+    let height = |shown: &mut Shown| shown.place("workflow-picked-step").size.height;
+    let written = height(&mut shown);
+    assert!(!shown.shows("workflow-result-fold"));
+
+    shown.go_to_code().unwrap();
+    shown.press("tab enter");
+    assert!(height(&mut shown) > written + px(100.));
+    assert!(!shown.shows("workflow-result-fold"));
+    // The button that goes back is still there and has the focus.
+    shown.press("enter");
+    assert_eq!(height(&mut shown), written);
+}
+
 #[gpui_kit::test]
 fn the_arrows_reach_every_step_and_follow_the_lines(cx: &mut TestAppContext) {
     let mut shown = Shown::at(1000., "run-10", cx);

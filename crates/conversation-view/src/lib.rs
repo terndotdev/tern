@@ -30,7 +30,6 @@ pub mod find;
 pub mod find_marks;
 pub mod images;
 pub mod limit_banner;
-pub mod markdown_style;
 pub mod mcp_servers;
 pub mod mcp_sign_in;
 pub mod mermaid;

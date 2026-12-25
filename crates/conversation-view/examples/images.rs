@@ -213,7 +213,7 @@ impl Render for Example {
         };
         let answer = base::text::TextView::markdown("answer", ANSWER)
             .selectable(true)
-            .style(tern_conversation_view::markdown_style::chat_style(
+            .style(tern_ui::markdown_style::chat_style(
                 cx.theme().foreground,
                 cx,
             ))
