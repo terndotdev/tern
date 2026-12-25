@@ -178,7 +178,7 @@ impl Workspace {
                 cx.listener(|this, _: &RenameThread, window, cx| this.press_rename(window, cx)),
             )
             .capture_key_down(
-                cx.listener(|this, event, window, cx| this.rename_key_down(event, window, cx)),
+                cx.listener(|this, event, window, cx| this.sidebar_key_down(event, window, cx)),
             )
     }
 
