@@ -266,6 +266,8 @@ mod tests {
         };
         assert_eq!(issue("636", &[]), Some(AgentState::UsageLimit));
         assert_eq!(issue("620", &[]), Some(AgentState::Failed));
+        // Its running thread names it nowhere and has only its link.
+        assert_eq!(issue("7", &[]), Some(AgentState::Working));
         // A finished thread on the issue leaves its row unmarked.
         assert_eq!(issue("590", &[]), None);
         // Once the detail says pull request 640 closes 636, its running

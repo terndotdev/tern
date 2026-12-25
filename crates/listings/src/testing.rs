@@ -9,7 +9,7 @@ use tern_protocol::issue_list::{
 };
 use tern_protocol::issue_list::{
     IssueDetail, IssueInvolvement, IssueListInput, IssueListResult, IssueListState,
-    IssueStateCategory,
+    IssueStateCategory, ThreadIssueLink,
 };
 use tern_protocol::pull_request::PullRequestState;
 use tern_protocol::pull_request::{
@@ -467,12 +467,23 @@ pub fn issue_detail(key: &str) -> Option<IssueDetail> {
     Some(IssueDetail{summary,body:"Upstream has workspace-wide Pull Requests and Issues pages. tern lists them per project only.\n\nAdd both pages, reachable from the sidebar and the command palette.".into(),comments:vec![IssueComment{id:"c1".into(),author:Some(actor("alice")),body:"The server half can land first.".into(),created_at:"2026-12-10T12:00:00Z".into(),url:None}],linked_pull_requests:vec![IssueLinkedPullRequest{repository:"terndotdev/tern".into(),number:640,title:"Draw GitHub issue labels as GitHub label pills".into(),url:"https://github.com/terndotdev/tern/pull/640".into(),state:PullRequestState::Open,is_draft:false}]})
 }
 
-/// Threads of the fake projects, each in the agent state its row shows: one
-/// linked to pull request 640 and running, one on its branch waiting on an
+/// The link of a thread to a fake issue.
+pub fn issue_link(entry: &IssueListEntry) -> ThreadIssueLink {
+    ThreadIssueLink {
+        tracker: entry.tracker.clone(),
+        host: entry.host.clone(),
+        scope: entry.scope.clone(),
+        key: entry.key.clone(),
+    }
+}
+
+/// Threads of the fake project tern, each in the agent state its row shows:
+/// one linked to pull request 640 and running, one on its branch waiting on an
 /// approval, one whose title names issue 636 stopped on a usage limit, one
 /// archived (with an approval the row never shows), one naming issue 620 that
 /// failed, one on pull request 612's branch that failed, one linked to pull
-/// request 633 and running, and one naming issue 590 that finished.
+/// request 633 and running, one naming issue 590 that finished, and one linked
+/// to the other project's issue 7 and running.
 pub fn threads() -> Vec<ThreadShell> {
     let thread = |id, title, updated: &str| ThreadShell {
         updated_at: updated.into(),
@@ -537,6 +548,16 @@ pub fn threads() -> Vec<ThreadShell> {
         ThreadShell {
             status: ShellThreadStatus::Completed,
             ..thread("t-done", "Resolve #590", "2026-12-08T00:00:00.000Z")
+        },
+        ThreadShell {
+            status: ShellThreadStatus::Running,
+            issues: issues()
+                .entries
+                .iter()
+                .filter(|entry| entry.key == "7")
+                .map(issue_link)
+                .collect(),
+            ..thread("t-issue", "Retry slow uploads", "2026-12-11T09:00:00.000Z")
         },
     ]
 }
