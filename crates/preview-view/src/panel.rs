@@ -35,6 +35,7 @@ use tern_l10n::Locale;
 use tern_preview::address::{self, Place, Target};
 use tern_preview::find::{MAX_QUERY, Marks};
 use tern_preview::host::{Edit, HostEvent};
+use tern_preview::reopen::Reopen;
 use tern_preview::session::{Readiness, Session};
 use tern_preview::{discovery, servers as listing};
 use tern_protocol::ids::ThreadId;
@@ -145,6 +146,9 @@ pub struct PreviewPanel {
     dialog_input: Entity<InputState>,
     surroundings: Surroundings,
     backend: Option<Backend>,
+    /// The last file on the server's computer the tab opened, by its path
+    /// there, and the page the server served it as.
+    served: Option<(String, Target)>,
     /// The backend the tab follows the local servers on, while it shows
     /// them.
     watching: Option<Backend>,
@@ -249,6 +253,7 @@ impl PreviewPanel {
             dialog_input: cx.new(|cx| InputState::new(window, cx)),
             surroundings: Surroundings::default(),
             backend: None,
+            served: None,
             watching: None,
             servers: Vec::new(),
             stopping: HashSet::new(),
@@ -370,6 +375,43 @@ impl PreviewPanel {
         self.sync_watch();
         cx.emit(PreviewPanelEvent::Renamed);
         cx.notify();
+    }
+
+    /// How the tab shows `target` again, or none when it has another page
+    /// ([`Session::reopens`]).
+    pub fn reopens(&self, target: &Target) -> Option<Reopen> {
+        self.session.borrow().reopens(target)
+    }
+
+    /// How the tab shows again the file at `path` on the server's computer,
+    /// or none when it has another page. It always loads: tern does not see
+    /// whether the file was written since, and the address it was served at
+    /// expires.
+    pub fn reopens_served(&self, path: &str) -> Option<Reopen> {
+        let (_, page) = self.served.as_ref().filter(|(file, _)| file == path)?;
+        self.reopens(page).map(|_| Reopen::Load)
+    }
+
+    /// Notes that the page at `url`, which the tab is about to load, is the
+    /// file at `path` on the server's computer. The server signs another
+    /// address each time it is asked for one, so the path tells the page.
+    pub fn set_served(&mut self, path: &str, url: &str) {
+        self.served = Some((path.to_owned(), Target::Web(url.to_owned())));
+    }
+
+    /// Shows `target` in the tab, with a load when `how` says so, and gives
+    /// the page the keys.
+    pub fn show(
+        &mut self,
+        target: Target,
+        how: Reopen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if how == Reopen::Load {
+            self.open(target, window, cx);
+        }
+        self.focus_page(window, cx);
     }
 
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
