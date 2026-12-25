@@ -195,8 +195,12 @@ struct Server {
     workflows: tern_scheduled::workflows::state::Workflows,
     /// Decides when the server's workflow runs notify.
     workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
-    /// The threads the server's agents started.
+    /// The threads the server's agents started, and the coordinator of theirs
+    /// that is open.
     coordination: tern_scheduled::coordination::Coordination,
+    /// Decides when the workers among them notify that the thread lists leave
+    /// out.
+    worker_notifier: tern_notifications::coordination::WorkerNotifier,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -1127,6 +1131,7 @@ impl Workspace {
                 shell: Shell::default(),
                 notifier: Notifier::default(),
                 workflow_notifier: Default::default(),
+                worker_notifier: Default::default(),
                 limited_runs: Default::default(),
                 config: None,
                 usage_prompt: None,
@@ -1363,7 +1368,7 @@ impl Workspace {
     }
 
     /// Opens the thread or the workflow run a clicked notification names, on
-    /// its server, if it is still listed. Old macOS notifications named only
+    /// its server, if that still has it. Old macOS notifications named only
     /// the thread.
     pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
         if let Some(run) = ServerRun::from_key(identifier) {
@@ -1382,12 +1387,13 @@ impl Workspace {
             .servers
             .get(&thread.server)
             .is_some_and(|server| server.shell.threads.iter().any(|row| row.id == thread.id));
-        if listed {
-            // The settings make way for it.
-            self.settings = None;
-            self.select_on(thread, cx);
+        if !listed {
+            return self.open_unlisted_worker(thread, cx);
         }
-        listed
+        // The settings make way for it.
+        self.settings = None;
+        self.select_on(thread, cx);
+        true
     }
 
     /// Opens what a toast of the key `identifier` is about.

@@ -97,6 +97,7 @@ pub(super) fn fake_server(backend: Backend, shell: Shell, cx: &mut Context<Works
         shell,
         notifier: Default::default(),
         workflow_notifier: Default::default(),
+        worker_notifier: Default::default(),
         limited_runs: Default::default(),
         config: None,
         usage_prompt: None,

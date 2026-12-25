@@ -1,14 +1,18 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
-//! conversation, over the active server's workflow runs, the library of
-//! workflows it has to start and the schedules that start them. It opens from
-//! the sidebar's footer, the Go menu, the command palette, from the thread panel
-//! of a run's step, and from an alert about a run.
+//! conversation, over the active server's workflow runs, the threads its agents
+//! started, the library of workflows it has to start and the schedules that
+//! start them. It opens from the sidebar's footer, the Go menu, the command
+//! palette, from the thread panel of a run's step, and from an alert about a
+//! run.
 
 use std::rc::Rc;
 
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::ids::{
+    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
+};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::coordination::{self, Coordination};
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
@@ -21,6 +25,7 @@ use super::*;
 pub(super) mod agent_picker;
 #[cfg(test)]
 mod tests;
+mod workers;
 
 /// Whether the active server runs workflows, as its settings say. It does not
 /// until it sent them, and an older server's never do. The ways to the page
@@ -118,11 +123,14 @@ impl Workspace {
         self.show_workflows_anew(cx);
     }
 
-    /// Follows the steps of a run of the active server, or of none.
+    /// Follows the steps of a run of the active server, or of none, in place of
+    /// what was open.
     pub(super) fn follow_workflow_run(&mut self, run: Option<WorkflowRunId>) {
-        if let Some(server) = self.servers.active_mut()
-            && (run.is_some() || server.workflows.open_run().is_some())
-        {
+        let Some(server) = self.servers.active_mut() else {
+            return;
+        };
+        server.coordination.open(None);
+        if run.is_some() || server.workflows.open_run().is_some() {
             server::open(&mut server.workflows, &server.backend, run);
         }
     }
@@ -384,12 +392,23 @@ impl Host for WorkspaceHost {
         });
     }
 
+    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
+        let server = self.0.upgrade()?.read(cx).servers.active()?;
+        Some(&server.coordination)
+    }
+
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
-        self.change(cx, |server| {
-            server::open(&mut server.workflows, &server.backend, run)
+        self.update(cx, |workspace, cx| {
+            workspace.follow_workflow_run(run);
+            workspace.draw_workflows(cx);
+            // The alerts about it have been seen.
+            cx.notify();
         });
-        // The alerts about it have been seen.
-        self.update(cx, |_, cx| cx.notify());
+    }
+
+    fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
+        self.update(cx, |workspace, _| workspace.follow_workflow_run(None));
+        self.change(cx, |server| server.coordination.open(Some(coordinator)));
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
@@ -398,7 +417,8 @@ impl Host for WorkspaceHost {
 
     fn reload(&self, cx: &mut App) {
         self.change(cx, |server| {
-            server::reload(&mut server.workflows, &server.backend)
+            server::reload(&mut server.workflows, &server.backend);
+            coordination::reload(&mut server.coordination, &server.backend);
         });
     }
 
@@ -412,7 +432,15 @@ impl Host for WorkspaceHost {
             thread: thread.thread_id,
         };
         self.update(cx, |workspace, cx| {
-            workspace.open_thread_link(link, window, cx)
+            // The thread lists leave some of a coordinator's workers out.
+            let here = workspace.servers.active_key().cloned();
+            let here = here.filter(|_| link.environment.is_none());
+            let worker = here.map(|server| ServerThread::new(server, link.thread.clone()));
+            if worker.is_some_and(|worker| workspace.open_unlisted_worker(worker, cx)) {
+                workspace.focus_handle.focus(window, cx);
+            } else {
+                workspace.open_thread_link(link, window, cx);
+            }
         });
     }
 

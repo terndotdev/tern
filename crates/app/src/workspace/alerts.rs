@@ -1,10 +1,14 @@
-//! Tells the user of what a server's threads and workflow runs came to: which
-//! alert is about what, where the user is as it bears on it, and what a click
-//! on one opens (`docs/notifications.md`).
+//! Tells the user of what a server's threads, its coordinators' workers and its
+//! workflow runs came to: which alert is about what, where the user is as it
+//! bears on it, and what a click on one opens (`docs/notifications.md`).
+
+use std::collections::HashSet;
 
 use tern_notifications::present::Focus;
+use tern_notifications::workflows::News;
 use tern_notifications::{About, Alert};
 use tern_notifications_view::notify;
+use tern_scheduled::coordination::Graph;
 use tern_scheduled::workflows::Filter;
 
 use super::*;
@@ -45,6 +49,23 @@ impl Workspace {
                 .collect()
         });
         let news = server.workflow_notifier.observe(waiting);
+        self.take_news(from, &news, cx);
+    }
+
+    /// Tells of what the workers of the server's coordinators at `from` ask of
+    /// the user since the last time, and puts away the alerts of those that no
+    /// longer do.
+    pub(super) fn tell_of_workers(&mut self, from: &ServerKey, cx: &mut App) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        let news = server
+            .worker_notifier
+            .observe(server.coordination.threads());
+        self.take_news(from, &news, cx);
+    }
+
+    fn take_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
         let settled: Vec<String> = news.settled.iter().map(|about| key(from, about)).collect();
         if !settled.is_empty() {
             notify::forget(|shown| settled.iter().any(|settled| settled == shown), cx);
@@ -68,12 +89,16 @@ impl Workspace {
             (active && self.settings.is_none() && !self.page_shows() && self.draft.is_none())
                 .then(|| self.selected.clone())
                 .flatten();
-        let run = (active && self.settings.is_none() && self.usage.is_none())
-            .then(|| self.shown_workflow_run())
-            .flatten();
+        let page = active && self.settings.is_none() && self.usage.is_none();
+        let run = page.then(|| self.shown_workflow_run()).flatten();
+        // The open coordinator shows what each of its threads does and asks.
+        let graph: HashSet<ThreadId> = match page.then(|| self.shown_graph()).flatten() {
+            Some(graph) => graph.threads().map(|row| row.thread_id.clone()).collect(),
+            None => HashSet::new(),
+        };
         move |about| {
             let shown = match about {
-                About::Thread(about) => thread.as_ref() == Some(about),
+                About::Thread(about) => thread.as_ref() == Some(about) || graph.contains(about),
                 About::Run(about, _) => run.as_ref().is_some_and(|run| run.id == *about),
             };
             Focus::of(app_in_front, window_active, shown)
@@ -88,6 +113,12 @@ impl Workspace {
             self.servers.active_key()?.clone(),
             open.id().clone(),
         ))
+    }
+
+    /// The coordinator that is open on the Workflows page, while that shows.
+    fn shown_graph(&self) -> Option<Graph<'_>> {
+        self.workflows.as_ref()?;
+        self.servers.active()?.coordination.open_graph()
     }
 
     /// Opens `run` on its server, if that still has it, and says whether it
