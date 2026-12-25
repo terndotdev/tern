@@ -348,7 +348,7 @@ impl<P> ComposerAttachments<P> {
     /// What goes with a message of `text`, and the text to send: the ready
     /// attachments in order, each with its chip's record when the text has
     /// its chip, and the text with any chip that names nothing ready shown
-    /// as its label. Empties the composer's attachments.
+    /// as its label outside code. Empties the composer's attachments.
     pub fn outgoing(&mut self, text: &str) -> (String, Vec<Outgoing>) {
         let chips = chip_links(text);
         let items = self.take();
@@ -359,8 +359,17 @@ impl<P> ComposerAttachments<P> {
             .collect();
         let mut sent = String::with_capacity(text.len());
         let mut last = 0;
+        let mut code = crate::markdown::code_ranges(text).peekable();
         for chip in &chips {
             if ready.iter().any(|(id, _)| *id == chip.context_id) {
+                continue;
+            }
+            // A pasted example of a context link is literal Markdown.
+            while code.next_if(|span| span.end <= chip.range.start).is_some() {}
+            if code
+                .peek()
+                .is_some_and(|span| span.contains(&chip.range.start))
+            {
                 continue;
             }
             sent.push_str(&text[last..chip.range.start]);
@@ -677,6 +686,16 @@ mod tests {
         assert_eq!(outgoing[1].attachment.name(), "b.png");
         assert!(outgoing[1].chip.is_none());
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn only_unresolved_links_outside_code_become_labels() {
+        let link = "![shot](tern-context://v1/image/sample)";
+        let code = format!("```md\n{link}\n```");
+        let text = format!("{link}\n{code}\n{link}\n{code}");
+        let (sent, outgoing) = List::default().outgoing(&text);
+        assert_eq!(sent, format!("shot\n{code}\nshot\n{code}"));
+        assert!(outgoing.is_empty());
     }
 
     #[test]

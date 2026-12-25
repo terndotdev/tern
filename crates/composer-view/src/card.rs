@@ -269,7 +269,7 @@ pub fn composer<V: Host>(
     let field = view.field().clone();
     let focused = field.read(cx).focus_handle(cx).is_focused(window);
     let attachments = attachments::strip(composer.attachments.items(), composer.locale, cx);
-    let text = field::render(&field, composer.attachments, composer.locale, cx);
+    let (text, code_background) = field::render(&field, composer.attachments, composer.locale, cx);
     let menu = menu::render(view, window, cx);
     // The keys that take or put away the suggested prompt, which the
     // placeholder shows, in the controls row's free room.
@@ -392,9 +392,13 @@ pub fn composer<V: Host>(
                 .capture_action({
                     let field = field.clone();
                     move |action, window, cx| {
-                        if V::continues_lists(cx)
-                            && field::continue_list(&field, action, window, cx)
-                        {
+                        if field::markdown_newline(
+                            &field,
+                            action,
+                            V::continues_lists(cx),
+                            window,
+                            cx,
+                        ) {
                             cx.stop_propagation();
                         }
                     }
@@ -429,6 +433,7 @@ pub fn composer<V: Host>(
                         }
                     })
                 })
+                .children(code_background)
                 .child(text)
                 .child(link_pointer(field.clone(), composer.link_hover)),
         )
