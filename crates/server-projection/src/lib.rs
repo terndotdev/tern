@@ -1,7 +1,8 @@
 //! The read model: the orchestration reads ported from upstream, which own mode serves over its
 //! database: the shell stream and its thread and project rows (`shell`), thread search
 //! (`search`), turn items (`turn_item`), repository identities and the project enrichment that
-//! keeps them (`identity`, `enrich`); the shell's RPCs over them (`shell_reads`); a thread's
+//! keeps them (`identity`, `enrich`); the threads agents started, as graphs (`coordination`,
+//! tern's own); the shell's RPCs over them (`shell_reads`); a thread's
 //! reads (`reads`); the V1 transcript import those reads ensure first (`legacy`); a message's composer
 //! context as it is stored and as the provider reads it (`composer_context`); and the thread
 //! row the writers read and write (`thread`).
@@ -10,6 +11,7 @@
 //! otherwise, so own mode refuses with upstream's error for the method and a cause that names
 //! what is not ported.
 
+pub mod coordination;
 pub mod enrich;
 pub mod identity;
 pub mod legacy;

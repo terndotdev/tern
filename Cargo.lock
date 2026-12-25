@@ -9983,6 +9983,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tern-protocol",
  "tern-server-files",
  "tern-server-projection-model",
  "tern-server-store",
