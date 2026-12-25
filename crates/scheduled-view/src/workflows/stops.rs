@@ -157,7 +157,8 @@ impl Stops {
         if above > px(0.) {
             scroll.set_offset(point(offset.x, (offset.y + above).min(px(0.))));
         } else if below > px(0.) {
-            scroll.set_offset(point(offset.x, offset.y - below));
+            // Of one that is taller than the page, the top shows.
+            scroll.set_offset(point(offset.x, offset.y - below.min(-above)));
         }
     }
 

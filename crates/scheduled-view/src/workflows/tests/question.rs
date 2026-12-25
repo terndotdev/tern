@@ -312,6 +312,45 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_run_scrolls_to_the_buttons_of_code_in_a_question(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let mut runs = testing::workflow_runs(now);
+    // The second block is taller than the page.
+    let long = "a line\n".repeat(60);
+    let text = format!("```text\na\n```\n\n```text\n{long}```");
+    runs.questions[0].text = Some(text);
+    runs.revision += 1;
+    let mut workflows = testing::workflows(now);
+    workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+    let mut shown = on(workflows, cx);
+    shown.cx.simulate_resize(size(px(700.), px(320.)));
+    shown.draw();
+    let focused = |shown: &mut Shown| {
+        let page = shown.page.clone();
+        shown.cx.update(|window, cx| {
+            let page = page.read(cx);
+            let stop = page.stops.focused(window, cx);
+            stop.map(|(_, at)| (at, page.view.contains(&at.origin)))
+        })
+    };
+    let short = "workflow-question-text-question-1-code-0";
+    let long = "workflow-question-text-question-1-code-15";
+    let on = |shown: &mut Shown, block| shown.cx.debug_bounds(block).map(|at| (at, true));
+    for _ in 0..40 {
+        if focused(&mut shown) == on(&mut shown, short) {
+            break;
+        }
+        shown.press("tab");
+    }
+    // Over the code are the button that wraps its lines and the one that copies it.
+    for block in [short, short, long, long] {
+        assert_eq!(focused(&mut shown), on(&mut shown, block), "{block}");
+        shown.press("tab");
+    }
+}
+
+#[gpui_kit::test]
 fn the_digits_pick_a_choice_while_the_card_has_the_focus(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
     // The page alone sends nothing: a decision cannot be taken back.
