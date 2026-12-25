@@ -17,7 +17,7 @@ fn announce(_: &Value) -> Result<Plan, String> {
         vec![
             PlanStep::new("write", StepKind::Step, "write")
                 .then(Transition::To(Target::step("send"))),
-            PlanStep::new("send", StepKind::Step, "send")
+            PlanStep::new("send", StepKind::Agent, "send")
                 .after("write")
                 .publishes(),
         ],
