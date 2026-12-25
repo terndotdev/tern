@@ -37,6 +37,7 @@ use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
 
 mod backup;
+mod coordination;
 mod device;
 mod mac_app;
 mod preview;
@@ -623,6 +624,12 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
                 let enrichment = socket.own.shell.enrichment.clone();
                 let link = ShellLink { socket, id };
                 stream::run(link, acks, db, enrichment, input).await;
+            })
+            .await;
+        }
+        tern_protocol::coordination::SUBSCRIBE => {
+            start_stream(socket, id, |socket, id, acks| async move {
+                coordination::stream(socket, id, acks).await;
             })
             .await;
         }

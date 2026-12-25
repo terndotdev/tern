@@ -89,6 +89,7 @@ use crate::bridge;
 use crate::orchestration::enrich::{self, Enrichment};
 use crate::orchestration::identity;
 pub use settings::Settings;
+use tern_server_projection::coordination::issues::IssueStates;
 pub use threads::thread::iso;
 
 mod web_client;
@@ -116,6 +117,8 @@ pub struct Own {
     pub assets: Arc<assets::Assets>,
     pub vcs: Arc<vcs::Vcs>,
     pub source_control: Arc<source_control::SourceControl>,
+    /// Where the issues linked to the threads agents started stand, while a client follows them.
+    issue_states: IssueStates,
     pub providers: Arc<providers::Providers>,
     resources: Arc<resources::Subscriptions>,
     pub terminals: Arc<terminals::manager::TerminalManager>,
@@ -140,6 +143,23 @@ pub struct Own {
     /// The `tern-server` program agents run for its subcommands, when it is not this process's.
     server_program: OnceLock<PathBuf>,
     _lock: lock::OwnerLock,
+}
+
+/// Reads where issues stand from GitHub, as each project reads its own.
+fn issue_states(
+    db: Arc<db::Database>,
+    source_control: Arc<source_control::SourceControl>,
+) -> IssueStates {
+    IssueStates::new(Box::new(move |project, urls| {
+        let (db, source_control) = (db.clone(), source_control.clone());
+        Box::pin(async move {
+            let read = source_control.issue_states(&db, project.as_str(), urls);
+            let states = read.await.into_iter();
+            states
+                .filter_map(|(url, state)| Some((url, serde_json::from_value(state).ok()?)))
+                .collect()
+        })
+    }))
 }
 
 /// Why own mode cannot serve a folder.
@@ -329,6 +349,7 @@ impl Own {
         }
         let shell = shell::Shell::new(db.clone(), legacy.clone(), enrichment);
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
+        let issue_states = issue_states(db.clone(), source_control.clone());
         let scheduled_tasks =
             scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
         let (workflows, workflow_worktrees) = {
@@ -385,6 +406,7 @@ impl Own {
             legacy,
             assets,
             vcs,
+            issue_states,
             source_control,
             providers: providers::Providers::new(),
             resources: Arc::default(),

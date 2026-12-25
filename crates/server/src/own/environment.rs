@@ -180,6 +180,7 @@ impl Environment {
                 "customHooks": true,
                 "workflows": true,
                 "workflowDefinitions": true,
+                "coordination": true,
                 "inlineMessageContext": true,
                 "threadSettlement": true,
                 "threadSnooze": true,

@@ -55,20 +55,22 @@ pub fn missing(tag: &str, payload: Option<&Value>, held: &[String]) -> Option<St
 /// older app's work board asked for read as a pull request reference does, and the Mac app tab's window is
 /// read as a device's state is and driven as a device is opened. Checking a Claude account
 /// starts Claude Code in its folder, which may renew its sign-in. An app that shows agents'
-/// pages needs what upstream asks of one that operates a preview. What a workflow run is and would
-/// be reads as upstream's runs do, and starting one is acting on it, as are pausing it, giving its
-/// steps other agents and saving a schedule that starts them. So is approving a definition, from
-/// which runs then start, and saving a draft of one. Removing a worktree it made needs
-/// what upstream asks of one that removes any. A provider's global skills are files of the user's
-/// own, and changing one changes what its agent is told to do, and may run by itself, in every
-/// session: that asks what a hook does. Exports and imports act on every thread, an import
-/// brings hooks and global skills too, and the server lets only its own app at them.
+/// pages needs what upstream asks of one that operates a preview. The threads agents started read
+/// as the shell does. What a workflow run is and would be reads as upstream's runs do, and starting
+/// one is acting on it, as are pausing it, giving its steps other agents and saving a schedule that
+/// starts them. So is approving a definition, from which runs then start, and saving a draft of
+/// one. Removing a worktree it made needs what upstream asks of one that removes any. A provider's
+/// global skills are files of the user's own, and changing one changes what its agent is told to
+/// do, and may run by itself, in every session: that asks what a hook does. Exports and imports act
+/// on every thread, an import brings hooks and global skills too, and the server lets only its own
+/// app at them.
 fn own(tag: &str) -> Option<&'static [&'static str]> {
     Some(match tag {
         "workBoard.issues"
         | "macApp.status"
         | "tern.threadResources.subscribe"
         | "tern.performance.subscribe"
+        | "tern.coordination.subscribe"
         | "workflows.subscribeRun"
         | "workflows.subscribeTriggers"
         | "workflows.subscribeDefinitions"
