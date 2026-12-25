@@ -4,7 +4,7 @@ A workflow definition is a JSON file that says which agents work on something, i
 
 A definition is data. Its steps are an agent's turn, a question to a person, or one of tern's own operations. None is a shell command, a Node program or a script, and a field tern does not know is refused.
 
-[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json), [`split.json`](../crates/server-scheduled/src/workflows/definitions/split.json), which has one agent split the work and one make each part, and [`publish.json`](../crates/server-scheduled/src/workflows/definitions/publish.json), which opens a pull request, are whole ones, and tern's tests compile them. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
+[`example.json`](../crates/server-scheduled/src/workflows/definitions/example.json), [`split.json`](../crates/server-scheduled/src/workflows/definitions/split.json), which has one agent split the work and one make each part, and [`publish.json`](../crates/server-scheduled/src/workflows/definitions/publish.json), which opens a pull request and waits for its checks, are whole ones, and tern's tests compile them. The code is `crates/server-scheduled/src/workflows/definitions/format.rs`.
 
 ## Drafts and approval
 
@@ -31,7 +31,7 @@ One operation sends something where others see it: `pull-request.create`. Its de
 - **What is confirmed is what goes out.** The answer keeps the draft: the repository, the branches, the title, the text, the commit and the tree of the worktree's files. It is refused when any file changed since the question was asked, and what is pushed is that tree, whatever happened in the worktree afterwards.
 - **Only a person starts it**, as [any workflow that publishes](#runs).
 
-How it is pushed is in [Pull requests a run publishes](server-orchestration.md#pull-requests-a-run-publishes).
+How it is pushed, and how a run waits for the checks and the review, is in [Pull requests a run publishes](server-orchestration.md#pull-requests-a-run-publishes).
 
 ## The file
 
