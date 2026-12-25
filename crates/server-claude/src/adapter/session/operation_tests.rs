@@ -45,10 +45,13 @@ fn tag(error: &AdapterError) -> Option<&str> {
 async fn a_rollback_closes_the_query_and_pins_the_session_at_the_turn() {
     let harness = after_one_turn().await;
     let turns = json!([turn("t1", 1, "msg-1"), turn("t2", 2, "msg-2")]);
+    let mut source = provider_thread();
+    source["pendingBackgroundTasks"] =
+        json!([{ "taskId": "build", "kind": "command", "awaited": true }]);
     let rolled = harness
         .session
         .rollback_thread(json!({
-            "providerThread": provider_thread(),
+            "providerThread": source,
             "providerThreadTurns": turns,
             "target": { "type": "provider_turn", "providerTurn": turns[0], "appRunOrdinal": 1 },
         }))
@@ -71,6 +74,7 @@ async fn a_rollback_closes_the_query_and_pins_the_session_at_the_turn() {
     );
     assert_eq!(thread["lastRunOrdinal"], 1);
     assert_eq!(thread["status"], "idle");
+    assert_eq!(thread["pendingBackgroundTasks"], json!([]));
     assert_eq!(rolled["messages"], json!([]));
 }
 

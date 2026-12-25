@@ -17,6 +17,7 @@ use tern_server_provider::{custom_hooks, custom_skills};
 
 use super::prompt;
 use super::state::{ActiveTurn, Assistant, LiveQuery};
+use super::wakes::Route;
 use super::{Session, now};
 use crate::adapter::attachments::{self, Budget, Used};
 use crate::adapter::instance::{DRIVER, Instance};
@@ -351,10 +352,11 @@ impl Session {
                 provider_turn: provider_turn_payload(&turn, "running", None),
                 retained_runtime_request_ids: None,
             });
-            let route = (
-                turn.thread_id().to_owned(),
-                turn.provider_thread_id().to_owned(),
-            );
+            let route = Route {
+                thread_id: turn.thread_id().to_owned(),
+                provider_thread_id: turn.provider_thread_id().to_owned(),
+                native_thread_id: turn.native_thread_id.clone(),
+            };
             state.active_turn = Some(turn);
             self.hold_home(&mut state);
             drop(starting);
@@ -594,10 +596,17 @@ impl Session {
         let (closing, should_resume) = {
             let mut state = self.lock();
             state.cleared_native_sessions.remove(native_thread_id);
-            let closing = state.live.as_mut().map(|live| {
+            let replaced = state.live.as_mut().map(|live| {
                 live.stopping = true;
-                live.control.clone()
+                (live.control.clone(), live.native_thread_id.clone())
             });
+            // The query this turn replaces takes its commands with it.
+            if let Some((_, native)) = &replaced {
+                let same_thread = native == native_thread_id;
+                let status = if same_thread { "active" } else { "idle" };
+                self.end_process_work(&mut state, native, status);
+            }
+            let closing = replaced.map(|(control, _)| control);
             let has_turns = input["nativeThreadHasTurns"]
                 .as_bool()
                 .unwrap_or_else(|| input["providerTurnOrdinal"].as_u64().unwrap_or(0) > 1);
@@ -751,6 +760,8 @@ impl Session {
             } else {
                 Some(Default::default())
             };
+            // What the thread still lists ran in a process before this one.
+            self.end_process_work(&mut state, native_thread_id, "active");
             state.live_native_thread = Some(native_thread_id.to_owned());
             state.live = Some(LiveQuery {
                 pid,

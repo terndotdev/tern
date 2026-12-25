@@ -231,17 +231,19 @@ impl Session {
         let failure = live.end.failure(end);
         let stopping = live.stopping;
         let echo_mode = live.echo_mode;
+        let native = live.native_thread_id.clone();
         if let Some(failure) = &failure
             && failure.conversation_not_found()
         {
-            let native = live.native_thread_id.clone();
-            state.missing_native_threads.insert(native);
+            state.missing_native_threads.insert(native.clone());
         }
         state.ended_query_echo = Some(echo_mode);
         // It reads no answer any more.
         self.cancel_requests_of(&mut state, number);
         state.live = None;
         state.live_native_thread = None;
+        // Nor does a subagent it left in the background work on.
+        state.wakes.backgrounded.clear();
         self.hold_home(&mut state);
         self.report_cli_gone(&mut state);
         // Frames held for an echo that will not come are the turn's after all.
@@ -268,6 +270,7 @@ impl Session {
                 let failure = failure.log_text();
                 tracing::warn!(failure, "Claude's query ended with an error between turns");
             }
+            self.end_process_work(&mut state, &native, "idle");
             return;
         };
         let interrupted = stopping || turn.interrupted;
