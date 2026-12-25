@@ -5,7 +5,8 @@
 use jiff::Timestamp;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::{
-    ProjectShell, SettledOverride, ShellStreamItem, ShellThreadStatus, ThreadLocation, ThreadShell,
+    BackgroundTaskKind, ProjectShell, SettledOverride, ShellStreamItem, ShellThreadStatus,
+    ThreadLocation, ThreadShell,
 };
 
 /// Whether the thread is done for now, which lists it under Settled.
@@ -261,6 +262,21 @@ pub fn is_usage_limited(thread: &ThreadShell) -> bool {
         && thread.last_error_class.as_deref() == Some("usage_limit")
 }
 
+/// Whether the thread, between runs, waits on work that wakes it when it ends:
+/// a subagent, or a task its agent awaits, such as a command or the checks of
+/// a pull request it watches. A failed run needs the user, whatever it left.
+///
+/// The rule is that of `left_at_work` in
+/// `crates/server-projection/src/coordination/thread.rs`, so a thread waits
+/// here when it does among a coordinator's workers.
+pub fn waits_on_background_work(thread: &ThreadShell) -> bool {
+    thread.status != ShellThreadStatus::Failed
+        && thread
+            .pending_background_tasks
+            .iter()
+            .any(|task| task.awaited || task.kind == BackgroundTaskKind::Subagent)
+}
+
 /// What a thread row shows about its thread at a glance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadActivity {
@@ -297,7 +313,7 @@ impl From<&ThreadShell> for ThreadActivity {
         // A run that waits on the user is also live, and the wait matters more.
         if thread.pending_runtime_request.is_some() {
             Self::NeedsUser
-        } else if thread.status.is_live() {
+        } else if thread.status.is_live() || waits_on_background_work(thread) {
             Self::Working
         } else if thread.status == ShellThreadStatus::Failed {
             Self::Failed
@@ -327,6 +343,7 @@ mod tests {
         "2026-11-30T03:00:00Z".parse().unwrap()
     }
     use tern_protocol::rpc::{ServerMessage, decode_frame};
+    use tern_protocol::shell::PendingBackgroundTask;
 
     /// The frames `tern-protocol` records from an upstream server: a project
     /// with two threads, then a rename, an archive, a delete, and the project's
@@ -578,6 +595,62 @@ mod tests {
         thread.last_visited_at = Some(Some("2026-11-30T01:00:00.000Z".into()));
         thread.status = ShellThreadStatus::Interrupted;
         assert_eq!(ThreadActivity::from(&*thread), ThreadActivity::Quiet);
+    }
+
+    #[test]
+    fn a_thread_waits_on_work_that_wakes_it() {
+        let mut shell = Shell::default();
+        shell.apply(recorded_items().remove(0));
+        let thread = &mut shell.threads[0];
+        thread.latest_run_completed_at = Some("2026-11-30T02:00:00.000Z".into());
+        thread.last_visited_at = Some(Some("2026-11-30T01:00:00.000Z".into()));
+        let task = |kind, awaited| PendingBackgroundTask {
+            task_id: "task".into(),
+            kind,
+            awaited,
+        };
+        let server = task(BackgroundTaskKind::Command, false);
+        for (tasks, waits) in [
+            (vec![], false),
+            // A server the agent left running, and a watch that holds nothing.
+            (vec![server.clone()], false),
+            (vec![task(BackgroundTaskKind::Monitor, false)], false),
+            (vec![task(BackgroundTaskKind::BackgroundTask, false)], false),
+            (vec![task(BackgroundTaskKind::Command, true)], true),
+            (vec![task(BackgroundTaskKind::Monitor, true)], true),
+            (vec![task(BackgroundTaskKind::Unknown, true)], true),
+            // A subagent wakes its parent without a mark.
+            (
+                vec![server, task(BackgroundTaskKind::Subagent, false)],
+                true,
+            ),
+        ] {
+            thread.pending_background_tasks = tasks;
+            for status in [
+                ShellThreadStatus::Completed,
+                ShellThreadStatus::Interrupted,
+                ShellThreadStatus::Idle,
+            ] {
+                thread.status = status;
+                assert_eq!(
+                    waits_on_background_work(thread),
+                    waits,
+                    "{status:?} {:?}",
+                    thread.pending_background_tasks
+                );
+            }
+            thread.status = ShellThreadStatus::Completed;
+            let activity = if waits {
+                ThreadActivity::Working
+            } else {
+                ThreadActivity::Unread
+            };
+            assert_eq!(ThreadActivity::from(&*thread), activity);
+            // A failure needs the user, whatever the run left.
+            thread.status = ShellThreadStatus::Failed;
+            assert!(!waits_on_background_work(thread));
+            assert_eq!(ThreadActivity::from(&*thread), ThreadActivity::Failed);
+        }
     }
 
     #[test]
