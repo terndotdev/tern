@@ -5,7 +5,7 @@
 
 use gpui_kit::component::switch::Switch;
 use gpui_kit::*;
-use tern_conversation::file_links::OpenWith;
+use tern_conversation::file_links::{OpenHtmlWith, OpenWith};
 use tern_conversation::width::ChatWidth;
 use tern_ui::look;
 
@@ -17,6 +17,8 @@ pub enum Item {
     ChatWidth,
     ChatDiagrams,
     OpenFiles,
+    /// Where the HTML files among them open.
+    OpenHtmlFiles,
     /// Whether a file edited in the panel saves on its own.
     AutoSave,
 }
@@ -26,10 +28,12 @@ pub struct Settings {
     pub chat_width: ChatWidth,
     pub chat_diagrams: bool,
     pub open_files_with: OpenWith,
+    pub open_html_files_with: OpenHtmlWith,
     pub auto_save: bool,
     pub save_chat_width: fn(ChatWidth, &mut App),
     pub save_chat_diagrams: fn(bool, &mut App),
     pub save_open_files_with: fn(OpenWith, &mut App),
+    pub save_open_html_files_with: fn(OpenHtmlWith, &mut App),
     pub save_auto_save: fn(bool, &mut App),
 }
 
@@ -52,6 +56,11 @@ impl Item {
                 t.setting_open_files,
                 t.setting_open_files_help,
                 t.setting_open_files_keywords,
+            ],
+            Item::OpenHtmlFiles => [
+                t.setting_open_html_files,
+                t.setting_open_html_files_help,
+                t.setting_open_html_files_keywords,
             ],
             Item::AutoSave => [
                 t.setting_auto_save,
@@ -107,6 +116,20 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
                 .to_vec(),
             settings.open_files_with,
             settings.save_open_files_with,
+        ),
+        Item::OpenHtmlFiles => look::picker(
+            "open-html-files",
+            OpenHtmlWith::ALL
+                .map(|place| {
+                    let label = match place {
+                        OpenHtmlWith::Tern => t.open_files_in_tern,
+                        OpenHtmlWith::Browser => t.open_files_in_default_browser,
+                    };
+                    (place, label.into())
+                })
+                .to_vec(),
+            settings.open_html_files_with,
+            settings.save_open_html_files_with,
         ),
         Item::AutoSave => switch("auto-save", settings.auto_save, settings.save_auto_save),
     };

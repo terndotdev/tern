@@ -111,7 +111,7 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 83] = [
+pub static SHORTCUTS: [Shortcut; 85] = [
     shortcut!(
         General,
         "app.quit",
@@ -710,6 +710,22 @@ pub static SHORTCUTS: [Shortcut; 83] = [
         None,
         OpenFilesInBrowser,
         |t| format!("{}: {}", t.menu_open_files, t.open_in_browser)
+    ),
+    shortcut!(
+        View,
+        "openHtmlFiles.tern",
+        None,
+        None,
+        OpenHtmlFilesInTern,
+        |t| format!("{}: {}", t.menu_open_html_files, t.open_in_tern)
+    ),
+    shortcut!(
+        View,
+        "openHtmlFiles.defaultBrowser",
+        None,
+        None,
+        OpenHtmlFilesInBrowser,
+        |t| format!("{}: {}", t.menu_open_html_files, t.open_in_default_browser)
     ),
     shortcut!(
         View,

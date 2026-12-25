@@ -632,6 +632,11 @@ pub fn set_open_files_with(choice: OpenWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_files_with = choice);
 }
 
+/// Sets where HTML files open, and keeps it for the next launch.
+pub fn set_open_html_files_with(choice: OpenHtmlWith, cx: &mut App) {
+    update(cx, |prefs| prefs.open_html_files_with = choice);
+}
+
 /// Sets where web links open, and keeps it for the next launch.
 pub fn set_open_links_with(choice: OpenLinksWith, cx: &mut App) {
     update(cx, |prefs| prefs.open_links_with = choice);

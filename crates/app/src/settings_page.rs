@@ -273,7 +273,10 @@ impl Section {
             ],
             Section::Sidebar => SidebarItem::all().map(Item::Sidebar).collect(),
             Section::Files => {
-                let mut items = vec![Item::Conversation(ConversationItem::OpenFiles)];
+                let mut items = vec![
+                    Item::Conversation(ConversationItem::OpenFiles),
+                    Item::Conversation(ConversationItem::OpenHtmlFiles),
+                ];
                 // Only a platform with a browser tab has a choice to make.
                 if tern_preview_view::host::SUPPORTED {
                     items.push(Item::OpenLinks);
@@ -1120,11 +1123,16 @@ fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
         chat_width: prefs.chat_width,
         chat_diagrams: prefs.chat_diagrams,
         open_files_with: prefs.open_files_with,
+        open_html_files_with: prefs.open_html_files_with,
         auto_save: prefs.auto_save,
         save_chat_width: prefs::set_chat_width,
         save_chat_diagrams: prefs::set_chat_diagrams,
         save_open_files_with: |choice, cx| {
             prefs::set_open_files_with(choice, cx);
+            crate::set_menus(cx);
+        },
+        save_open_html_files_with: |choice, cx| {
+            prefs::set_open_html_files_with(choice, cx);
             crate::set_menus(cx);
         },
         save_auto_save: |on, cx| {
@@ -1536,6 +1544,35 @@ mod tests {
                                 *section == Section::Chat
                                     && items.contains(&Item::Conversation(
                                         ConversationItem::ChatDiagrams,
+                                    ))
+                            }),
+                        "{query}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn html_file_settings_search_finds_files_in_both_languages(cx: &mut TestAppContext) {
+        for (locale, queries) in [
+            (tern_l10n::Locale::English, ["html", "web page", "browser"]),
+            (tern_l10n::Locale::Korean, ["HTML", "웹 페이지", "브라우저"]),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                for query in queries {
+                    assert!(
+                        search::find(query, &sections)
+                            .iter()
+                            .any(|(section, items)| {
+                                *section == Section::Files
+                                    && items.contains(&Item::Conversation(
+                                        ConversationItem::OpenHtmlFiles,
                                     ))
                             }),
                         "{query}"
