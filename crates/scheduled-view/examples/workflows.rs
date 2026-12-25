@@ -2,9 +2,10 @@
 //! runs and scheduled tasks, without a server:
 //! `cargo run -p tern-scheduled-view --example workflows`.
 //!
-//! The server has a run of each shape and in each state. The buttons along the
-//! top put it in each state the page has words for, and change the theme and
-//! the language. Those below them say how the server answers what the user
+//! The server has a run of each shape and in each state, and coordinators whose
+//! workers are at everything a thread can be at. The buttons along the top put
+//! it in each state the page has words for, have a worker come and go, and
+//! change the theme and the language. Those below them say how the server answers what the user
 //! decides, which takes it a moment. Its library has a definition at every
 //! point of its way to an approval, and what was approved can start, by itself
 //! too: it has a schedule for each way that one stands. The thread panel's
@@ -23,8 +24,9 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use jiff::Timestamp;
 use serde_json::json;
-use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_backend::{ConnectionStatus, CoordinationEvent, WorkflowEvent};
 use tern_core::RpcError;
+use tern_protocol::coordination::{CoordinationItem, CoordinationStatus};
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -34,6 +36,7 @@ use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread,
 };
+use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
@@ -121,6 +124,34 @@ impl Server {
             _ => {}
         }
         Some(workflows)
+    }
+
+    fn coordination(self) -> Coordination {
+        let mut coordination = match self {
+            Self::Connected | Self::Offline | Self::Off => testing::coordination(Timestamp::now()),
+            _ => Coordination::default(),
+        };
+        let can = self != Self::Unsupported;
+        match self {
+            Self::Empty | Self::Failed | Self::Unsupported => {
+                coordination.config(&testing::coordination_config(can));
+            }
+            Self::Offline => {
+                coordination.status(&ConnectionStatus::Disconnected("The network went.".into()));
+            }
+            _ => {}
+        }
+        if self == Self::Empty {
+            coordination.receive(CoordinationEvent::Item(CoordinationItem::Snapshot {
+                sequence: 1,
+                graphs: Vec::new(),
+            }));
+        }
+        if self == Self::Failed {
+            let refusal = json!({"message": "The disk is full."});
+            coordination.receive(CoordinationEvent::Failed(RpcError::Failed(refusal)));
+        }
+        coordination
     }
 }
 
@@ -223,6 +254,9 @@ struct Example {
     server: Server,
     reply: Reply,
     workflows: Option<Workflows>,
+    coordination: Coordination,
+    /// How many workers came to the first coordinator since.
+    came: usize,
     tasks: ScheduledTaskList,
     page: Entity<WorkflowsPage>,
     said: SharedString,
@@ -241,6 +275,8 @@ impl Example {
             server: Server::Connected,
             reply: Reply::Takes,
             workflows: Server::Connected.workflows(),
+            coordination: Server::Connected.coordination(),
+            came: 0,
             tasks,
             page,
             said: "".into(),
@@ -250,6 +286,8 @@ impl Example {
     fn connect(&mut self, server: Server, cx: &mut Context<Self>) {
         self.server = server;
         self.workflows = server.workflows();
+        self.coordination = server.coordination();
+        self.came = 0;
         self.page.update(cx, WorkflowsPage::arrive);
         cx.notify();
     }
@@ -258,6 +296,29 @@ impl Example {
         if let Some(workflows) = &mut self.workflows {
             testing::open_workflow_run(workflows, run, Timestamp::now());
         }
+        self.coordination.open(None);
+        self.drawn(cx);
+    }
+
+    /// Has the first coordinator start `change` more workers, or so many of
+    /// them go.
+    fn staff(&mut self, change: isize, cx: &mut Context<Self>) {
+        let now = Timestamp::now();
+        self.came = self.came.saturating_add_signed(change);
+        let mut graph = testing::asking_graph(now);
+        graph.threads.extend((1..=self.came).map(|at| {
+            let by = Some(testing::ASKING);
+            let mut worker = testing::coordination_thread(
+                &format!("more-{at}"),
+                by,
+                CoordinationStatus::Running,
+                0,
+                now,
+            );
+            worker.title = format!("Look into part {at}");
+            worker
+        }));
+        testing::receive_graph(&mut self.coordination, graph);
         self.drawn(cx);
     }
 
@@ -378,8 +439,20 @@ impl Host for ExampleHost {
         self.update(cx, |example, cx| example.connect(server, cx));
     }
 
+    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
+        let example = self.0.upgrade()?.read(cx);
+        example.workflows.is_some().then_some(&example.coordination)
+    }
+
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App) {
         self.update(cx, |example, cx| example.open(run, cx));
+    }
+
+    fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.open(None, cx);
+            example.coordination.open(Some(coordinator));
+        });
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {
@@ -626,9 +699,17 @@ impl Render for Example {
                     cx.notify();
                 }))
         });
+        let staff = [("Worker comes", 1), ("Worker goes", -1)].map(|(label, change)| {
+            Button::new(label)
+                .outline()
+                .xsmall()
+                .label(label)
+                .on_click(cx.listener(move |example, _, _, cx| example.staff(change, cx)))
+        });
         let states = h_flex()
             .gap_1()
             .children(servers)
+            .children(staff)
             .child(
                 Button::new("theme")
                     .outline()

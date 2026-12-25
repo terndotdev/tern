@@ -9,8 +9,11 @@
 //! What the open run asks of the user is in [`question`]: its questions, why it
 //! is paused, and the button that ends it.
 //!
-//! The list and the open run stand side by side. Where there is no room for
-//! both, the open run takes the list's place until the user goes back.
+//! The threads whose agents started other threads are listed among the runs, and
+//! [`coordination`] draws the one that is open with its workers.
+//!
+//! The list and what is open of it stand side by side. Where there is no room
+//! for both, what is open takes the list's place until the user goes back.
 
 use std::rc::Rc;
 
@@ -18,8 +21,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::ids::{ProjectId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::ids::{
+    ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
+};
 use tern_protocol::workflow::WorkflowThread;
+use tern_scheduled::coordination::Coordination;
+use tern_scheduled::entries::{self, EntryId};
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
@@ -40,6 +47,7 @@ use text::t;
 
 mod activity;
 mod agents;
+mod coordination;
 mod flow;
 mod launcher;
 mod library;
@@ -98,16 +106,23 @@ pub trait Host {
     fn servers(&self, cx: &App) -> Vec<ServerChoice>;
     /// Makes a server the active one.
     fn show_server(&self, key: &str, window: &mut Window, cx: &mut App);
-    /// Opens a run and follows its steps, or leaves the one that is open. The
-    /// open one is asked for again.
+    /// The active server's coordinators with their workers. `None` without a
+    /// server.
+    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination>;
+    /// Opens a run and follows its steps, or leaves the run or the coordinator
+    /// that is open. The open run is asked for again.
     fn open_run(&self, run: Option<WorkflowRunId>, cx: &mut App);
+    /// Opens a coordinator (`Coordination::open`) in place of what is open.
+    fn open_graph(&self, coordinator: ThreadId, cx: &mut App);
     /// Picks a step of the open run, or none.
     fn pick_step(&self, step: Option<String>, cx: &mut App);
-    /// Asks for the runs again after they failed to come.
+    /// Asks for the runs again after they failed to come, and for the
+    /// coordinators after these did.
     fn reload(&self, cx: &mut App);
     /// Asks for the next page of older runs.
     fn load_older(&self, cx: &mut App);
-    /// Leaves the page for the thread a step works in.
+    /// Leaves the page for the thread a step works in, or one that a coordinator
+    /// has.
     fn open_thread(&self, thread: WorkflowThread, window: &mut Window, cx: &mut App);
     /// Goes back to the view the page replaced.
     fn close(&self, window: &mut Window, cx: &mut App);
@@ -197,8 +212,8 @@ pub struct WorkflowsPage {
     schedules: Entity<SchedulesPane>,
     /// Whether the app opened something since the page was last drawn.
     arrived: bool,
-    /// Which runs the list shows. `None` until the runs came, when the list
-    /// opens with what matters most.
+    /// What the list shows. `None` until it came, when the list opens with what
+    /// matters most.
     filter: Option<Filter>,
     /// Whether the step that is picked is yet to be scrolled to, once the
     /// server sent the open run.
@@ -207,9 +222,11 @@ pub struct WorkflowsPage {
     reveal_picked: bool,
     /// What the model picker is there for.
     agent: agents::Followed,
-    /// The run that was last drawn.
-    shown: Option<WorkflowRunId>,
-    runs: Rows<WorkflowRunId>,
+    /// The run or the coordinator that was last drawn.
+    shown: Option<EntryId>,
+    entries: Rows<EntryId>,
+    /// The steps of the open run by their names, or the threads of the open
+    /// coordinator by their ids.
     steps: Rows<String>,
     /// What the open run asks of the user.
     decisions: Entity<Decisions>,
@@ -262,7 +279,7 @@ impl WorkflowsPage {
             reveal_picked: false,
             agent: agents::Followed::default(),
             shown: None,
-            runs: Rows::default(),
+            entries: Rows::default(),
             steps: Rows::default(),
             decisions,
             result: None,
@@ -323,7 +340,7 @@ impl WorkflowsPage {
 
     fn show(&mut self, filter: Filter, cx: &mut Context<Self>) {
         self.filter = Some(filter);
-        self.runs.scroll.set_offset(Point::default());
+        self.entries.scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -355,38 +372,44 @@ impl WorkflowsPage {
             }
         }
         if self.stops.focused(window, cx).is_some() {
-            if let Some(to) = Move::of(&keystroke.key) {
+            if let Some(to) = Move::of(key) {
                 to.scroll(&self.steps.scroll);
                 cx.stop_propagation();
                 cx.notify();
             }
             return;
         }
+        let coordination = app.coordination(cx);
+        let entry = list::open_entry(workflows, coordination);
         let open = workflows.open_run();
-        let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
-        let run = open.map(|open| open.id().clone());
+        let graph = coordination.and_then(Coordination::open_graph);
+        let on_list = !self.steps.has_focus(window) && (entry.is_none() || !self.is_narrow());
         let step = open.and_then(|open| open.step().map(str::to_owned));
-        if let Some(to) = Move::of(&keystroke.key) {
+        if let Some(to) = Move::of(key) {
             if on_list {
-                self.runs.go(to, run.as_ref(), window, cx);
+                self.entries.go(to, entry.as_ref(), window, cx);
             } else {
                 self.steps.go(to, step.as_ref(), window, cx);
             }
         } else if on_list {
-            let Some(filter) = self
-                .filter
-                .and_then(|filter| list::beside(filter, &keystroke.key))
-            else {
+            let Some(filter) = self.filter.and_then(|filter| list::beside(filter, key)) else {
                 return;
             };
             self.show(filter, cx);
             self.focus.focus(window, cx);
         } else {
             let from = self.steps.focused_key(window).or(step.as_ref());
-            let Some(step) = open.and_then(|open| {
-                let flow = Flow::new(open.detail()?, &flow::METRICS);
-                flow::beside(&flow, |step| step.name, from?, &keystroke.key)
-            }) else {
+            let to = from.and_then(|from| match open {
+                Some(open) => {
+                    let flow = Flow::new(open.detail()?, &flow::METRICS);
+                    flow::beside(&flow, |step| step.name, from, key)
+                }
+                None => {
+                    let flow = graph?.flow(&coordination::METRICS);
+                    flow::beside(&flow, |thread| &thread.thread_id.0, from, key)
+                }
+            });
+            let Some(step) = to else {
                 return;
             };
             self.steps.focus(&step, window, cx);
@@ -396,8 +419,8 @@ impl WorkflowsPage {
     }
 
     /// Puts away the agent the user is picking, if they are. Else goes from the
-    /// open run or workflow back to the list where only one of them shows, else
-    /// leaves the page.
+    /// open run, coordinator or workflow back to the list where only one of them
+    /// shows, else leaves the page.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         if self.is_picking_agent(cx) {
@@ -432,8 +455,7 @@ impl WorkflowsPage {
         }
         let open = app
             .workflows(cx)
-            .and_then(Workflows::open_run)
-            .map(|open| open.id().clone());
+            .and_then(|workflows| list::open_entry(workflows, app.coordination(cx)));
         let narrow = self.is_narrow();
         // The app reaches the page, which is busy with the key.
         window.defer(cx, move |window, cx| match open {
@@ -561,17 +583,26 @@ impl WorkflowsPage {
             Standing::Unsupported | Standing::Disconnected
         );
         let run_shows = open.is_some_and(|open| open.detail().is_some() || !nothing_to_come);
+        let app = self.app.clone();
+        let graphs = app.coordination(cx);
+        let graph = graphs.and_then(Coordination::open_graph);
+        let graph = graph.filter(|_| open.is_none());
         let state = match state {
-            Some(state) if !run_shows => return state,
+            Some(state) if !run_shows && graph.is_none() => return state,
             state => state,
         };
+        let pick = match graphs.is_some_and(|graphs| graphs.graphs().next().is_some()) {
+            true => coordination::text::t(cx).pick,
+            false => t(cx).pick_run,
+        };
         let narrow = self.is_narrow();
-        let covered = narrow && open.is_some();
+        let covered = narrow && (open.is_some() || graph.is_some());
         let list = (!covered).then(|| match state {
             Some(state) => state,
             None => self.render_list(workflows, narrow, window, cx),
         });
-        let open = open.map(|_| self.render_run(narrow, cx));
+        let run = open.map(|_| self.render_run(narrow, cx));
+        let open = run.or_else(|| graph.map(|_| self.render_graph(narrow, cx)));
         v_flex()
             .flex_1()
             .min_h_0()
@@ -580,7 +611,7 @@ impl WorkflowsPage {
             .child(side_by_side(
                 list,
                 open,
-                (Lucide::Workflow, t(cx).pick_run),
+                (Lucide::Workflow, pick),
                 narrow,
                 cx,
             ))
@@ -689,16 +720,20 @@ impl Render for WorkflowsPage {
         self.stops
             .follow_focus(&self.steps.scroll, self.view, window, cx);
         if let Some(workflows) = app.workflows(cx) {
+            let coordination = app.coordination(cx);
+            let open = list::open_entry(workflows, coordination);
             // A run from elsewhere shows also where the library did.
-            if std::mem::take(&mut self.arrived) && workflows.open_run().is_some() {
+            if std::mem::take(&mut self.arrived) && open.is_some() {
                 self.section = Section::Runs;
             }
-            if self.filter.is_none() && workflows.has_runs() {
-                self.filter = Some(workflows.opening_filter());
+            let came = !list::is_on_its_way(workflows, coordination)
+                && (workflows.has_runs()
+                    || !entries::list(workflows, coordination, Filter::All).is_empty());
+            if came && self.filter.is_none() {
+                self.filter = Some(entries::opening_filter(workflows, coordination));
             }
-            let open = workflows.open_run();
             self.turn_to(open);
-            self.keep_time(open, cx);
+            self.keep_time(workflows.open_run(), coordination, cx);
         }
         let turns = self.follow_agent(app.workflows(cx));
         if !turns.is_empty() {

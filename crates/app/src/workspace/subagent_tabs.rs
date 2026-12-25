@@ -29,7 +29,19 @@ impl Workspace {
     fn open_subagent_in_main_view(&mut self, child: ThreadId, cx: &mut Context<Self>) {
         let title = self.subagent_summary(&child, cx).title;
         let parent = self.listed_parent();
-        self.select(Some(child), cx);
+        self.select_unlisted(child, title, parent, cx);
+    }
+
+    /// Opens `thread` in the main view under its `title`, where the thread
+    /// lists may leave it out. It then goes with `parent`, which they have.
+    pub(super) fn select_unlisted(
+        &mut self,
+        thread: ThreadId,
+        title: SharedString,
+        parent: Option<ThreadId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(Some(thread), cx);
         if self.selected_thread().is_none() {
             self.panel.opened_from = parent;
         }

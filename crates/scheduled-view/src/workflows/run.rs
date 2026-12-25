@@ -6,6 +6,8 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::{self, Elapsed};
 use tern_protocol::workflow::{WorkflowRunDetail, WorkflowRunStatus};
+use tern_scheduled::coordination::{Coordination, Graph, goes_on, span};
+use tern_scheduled::entries::EntryId;
 use tern_scheduled::workflows::Listed;
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::steps::{self, Step};
@@ -46,6 +48,17 @@ impl WorkflowsPage {
         let run = cx.processor(Self::render_open);
         let page = cx.entity();
         let run = in_room_settled(run, move |cx| page.read(cx).is_settled(cx));
+        self.in_pane(run, back, cx)
+    }
+
+    /// The `content` of what is open of the list, with the way back to the list
+    /// when it takes the list's place.
+    pub(super) fn in_pane(
+        &self,
+        content: impl IntoElement,
+        back: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let back = back.then(|| {
             let (app, focus) = (self.app.clone(), self.focus.clone());
             let leave: Leave = Box::new(move |window, cx| {
@@ -54,7 +67,7 @@ impl WorkflowsPage {
             });
             ("workflow-run-back", t(cx).back, leave)
         });
-        open_pane(run, back, cx)
+        open_pane(content, back, cx)
     }
 
     /// What there is of the open run, in the `room` it has.
@@ -199,21 +212,35 @@ impl WorkflowsPage {
         }
     }
 
-    /// Draws the page again as soon as a step of `open` that is under way reads
-    /// as taking longer.
-    pub(super) fn keep_time(&mut self, open: Option<&OpenRun>, cx: &Context<Self>) {
+    /// Draws the page again as soon as a step of the `run` that is open, or a
+    /// thread of the coordinator that is, reads as taking longer.
+    pub(super) fn keep_time(
+        &mut self,
+        run: Option<&OpenRun>,
+        coordination: Option<&Coordination>,
+        cx: &Context<Self>,
+    ) {
         let now = Timestamp::now();
-        let detail = open
+        let detail = run
             .filter(|open| !open.is_stale())
             .and_then(OpenRun::detail);
-        let next = detail.and_then(|detail| {
+        let steps = detail.into_iter().flat_map(|detail| {
             let steps = steps::steps(detail).into_iter();
             steps
                 .filter(Step::is_under_way)
                 .filter_map(|step| step.span(&detail.run, now))
-                .map(|(since, _)| Elapsed::until_next(since, now))
-                .min()
         });
+        let graph = coordination
+            .filter(|coordination| !coordination.is_stale())
+            .and_then(Coordination::open_graph);
+        let threads = graph.iter().flat_map(Graph::threads);
+        let threads = threads
+            .filter(|thread| goes_on(thread))
+            .filter_map(|thread| span(thread, now));
+        let next = steps
+            .chain(threads)
+            .map(|(since, _)| Elapsed::until_next(since, now))
+            .min();
         self.clock = next.map(|wait| {
             cx.spawn(async move |page, cx| {
                 cx.background_executor().timer(wait).await;
@@ -223,11 +250,10 @@ impl WorkflowsPage {
         });
     }
 
-    /// Starts `open` at its top when it is another run than the one before.
-    pub(super) fn turn_to(&mut self, open: Option<&OpenRun>) {
-        let id = open.map(OpenRun::id);
-        if self.shown.as_ref() != id {
-            self.shown = id.cloned();
+    /// Starts what is `open` at its top when it is another than the one before.
+    pub(super) fn turn_to(&mut self, open: Option<EntryId>) {
+        if self.shown != open {
+            self.shown = open;
             self.steps.scroll.set_offset(Point::default());
         }
     }
@@ -259,45 +285,15 @@ fn render_heading(
     let subject = run.subject.as_ref().map(|subject| subject.title.clone());
     let current = run.current_steps.iter().map(String::as_str);
     let current = (!run.current_steps.is_empty()).then(|| names.steps(current));
-    v_flex()
-        .gap_3()
-        .pb_4()
-        .child(
-            v_flex()
-                .gap_1()
-                .child(
-                    // The buttons go below the title without room for both.
-                    h_flex()
-                        .flex_wrap()
-                        .items_start()
-                        .gap_x_3()
-                        .gap_y_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(TITLE_WIDTH))
-                                .text_lg()
-                                .font_semibold()
-                                .debug_selector(|| "workflow-run-title".into())
-                                .child(names.title(run).to_owned()),
-                        )
-                        .children(
-                            (!buttons.is_empty())
-                                .then(|| h_flex().flex_none().gap_2().children(buttons)),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_sm()
-                        .child(marks::run_icon(state, cx))
-                        .child(
-                            div()
-                                .text_color(marks::run_color(state, cx))
-                                .child((text.state)(state)),
-                        ),
-                ),
-        )
+    let title = div()
+        .debug_selector(|| "workflow-run-title".into())
+        .child(names.title(run).to_owned());
+    let word = (
+        marks::run_icon(state, cx),
+        (text.state)(state),
+        marks::run_color(state, cx),
+    );
+    heading(title, buttons, word)
         .child(facts(
             [
                 (
@@ -315,6 +311,38 @@ fn render_heading(
             cx,
         ))
         .into_any_element()
+}
+
+/// The `title` of what is open with its `buttons`, over the icon, the word and
+/// the color of its state.
+pub(super) fn heading(
+    title: Div,
+    buttons: Vec<Div>,
+    (icon, word, color): (AnyElement, &'static str, Hsla),
+) -> Div {
+    // The buttons go below the title without room for both.
+    let title = h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap_x_3()
+        .gap_y_2()
+        .child(
+            title
+                .flex_1()
+                .min_w(px(TITLE_WIDTH))
+                .text_lg()
+                .font_semibold(),
+        )
+        .children((!buttons.is_empty()).then(|| h_flex().flex_none().gap_2().children(buttons)));
+    let state = h_flex()
+        .gap_1p5()
+        .text_sm()
+        .child(icon)
+        .child(div().text_color(color).child(word));
+    v_flex()
+        .gap_3()
+        .pb_4()
+        .child(v_flex().gap_1().child(title).child(state))
 }
 
 /// How the run ended, or why it cannot go on. Why it is paused stands with the

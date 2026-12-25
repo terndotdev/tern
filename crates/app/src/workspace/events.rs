@@ -191,6 +191,7 @@ impl Workspace {
                 server.config = Some(config);
                 server.name_no_project(self.locale);
                 self.tell_of_workflows(from, cx);
+                self.tell_of_workers(from, cx);
                 self.sync_model_options(from);
                 self.limits_arrived(from, cx);
                 self.sidebar_epoch += 1;
@@ -309,6 +310,10 @@ impl Workspace {
             }
             Event::Coordination(event) => {
                 server.coordination.receive(event);
+                self.tell_of_workers(from, cx);
+                if active {
+                    self.draw_workflows(cx);
+                }
                 return;
             }
             Event::ProviderAuth(instance, state) => {

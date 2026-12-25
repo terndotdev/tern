@@ -1,6 +1,7 @@
 //! The steps of the open run, or of a workflow in the library, as a flow from
 //! left to right, as GitHub Actions draws one: a card for each step, with lines
-//! for the ways between them. Where each sits,
+//! for the ways between them. The threads of an open coordinator are drawn the
+//! same way ([`super::coordination`]). Where each sits,
 //! `tern_scheduled::workflows::layout` says.
 //!
 //! All of it shows at once: a flow with no room at its full size is drawn
