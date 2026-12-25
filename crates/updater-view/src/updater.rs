@@ -26,7 +26,6 @@ pub struct Updater {
     installation: Option<(PathBuf, Asset)>,
     save: fn(&mut App),
     http: Arc<Web>,
-    quit: fn(&mut App),
 }
 
 impl Global for Updater {}
@@ -46,8 +45,8 @@ pub fn running() -> &'static str {
 
 /// Sets up the updater: finds out whether this tern updates itself, then
 /// looks for a release now and every [`tern_updater::CHECK_INTERVAL`].
-/// `quit` quits tern once an update is in place, to open the new version.
-pub fn init(quit: fn(&mut App), save: fn(&mut App), cx: &mut App) {
+/// `save` calls [`after_save`] once edits are accounted for, unless cancelled.
+pub fn init(save: fn(&mut App), cx: &mut App) {
     if cx.has_global::<Updater>() {
         return;
     }
@@ -57,7 +56,6 @@ pub fn init(quit: fn(&mut App), save: fn(&mut App), cx: &mut App) {
         installation: None,
         save,
         http: Arc::new(Web::new(&user_agent)),
-        quit,
     });
     cx.spawn(async move |cx| {
         // codesign reads the whole app to check its signature, so off the
@@ -139,32 +137,33 @@ pub fn act(window: &mut Window, cx: &mut App) {
 
 /// Asks whether to restart and install the release that is ready.
 fn ask_to_install(asked: Asked, window: &mut Window, cx: &mut App) {
-    let (Phase::Ready { release, archive }
-    | Phase::Failed(Failure::Install {
-        release, archive, ..
-    })) = phase(cx).clone()
-    else {
+    let offered = phase(cx).clone();
+    let Some(release) = offered.release() else {
         return;
     };
+    if offered.action() != Action::Install {
+        return;
+    }
     let version = release.version.to_string();
-    let offered = phase(cx).clone();
     confirm_install(&version, asked, window, cx, move |_, cx| {
-        if phase(cx) != &offered {
-            return;
-        }
-        if release.asset == Asset::Mac {
-            install(release.clone(), archive.clone(), cx);
-        } else {
-            // No helper is started until the save prompt has been answered.
-            // Cancelling it leaves the same download ready for another try.
+        // Cancelling the save prompt leaves the download ready for another try.
+        if phase(cx) == &offered {
             (cx.global::<Updater>().save)(cx);
         }
     });
 }
 
-/// Called only after the app has dealt with pending edits. Starting the
-/// waiting helper and requesting quit share one turn of the event loop.
+/// Called only after the app has dealt with pending edits. Starting a
+/// package installer and requesting quit share one turn of the event loop.
 pub fn after_save(saved: bool, cx: &mut App) {
+    if matches!(phase(cx), Phase::Installed { .. }) {
+        // The bundle has already been replaced. Its helper can wait for
+        // the person to quit if edits made during installation did not save.
+        if saved {
+            cx.quit();
+        }
+        return;
+    }
     let (Phase::Ready { release, archive }
     | Phase::Failed(Failure::Install {
         release, archive, ..
@@ -172,7 +171,7 @@ pub fn after_save(saved: bool, cx: &mut App) {
     else {
         return;
     };
-    if phase(cx).action() != Action::Install || release.asset == Asset::Mac {
+    if phase(cx).action() != Action::Install {
         return;
     }
     let Some((bundle, asset)) = &cx.global::<Updater>().installation else {
@@ -184,6 +183,9 @@ pub fn after_save(saved: bool, cx: &mut App) {
         || tern_updater::running_version().is_none_or(|v| release.version <= v)
     {
         Err(InstallError::Unavailable)
+    } else if release.asset == Asset::Mac {
+        install_bundle(release, archive, bundle.clone(), cx);
+        return;
     } else {
         tern_updater::install::start(&archive, &release, bundle)
     };
@@ -313,10 +315,7 @@ fn download(release: Release, window: AnyWindowHandle, cx: &mut App) {
     .detach();
 }
 
-fn install(release: Release, archive: PathBuf, cx: &mut App) {
-    let Some((bundle, Asset::Mac)) = cx.global::<Updater>().installation.clone() else {
-        return;
-    };
+fn install_bundle(release: Release, archive: PathBuf, bundle: PathBuf, cx: &mut App) {
     set(
         Phase::Installing {
             release: release.clone(),
@@ -327,19 +326,12 @@ fn install(release: Release, archive: PathBuf, cx: &mut App) {
         let installed = cx
             .background_executor()
             .spawn({
-                let (release, archive, bundle) = (release.clone(), archive.clone(), bundle.clone());
+                let (release, archive) = (release.clone(), archive.clone());
                 async move { tern_updater::install::start(&archive, &release, &bundle) }
             })
             .await;
         cx.update(|cx| match installed {
-            // The new app is in place and the helper waits for this tern
-            // to quit before it opens it. Quitting asks about unsaved files
-            // first, as any quit does.
-            Ok(()) => {
-                set(Phase::Installed { release }, cx);
-                let quit = cx.global::<Updater>().quit;
-                quit(cx);
-            }
+            Ok(()) => bundle_installed(release, cx),
             Err(error) => set(
                 Phase::Failed(Failure::Install {
                     release,
@@ -351,4 +343,111 @@ fn install(release: Release, archive: PathBuf, cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn bundle_installed(release: Release, cx: &mut App) {
+    // The person could have edited another file while the bundle was checked.
+    set(Phase::Installed { release }, cx);
+    (cx.global::<Updater>().save)(cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui_kit::component::Root;
+    use gpui_kit::{App, AppContext as _, Empty, Global, TestAppContext};
+    use tern_updater::{Action, Asset, Failure, InstallError, Phase, Release, Version, Web};
+
+    use super::{Updater, act, after_save, bundle_installed, phase};
+
+    fn ready(asset: Asset, save: fn(&mut App)) -> Updater {
+        Updater {
+            phase: Phase::Ready {
+                release: Release {
+                    asset,
+                    version: Version::parse("2.20270101.0").unwrap(),
+                    sha256: "a".repeat(64),
+                    size: 1,
+                },
+                archive: PathBuf::from("fixture"),
+            },
+            installation: Some((PathBuf::new(), asset)),
+            save,
+            http: Arc::new(Web::new("fixture")),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn unsaved_edits_block_every_installer_and_keep_the_download(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+        for asset in [Asset::Mac, Asset::Deb, Asset::Arch, Asset::Windows] {
+            let updater = ready(asset, |cx| after_save(false, cx));
+            let Phase::Ready { release, archive } = updater.phase.clone() else {
+                unreachable!()
+            };
+            cx.update(|window, cx| {
+                cx.set_global(updater);
+                act(window, cx);
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert_eq!(
+                    phase(cx),
+                    &Phase::Failed(Failure::Install {
+                        release,
+                        archive,
+                        error: InstallError::Unsaved,
+                    })
+                );
+                assert_eq!(phase(cx).action(), Action::Install);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_a_save_keeps_the_download_or_the_already_installed_bundle(
+        cx: &mut TestAppContext,
+    ) {
+        struct Prompts(usize);
+        impl Global for Prompts {}
+
+        cx.update(gpui_kit::component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+        // Cancel by leaving the save callback unanswered.
+        let updater = ready(Asset::Mac, |cx| cx.global_mut::<Prompts>().0 += 1);
+        let offered = updater.phase.clone();
+        cx.update(|window, cx| {
+            cx.set_global(Prompts(0));
+            cx.set_global(updater);
+            act(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(cx.global::<Prompts>().0, 1);
+            assert_eq!(phase(cx), &offered);
+
+            // An installation on a later attempt finishes while new edits are pending.
+            let release = offered.release().unwrap().clone();
+            bundle_installed(release.clone(), cx);
+            assert_eq!(cx.global::<Prompts>().0, 2);
+            assert_eq!(
+                phase(cx),
+                &Phase::Installed {
+                    release: release.clone()
+                }
+            );
+            after_save(false, cx);
+            act(window, cx);
+            assert_eq!(phase(cx), &Phase::Installed { release });
+            assert_eq!(phase(cx).action(), Action::None);
+            assert_eq!(cx.global::<Prompts>().0, 2);
+        });
+    }
 }
