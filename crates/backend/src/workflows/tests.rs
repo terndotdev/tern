@@ -6,11 +6,11 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 use super::*;
 
 /// The server's side of a connection.
-struct Server(WebSocketStream<DuplexStream>);
+pub(crate) struct Server(WebSocketStream<DuplexStream>);
 
 impl Server {
     /// The client's next message that is no heartbeat and no ack.
-    async fn heard(&mut self) -> Value {
+    pub(crate) async fn heard(&mut self) -> Value {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(5), self.0.next());
             let text = frame.await.unwrap().unwrap().unwrap().into_text().unwrap();
@@ -22,7 +22,7 @@ impl Server {
     }
 
     /// The id of the client's next request, which is for `method`.
-    async fn asked(&mut self, method: &str) -> Value {
+    pub(crate) async fn asked(&mut self, method: &str) -> Value {
         let request = self.heard().await;
         assert_eq!(request["tag"], method, "{request}");
         request["id"].clone()
@@ -32,18 +32,18 @@ impl Server {
         self.0.send(message.to_string().into()).await.unwrap();
     }
 
-    async fn chunk(&mut self, id: &Value, value: Value) {
+    pub(crate) async fn chunk(&mut self, id: &Value, value: Value) {
         self.send(json!({"_tag": "Chunk", "requestId": id, "values": [value]}))
             .await;
     }
 
-    async fn exit(&mut self, id: &Value, exit: Value) {
+    pub(crate) async fn exit(&mut self, id: &Value, exit: Value) {
         self.send(json!({"_tag": "Exit", "requestId": id, "exit": exit}))
             .await;
     }
 }
 
-async fn connected() -> (Connection, Server) {
+pub(crate) async fn connected() -> (Connection, Server) {
     let (client, server) = tokio::io::duplex(1 << 16);
     let client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
     let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
@@ -51,7 +51,7 @@ async fn connected() -> (Connection, Server) {
 }
 
 /// What a server says of itself that `can` do these.
-fn config(can: &[&str]) -> ServerConfig {
+pub(crate) fn config(can: &[&str]) -> ServerConfig {
     let can: serde_json::Map<String, Value> =
         can.iter().map(|can| ((*can).into(), true.into())).collect();
     let environment = json!({"environmentId": "home", "capabilities": can});
