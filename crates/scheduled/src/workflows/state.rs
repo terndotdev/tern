@@ -54,7 +54,7 @@ pub enum Standing {
 
 impl Standing {
     /// Takes in how the connection to the server is.
-    fn follow(&mut self, status: &ConnectionStatus) {
+    pub(crate) fn follow(&mut self, status: &ConnectionStatus) {
         *self = match status {
             // Trying again after a loss brings nothing back yet. A connection
             // that moved elsewhere comes here without having been lost.

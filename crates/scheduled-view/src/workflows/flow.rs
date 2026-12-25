@@ -12,7 +12,7 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::workflow::WorkflowRunDetail;
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
-use tern_scheduled::workflows::steps::{self, StepState};
+use tern_scheduled::workflows::steps::{self, Step, StepState};
 use tern_ui::zoom::zoomed;
 
 use super::rows::Place;
@@ -39,15 +39,21 @@ const BORDERS: Pixels = px(2.);
 /// How round a line turns.
 const TURN: f32 = 8.;
 
-/// The step that an arrow, `key`, leads to in `flow` from the one named `from`.
-pub(super) fn beside(flow: &Flow, from: &str, key: &str) -> Option<String> {
-    let at = flow.nodes.iter().position(|node| node.step.name == from)?;
+/// The step that an arrow, `key`, leads to in `flow` from the one that goes by
+/// `from`, which `id` tells of each.
+pub(super) fn beside<S>(
+    flow: &Flow<S>,
+    id: impl Fn(&S) -> &str,
+    from: &str,
+    key: &str,
+) -> Option<String> {
+    let at = flow.nodes.iter().position(|node| id(&node.step) == from)?;
     let to = match key {
         "left" => flow.left_of(at)?,
         "right" => flow.right_of(at)?,
         _ => return None,
     };
-    Some(flow.nodes[to].step.name.to_owned())
+    Some(id(&flow.nodes[to].step).to_owned())
 }
 
 /// How much of its `full` size a flow is drawn at for all of it to show in
@@ -60,10 +66,11 @@ fn fit(full: gpui_kit::Size<Pixels>, room: gpui_kit::Size<Pixels>) -> f32 {
         .min(1.)
 }
 
-/// `flow` in its box, with one of `cards` for each of its steps, where `view`
-/// is the room of the page around it.
-pub(super) fn render_box(
-    flow: &Flow,
+/// `flow` in its box, which goes by `label`, with one of `cards` for each of its
+/// steps, where `view` is the room of the page around it.
+pub(super) fn render_box<S>(
+    flow: &Flow<S>,
+    label: &'static str,
     cards: impl IntoIterator<Item = Stateful<Div>>,
     view: gpui_kit::Size<Pixels>,
     window: &Window,
@@ -77,7 +84,7 @@ pub(super) fn render_box(
         .id("workflow-flow")
         .debug_selector(|| "workflow-flow".into())
         .role(Role::List)
-        .aria_label(t(cx).steps)
+        .aria_label(label)
         .w_full()
         .max_w((at(flow.width + 2. * PADDING) + BORDERS).max(px(WIDTH)))
         .mx_auto()
@@ -101,15 +108,15 @@ pub(super) fn render_box(
                         .absolute()
                         .left(at(node.x))
                         .top(at(node.y))
-                        .w(at(METRICS.step_width))
-                        .h(at(METRICS.step_height))
+                        .w(at(flow.metrics.step_width))
+                        .h(at(flow.metrics.step_height))
                 })),
         ))
         .into_any_element()
 }
 
 /// How much of its full size `flow` is drawn at, where one rem is `rem`.
-fn zoom(flow: &Flow, view: gpui_kit::Size<Pixels>, rem: Pixels) -> f32 {
+fn zoom<S>(flow: &Flow<S>, view: gpui_kit::Size<Pixels>, rem: Pixels) -> f32 {
     let full = |length: f32| rem * ((length + 2. * PADDING) / 16.);
     let around = VIEW_PADDING.map(|padding| rem * padding + BORDERS);
     fit(
@@ -214,7 +221,7 @@ impl WorkflowsPage {
         let cards: Vec<_> = cards
             .map(|(node, focus)| self.render_card(node, shown, focus, cx))
             .collect();
-        render_box(&flow, cards, self.view.size, window, cx)
+        render_box(&flow, t(cx).steps, cards, self.view.size, window, cx)
     }
 
     /// A step: its name and the thread it works in, then how far it is and
@@ -222,7 +229,7 @@ impl WorkflowsPage {
     /// another agent.
     fn render_card(
         &self,
-        node: &Node,
+        node: &Node<Step>,
         shown: &Shown,
         focus: FocusHandle,
         cx: &App,
@@ -277,7 +284,7 @@ impl WorkflowsPage {
 
 /// The ways between the steps: those the run went, over those it did not. Each
 /// of the flow's own pixels is as large as `unit`.
-fn lines(flow: &Flow, unit: Pixels, cx: &App) -> impl IntoElement + use<> {
+fn lines<S>(flow: &Flow<S>, unit: Pixels, cx: &App) -> impl IntoElement + use<S> {
     let theme = cx.theme();
     let went = theme.muted_foreground;
     // Opaque, so that it is no stronger where two of them meet.

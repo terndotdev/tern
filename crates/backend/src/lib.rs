@@ -88,9 +88,11 @@ use tern_protocol::vcs::{
 };
 use tokio::sync::{mpsc, oneshot, watch};
 
+mod coordination;
 mod live;
 mod route;
 mod workflows;
+pub use coordination::CoordinationEvent;
 pub use live::Session;
 pub use route::Route;
 pub use workflows::WorkflowEvent;
@@ -248,6 +250,8 @@ pub enum Event {
     ScheduledTasksUnavailable,
     /// The server's workflow runs, the one the UI has open, or its definitions.
     Workflows(WorkflowEvent),
+    /// The threads agents started, or what changed in them.
+    Coordination(CoordinationEvent),
 }
 
 /// What a backend made with [`Backend::record_requests`] was asked.
@@ -365,6 +369,8 @@ enum Request {
     FollowWorkflowDefinitions,
     /// Ask for the schedules that start workflows again.
     FollowWorkflowTriggers,
+    /// Ask for the threads agents started again.
+    FollowCoordination,
 }
 
 /// A feature's call: sends itself on the connection and answers on its own.
@@ -1168,6 +1174,7 @@ async fn session(
     }
     // Followed once the config says the server has workflows.
     let mut workflows = workflows::WorkflowStreams::default();
+    let mut coordination = coordination::CoordinationStream::default();
 
     loop {
         tokio::select! {
@@ -1198,6 +1205,7 @@ async fn session(
                         environment: config.environment.clone(),
                     }));
                     workflows.start(&connection, &config, workflow_run.as_ref());
+                    coordination.start(&connection, &config);
                     let _ = events.send(Event::Config(*config));
                 }
                 Ok(ConfigStreamEvent::ProviderStatuses { payload }) => {
@@ -1227,6 +1235,9 @@ async fn session(
             },
             event = workflows.next() => {
                 let _ = events.send(Event::Workflows(event));
+            },
+            event = coordination.next() => {
+                let _ = events.send(Event::Coordination(event));
             },
             Some(request) = requests.recv() => match request {
                 Request::Call(call) => call(&connection),
@@ -1283,6 +1294,7 @@ async fn session(
                 Request::FollowWorkflows => workflows.follow(&connection),
                 Request::FollowWorkflowDefinitions => workflows.follow_definitions(&connection),
                 Request::FollowWorkflowTriggers => workflows.follow_triggers(&connection),
+                Request::FollowCoordination => coordination.follow(&connection),
                 Request::FollowOutput(thread, item) => {
                     let input = SubscribeCommandOutputInput {
                         thread_id: thread.clone(),

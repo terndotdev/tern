@@ -72,6 +72,7 @@ impl Workspace {
                 let usage_changed =
                     connection_changed || unencrypted || status == ConnectionStatus::Unauthorized;
                 server.workflows.status(&status);
+                server.coordination.status(&status);
                 server.status = status;
                 self.sidebar_epoch += 1;
                 if active {
@@ -186,6 +187,7 @@ impl Workspace {
                 server.check_usage_prompt(&config.settings);
                 server.check_limits_prompt(&config.providers);
                 server.workflows.config(&config);
+                server.coordination.config(&config);
                 server.config = Some(config);
                 server.name_no_project(self.locale);
                 self.tell_of_workflows(from, cx);
@@ -303,6 +305,10 @@ impl Workspace {
                     // The thread panel says how the thread's run stands.
                     cx.notify();
                 }
+                return;
+            }
+            Event::Coordination(event) => {
+                server.coordination.receive(event);
                 return;
             }
             Event::ProviderAuth(instance, state) => {
@@ -488,6 +494,7 @@ impl Workspace {
             | Event::ScheduledTasks(_)
             | Event::ScheduledTasksUnavailable
             | Event::Workflows(_)
+            | Event::Coordination(_)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::Feature(_)

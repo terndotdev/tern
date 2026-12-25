@@ -385,7 +385,7 @@ impl WorkflowsPage {
             let from = self.steps.focused_key(window).or(step.as_ref());
             let Some(step) = open.and_then(|open| {
                 let flow = Flow::new(open.detail()?, &flow::METRICS);
-                flow::beside(&flow, from?, &keystroke.key)
+                flow::beside(&flow, |step| step.name, from?, &keystroke.key)
             }) else {
                 return;
             };

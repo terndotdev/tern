@@ -98,7 +98,8 @@ impl LibraryPane {
                 let from = self.steps.focused_key(window).or(step.as_ref());
                 let plan = open.and_then(OpenEntry::plan);
                 let Some(step) = plan.zip(from).and_then(|(plan, from)| {
-                    flow::beside(&Flow::of_plan(plan, &flow::METRICS), from, key)
+                    let flow = Flow::of_plan(plan, &flow::METRICS);
+                    flow::beside(&flow, |step| step.name, from, key)
                 }) else {
                     return;
                 };

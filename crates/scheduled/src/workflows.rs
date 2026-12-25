@@ -48,7 +48,7 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn shows(self, group: Group) -> bool {
+    pub(crate) fn shows(self, group: Group) -> bool {
         match self {
             Self::NeedsYou => group == Group::NeedsYou,
             Self::Running => group == Group::Running,
@@ -290,7 +290,7 @@ pub enum Failure {
 
 impl Failure {
     /// What `error` says: the server's own refusal, or what went wrong.
-    fn said(error: &RpcError) -> Self {
+    pub(crate) fn said(error: &RpcError) -> Self {
         if let RpcError::Failed(value) = error
             && let Ok(refusal) = serde_json::from_value(value.clone())
         {

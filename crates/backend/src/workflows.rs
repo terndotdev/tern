@@ -249,4 +249,4 @@ async fn next_item<T: DeserializeOwned>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

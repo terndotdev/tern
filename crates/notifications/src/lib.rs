@@ -1,5 +1,6 @@
 //! Which thread changes tell the user that a run ended or needs them, and
-//! which changes in workflow runs do ([`workflows`]).
+//! which changes in workflow runs ([`workflows`]) and in the workers of a
+//! coordinator ([`coordination`]) do.
 //!
 //! The threads' are ported from `createThreadNotificationGate` in
 //! `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts`
@@ -8,6 +9,7 @@
 //! cases are left out.
 
 pub mod badge;
+pub mod coordination;
 pub mod mode;
 pub mod mutes;
 pub mod present;

@@ -1,5 +1,5 @@
-//! Fakes of a server's scheduled tasks and workflow runs, for tests and
-//! examples that run without a server. Behind the `testing` feature.
+//! Fakes of a server's scheduled tasks, workflow runs and coordinators, for
+//! tests and examples that run without a server. Behind the `testing` feature.
 
 use jiff::{Timestamp, ToSpan as _};
 use serde_json::json;
@@ -23,10 +23,15 @@ use crate::workflows::server::Answer;
 use crate::workflows::state::{CommandId, Workflows};
 use crate::workflows::{Command, Done, Failure};
 
+mod coordination;
 mod library;
 mod schedules;
 mod shapes;
 
+pub use coordination::{
+    ASKING, asking_graph, coordination, coordination_config, coordination_thread, receive_graph,
+    remove_graph,
+};
 pub use library::{
     browse_workflows, keep_definitions, startable, take_definition_command, workflow_definition,
     workflow_definitions, workflow_library, workflow_templates,
