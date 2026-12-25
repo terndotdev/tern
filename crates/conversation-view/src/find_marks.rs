@@ -7,13 +7,57 @@
 //! the state the text view keeps for itself.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::base::text::{RangeHighlight, RenderedText, TextViewState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
+use tern_conversation::find::occurrences;
+use tern_ui::code_block::Drawn;
 use tern_ui::look;
 
-use crate::code_block::CodeFind;
+/// What find marks in a message's code blocks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeFind {
+    pub query: SharedString,
+    /// Where each block with a match starts in the message's source.
+    pub blocks: Arc<[usize]>,
+    /// The selected match, when it is in a code block: where its block
+    /// starts and which of the block's matches it is.
+    pub active: Option<(usize, usize)>,
+    /// The navigation that selected it, while the view should scroll to it.
+    pub reveal: Option<u64>,
+}
+
+impl CodeFind {
+    /// Whether the block that starts at `start` has a match.
+    pub fn is_in(&self, start: usize) -> bool {
+        self.blocks.contains(&start)
+    }
+
+    /// What draws the code of the block that starts at `start` with its
+    /// matches marked, when it has any.
+    pub fn drawn(&self, start: usize) -> Option<Drawn<'_>> {
+        self.is_in(start).then(|| -> Drawn<'_> {
+            Box::new(move |key, source, window, cx| {
+                let active = self.active.filter(|(block, _)| *block == start);
+                let active = active.map(|(_, at)| at);
+                let marks = Marks {
+                    query: &self.query,
+                    active,
+                    reveal: self.reveal.filter(|_| active.is_some()),
+                };
+                // The view shows the code as it is, so its matches are the
+                // code's own, in order.
+                let matches = |rendered: &RenderedText| {
+                    let found = occurrences(rendered.as_str(), &self.query);
+                    found.into_iter().map(Some).collect()
+                };
+                marked_state(key, source, marks, matches, window, cx)
+            })
+        })
+    }
+}
 
 /// What the marks were last set from, so a frame that changes none of it
 /// sets nothing, and the navigation last scrolled to.

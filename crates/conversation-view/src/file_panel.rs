@@ -18,6 +18,7 @@ use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
 use tern_core::RpcError;
 use tern_core::label_text::composed;
 use tern_core::paths;
+use tern_ui::code_block;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
@@ -798,12 +799,12 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
         .list_style(StyleRefinement::default().text_color(foreground))
         // A Mermaid fence is a diagram; the other fences are code.
         .markdown_block_parser(crate::mermaid::parse)
-        .markdown_block_parser(crate::code_block::parse)
+        .markdown_block_parser(code_block::parse)
         .markdown_block_renderer(crate::mermaid::NAME, move |node, window, cx| {
             crate::mermaid::render(&diagram_id, node, window, cx)
         })
-        .markdown_block_renderer(crate::code_block::NAME, move |node, window, cx| {
-            crate::code_block::render(&code_id, node, None, None, window, cx)
+        .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
+            code_block::render(&code_id, node, code_block::Extras::default(), window, cx)
         });
     div()
         .id("file-markdown")

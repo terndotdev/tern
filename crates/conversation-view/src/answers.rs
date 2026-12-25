@@ -12,12 +12,13 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::{RunId, ThreadId};
+use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide};
 
 use crate::find_marks::RowMarks;
 use crate::images::{self, ImageHost};
 use crate::text::t;
-use crate::{code_block, mermaid, message_actions};
+use crate::{mermaid, message_actions};
 
 /// The view the answers show in: it keeps each row's parsed text and the
 /// thread's folder, runs a code block's shell command, starts a fork and
@@ -118,7 +119,13 @@ pub fn markdown<V: Host>(
         )
     })
     .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
-        code_block::render(&message, node, run.clone(), code_find.as_ref(), window, cx)
+        let start = code_block::start(node);
+        let extras = Extras {
+            run: run.clone(),
+            drawn: code_find.as_ref().and_then(|find| find.drawn(start)),
+            ..Extras::default()
+        };
+        code_block::render(&message, node, extras, window, cx)
     })
     // A `data:` URL is all the text view draws itself. It names no file.
     .image_source(|uri| images::markdown_image(uri, None, false))

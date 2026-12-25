@@ -27,9 +27,8 @@ use tern_protocol::ids::MessageId;
 use tern_ui::look::{self, Lucide};
 
 use crate::chip_text::{self, ChipText};
-use crate::code_block::CodeFind;
 use crate::conversation::{Host, finding};
-use crate::find_marks::{self, Marks, RowMarks};
+use crate::find_marks::{self, CodeFind, Marks, RowMarks};
 use crate::text::{t, text};
 
 /// The bar's width, upstream's `--thread-details-panel-width`.

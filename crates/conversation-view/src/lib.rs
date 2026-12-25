@@ -22,7 +22,6 @@ pub mod approvals;
 pub mod blank;
 pub mod changes;
 pub mod chip_text;
-pub mod code_block;
 pub mod context_usage;
 pub mod conversation;
 mod desktop;

@@ -1,44 +1,57 @@
-//! A code block in the conversation, as upstream's `MarkdownCodeBlock`
+//! A code block in Markdown, as upstream's `MarkdownCodeBlock`
 //! (`upstream/apps/web/src/components/chat/MarkdownCodeBlock.tsx`): a header
 //! row with the language's badge on the left and the wrap toggle and copy
 //! button on the right, over the colored code.
 //!
 //! The text view draws code blocks with its actions pinned to the top right,
-//! so the conversation's Markdown takes its code fences out of the text view
-//! and draws them here, with the code itself in a text view of its own.
+//! so Markdown that shows its code this way takes its fences out of the text
+//! view ([`parse`]) and draws them here ([`render`]), with the code itself in
+//! a text view of its own. What only some views have, such as a button that
+//! runs a command, they give it as [`Extras`].
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui_kit::component::text::{MarkdownNode, MarkdownParseContext, TextView, markdown_ast};
+use gpui_kit::component::text::{
+    MarkdownNode, MarkdownParseContext, TextView, TextViewState, markdown_ast,
+};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::text::t;
-use tern_ui::copy_feedback::CopyButton;
-use tern_ui::look::{self, Lucide};
+use crate::copy_feedback::CopyButton;
+use crate::look::{self, Lucide};
+use crate::text::pick;
 
-/// The name the conversation's code blocks parse under.
+/// The name code blocks parse under.
 pub const NAME: &str = "tern-code-block";
 
 /// The height of the row over the code, `chat-markdown-codeblock-header`.
 const HEADER_HEIGHT: f32 = 30.;
 
-/// What runs a code block's shell command in a terminal of the thread.
+/// What runs a code block's shell command in a terminal.
 pub type RunCommand = Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>;
 
-/// What find marks in a message's code blocks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CodeFind {
-    pub query: SharedString,
-    /// Where each block with a match starts in the message's source.
-    pub blocks: Arc<[usize]>,
-    /// The selected match, when it is in a code block: where its block
-    /// starts and which of the block's matches it is.
-    pub active: Option<(usize, usize)>,
-    /// The navigation that selected it, while the view should scroll to it.
-    pub reveal: Option<u64>,
+/// Makes the state a block's code is drawn from, under the key and with the
+/// Markdown it is given, for a view that marks something in the code.
+pub type Drawn<'a> = Box<
+    dyn FnOnce(SharedString, &SharedString, &mut Window, &mut App) -> Entity<TextViewState> + 'a,
+>;
+
+/// What a view adds to a block.
+#[derive(Default)]
+pub struct Extras<'a> {
+    /// Where the block starts in the document, for a node that stands in for
+    /// another, such as a diagram's code, and so has no place of its own.
+    pub start: Option<usize>,
+    /// Runs a shell command, which gives a block that holds one a button.
+    pub run: Option<RunCommand>,
+    /// A button before copy.
+    pub action: Option<AnyElement>,
+    /// A short note after the badge.
+    pub note: Option<SharedString>,
+    /// The code's state, in place of one of the block's own.
+    pub drawn: Option<Drawn<'a>>,
 }
 
 /// A code fence as parsed.
@@ -50,7 +63,7 @@ struct Fence {
 }
 
 /// The code blocks whose long lines run on instead of wrapping, by the
-/// message and where the block starts in it. Lines wrap by default, as
+/// document and where the block starts in it. Lines wrap by default, as
 /// upstream's; the choice lasts while the app runs.
 #[derive(Default)]
 struct Unwrapped(HashSet<(SharedString, usize)>);
@@ -85,67 +98,35 @@ pub fn parse(node: &markdown_ast::Node, parse: &MarkdownParseContext<'_>) -> Opt
     )
 }
 
-/// The code block `node` of the message `message`. `run` runs a shell
-/// command in a terminal, given while the message has stopped streaming and
-/// the thread has a folder to run it in. `find` marks the matches of find
-/// in it.
+/// Where `node` starts in the Markdown it was parsed from.
+pub fn start(node: &MarkdownNode) -> usize {
+    node.source_range().map_or(0, |range| range.start)
+}
+
+/// The code block `node`, made by [`parse`], of the Markdown `document`, which
+/// no other on screen is named as, with the `extras` of the view it is in.
 pub fn render(
-    message: &SharedString,
+    document: &SharedString,
     node: &MarkdownNode,
-    run: Option<RunCommand>,
-    find: Option<&CodeFind>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let start = node.source_range().map_or(0, |range| range.start);
-    render_at(
-        message,
-        node,
-        start,
-        run,
-        find,
-        Extras::default(),
-        window,
-        cx,
-    )
-}
-
-/// What a block drawn in place of another, such as a diagram's code, adds
-/// to the header: a button before copy, and a short note after the badge.
-#[derive(Default)]
-pub(crate) struct Extras {
-    pub action: Option<AnyElement>,
-    pub note: Option<SharedString>,
-}
-
-/// The code block `node`, made by [`parse`], as [`render`] draws it, for a
-/// block that starts at `start` in the message: a node that stands in for
-/// another, such as a diagram's code, has no place of its own.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn render_at(
-    message: &SharedString,
-    node: &MarkdownNode,
-    start: usize,
-    run: Option<RunCommand>,
-    find: Option<&CodeFind>,
-    extras: Extras,
+    extras: Extras<'_>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let Some(fence) = node.data::<Fence>() else {
         return div().into_any_element();
     };
-    let key = (message.clone(), start);
+    let start = extras.start.unwrap_or_else(|| start(node));
+    let key = (document.clone(), start);
     let wrap = !cx
         .try_global::<Unwrapped>()
         .is_some_and(|unwrapped| unwrapped.0.contains(&key));
-    let strings = t(cx);
-    let id = SharedString::from(format!("{message}-code-{start}"));
-    let run = run.zip(fence.command.clone()).map(|(run, command)| {
+    let id = SharedString::from(format!("{document}-code-{start}"));
+    let run = extras.run.zip(fence.command.clone());
+    let run = run.map(|(run, command)| {
         look::icon_button(
             SharedString::from(format!("{id}-run")),
             Lucide::Play,
-            strings.run_in_terminal_tooltip,
+            pick(cx, "Run in terminal", "터미널에서 실행"),
         )
         .on_click(move |_, window, cx| run(command.clone(), window, cx))
         .into_any_element()
@@ -154,9 +135,9 @@ pub(crate) fn render_at(
         SharedString::from(format!("{id}-wrap")),
         Lucide::TextWrap,
         if wrap {
-            strings.code_wrap_off_tooltip
+            pick(cx, "Disable line wrap", "줄 바꿈 끄기")
         } else {
-            strings.code_wrap_on_tooltip
+            pick(cx, "Enable line wrap", "줄 바꿈 켜기")
         },
     )
     .selected(wrap)
@@ -194,34 +175,10 @@ pub(crate) fn render_at(
     }
     // Empty actions keep the text view from drawing the language in the
     // code's corner; the header already shows it.
-    let find = find.filter(|find| find.blocks.contains(&start));
-    let body = match find {
-        Some(find) => {
-            let active = find
-                .active
-                .filter(|(block, _)| *block == start)
-                .map(|(_, at)| at);
-            let query = find.query.clone();
-            let state = crate::find_marks::marked_state(
-                SharedString::from(format!("{id}-find")),
-                &fenced(fence),
-                crate::find_marks::Marks {
-                    query: &find.query,
-                    active,
-                    reveal: find.reveal.filter(|_| active.is_some()),
-                },
-                // The view shows the code as it is, so its matches are the
-                // code's own, in order.
-                |rendered| {
-                    tern_conversation::find::occurrences(rendered.as_str(), &query)
-                        .into_iter()
-                        .map(Some)
-                        .collect()
-                },
-                window,
-                cx,
-            );
-            TextView::new(&state)
+    let body = match extras.drawn {
+        Some(drawn) => {
+            let key = SharedString::from(format!("{id}-drawn"));
+            TextView::new(&drawn(key, &fenced(fence), window, cx))
         }
         None => TextView::markdown(ElementId::Name(id.clone()), fenced(fence)),
     };
@@ -253,7 +210,7 @@ pub(crate) fn render_at(
 }
 
 /// A code block's frame: the rounded surface its header and body sit on.
-pub(crate) fn frame(cx: &App) -> Div {
+pub fn frame(cx: &App) -> Div {
     v_flex()
         .w_full()
         .overflow_hidden()
@@ -267,7 +224,7 @@ pub(crate) fn frame(cx: &App) -> Div {
 /// The row over a code block: the language's badge and `note` on the left,
 /// `actions` and the button that copies `code` on the right. `id` names the
 /// block.
-pub(crate) fn header(
+pub fn header(
     id: &SharedString,
     lang: &str,
     note: Option<SharedString>,
@@ -306,7 +263,7 @@ pub(crate) fn header(
                 .children(actions)
                 .child(CopyButton::new(
                     SharedString::from(format!("{id}-copy")),
-                    t(cx).copy_code_tooltip,
+                    pick(cx, "Copy code", "코드 복사"),
                     code,
                 )),
         )
@@ -397,7 +354,7 @@ fn runnable_command(lang: &str, code: &str, source: &str) -> Option<String> {
 /// Whether the fence's source ends with a fence that closes it, as
 /// upstream's `isClosedCodeFence`: one of the same character, at least as
 /// long, on a line after the code's. A message still streaming has none.
-pub(crate) fn is_closed(source: &str, code: &str) -> bool {
+pub fn is_closed(source: &str, code: &str) -> bool {
     // A fence line's character, its length, and whether only blanks follow.
     let fence = |line: &str| {
         let line = line.trim_start_matches([' ', '\t', '>']);
