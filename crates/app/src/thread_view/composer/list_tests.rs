@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{ClipboardItem, Entity, EntityInputHandler as _, TestAppContext, VisualTestContext};
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
@@ -121,13 +121,16 @@ fn opening_fence_places_the_caret_and_undo_restores_the_typed_line(cx: &mut Test
         let prefix = "한글 🐦\n";
         set_draft(&view, prefix, prefix.len()..prefix.len(), cx);
         cx.simulate_input(opener);
+        assert!(hidden(&view, cx).is_empty());
         let end = prefix.len() + opener.len();
         cx.simulate_keystrokes("shift-enter");
         assert_eq!(draft(&view, cx), format!("{prefix}{opener}\n\n```"));
         assert_eq!(selection(&view, cx), end + 1..end + 1);
+        assert_eq!(hidden(&view, cx).len(), 2);
         cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
         assert_eq!(draft(&view, cx), format!("{prefix}{opener}"));
         assert_eq!(selection(&view, cx), end..end);
+        assert!(hidden(&view, cx).is_empty());
     }
     assert!(sent.borrow().is_empty());
 }
@@ -178,4 +181,102 @@ fn pasted_code_keeps_its_source_and_link_through_both_send_keys(cx: &mut TestApp
         cx.update(|window, cx| window.press(key, cx));
         assert_eq!(sent.take(), ["```rust"]);
     }
+}
+
+fn hidden(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
+    view.read_with(cx, |view, cx| {
+        view.held
+            .field
+            .read(cx)
+            .decorations()
+            .iter()
+            .filter(|mark| mark.style.fade_out == Some(1.))
+            .map(|mark| mark.range.clone())
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn moving_into_a_fence_reveals_it_for_selection_deletion_and_undo(cx: &mut TestAppContext) {
+    let (view, cx, _) = thread(cx);
+    let text = "```rust\nx\n```";
+    let [open, close] = [0..3, 10..13];
+    set_draft(&view, text, 8..8, cx);
+    assert_eq!(hidden(&view, cx), [open.clone(), close.clone()]);
+    cx.simulate_keystrokes("left home right");
+    assert_eq!(selection(&view, cx), 1..1);
+    assert_eq!(hidden(&view, cx), std::slice::from_ref(&close));
+    cx.simulate_keystrokes("right right");
+    assert_eq!(selection(&view, cx), 3..3);
+    assert_eq!(hidden(&view, cx), [open.clone(), close.clone()]);
+    cx.simulate_keystrokes("shift-left");
+    assert_eq!(selection(&view, cx), 2..3);
+    assert_eq!(hidden(&view, cx), std::slice::from_ref(&close));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(draft(&view, cx), "``rust\nx\n```");
+    assert!(hidden(&view, cx).is_empty());
+    cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
+    assert_eq!(draft(&view, cx), text);
+
+    set_draft(&view, text, 13..13, cx);
+    cx.simulate_keystrokes("left");
+    assert_eq!(selection(&view, cx), 12..12);
+    assert_eq!(hidden(&view, cx), [open]);
+    cx.simulate_keystrokes("delete");
+    assert_eq!(draft(&view, cx), "```rust\nx\n``");
+    assert!(hidden(&view, cx).is_empty());
+    cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
+    assert_eq!(draft(&view, cx), text);
+}
+
+#[gpui_kit::test]
+fn copy_paste_and_dispatch_preserve_fence_lengths_and_whitespace(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let text = "  `inline` 🐦\n  ```` rust  \r\n  ```\r\n\t`한글`  \r\n ````` \r\n\n```\n\n```\n\n";
+    set_draft(&view, text, text.len()..text.len(), cx);
+    let fences = hidden(&view, cx);
+    assert_eq!(
+        fences.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
+        ["````", "`````", "```", "```"]
+    );
+    cx.simulate_keystrokes(crate::keymap::primary_key!("a"));
+    assert!(hidden(&view, cx).is_empty());
+    cx.simulate_keystrokes(crate::keymap::primary_key!("c"));
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some(text));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(draft(&view, cx), "");
+    cx.simulate_keystrokes(crate::keymap::primary_key!("v"));
+    cx.run_until_parked();
+    assert_eq!(draft(&view, cx), text);
+    assert_eq!(hidden(&view, cx), fences);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(sent.take(), [text]);
+}
+
+#[gpui_kit::test]
+fn composing_in_an_empty_block_tracks_the_source_caret(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let start = "🐦\n```\n";
+    let text = format!("{start}\n```");
+    set_draft(&view, &text, start.len()..start.len(), cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    for syllable in ["ㅎ", "하", "한"] {
+        field.update_in(cx, |field, window, cx| {
+            field.replace_and_mark_text_in_range(None, syllable, Some(1..1), window, cx);
+            let at = start.encode_utf16().count();
+            assert_eq!(field.marked_text_range(window, cx), Some(at..at + 1));
+        });
+        cx.run_until_parked();
+        assert_eq!(hidden(&view, cx).len(), 2);
+        assert_eq!(draft(&view, cx), format!("{start}{syllable}\n```"));
+    }
+    field.update_in(cx, |field, window, cx| {
+        field.replace_text_in_range(None, "한", window, cx);
+    });
+    let end = start.len() + "한".len();
+    assert_eq!(selection(&view, cx), end..end);
+    cx.simulate_keystrokes(crate::keymap::primary_key!("z"));
+    assert_eq!(draft(&view, cx), text);
+    assert!(sent.borrow().is_empty());
 }

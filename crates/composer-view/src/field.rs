@@ -4,9 +4,10 @@
 
 use std::ops::Range;
 
-use gpui_kit::component::input::{self, Enter, Textarea, TextareaState};
+use gpui_kit::component::input::{self, Enter, TextDecoration, Textarea, TextareaState};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::markdown;
@@ -40,12 +41,28 @@ pub(crate) fn render<V: intake::Host>(
     cx: &mut Context<V>,
 ) -> (Textarea, Option<AnyElement>) {
     let draft = field.read(cx).value();
-    let decorations = links::decorations(&draft, cx.theme().link);
+    let blocks: Vec<_> = markdown::blocks(&draft).collect();
+    let mut decorations = links::decorations(&draft, cx.theme().link);
+    let selection = field.read(cx).selected_range();
+    for block in &blocks {
+        decorate_block(
+            block,
+            &selection,
+            &mut decorations,
+            cx.theme().muted_foreground,
+        );
+    }
+    // The textarea shapes all rows in one font. Use its own layout so
+    // hit testing, soft wraps and the IME follow the displayed glyphs.
+    let mono = blocks.iter().any(|block| block.backticks.is_some());
     field.update(cx, |field, cx| field.set_decorations(decorations, cx));
-    let background = code_background(field, &draft);
+    let background = code_background(field, blocks);
     let shown = field.clone();
     let textarea = Textarea::new(field)
         .appearance(false)
+        .when(mono, |text| {
+            text.font_family(cx.theme().mono_font_family.clone())
+        })
         .token(chips::token_renderer(attachments, locale))
         .on_paste(intake::paste_handler(cx.weak_entity()))
         .context_menu(move |menu, _, cx| {
@@ -55,11 +72,54 @@ pub(crate) fn render<V: intake::Host>(
     (textarea, background)
 }
 
+// At either outer edge the caret is still outside the marker. One more
+// arrow key reveals the whole run without skipping a source position.
+fn editing(ticks: &Range<usize>, selection: &Range<usize>) -> bool {
+    selection.start < ticks.end && ticks.start < selection.end
+}
+
+/// Keep the Markdown in the native editing buffer, including its undo
+/// history and clipboard. Reveal a delimiter as soon as the caret enters
+/// it or a selection touches it so every source character can be edited.
+fn decorate_block(
+    block: &markdown::Block,
+    selection: &Range<usize>,
+    decorations: &mut Vec<TextDecoration>,
+    label: Hsla,
+) {
+    let Some(pair) = &block.backticks else { return };
+    for ticks in pair {
+        if editing(ticks, selection) {
+            continue;
+        }
+        decorations.push(TextDecoration::new(
+            ticks.clone(),
+            HighlightStyle {
+                fade_out: Some(1.),
+                ..Default::default()
+            },
+        ));
+    }
+    let info = pair[0].end..block.opening_end;
+    if !info.is_empty() {
+        decorations.push(TextDecoration::new(
+            info,
+            HighlightStyle {
+                color: Some(label),
+                font_weight: Some(FontWeight::SEMIBOLD),
+                ..Default::default()
+            },
+        ));
+    }
+}
+
 /// Paint behind the textarea after it has laid out this frame. Its visible
 /// row bounds include soft wraps and empty lines and move with the scroll.
-fn code_background(field: &Entity<TextareaState>, draft: &str) -> Option<AnyElement> {
-    let ranges: Vec<_> = markdown::code_ranges(draft).collect();
-    if ranges.is_empty() {
+fn code_background(
+    field: &Entity<TextareaState>,
+    blocks: Vec<markdown::Block>,
+) -> Option<AnyElement> {
+    if blocks.is_empty() {
         return None;
     }
     let field = field.clone();
@@ -68,10 +128,36 @@ fn code_background(field: &Entity<TextareaState>, draft: &str) -> Option<AnyElem
             |_, _, _| (),
             move |viewport, _, window, cx| {
                 let field = field.read(cx);
-                let color = cx.theme().foreground.opacity(0.07);
-                for range in &ranges {
-                    if let Some(bounds) = code_bounds(field, range, viewport) {
-                        window.paint_quad(fill(bounds, color).corner_radii(px(look::RADIUS_MD)));
+                let selection = field.selected_range();
+                // The composer itself is close to the chat code surface.
+                let tint = if cx.theme().is_dark() { 0.10 } else { 0.045 };
+                let fill_color = look::code_surface(cx).blend(cx.theme().foreground.opacity(tint));
+                for block in &blocks {
+                    let Some(bounds) = code_bounds(field, &block.range, viewport) else {
+                        continue;
+                    };
+                    window.paint_quad(
+                        fill(bounds, fill_color)
+                            .corner_radii(px(look::RADIUS_LG))
+                            .border_widths(px(1.))
+                            .border_color(look::code_border(cx)),
+                    );
+                    // The small code glyph occupies the first three hidden
+                    // ticks, even on a block with no language.
+                    if let Some([open, _]) = &block.backticks
+                        && !editing(open, &selection)
+                        && let Some(slot) = field.range_to_bounds(&(open.start..open.start + 3))
+                        && bounds.contains(&slot.center())
+                    {
+                        let side = px(14.).min(slot.size.height).min(slot.size.width);
+                        let _ = window.paint_svg(
+                            Bounds::centered_at(slot.center(), size(side, side)),
+                            look::Lucide::CodeXml.path(),
+                            None,
+                            Default::default(),
+                            cx.theme().muted_foreground,
+                            cx,
+                        );
                     }
                 }
             },

@@ -42,13 +42,16 @@ pub fn code_ranges(draft: &str) -> impl Iterator<Item = Range<usize>> {
     blocks(draft).map(|block| block.range)
 }
 
-struct Block {
-    range: Range<usize>,
-    opening_end: usize,
+/// UTF-8 source positions. Only a matched pair of backtick fences can
+/// be hidden. Indentation, the language and trailing spaces stay separate.
+pub struct Block {
+    pub range: Range<usize>,
+    pub opening_end: usize,
+    pub backticks: Option<[Range<usize>; 2]>,
     auto_close: bool,
 }
 
-fn blocks(draft: &str) -> impl Iterator<Item = Block> + '_ {
+pub fn blocks(draft: &str) -> impl Iterator<Item = Block> + '_ {
     let mut offset = 0;
     let mut lines = draft.split_inclusive('\n').map(move |line| {
         let start = offset;
@@ -74,7 +77,13 @@ fn blocks(draft: &str) -> impl Iterator<Item = Block> + '_ {
                     && body.len() - rest.len() >= width
                     && rest.trim().is_empty()
             });
+            let backticks = closing.filter(|_| marker == '`').map(|(at, close)| {
+                let first = start + line.len() - body.len();
+                let last = at + close.len() - close.trim_start_matches(' ').len();
+                [first..first + width, last..at + close.trim_end().len()]
+            });
             return Some(Block {
+                backticks,
                 range: start..closing.map_or(draft.len(), |(at, line)| at + line.len()),
                 opening_end: start + line.len(),
                 auto_close: closing.is_none() && marker == '`' && width == 3,
