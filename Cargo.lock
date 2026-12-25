@@ -8955,6 +8955,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tern-backend",
+ "tern-backup-view",
  "tern-composer",
  "tern-composer-view",
  "tern-connections",
@@ -9020,6 +9021,30 @@ dependencies = [
  "tokio-tungstenite",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "tern-backup"
+version = "1.20261219.1"
+dependencies = [
+ "serde_json",
+ "tern-core",
+ "tern-protocol",
+]
+
+[[package]]
+name = "tern-backup-view"
+version = "1.20261219.1"
+dependencies = [
+ "gpui-kit",
+ "jiff",
+ "serde_json",
+ "tern-backup",
+ "tern-backup-view",
+ "tern-core",
+ "tern-protocol",
+ "tern-ui",
+ "tokio",
 ]
 
 [[package]]

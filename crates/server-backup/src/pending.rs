@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tern_protocol::backup::{BackupLastImport, BackupOutcome};
+use tern_protocol::backup::{BackupLastImport, BackupOutcome, STAGED_IMPORT as PLAN};
 use tern_server_paths::{access, when_free};
 use tern_server_store::db::{Database, OpenError};
 
 use crate::{Failure, chats, disk, now};
 
-const PLAN: &str = "import-pending.json";
 const LAST: &str = "last-import.json";
 /// Where files are read into and made ready, in the server's folder.
 pub const IMPORTS: &str = "imports";

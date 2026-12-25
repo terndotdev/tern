@@ -99,7 +99,7 @@ async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestRes
     succeed(&mut app, 2, EXPORT_BACKUP, export).await?;
 
     let base = bo.join("tern/server");
-    {
+    let taking_in = {
         let own = Own::open_with(&base, &base, scratch_tools(&bo))?;
         let folders = folders(&bo);
         let input = BackupInspectInput {
@@ -127,8 +127,24 @@ async fn a_thread_goes_on_on_another_computer_knowing_what_was_said() -> TestRes
         own.backup
             .import(&input)
             .map_err(|failure| failure.message)?;
-    }
+        assert!(base.join(STAGED_IMPORT).is_file());
+        // The app starts again while its old server is still ending.
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_tern-server"))
+            .arg("take-in-import")
+            .arg(&base)
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?
+    };
+    // It waits up to ten seconds for the server before it. One that takes longer is killed.
+    let taken = tokio::time::timeout(Duration::from_secs(30), taking_in.wait_with_output())
+        .await
+        .map_err(|_| "the import was not taken in in time")??;
+    assert!(taken.status.success(), "{taken:?}");
+    let taken: BackupLastImport = serde_json::from_slice(&taken.stdout)?;
+    assert!(!base.join(STAGED_IMPORT).exists());
     let (own, address) = start_own_with(&base, scratch_tools(&bo)).await?;
+    assert_eq!(own.backup.last_import(), taken);
     let outcome = own
         .backup
         .last_import()

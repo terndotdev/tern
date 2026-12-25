@@ -49,18 +49,34 @@ fn write_input(target: &SaveTarget, contents: String) -> WriteFileInput {
     }
 }
 
+/// How tern ends once the files are saved: for good, or to open again.
+type Leave = fn(&mut App);
+
+fn quit(cx: &mut App) {
+    cx.quit();
+}
+
 /// Quits once every file the user edited is written, or after
 /// [`QUIT_WAIT`] when the server does not answer, so a quit right after
 /// typing keeps the edit. With auto save off, it asks first about the
 /// edits not saved.
 pub fn quit_when_saved(cx: &mut App) {
-    if ask_before_quitting(cx) {
+    leave_when_saved(quit, cx);
+}
+
+/// [`quit_when_saved`], and opens tern again.
+pub fn restart_when_saved(cx: &mut App) {
+    leave_when_saved(App::restart, cx);
+}
+
+fn leave_when_saved(leave: Leave, cx: &mut App) {
+    if ask_before_leaving(leave, cx) {
         return;
     }
     if !save_files(cx) {
-        wait_then_quit(cx);
+        wait_then_leave(leave, cx);
     } else {
-        cx.quit();
+        leave(cx);
     }
 }
 
@@ -68,20 +84,20 @@ pub fn quit_when_saved(cx: &mut App) {
 /// with edits still on their way it waits for them, then quits. With auto
 /// save off, it asks first about the edits not saved.
 pub fn close_when_saved(cx: &mut App) -> bool {
-    if ask_before_quitting(cx) {
+    if ask_before_leaving(quit, cx) {
         return false;
     }
     if save_files(cx) {
         return true;
     }
-    wait_then_quit(cx);
+    wait_then_leave(quit, cx);
     false
 }
 
 /// Asks whether to save the edits not saved, with auto save off, before
-/// tern quits, and whether it asked. The answer quits once they are
+/// tern ends, and whether it asked. The answer calls `leave` once they are
 /// saved or discarded.
-fn ask_before_quitting(cx: &mut App) -> bool {
+fn ask_before_leaving(leave: Leave, cx: &mut App) -> bool {
     let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
         return false;
     };
@@ -90,7 +106,7 @@ fn ask_before_quitting(cx: &mut App) -> bool {
         if unsaved.is_empty() {
             return false;
         }
-        workspace.ask_unsaved(unsaved, |_, cx| wait_then_quit(cx), cx);
+        workspace.ask_unsaved(unsaved, move |_, cx| wait_then_leave(leave, cx), cx);
         true
     })
 }
@@ -141,7 +157,7 @@ fn save_files(cx: &mut App) -> bool {
     })
 }
 
-fn wait_then_quit(cx: &mut App) {
+fn wait_then_leave(leave: Leave, cx: &mut App) {
     let workspace = cx
         .try_global::<Links>()
         .map(|Links(workspace)| workspace.clone());
@@ -163,8 +179,8 @@ fn wait_then_quit(cx: &mut App) {
         // With auto save off, edits that could not be saved, such as a file
         // that changed on disk, are not let go without asking again.
         cx.update(|cx| {
-            if !ask_before_quitting(cx) {
-                cx.quit();
+            if !ask_before_leaving(leave, cx) {
+                leave(cx);
             }
         });
     })

@@ -1,6 +1,6 @@
 # Moving tern to another computer
 
-tern writes what the user chose to one file, `<name>.tern-backup`, and takes such a file in on another computer. `tern-server` does both (`tern-server-backup`), for the tern app that runs it, over `tern.backup.*` (`tern_protocol::backup`). Any other client is refused with `notAllowed`, whatever its scopes: the calls read and write whole folders of the computer.
+tern writes what the user chose to one file, `<name>.tern-backup`, and takes such a file in on another computer. `tern-server` does both (`tern-server-backup`), for the tern app that runs it, over `tern.backup.*` (`tern_protocol::backup`). Any other client is refused with `notAllowed`, whatever its scopes: the calls read and write whole folders of the computer. The app shows them under Settings > Backup and migration ([UI](ui.md#settings)).
 
 **Decided by the user (#1435):** a backup file never holds a credential, so every account needs signing in again. The AI CLIs' own configuration goes along only when the user chooses it.
 
@@ -45,7 +45,9 @@ What it returns is the preview: what the file holds and what is here, each proje
 
 ## Taking it in
 
-`tern.backup.import` makes what the user chose ready and writes a plan, and the server carries the plan out when it starts next, before it opens anything. So nothing changes under a running server, and the app restarts both. The server before it may still be ending, so the start waits up to ten seconds until no one has the database open; if a program still has it then, everything stays as it was.
+`tern.backup.import` makes what the user chose ready and writes a plan, which is carried out at the next start, before anything is opened. So nothing changes under a running server, and the app restarts both. The server before it may still be ending, so the start waits up to ten seconds until no one has the database open; if a program still has it then, everything stays as it was.
+
+The plan replaces files the app reads as it starts, too, such as its settings and its list of servers. So the app first runs `tern-server take-in-import <folder>` (`tern_connections::take_in`), which waits for the server of the last run to let go of the folder, carries the plan out and prints how that went. Only then does the app read its files, and its window says that the import is finished, or why not. A server that starts on its own with a plan there carries it out itself.
 
 - **Paths.** The home folder of the other computer becomes this one's wherever text names it, in settings, messages and tool output alike, and so do tern's folders. A project the user pointed elsewhere goes there. A folder counts only as a whole, the longest one wins, and separators follow this OS (`remap.rs`). Approved workflow definitions keep their text, since the approval is for exactly that.
 - **Programs** that are not where the settings say are forgotten, so tern looks for them.

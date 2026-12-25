@@ -49,6 +49,7 @@ mod rust_adapters;
 pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
+use tern_protocol::backup::BackupLastImport;
 use tern_server_auth::scopes;
 use tern_server_backup::{Backup, pending};
 pub use tern_server_projection::shell_reads as shell;
@@ -68,6 +69,7 @@ pub use tern_server_vcs::source_control;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -161,6 +163,10 @@ fn issue_states(
         })
     }))
 }
+
+/// How long [`Own::take_in_import`] waits for another server to let go of the folder. The app
+/// gives its server two seconds to end.
+const HANDOVER: Duration = Duration::from_secs(10);
 
 /// Why own mode cannot serve a folder.
 #[derive(Debug)]
@@ -256,6 +262,24 @@ impl Own {
                 )
             },
         )
+    }
+
+    /// Puts an import that is staged in `base_dir` in place and gives how that went, without
+    /// serving. tern's app has this done before it reads its own files, which the import replaces
+    /// too. The server of the app that staged it may still be ending, so it waits a little.
+    pub fn take_in_import(base_dir: &Path) -> Result<BackupLastImport, OpenError> {
+        let state = state_dir(base_dir);
+        let deadline = Instant::now() + HANDOVER;
+        let _lock = loop {
+            match lock::acquire(&state) {
+                Err(lock::LockError::Owned(_)) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                lock => break lock.map_err(OpenError::Lock)?,
+            }
+        };
+        drop(pending::open(base_dir, &state).map_err(OpenError::Database)?);
+        Ok(pending::last(base_dir))
     }
 
     /// Build own mode with a supplied device service, including its settings store.
