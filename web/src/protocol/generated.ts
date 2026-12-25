@@ -140,6 +140,7 @@ export type ProtocolMethods = {
   "tern.backup.inspect": { input: backup$BackupInspectInput; result: backup$BackupPreview; };
   "tern.backup.lastImport": { input: void; result: backup$BackupLastImport; };
   "tern.backup.survey": { input: void; result: backup$BackupFolders | backup$BackupSurvey; };
+  "tern.coordination.subscribe": { input: void; result: coordination$CoordinationItem; };
   "tern.performance.subscribe": { input: performance$Mode; result: performance$Pressure | performance$Sample; };
   "tern.threadResources.subscribe": { input: thread_resources$SubscribeInput; result: thread_resources$Sample; };
   "vcs.createRef": { input: vcs$CreateRefInput; result: vcs$CreateRefResult; };
@@ -471,6 +472,53 @@ export type command$NotificationSource = { "kind": "system"; };
 export type command$UnsettleReason = "user";
 export type command$UserInputAnswer = string | Array<string>;
 export type command$WorkspaceStrategy = ({ "type": "root"; } & ({ "branch"?: string; })) | ({ "type": "existing_worktree"; } & ({ "worktreePath": string; "branch"?: string; })) | ({ "type": "worktree"; } & ({ "baseRef": string; "branch"?: string; }));
+
+export type coordination$CoordinationAsk = {
+  "id": ids$RuntimeRequestId;
+  "kind": coordination$CoordinationAskKind;
+  "text": string | null;
+  "choices": Array<string>;
+  "askedAt": string;
+};
+export type coordination$CoordinationAskKind = "approval" | "question" | "secret" | "unknown";
+export type coordination$CoordinationGraph = {
+  "coordinatorId": ids$ThreadId;
+  "threads": Array<coordination$CoordinationThread>;
+  "older": number;
+};
+export type coordination$CoordinationIssue = {
+  "projectId": ids$ProjectId;
+  "displayKey": string;
+  "title": string;
+  "url": string;
+  "state": issue_list$IssueState | null;
+};
+export type coordination$CoordinationItem = ({ "kind": "snapshot"; } & ({
+  "sequence": number;
+  "graphs": Array<coordination$CoordinationGraph>;
+})) | ({ "kind": "graph.updated"; } & ({ "sequence": number; "graph": coordination$CoordinationGraph; })) | ({ "kind": "graph.removed"; } & ({ "sequence": number; "coordinatorId": ids$ThreadId; })) | { "kind": "Unknown"; };
+export type coordination$CoordinationOrigin = "delegated" | "launched" | "unknown";
+export type coordination$CoordinationStatus = "idle" | "running" | "waiting" | "blocked" | "completed" | "failed" | "stopped" | "unknown";
+export type coordination$CoordinationThread = {
+  "threadId": ids$ThreadId;
+  "projectId": ids$ProjectId;
+  "title": string;
+  "startedBy": ids$ThreadId | null;
+  "origin": coordination$CoordinationOrigin | null;
+  "status": coordination$CoordinationStatus;
+  "waitsOn": coordination$CoordinationWait | null;
+  "asks": Array<coordination$CoordinationAsk>;
+  "modelSelection": shell$ModelSelection;
+  "branch": string | null;
+  "worktreePath": string | null;
+  "pullRequests": Array<pull_request$ThreadPullRequestLink>;
+  "issues": Array<coordination$CoordinationIssue>;
+  "error": string | null;
+  "createdAt": string;
+  "startedAt": string | null;
+  "endedAt": string | null;
+};
+export type coordination$CoordinationWait = "queue" | "threads" | "pull_request" | "background" | "usage_limit" | "unknown";
 
 export type device$ActionUnavailable = "unsupported" | "helper_missing";
 export type device$BootFailure = "disk_space" | "timeout" | "launch_failed";
@@ -812,9 +860,9 @@ export type issue_list$IssueRef = {
 export type issue_list$IssueState = {
   "category": issue_list$IssueStateCategory;
   "name": string;
-  "closeReason"?: string | null;
+  "closeReason": string | null;
 };
-export type issue_list$IssueStateCategory = "open" | "closed" | string;
+export type issue_list$IssueStateCategory = "open" | "closed";
 export type issue_list$IssueTrackerSummary = {
   "tracker": string;
   "host": string;
@@ -1201,7 +1249,7 @@ export type provider_setup$SavedAccount = {
 export type provider_setup$SetupInput = { "instanceId": string; };
 
 export type pull_request$CheckStatus = "pending" | "action-required" | "success" | "failure" | "skipped" | "neutral" | "cancelled" | "unknown" | string;
-export type pull_request$ChecksState = "passing" | "failing" | "pending" | "unknown" | string;
+export type pull_request$ChecksState = "passing" | "failing" | "pending" | "unknown";
 export type pull_request$PrepareMode = "local" | "worktree";
 export type pull_request$PreparePullRequestThreadInput = {
   "cwd": string;
@@ -1240,15 +1288,15 @@ export type pull_request$PullRequestSnapshot = {
   "headBranch": string;
   "baseBranch": string;
   "isDraft": boolean;
-  "updatedAt"?: string | null;
-  "reviewDecision"?: pull_request$ReviewDecision | null;
-  "checksState"?: pull_request$ChecksState | null;
-  "autoMergeEnabled"?: boolean | null;
-  "additions"?: number | null;
-  "deletions"?: number | null;
-  "changedFiles"?: number | null;
+  "updatedAt": string | null;
+  "reviewDecision": pull_request$ReviewDecision | null;
+  "checksState": pull_request$ChecksState | null;
+  "autoMergeEnabled": boolean | null;
+  "additions": number | null;
+  "deletions": number | null;
+  "changedFiles": number | null;
 };
-export type pull_request$PullRequestState = "open" | "closed" | "merged" | "unknown" | string;
+export type pull_request$PullRequestState = "open" | "closed" | "merged" | "unknown";
 export type pull_request$ResolvePullRequestResult = { "pullRequest": pull_request$ResolvedPullRequest; };
 export type pull_request$ResolvedPullRequest = {
   "number": number;
@@ -1258,7 +1306,7 @@ export type pull_request$ResolvedPullRequest = {
   "headBranch": string;
   "state": pull_request$PullRequestState;
 };
-export type pull_request$ReviewDecision = "approved" | "changes-requested" | "review-required" | "unknown" | string;
+export type pull_request$ReviewDecision = "approved" | "changes-requested" | "review-required" | "unknown";
 export type pull_request$ThreadPullRequestLink = {
   "host": string;
   "repository": string;
@@ -1266,7 +1314,7 @@ export type pull_request$ThreadPullRequestLink = {
   "url": string;
   "source": string;
   "linkedAt": string;
-  "snapshot"?: pull_request$PullRequestSnapshot | null;
+  "snapshot": pull_request$PullRequestSnapshot | null;
 };
 
 export type pull_request_list$ChecksFilter = "passing" | "failing";
@@ -1470,6 +1518,7 @@ export type server$EnvironmentCapabilities = {
   "customHooks"?: boolean;
   "workflows"?: boolean;
   "workflowDefinitions"?: boolean;
+  "coordination"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
   "environmentId": string;

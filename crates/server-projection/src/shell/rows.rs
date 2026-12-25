@@ -359,7 +359,7 @@ impl Filter<'_> {
 }
 
 /// `encodeIdList`: the ids as a JSON array.
-fn id_list(ids: &[String]) -> String {
+pub(crate) fn id_list(ids: &[String]) -> String {
     #[expect(
         clippy::expect_used,
         reason = "A slice of strings has no fallible JSON keys or custom serializers"

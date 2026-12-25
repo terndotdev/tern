@@ -20,6 +20,8 @@ use super::*;
 
 #[path = "issue_links.rs"]
 mod issue_links;
+#[path = "issue_states.rs"]
+mod issue_states;
 #[path = "issue_writes.rs"]
 mod issue_writes;
 
@@ -260,6 +262,9 @@ async fn fixture_response(
             "nodes": [issue, foreign],
             "pageInfo": {"hasNextPage": true, "endCursor": "issue-page-2"},
         }})
+    } else if query.starts_with("query IssueStates") {
+        assert_eq!(variables, &json!({"owner": "acme", "name": "demo"}));
+        json!({"repository": {"issue7": {"state": "OPEN", "stateReason": null}}})
     } else {
         let link = query.starts_with("query IssueLinkMetadata");
         if link {

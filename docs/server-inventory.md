@@ -134,6 +134,8 @@ That check fit the proxy phases, where everything Rust did not serve was forward
 | `orchestration.searchThreadStream` | stream | `orchestration:read` | web | Reads the FTS5 table for one thread, streamed | Not ported | — |
 | `orchestration.stopWorkflow` | unary | `orchestration:operate` | web, MCP: orchestrator (`tern_workflow_stop`) | Writes workflow run state; stops agents | Not ported | — |
 
+tern's server answers one orchestration method upstream has not, so it is not counted above: `tern.coordination.subscribe`, a stream of the threads agents started with the threads that started them. It reads `orchestration_v2_projection_threads`, `_messages`, `_turn_items` and `_runtime_requests`, and stores nothing. It is on the wire and described in [Coordinators and their workers](server-orchestration.md#coordinators-and-their-workers-in-own-mode).
+
 ### Projects, files and attachments
 
 | Method | Kind | Scope | Callers | State it reads and writes | Class | PR |

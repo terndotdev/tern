@@ -5,6 +5,7 @@ pub mod github;
 mod issue_detail;
 pub use issue_detail::{IssueLinkMetadata, ProjectIssue};
 mod issue_list;
+mod issue_states;
 mod issue_write;
 pub use issue_write::{IssueMutation, IssueState, IssueWriteTarget, IssueWriter};
 mod issues;
@@ -187,6 +188,20 @@ impl SourceControl {
                 .read_project_issue(db, project, preferred, input)
                 .await,
         )
+    }
+
+    /// Where the issues at `urls` stand, by address, read as the `project` reads its own. Empty
+    /// without a GitHub client.
+    pub async fn issue_states(
+        &self,
+        db: &Arc<tern_server_store::db::Database>,
+        project: &str,
+        urls: Vec<String>,
+    ) -> std::collections::HashMap<String, Value> {
+        match self.github.get() {
+            Some((github, _)) => github.issue_states(db, project, urls).await,
+            None => Default::default(),
+        }
     }
 
     /// Resolve a thread link through a single configured project before any issue lookup.
