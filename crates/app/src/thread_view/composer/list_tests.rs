@@ -128,6 +128,49 @@ fn a_commit_without_inline_preedit_only_owns_its_own_key(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn pasting_a_single_syllable_does_not_consume_enter(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    for from_menu in [true, false] {
+        set_draft(&view, "", 0..0, cx);
+        cx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("한".into()));
+            if from_menu {
+                // The context menu dispatches Paste without a key release.
+                window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+            } else {
+                window.press(crate::keymap::primary_key!("v"), cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(&view, cx), "한");
+        cx.update(|window, cx| window.press("enter", cx));
+        assert_eq!(sent.take(), ["한"]);
+    }
+}
+
+#[gpui_kit::test]
+fn committing_over_a_selection_keeps_the_replacement_in_the_draft(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    for inline in [false, true] {
+        set_draft(&view, "a word here", 2..6, cx);
+        if inline {
+            field.update_in(cx, |field, window, cx| {
+                field.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+            });
+        }
+        field.update_in(cx, |field, window, cx| {
+            field.replace_text_in_range(None, "한", window, cx);
+        });
+        cx.update(|window, cx| window.press("enter", cx));
+        assert!(sent.borrow().is_empty(), "inline preedit: {inline}");
+        assert_eq!(draft(&view, cx), "a 한 here");
+        cx.update(|window, cx| window.press("enter", cx));
+        assert_eq!(sent.take(), ["a 한 here"]);
+    }
+}
+
+#[gpui_kit::test]
 fn list_newline_is_one_undo_step_and_enter_sends_the_draft(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
     let text = "- Parent 🐦\n  - [x] 한글";

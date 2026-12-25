@@ -1,7 +1,7 @@
 //! The composer: sending, stopping, side chats, drafts, and the suggested
 //! prompt. `tern_composer_view::card` draws it.
 
-use gpui_kit::component::input::Escape;
+use gpui_kit::component::input::{Escape, Paste};
 use tern_composer::command;
 use tern_composer::dispatch::{self, DispatchMode};
 use tern_composer_view::card::{self, SendButton};
@@ -494,10 +494,14 @@ impl ThreadView {
             |column, cx| {
                 column
                     .capture_action(cx.listener(Self::composition_enter))
-                    // Clear after any edit the press itself emitted, including
-                    // unmarking. A held Enter still belongs to the composition.
-                    .capture_key_up(cx.listener(|_, _, window, cx| {
-                        cx.defer_in(window, |this, _, _| this.hangul_commit = false);
+                    .capture_action(cx.listener(|_, _: &Paste, window, cx| {
+                        // Capture runs before the field queues its edit. Once
+                        // Paste has run, queue the reset after that edit too.
+                        // A mouse paste has no key release to do it for us.
+                        cx.defer_in(window, Self::finish_composer_key);
+                    }))
+                    .capture_key_up(cx.listener(|this, _, window, cx| {
+                        this.finish_composer_key(window, cx);
                     }))
                     .capture_any_mouse_down(cx.listener(|this, _, _, _| this.hangul_commit = false))
                     .on_action(cx.listener(Self::send_alternate))

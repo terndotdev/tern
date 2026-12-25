@@ -23,9 +23,8 @@ impl ThreadView {
         const HANGUL_BYTES: usize = '가'.len_utf8();
         let cursor = field.read(cx).cursor();
         let single = edit.new_end_byte == cursor && cursor == edit.start_byte + HANGUL_BYTES;
-        let inline = edit.start_byte == 0
-            && edit.new_end_byte == text.len()
-            && edit.new_end_byte == edit.old_end_byte + HANGUL_BYTES;
+        // A selection can shrink or disappear when the syllable replaces it.
+        let inline = self.inline_preedit && edit.start_byte == 0 && edit.new_end_byte == text.len();
         self.hangul_commit = (single || inline)
             && field.focus_handle(cx).is_focused(window)
             && cursor.checked_sub(HANGUL_BYTES).is_some_and(|start| {
@@ -34,6 +33,12 @@ impl ThreadView {
                     Ok('가'..='힣' | 'ㄱ'..='ㆎ' | '\u{1100}'..='\u{11ff}')
                 )
             });
+    }
+
+    /// Wait for the edit emitted by unmarking, but keep a held Enter
+    /// with its composition until the key comes up.
+    pub(super) fn finish_composer_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |this, _, _| this.hangul_commit = false);
     }
 
     pub(super) fn composition_enter(
