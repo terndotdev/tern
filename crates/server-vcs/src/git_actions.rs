@@ -3,6 +3,7 @@
 mod commit;
 mod policy;
 mod prepare;
+mod publish;
 mod pull;
 mod push;
 mod staging;

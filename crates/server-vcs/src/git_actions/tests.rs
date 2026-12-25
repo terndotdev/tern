@@ -30,7 +30,7 @@ fn text(cwd: &str) -> TextGeneration {
     text
 }
 
-async fn git(actions: &GitActions, cwd: &str, args: &[&str]) -> String {
+pub(super) async fn git(actions: &GitActions, cwd: &str, args: &[&str]) -> String {
     actions
         .git("test", cwd, args)
         .await
@@ -38,7 +38,7 @@ async fn git(actions: &GitActions, cwd: &str, args: &[&str]) -> String {
         .stdout
 }
 
-async fn repo(actions: &GitActions, cwd: &str) {
+pub(super) async fn repo(actions: &GitActions, cwd: &str) {
     git(actions, cwd, &["init", "--quiet", "--initial-branch=main"]).await;
     git(actions, cwd, &["config", "user.name", "tern"]).await;
     git(
