@@ -167,6 +167,7 @@ fn percent(phase: &Phase) -> u32 {
 /// Why this tern does not update itself.
 pub fn unavailable(why: &Unavailable, t: &Text) -> String {
     match why {
+        Unavailable::Authorization => t.no_authorization.into(),
         Unavailable::Platform => t.unavailable_platform.into(),
         Unavailable::NotBundled => t.unavailable_not_bundled.into(),
         Unavailable::NotReleased => t.unavailable_not_released.into(),
@@ -205,8 +206,10 @@ pub fn reason(failure: &Failure, t: &Text) -> String {
 
 fn install_reason(error: &InstallError, t: &Text) -> String {
     match error {
+        InstallError::Authorization => t.denied.into(),
         InstallError::Cancelled => t.cancelled.into(),
         InstallError::Busy => t.busy.into(),
+        InstallError::Package => t.package_failed.into(),
         InstallError::Installer => t.installer.into(),
         InstallError::Unconfirmed => t.unconfirmed.into(),
         InstallError::Incomplete => t.incomplete.into(),
@@ -465,6 +468,8 @@ mod tests {
                 (InstallError::Unconfirmed, t.unconfirmed),
                 (InstallError::Busy, t.busy),
                 (InstallError::Installer, t.installer),
+                (InstallError::Package, t.package_failed),
+                (InstallError::Authorization, t.denied),
                 (InstallError::TimedOut, t.timed_out),
                 (InstallError::Incomplete, t.incomplete),
             ] {
