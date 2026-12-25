@@ -1,11 +1,12 @@
 //! tern's look, shared by every view: the theme and its colors, the shared
-//! controls and sizes, GitHub's labels, people's pictures, the find bar of a
-//! panel, the message list, the icons, the hover card, the tooltip that keeps
-//! up with its row, the banners over a panel, the edge dragged to resize a
-//! pane, where palettes and dialogs open, the language a window shows its text
-//! in, drawing a part of a view by the room there is for it, drawing a view
-//! again from what it measured, drawing a part of one smaller than the rest,
-//! and the pictures views draw, held no larger and no longer than they show.
+//! controls and sizes, how Markdown looks and its code blocks, GitHub's labels,
+//! people's pictures, the find bar of a panel, the message list, the icons, the
+//! hover card, the tooltip that keeps up with its row, the banners over a panel,
+//! the edge dragged to resize a pane, where palettes and dialogs open, the
+//! language a window shows its text in, drawing a part of a view by the room
+//! there is for it, drawing a view again from what it measured, drawing a part
+//! of one smaller than the rest, and the pictures views draw, held no larger and
+//! no longer than they show.
 
 pub mod assets;
 pub mod avatar;
@@ -17,6 +18,7 @@ pub mod github_label;
 pub mod hover_card;
 pub mod live_tooltip;
 pub mod look;
+pub mod markdown_style;
 pub mod pictures;
 pub mod redraw;
 pub mod resize;

@@ -795,7 +795,7 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
     let view = base::text::TextView::markdown(id, text)
         .image_source(move |uri| crate::images::markdown_image(uri, folder.as_deref(), local))
         .selectable(true)
-        .style(crate::markdown_style::chat_style(foreground, cx))
+        .style(tern_ui::markdown_style::chat_style(foreground, cx))
         .list_style(StyleRefinement::default().text_color(foreground))
         // A Mermaid fence is a diagram; the other fences are code.
         .markdown_block_parser(crate::mermaid::parse)
