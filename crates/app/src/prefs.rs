@@ -1316,10 +1316,9 @@ mod tests {
             cx.run_until_parked();
             cx.update(|cx| {
                 let theme = cx.theme();
-                let alpha = if theme.is_dark() { 0.64 } else { 0.6 };
                 assert_eq!(
                     theme.overlay,
-                    theme.background.opacity(alpha),
+                    (theme.background).opacity(tern_ui::surfaces::BACKDROP_OPACITY),
                     "{appearance:?}"
                 );
             });

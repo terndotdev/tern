@@ -3,7 +3,7 @@
 //! Ported from `CommandDialogViewport` and `CommandDialogPopup` in
 //! `upstream/apps/web/src/components/ui/command.tsx` and from
 //! `dialog-styles.ts` beside it. Both are placed against the whole window,
-//! fade in over a dimmed backdrop, and close when it is clicked.
+//! fade in over the backdrop, and close when it is clicked.
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
@@ -25,6 +25,11 @@ const RING_ROOM: Pixels = px(4.);
 const PALETTE_WIDTH: f32 = 576.;
 /// A palette's tallest, `max-h-105`, its field and list together.
 const PALETTE_MAX_HEIGHT: f32 = 420.;
+/// How strongly the backdrop covers the window, in either theme. Upstream's
+/// `dialog-backdrop` is at 60% in light and 64% in dark over a 4px blur. GPUI
+/// cannot blur what it drew, so tern's is strong enough to fade the text
+/// behind it to a hint of the layout.
+pub const BACKDROP_OPACITY: f32 = 0.9;
 /// The search field over a palette's list.
 const PALETTE_FIELD_HEIGHT: f32 = 36.;
 /// A row of key hints under a palette's list.
@@ -165,15 +170,15 @@ pub fn form_footer(
         )
 }
 
-/// Dims the window behind palettes and dialogs with its own background, as
-/// upstream's backdrop does. Called after each theme change.
+/// Covers the window behind palettes, dialogs, viewers and the Usage page with
+/// its own background, as upstream's backdrop does, at [`BACKDROP_OPACITY`]. A
+/// custom theme's own overlay stays. Called after each theme change.
 pub fn apply_backdrop(cx: &mut App) {
     if crate::theme::has_custom_overlay(cx) {
         return;
     }
     let theme = Theme::global_mut(cx);
-    let alpha = if theme.is_dark() { 0.64 } else { 0.6 };
-    theme.overlay = theme.background.opacity(alpha);
+    theme.overlay = theme.background.opacity(BACKDROP_OPACITY);
 }
 
 /// The Cancel button of a dialog's footer: outlined and as small as the
