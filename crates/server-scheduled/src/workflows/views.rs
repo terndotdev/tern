@@ -269,6 +269,7 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
             Some("question") => WorkflowWait::Question,
             Some("agent") => WorkflowWait::Agent,
             Some("queue") => WorkflowWait::Queue,
+            Some("signal") => WorkflowWait::Signal,
             _ => WorkflowWait::Unknown,
         };
         (None, Some(on))

@@ -44,6 +44,8 @@ use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::ids;
 use tern_server_threads::turns::intake::{Create, Limit, Message, WorkflowOrigin, model_selection};
 use tern_server_threads::turns::selection::selections_equal;
+use tern_server_workflow_model::github::Unread;
+use tern_server_workflow_model::pull_request::{Seen, Watch};
 
 use self::turn::{End, Turn};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
@@ -383,6 +385,10 @@ impl Executor for AgentSteps {
 
     fn unchanged(&self, run_id: String, approved: Value) -> Boxed<Result<(), String>> {
         self.others.unchanged(run_id, approved)
+    }
+
+    fn look(&self, watch: Watch) -> Boxed<Result<Seen, Unread>> {
+        self.others.look(watch)
     }
 
     fn stop(&self, thread: StepThread) -> Boxed<()> {

@@ -4300,6 +4300,7 @@ type workflow::WorkflowWait (read and written) = one of {
   "question"
   "agent"
   "queue"
+  "signal"
   "unknown" and any other
 }
 type workflow::WorkflowWithdrawInput (read and written) = {

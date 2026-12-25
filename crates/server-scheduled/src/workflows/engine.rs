@@ -20,6 +20,8 @@
 //! - An ask step opens its question and lets go of the run, which waits until a person answers
 //!   or withdraws it ([`super::questions`]); the answer is the step's checkpoint, and the run goes
 //!   on from it however many restarts come between. Branches beside it go on meanwhile.
+//! - A wait step lets go of the run too, until what it waits for outside the server has come about
+//!   ([`super::waits`]).
 //! - The saved schedules of templates start runs by themselves ([`super::triggers`]), which each
 //!   sweep looks at, as upstream's does. What comes up on GitHub does so too.
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
@@ -40,7 +42,8 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
-use tern_server_workflow_model::github::GitHub;
+use tern_server_workflow_model::github::{GitHub, Unread};
+use tern_server_workflow_model::pull_request::{Seen, Watch};
 use tokio::sync::{Notify, watch};
 use tokio::task::{self, JoinSet};
 
@@ -300,6 +303,16 @@ pub trait Executor: Send + Sync + 'static {
     fn unchanged(&self, _run_id: String, _approved: Value) -> Boxed<Result<(), String>> {
         Box::pin(async {
             Err("tern cannot tell whether what this approves was changed since.".to_owned())
+        })
+    }
+
+    /// What there is to see now of what a wait step waits for. By default nothing can be read.
+    fn look(&self, _watch: Watch) -> Boxed<Result<Seen, Unread>> {
+        Box::pin(async {
+            Err(Unread {
+                why: "tern cannot look at what the step waits for.".to_owned(),
+                retry_at: None,
+            })
         })
     }
 
@@ -602,9 +615,9 @@ impl Engine {
         }
     }
 
-    /// Looks for runs to go on with, and at GitHub, now and every [`SWEEP_EVERY`], for as long as
-    /// the engine lives. First it stops what the steps of runs that have ended still do, which a
-    /// server that stopped while it cancelled a run left.
+    /// Looks for runs to go on with, at GitHub and at what steps wait for, now and every
+    /// [`SWEEP_EVERY`], for as long as the engine lives. First it stops what the steps of runs that
+    /// have ended still do, which a server that stopped while it cancelled a run left.
     pub fn run(self: &Arc<Self>) {
         let live = self.clone();
         tokio::spawn(async move {
@@ -631,6 +644,17 @@ impl Engine {
                 let Some(live) = engine.upgrade() else { return };
                 if let Err(error) = live.look_at_github().await {
                     tracing::warn!(%error, "could not look for the triggers that watch GitHub");
+                }
+                drop(live);
+                tokio::time::sleep(SWEEP_EVERY).await;
+            }
+        });
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let Some(live) = engine.upgrade() else { return };
+                if let Err(error) = live.look_at_waits().await {
+                    tracing::warn!(%error, "could not look for what workflow steps wait for");
                 }
                 drop(live);
                 tokio::time::sleep(SWEEP_EVERY).await;
@@ -794,9 +818,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Goes on with a run whose question was decided, while workflows are on; once they are
-    /// turned on otherwise, as the sweep finds it.
-    fn went_on(self: &Arc<Self>, run_id: &str) {
+    /// Goes on with a run whose question was decided or whose wait is over, while workflows are on;
+    /// once they are turned on otherwise, as the sweep finds it.
+    pub(super) fn went_on(self: &Arc<Self>, run_id: &str) {
         if self.enabled() {
             self.drive(run_id.to_owned());
         }
@@ -984,7 +1008,7 @@ impl Engine {
 
     /// Pauses the run, whose steps that have not started let others have their places. `false`
     /// when it already was paused.
-    async fn paused(
+    pub(super) async fn paused(
         self: &Arc<Self>,
         run_id: &str,
         detail: String,
@@ -1079,9 +1103,9 @@ impl Engine {
         }
     }
 
-    /// Goes on with a step the run has come to and that is not under way: asks its question, asks
-    /// how an attempt the server lost sight of ended, or starts its next attempt. `false` when the
-    /// run paused instead.
+    /// Goes on with a step the run has come to and that is not under way: asks its question, has it
+    /// wait, asks how an attempt the server lost sight of ended, or starts its next attempt. `false`
+    /// when the run paused instead.
     async fn take_up(
         self: &Arc<Self>,
         looked: &Looked,
@@ -1106,6 +1130,9 @@ impl Engine {
         };
         if let Some(ask) = &step.ask {
             return self.ask(looked, step, ask).await;
+        }
+        if step.kind == StepKind::Wait {
+            return self.wait(run_id, step, &input).await;
         }
         let record = looked.steps.iter().find(|record| record.name == step.id);
         let doing = Doing {
@@ -1195,7 +1222,9 @@ impl Engine {
                 let StepCall {
                     run_id, attempt, ..
                 } = &doing.call;
-                self.record(run_id, &doing.step, *attempt, outcome).await?;
+                let PlanStep { id, retryable, .. } = &doing.step;
+                self.record(run_id, id, *retryable, *attempt, outcome)
+                    .await?;
                 self.hand_out(Vec::new()).await;
                 Ok(())
             }
@@ -1235,15 +1264,17 @@ impl Engine {
             .await
     }
 
-    /// Records how the step's attempt ended, pausing the run when it did not complete.
-    async fn record(
+    /// Records how the step's attempt ended, pausing the run when it did not complete. A
+    /// `retryable` one is tried again by itself.
+    pub(super) async fn record(
         &self,
         run_id: &str,
-        step: &PlanStep,
+        step: &str,
+        retryable: bool,
         attempt: u32,
         outcome: StepOutcome,
     ) -> Result<(), StoreError> {
-        let (id, name, retryable) = (run_id.to_owned(), step.id.clone(), step.retryable);
+        let (id, name) = (run_id.to_owned(), step.to_owned());
         self.store
             .blocking(move |store| match outcome {
                 StepOutcome::Done { output, said } => {
@@ -1328,6 +1359,11 @@ impl Engine {
         Ok(())
     }
 
+    /// What the executor sees of what a step waits for.
+    pub(super) fn look_for(&self, watch: Watch) -> Boxed<Result<Seen, Unread>> {
+        self.executor.look(watch)
+    }
+
     /// Waits until no run is being driven.
     #[cfg(test)]
     async fn idle(&self) {
@@ -1344,7 +1380,7 @@ impl Engine {
 }
 
 /// Reports what kept a run from going on for now.
-fn stuck(run_id: &str, error: &StoreError) {
+pub(super) fn stuck(run_id: &str, error: &StoreError) {
     match error {
         // Cancelled, deleted or taken over meanwhile: there is nothing left to do here.
         StoreError::Ended { .. }

@@ -113,6 +113,9 @@ A question to a person. It has a `title`, a `text` (words, or where they are fro
   - **A person confirms each one first.** The step stands for three in the plan: `<id>/prepare` works out what would go out, `<id>/confirm` shows a person where it goes, its commits, how much changed, its title and its text, and `<id>` publishes exactly that. Nothing leaves out the question or answers it for them, so only a person starts a definition with this step: no schedule, GitHub trigger or agent does.
   - `unconfirmed` beside `with` is where the run goes when they leave it or the question is withdrawn. It stops without one.
   - tern commits what is not committed yet, with the title as the message, and pushes without force and without the repository's Git hooks. Its fields are `result` (`opened` or `updated`), `url`, `number`, `repository`, `branch`, `base`, `commit` and `title`.
+- `pull-request.checks` with `{ "pullRequest": …, "timeoutMinutes": … }` waits until the checks of the pull request that step published have finished: the required ones, or all when none is required. `result` is `passed`, `failed` or `none`, the last when no check came in 15 minutes, and `text` names those that failed.
+- `pull-request.review` with the same waits until someone who can write to the repository approves the pull request or asks for changes after it was published. `result` is `approved` or `changes-requested`, and `text` has what they wrote.
+- Both waits end as `merged` or `closed` when the pull request does, and as `timed-out` after `timeoutMinutes`: a day without one, and at most 43,200, which is 30 days. Give each such result a way on with `otherwise`. They last through restarts of tern and take no agent's place, so do not have an agent wait for GitHub. `commit` and `url` say what the result is about. What others wrote on GitHub is in `text`, so give it to an agent as a quote.
 
 ### Next
 

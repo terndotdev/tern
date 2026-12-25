@@ -70,6 +70,10 @@ const OWN: &str = "own";
 const UNANSWERED: &str = "The question ended without a decision.";
 const UNCONFIRMED: &str = "The pull request was not confirmed, so nothing was published.";
 
+/// How long a step waits for a pull request when it does not say: a day, and at most 30.
+const WAIT_MINUTES: u32 = 24 * 60;
+const WAIT_LIMIT: u32 = 30 * 24 * 60;
+
 /// A definition that a run could follow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
@@ -292,6 +296,8 @@ enum Do {
     Summarize(SummaryPart),
     /// Publishes a pull request ([`builtin::CREATE`]).
     PullRequest(Box<PullRequestPart>),
+    /// Waits for what the operation it names does ([`builtin::CHECKS`], [`builtin::REVIEW`]).
+    Await(&'static str, AwaitPart),
 }
 
 #[derive(Deserialize)]
@@ -320,6 +326,14 @@ struct PullRequestPart {
     base: Option<Value>,
     #[serde(skip)]
     unconfirmed: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct AwaitPart {
+    /// The step that published it.
+    pull_request: String,
+    timeout_minutes: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -418,6 +432,12 @@ impl Work {
                 ("base", Holds::Text),
                 ("commit", Holds::Text),
                 ("title", Holds::Text),
+            ],
+            Self::Do(Do::Await(..)) => &[
+                ("result", Holds::Text),
+                ("text", Holds::Text),
+                ("commit", Holds::Text),
+                ("url", Holds::Text),
             ],
         }
     }
@@ -790,10 +810,19 @@ fn operation(what: &str, name: &str, with: Option<Value>) -> Result<Do, String> 
         builtin::CHANGES => part(what, with).map(Do::Changes),
         builtin::SUMMARIZE => part(what, with).map(Do::Summarize),
         builtin::CREATE => part(what, with).map(|with| Do::PullRequest(Box::new(with))),
+        builtin::CHECKS => part(what, with).map(|with| Do::Await(builtin::CHECKS, with)),
+        builtin::REVIEW => part(what, with).map(|with| Do::Await(builtin::REVIEW, with)),
         _ => Err(format!(
             "{what} does {name:?}, which is none of tern's operations: {}. A definition runs no \
              command and no script.",
-            [builtin::CHANGES, builtin::SUMMARIZE, builtin::CREATE].join(", ")
+            [
+                builtin::CHANGES,
+                builtin::SUMMARIZE,
+                builtin::CREATE,
+                builtin::CHECKS,
+                builtin::REVIEW
+            ]
+            .join(", ")
         )),
     }
 }
@@ -1034,6 +1063,22 @@ impl Compiler<'_> {
     fn does(&self, id: &str, what: &str, does: &Do) -> Result<PlanStep, String> {
         match does {
             Do::PullRequest(_) => Err(format!("{what} stands for more than one step.")),
+            Do::Await(operation, part) => {
+                let of = &part.pull_request;
+                if !matches!(self.earlier(what, of)?.work, Work::Do(Do::PullRequest(_))) {
+                    return Err(format!(
+                        "{what} waits for the pull request of step {of}, which does not do {}.",
+                        builtin::CREATE
+                    ));
+                }
+                let minutes = part.timeout_minutes.unwrap_or(WAIT_MINUTES);
+                if !(1..=WAIT_LIMIT).contains(&minutes) {
+                    return Err(format!(
+                        "{what} has a timeoutMinutes out of 1 to {WAIT_LIMIT}."
+                    ));
+                }
+                Ok(builtin::awaiting(id, operation, of, minutes))
+            }
             Do::Changes(ChangesPart { step }) => match self.earlier(what, step)? {
                 Step {
                     work:

@@ -25,6 +25,8 @@
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //! - What else a step needs done, such as reading what a run changed or publishing it as a pull
 //!   request that a person confirmed, is one of tern's own operations ([`builtin`]).
+//! - A step can wait for something outside the server, such as that pull request's checks, for as
+//!   long as it takes ([`waits`]).
 //! - A template's saved inputs can start a run by themselves, every so often or at a time of day
 //!   ([`triggers`]).
 //! - The agent of a thread can start a run too, within what its thread may do. It is told when the
@@ -49,6 +51,7 @@ pub mod store;
 pub mod templates;
 pub mod triggers;
 mod views;
+mod waits;
 pub mod workspace;
 
 use jiff::Timestamp;
