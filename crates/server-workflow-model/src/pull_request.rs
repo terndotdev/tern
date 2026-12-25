@@ -409,7 +409,8 @@ impl Watch {
             0 => ("passed", format!("All {of}checks passed")),
             count => {
                 let listed = failed[..count.min(LISTED)].join("\n");
-                let text = format!("{count} of the {of}checks failed:\n{listed}\nThe pull request");
+                let text =
+                    format!("{count} of the {of}checks failed:\n{listed}\n\nThe pull request");
                 ("failed", text)
             }
         })
@@ -419,7 +420,7 @@ impl Watch {
         let came = |review: &&Review| review.at > self.published;
         let said = |review: &Review| match shown(&review.text, REVIEW_SHOWN) {
             text if text.is_empty() => format!("{} wrote nothing with it.", review.by),
-            text => format!("{} wrote:\n{text}", review.by),
+            text => format!("{} wrote:\n\n{}", review.by, verbatim(&text)),
         };
         let asks = |review: &&Review| !review.approves;
         let asked: Vec<String> = found

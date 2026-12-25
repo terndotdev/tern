@@ -13,6 +13,10 @@ const SAID: &str = include_str!("said.json");
 /// `tern-server-workflow-model` and `tern-server-scheduled` keep as it is.
 const CONFIRM: &str = include_str!("confirm.json");
 
+/// All that a wait for a pull request comes to, which a test of
+/// `tern-server-workflow-model` keeps as it is.
+const AWAITED: &str = include_str!("awaited.json");
+
 const EN: Locale = Locale::English;
 const KO: Locale = Locale::Korean;
 
@@ -169,6 +173,47 @@ fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
     // Here the user or an agent says it.
     let text = "The title and the description:\n\nChanges: nothing changed.";
     assert_eq!(names.text(text), text);
+}
+
+#[test]
+fn a_users_own_workflow_says_in_terns_words_what_became_of_a_pull_request() {
+    let names = Names::of("custom/build-and-publish", KO);
+    let awaited: Vec<String> = serde_json::from_str(AWAITED).unwrap();
+    let shown = awaited.iter().map(|text| {
+        let text = text.replace("https://github.com/acme/demo/pull/7", "URL");
+        names
+            .text(&text)
+            .replace("  \n", "\n")
+            .trim_end()
+            .to_owned()
+    });
+    let review = "```text\nRename it.\n\nann wrote:\n```";
+    let words = [
+        "모든 검사를 통과했어요: URL",
+        "필수 검사를 모두 통과했어요: URL",
+        "검사 1개가 실패했어요:\n- lint\n\n풀 리퀘스트: URL",
+        "필수 검사 2개가 실패했어요:\n- lint\n- test\n\n풀 리퀘스트: URL",
+        "풀 리퀘스트에 등록된 검사가 없어요: URL",
+        "제한 시간 안에 검사가 끝나지 않았어요: URL\n- test",
+        "제한 시간 안에 승인이나 변경 요청이 오지 않았어요: URL",
+        "ann 님이 풀 리퀘스트를 승인했어요: URL",
+        &format!(
+            "변경 요청을 받았어요. bob 님의 리뷰:\n\n{review}\n\neve 님의 리뷰:\n\n{review}\n\n\
+             dan 님이 남긴 코멘트는 없어요.\n\n풀 리퀘스트: URL"
+        ),
+        "변경 요청을 받았어요. dan 님이 남긴 코멘트는 없어요.\n\n풀 리퀘스트: URL",
+        "풀 리퀘스트가 병합됐어요: URL",
+        "풀 리퀘스트가 닫혔어요: URL",
+    ];
+    assert_eq!(shown.collect::<Vec<_>>(), words);
+    // An agent says it.
+    for text in [
+        "As ann wrote:",
+        "Two or three of the checks failed:",
+        "The pull request: URL",
+    ] {
+        assert_eq!(names.text(text), text);
+    }
 }
 
 #[test]

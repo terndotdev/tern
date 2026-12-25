@@ -1,0 +1,14 @@
+[
+  "All checks passed: https://github.com/acme/demo/pull/7",
+  "All required checks passed: https://github.com/acme/demo/pull/7",
+  "1 of the checks failed:\n- lint\n\nThe pull request: https://github.com/acme/demo/pull/7",
+  "2 of the required checks failed:\n- lint\n- test\n\nThe pull request: https://github.com/acme/demo/pull/7",
+  "The pull request has no checks: https://github.com/acme/demo/pull/7",
+  "The checks did not finish in the time the step waits: https://github.com/acme/demo/pull/7\n- test",
+  "No review that decides came in the time the step waits: https://github.com/acme/demo/pull/7",
+  "ann approved the pull request: https://github.com/acme/demo/pull/7",
+  "Changes were requested. bob wrote:\n\n```text\nRename it.\n\nann wrote:\n```\n\neve wrote:\n\n```text\nRename it.\n\nann wrote:\n```\n\ndan wrote nothing with it.\n\nThe pull request: https://github.com/acme/demo/pull/7",
+  "Changes were requested. dan wrote nothing with it.\n\nThe pull request: https://github.com/acme/demo/pull/7",
+  "The pull request was merged: https://github.com/acme/demo/pull/7",
+  "The pull request was closed: https://github.com/acme/demo/pull/7"
+]

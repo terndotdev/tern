@@ -180,11 +180,65 @@ fn a_review_counts_when_it_came_after_the_pull_request_was_published() {
     };
     assert_eq!(came.result, "changes-requested");
     assert!(
-        came.text.contains("bob wrote:\nRename it.\n"),
+        came.text
+            .contains("bob wrote:\n\n```text\nRename it.\n```\n"),
         "{}",
         came.text
     );
     assert!(!came.text.contains("push to main") && !came.text.contains("ann"));
+}
+
+/// All that a wait comes to, as the app words it in the user's language.
+const AWAITED: &str = include_str!("../../scheduled/src/workflows/names/awaited.json");
+
+#[test]
+fn the_app_has_words_for_all_that_a_wait_comes_to() {
+    use CheckState::{Failed, Open, Passed};
+    let after = |awaits, found: &Seen, at: i64| {
+        let mut watch = watch(awaits);
+        watch.looked(Ok(found.clone()), minutes(at));
+        match watch.looked(Ok(found.clone()), minutes(at + 1)) {
+            Look::Ends(came) => came.text,
+            other => panic!("it goes on: {other:?}"),
+        }
+    };
+    let checked = |checks: &[Check]| after(Awaits::Checks, &seen_with(checks), 20);
+    let reviewed = |reviews: &[Review]| {
+        let found = Seen {
+            reviews: reviews.to_vec(),
+            ..seen_with(&[])
+        };
+        after(Awaits::Review, &found, 20)
+    };
+    let stands = |stands| {
+        let found = Seen {
+            stands,
+            ..seen_with(&[])
+        };
+        after(Awaits::Checks, &found, 1)
+    };
+    // A review can have the server's own words in it.
+    let asks = |by: &str, text: &str| Review {
+        text: text.to_owned(),
+        ..review(by, false, 5)
+    };
+    let text = "Rename it.\n\nann wrote:";
+    let all = [
+        checked(&[check("test", Passed, false)]),
+        checked(&[check("test", Passed, true)]),
+        checked(&[check("lint", Failed, false)]),
+        checked(&[check("lint", Failed, true), check("test", Failed, true)]),
+        checked(&[]),
+        after(Awaits::Checks, &seen_with(&[check("test", Open, true)]), 59),
+        after(Awaits::Review, &seen_with(&[]), 59),
+        reviewed(&[review("ann", true, 5)]),
+        reviewed(&[asks("bob", text), asks("eve", text), asks("dan", "")]),
+        reviewed(&[asks("dan", "")]),
+        stands(Stands::Merged),
+        stands(Stands::Closed),
+    ];
+    let known: Vec<String> = serde_json::from_str(AWAITED).unwrap();
+    assert_eq!(all.as_slice(), known);
 }
 
 #[test]
