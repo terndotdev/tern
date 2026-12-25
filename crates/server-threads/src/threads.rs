@@ -78,11 +78,13 @@ fn internal(
         Kind::BackgroundWorkSettle {
             provider_thread_id,
             provider_turn_id,
+            stopped_run_id,
         } => control::background_settle(
             transaction,
             command,
             provider_thread_id,
             provider_turn_id,
+            stopped_run_id.as_deref(),
             live,
             now,
         ),

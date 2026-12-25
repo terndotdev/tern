@@ -460,6 +460,8 @@ impl SessionRuntime for FakeSession {
                         .map_err(|_| AdapterError::Closed)?;
                     Ok(Value::Null)
                 }
+                // Nothing runs between turns; the session ends its background commands.
+                Operation::InterruptTurn if background_wait => Ok(Value::Null),
                 Operation::AwaitBackgroundTasks if background_wait => {
                     let mut thread = input["providerThread"].clone();
                     let thread_id = thread["appThreadId"]

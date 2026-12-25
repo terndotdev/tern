@@ -1381,7 +1381,8 @@ fn settle_background_work(
 
 /// `thread.background-work.settle` after an interrupt (`dispatchBackgroundWorkSettle`): a run
 /// the interrupt did not settle through its stream settles here, then the background work of
-/// the runs up to it is interrupted, unless a newer run started since. A single subagent's Stop
+/// the runs up to the one Stop reached (`stopped_run_id`, or the settled run itself) is
+/// interrupted, unless a newer run started since. A single subagent's Stop
 /// (`subagent.stop`), whose settle names it, is not sent by tern. A stopped provider thread's task list is
 /// cleared without asking its session whether work is left, since Stop asked it to restart its
 /// runtime.
@@ -1390,6 +1391,7 @@ pub fn background_settle(
     command: &Command,
     provider_thread_id: &str,
     provider_turn_id: &str,
+    stopped_run_id: Option<&str>,
     live_sessions: &HashSet<String>,
     now: i64,
 ) -> rusqlite::Result<Decided> {
@@ -1407,10 +1409,10 @@ pub fn background_settle(
         .as_ref()
         .and_then(|turn| text(turn, "runAttemptId"))
         .unwrap_or_default();
-    let stopped_run_id = attempt(transaction, attempt_id)?
+    let turn_run_id = attempt(transaction, attempt_id)?
         .and_then(|attempt| text(&attempt, "runId").map(str::to_owned));
     let runs = runs(transaction, thread_id)?;
-    let Some(stopped) = stop::stopped_run(&runs, stopped_run_id.as_deref(), attempt_id) else {
+    let Some(stopped) = stop::stopped_run(&runs, turn_run_id.as_deref(), attempt_id) else {
         return Ok(Ok(Plan::default()));
     };
     let now_iso = iso(now);
@@ -1460,13 +1462,14 @@ pub fn background_settle(
         }
     }
     // A new turn may have started since Stop; its work is not this Stop's.
-    if !stop::newer_started(&runs, stopped) {
+    let reached = stop::reached_run(&runs, stopped_run_id, stopped);
+    if !stop::newer_started(&runs, reached) {
         settle_background_work(
             transaction,
             thread_id,
             &runs,
             Some(provider_thread_id),
-            stopped.get("ordinal").and_then(Value::as_i64).unwrap_or(0),
+            reached.get("ordinal").and_then(Value::as_i64).unwrap_or(0),
             live_sessions,
             &now_iso,
             &mut events,

@@ -388,6 +388,8 @@ impl Session {
                 },
             );
             thread.insert("status".into(), json!("idle"));
+            // The query that closed took its commands with it.
+            thread.insert("pendingBackgroundTasks".into(), json!([]));
             thread.insert(
                 "lastRunOrdinal".into(),
                 input["target"]["appRunOrdinal"].clone(),

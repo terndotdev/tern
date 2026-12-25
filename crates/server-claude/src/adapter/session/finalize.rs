@@ -173,6 +173,7 @@ impl Session {
             .last_provider_thread
             .insert(turn.native_thread_id.clone(), thread.clone());
         self.emit_provider_thread(state, thread, Some(pending));
+        self.watch_ended_work(state, turn.native_thread_id.clone());
 
         self.emit(ProviderEvent::TurnTerminal(Box::new(TurnTerminal {
             driver: DRIVER.into(),

@@ -47,6 +47,8 @@ mod turn;
 mod wakes;
 
 #[cfg(test)]
+mod background_tests;
+#[cfg(test)]
 mod operation_tests;
 #[cfg(test)]
 mod prompt_tests;

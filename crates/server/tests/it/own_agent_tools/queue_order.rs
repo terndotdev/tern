@@ -2,6 +2,7 @@
 //! runs each in its turn (#958).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::delegated_wait::turn;
 use super::interrupt::wait_run;
@@ -12,11 +13,17 @@ use tern_server_threads::threads::{Command, Kind};
 
 pub(super) const TARGET: &str = "target";
 
-/// An adapter's callbacks that hold its offer current.
-struct Current;
+/// An adapter's callbacks that hold its offer current, and note a run that never started.
+#[derive(Default)]
+struct Current {
+    never_started: Arc<AtomicBool>,
+}
 
 impl ContinuationGuard for Current {
     fn clear_if_current(&self) {}
+    fn run_ended_without_starting(&self) {
+        self.never_started.store(true, Ordering::SeqCst);
+    }
     fn dispatch_if_current(
         &self,
         dispatch: Dispatch,
@@ -104,7 +111,7 @@ pub(super) fn background_wake(own: &Own, target: &str) {
                 "summary": "The build finished",
             },
         }),
-        OfferGuard(Arc::new(Current)),
+        OfferGuard(Arc::new(Current::default())),
     );
 }
 
@@ -231,5 +238,51 @@ async fn a_message_after_stop_runs_though_a_watch_wake_was_held() -> TestResult 
     // Stop ended the watch, so the queue drops its wake instead of running it.
     sent.finish("completed").await?;
     wait_run(&own, TARGET, 2, "cancelled").await?;
+    Ok(())
+}
+
+/// The adapter then stops listing the work the wake would have reported, and can offer again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_cancelled_in_the_queue_is_released_and_one_that_ran_is_not() -> TestResult {
+    let base = tempfile::tempdir().unwrap();
+    let (own, address) = start_own_with(base.path(), scratch_tools(base.path())).await?;
+    let mut turns = fake_provider::controlled(&own);
+    let mut socket = open(&address).await?;
+    project(&mut socket, base.path(), "p-main", "Cancelled wake").await?;
+    for (target, cancelled) in [("cancelled", true), ("ran", false)] {
+        dispatch(&mut socket, thread(target, "p-main", target)).await?;
+        dispatch(&mut socket, replay::message(target, 0)).await?;
+        let running = turn(&mut turns, target).await?;
+        let guard = Current::default();
+        let never_started = guard.never_started.clone();
+        own.threads.offer_continuation(
+            &json!({
+                "threadId": target, "providerThreadId": "fixture", "driver": "codex",
+                "messageId": format!("wake-{target}"), "detail": "The build finished.",
+            }),
+            OfferGuard(Arc::new(guard)),
+        );
+        let wake = wait_run(&own, target, 2, "queued").await?;
+        assert!(!never_started.load(Ordering::SeqCst));
+        if cancelled {
+            let cancel = json!({
+                "type": "queued-run.cancel", "commandId": "cancel-wake",
+                "threadId": target, "runId": wake["id"],
+            });
+            dispatch(&mut socket, cancel).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !never_started.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await?;
+            running.finish("completed").await?;
+        } else {
+            running.finish("completed").await?;
+            turn(&mut turns, target).await?.finish("completed").await?;
+            wait_run(&own, target, 2, "completed").await?;
+            assert!(!never_started.load(Ordering::SeqCst));
+        }
+    }
     Ok(())
 }

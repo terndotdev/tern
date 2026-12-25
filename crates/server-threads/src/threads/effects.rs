@@ -321,6 +321,9 @@ pub fn run(
                         kind: Kind::BackgroundWorkSettle {
                             provider_thread_id: field("providerThreadId"),
                             provider_turn_id: field("providerTurnId"),
+                            stopped_run_id: claimed.request["stoppedRunId"]
+                                .as_str()
+                                .map(str::to_owned),
                         },
                     });
                     if claimed.request["expectedRunId"].is_string() {

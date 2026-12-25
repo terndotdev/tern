@@ -473,7 +473,9 @@ impl Target<'_> {
     }
 
     /// `provider-turn.interrupt` of the live session's turn. An explicit interrupt names the run
-    /// it expects, so a run that ended meanwhile is not the one interrupted.
+    /// it expects, so a run that ended meanwhile is not the one interrupted. A Stop names the run
+    /// it reached (`stoppedRunId`), which can be a later one than the turn's: a run that ended
+    /// before its turn started leaves the background work of an earlier turn to Stop.
     pub fn interrupt_effect(
         &self,
         command_id: &str,
@@ -488,9 +490,12 @@ impl Target<'_> {
             "providerThreadId": self.provider_thread["id"],
             "providerTurnId": provider_turn_id,
         });
-        if !stop {
-            request["expectedRunId"] = json!(self.run_id());
-        }
+        let names = if stop {
+            "stoppedRunId"
+        } else {
+            "expectedRunId"
+        };
+        request[names] = json!(self.run_id());
         Effect {
             id: format!("effect:{command_id}:provider-turn.interrupt:{provider_turn_id}"),
             request,
@@ -849,6 +854,19 @@ pub fn stopped_run<'a>(
         return None;
     }
     Some(stopped)
+}
+
+/// The run whose work a `thread.background-work.settle` ends, with that of the runs before it:
+/// the later one Stop reached (`reached_run_id`) unless it is under way, else the `stopped` one.
+pub fn reached_run<'a>(
+    runs: &'a [Map<String, Value>],
+    reached_run_id: Option<&str>,
+    stopped: &'a Map<String, Value>,
+) -> &'a Map<String, Value> {
+    reached_run_id
+        .and_then(|id| runs.iter().find(|run| text(run, "id") == Some(id)))
+        .filter(|run| ordinal(run) > ordinal(stopped) && !is_active(run))
+        .unwrap_or(stopped)
 }
 
 /// Whether a run after the `stopped` one started since, whose work is not the Stop's.

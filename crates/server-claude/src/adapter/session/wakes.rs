@@ -8,7 +8,10 @@
 //! settles with the result Claude gave, carrying a notice of the work that finished.
 //!
 //! A command that only sleeps is waited on (`awaited`), as a subagent is, and a command whose end
-//! wakes Claude stays listed until the wake carries it.
+//! wakes Claude stays listed until the wake carries it. It leaves the list without one when the
+//! server drops the offer (`retire_wake`), when the process that ran it is gone
+//! (`end_process_work`), and when no wake comes in time (`watch_ended_work`), so a thread never
+//! waits on work that nothing will report.
 //!
 //! Monitors, scheduled wakeups, workflows and wakes absorbed into a user's turn come with later
 //! steps.
@@ -18,10 +21,11 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tern_server_provider::event::{ContinuationGuard, Dispatch, OfferGuard};
 use tern_server_provider::notification::{Report, WorkKind, background_work_notification};
 use tern_server_provider::{ids, schema};
+use tokio::task::AbortHandle;
 
 use super::finalize::TurnEnd;
 use super::state::State;
@@ -31,8 +35,16 @@ use crate::adapter::timer::is_sleep_timer;
 use crate::adapter::tool::{self, first_string_field};
 
 /// `CLAUDE_WAKE_TURN_START_DEADLINE`: a continuation whose wake never opened a turn completes
-/// after this.
+/// after this, and an idle thread stops listing a command that ended without a wake.
 pub(crate) const WAKE_TURN_START_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Where the last turn ran, which a continuation continues.
+#[derive(Debug, Clone)]
+pub(crate) struct Route {
+    pub thread_id: String,
+    pub provider_thread_id: String,
+    pub native_thread_id: String,
+}
 
 /// The session's background work and its wakes.
 #[derive(Debug, Default)]
@@ -46,8 +58,8 @@ pub(crate) struct Wakes {
     /// The offer that is out, by generation (`requestedContinuations`).
     pub offered: Option<u64>,
     pub generation: u64,
-    /// The thread and provider thread a continuation continues (`lastTurnRouteByNativeThread`).
-    pub route: Option<(String, String)>,
+    /// What a continuation continues (`lastTurnRouteByNativeThread`).
+    pub route: Option<Route>,
     /// Background commands still running, oldest first (`pendingBackgroundTasksByNativeThread`).
     pub roster: Vec<Value>,
     /// The live query that reported the roster.
@@ -68,6 +80,8 @@ pub(crate) struct Wakes {
     /// Commands whose end a buffered wake carries
     /// (`opaqueBackgroundTaskReplayTombstonesByNativeThread`).
     pub tombstones: HashSet<String>,
+    /// The wait for the wakes the thread's ended commands are owed.
+    ended_watch: Option<AbortHandle>,
 }
 
 /// How many commands the session remembers past the roster.
@@ -548,36 +562,129 @@ impl Session {
 
     /// `emitRosterUpdate`: the provider thread with the work still running.
     pub(crate) fn emit_roster(&self, state: &mut State) {
-        let (mut thread, status, native) = match state.active_turn.as_ref() {
+        let (thread, native) = match state.active_turn.as_ref() {
             Some(turn) => {
                 let thread = turn.input["providerThread"]
                     .as_object()
                     .cloned()
                     .unwrap_or_default();
-                let status = match thread.get("status").and_then(Value::as_str) {
-                    Some("idle") | None => "active".to_owned(),
-                    Some(status) => status.to_owned(),
-                };
-                (thread, status, turn.native_thread_id.clone())
+                (thread, turn.native_thread_id.clone())
             }
             None => {
-                let Some(native) = state.live_native_thread.clone() else {
+                // A wake dropped after its process exited still leaves the last turn's thread.
+                let last_turn = state.wakes.route.as_ref();
+                let native = state
+                    .live_native_thread
+                    .clone()
+                    .or_else(|| last_turn.map(|route| route.native_thread_id.clone()));
+                let Some(native) = native else {
                     return;
                 };
                 let Some(thread) = state.last_provider_thread.get(&native).cloned() else {
                     return;
                 };
-                (thread, "idle".to_owned(), native)
+                (thread, native)
             }
         };
+        let status = match thread.get("status").and_then(Value::as_str) {
+            Some(status) if state.active_turn.is_some() && status != "idle" => status.to_owned(),
+            _ if state.active_turn.is_some() => "active".to_owned(),
+            _ => "idle".to_owned(),
+        };
+        self.emit_tasks(state, thread, native, &status);
+    }
+
+    /// Publishes `thread`, the provider thread on `native`, as `status` with the work it has now.
+    fn emit_tasks(
+        &self,
+        state: &mut State,
+        mut thread: Map<String, Value>,
+        native: String,
+        status: &str,
+    ) {
         thread.insert("providerSessionId".into(), json!(self.provider_session_id));
         thread.insert("status".into(), json!(status));
         let (tasks, pending) = Self::pending_background_tasks(state, &native);
         thread.insert("pendingBackgroundTasks".into(), json!(tasks));
         Self::insert_goal(state, &mut thread, &native);
         thread.insert("updatedAt".into(), json!(now()));
-        state.last_provider_thread.insert(native, thread.clone());
+        state
+            .last_provider_thread
+            .insert(native.clone(), thread.clone());
         self.emit_provider_thread(state, thread, Some(pending));
+        self.watch_ended_work(state, native);
+    }
+
+    /// `resetBackgroundTaskStateForNativeThreadProcess`: the process that ran the commands of
+    /// `native` is gone and can report none of them, so the thread stops listing them. Only what
+    /// a wake on offer carries stays listed, until its run shows it.
+    pub(crate) fn end_process_work(&self, state: &mut State, native: &str, status: &str) {
+        let mut carried = std::mem::take(&mut state.wakes.tombstones);
+        if state.wakes.offered.is_none() {
+            carried.clear();
+        }
+        state.wakes.forget_background_work();
+        state.wakes.tombstones = carried;
+        let Some(thread) = state.last_provider_thread.get(native).cloned() else {
+            return;
+        };
+        let listed = thread
+            .get("pendingBackgroundTasks")
+            .and_then(Value::as_array)
+            .is_some_and(|tasks| !tasks.is_empty());
+        if listed {
+            self.emit_tasks(state, thread, native.to_owned(), status);
+        }
+    }
+
+    /// Ended work stays listed for the wake that carries it, but Claude can end a command without
+    /// telling the agent, tell it without a turn of its own, or tell it to a run that never
+    /// starts. Once the thread sat idle for [`WAKE_TURN_START_DEADLINE`] it lists such work no
+    /// more. A turn that runs then decides again as it ends.
+    pub(crate) fn watch_ended_work(&self, state: &mut State, native: String) {
+        if let Some(previous) = state.wakes.ended_watch.take() {
+            previous.abort();
+        }
+        if state.active_turn.is_some() || Self::owed_wake_tasks(state, &native).is_empty() {
+            return;
+        }
+        let session = self.this.clone();
+        let watch = tokio::spawn(async move {
+            tokio::time::sleep(WAKE_TURN_START_DEADLINE).await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let mut state = session.lock();
+            if state.active_turn.is_some() {
+                return;
+            }
+            let Some(thread) = state.last_provider_thread.get(&native).cloned() else {
+                return;
+            };
+            let ended: Vec<String> = Self::owed_wake_tasks(&state, &native)
+                .iter()
+                .filter_map(|task| task["taskId"].as_str().map(str::to_owned))
+                .collect();
+            tracing::warn!(?ended, "No wake came for background commands that ended");
+            for task_id in &ended {
+                state.wakes.eligible.remove(task_id);
+                state.wakes.tombstones.remove(task_id);
+            }
+            session.emit_tasks(&mut state, thread, native, "idle");
+        });
+        state.wakes.ended_watch = Some(watch.abort_handle());
+    }
+
+    /// `retireOfferedWake`: the server takes no run for the offer, or the run ended before it
+    /// started, so the thread stops listing the commands it would have shown. What Claude did
+    /// stays buffered for a later wake.
+    fn retire_wake(&self, state: &mut State) {
+        state.wakes.offered = None;
+        if !state.wakes.tombstones.is_empty() {
+            state.wakes.tombstones.clear();
+            self.emit_roster(state);
+        }
+        self.hold_home(state);
     }
 
     /// A frame of the live query while no turn runs: a subagent's goes to its child thread, and
@@ -657,7 +764,12 @@ impl Session {
         if state.wakes.offered.is_some() {
             return;
         }
-        let Some((thread_id, provider_thread_id)) = state.wakes.route.clone() else {
+        let Some(Route {
+            thread_id,
+            provider_thread_id,
+            ..
+        }) = state.wakes.route.clone()
+        else {
             tracing::warn!(
                 provider_session_id = self.provider_session_id,
                 "Claude woke up on a thread tern never ran a turn on"
@@ -695,6 +807,8 @@ impl Session {
     /// yet it waits for the live frames, and completes if Claude never opens the turn.
     pub(crate) fn drain_wake(&self, state: &mut State, number: u64) {
         state.wakes.offered = None;
+        // The run carries every end the buffer holds, whatever Claude says of them in it.
+        state.wakes.tombstones.clear();
         let buffered = std::mem::take(&mut state.wakes.buffer);
         state.wakes.detail = None;
         if buffered.is_empty() {
@@ -741,7 +855,8 @@ impl Session {
     }
 }
 
-/// An offer's callbacks (`clearIfCurrent`, `dispatchIfCurrent`), kept for the server.
+/// An offer's callbacks (`clearIfCurrent`, `dispatchIfCurrent`, `onRunEndedWithoutStarting`),
+/// kept for the server.
 struct WakeGuard {
     session: Weak<Session>,
     generation: u64,
@@ -755,8 +870,7 @@ impl WakeGuard {
     fn clear(&self, session: &Session) {
         let mut state = session.lock();
         if state.wakes.offered == Some(self.generation) {
-            state.wakes.offered = None;
-            session.hold_home(&mut state);
+            session.retire_wake(&mut state);
         }
     }
 }
@@ -766,6 +880,10 @@ impl ContinuationGuard for WakeGuard {
         if let Some(session) = self.session.upgrade() {
             self.clear(&session);
         }
+    }
+
+    fn run_ended_without_starting(&self) {
+        self.clear_if_current();
     }
 
     fn dispatch_if_current(
