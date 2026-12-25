@@ -24,6 +24,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tern_server_threads::turns::intake::model_selection;
+use tern_server_workflow_model::unseen::is_hidden;
 
 use crate::workflows::StepKind;
 use crate::workflows::agent::{
@@ -491,17 +492,6 @@ fn hiding(value: &Value) -> Option<&str> {
             .find_map(|(name, value)| Some(name.as_str()).filter(hides).or_else(|| hiding(value))),
         _ => None,
     }
-}
-
-/// Whether a screen shows nothing of `letter` while an agent reads it, or shows what is around it
-/// in another order: control characters, the ones that turn the direction of text, and the tags
-/// and variation selectors that can spell out whole sentences unseen. The joiners that emoji and
-/// some scripts are written with stay.
-fn is_hidden(letter: char) -> bool {
-    let control = letter.is_control() && !matches!(letter, '\n' | '\r' | '\t');
-    control
-        || matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        || matches!(letter, '\u{2060}'..='\u{2064}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// What may start it, and the schedule it names. A person starts one that does not say.

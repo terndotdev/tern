@@ -5,6 +5,7 @@
 
 pub mod plan;
 pub mod returns;
+pub mod unseen;
 
 /// A closed set of names as the tables spell them, with the conversions both ways.
 macro_rules! names {
