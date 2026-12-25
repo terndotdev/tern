@@ -195,6 +195,8 @@ struct Server {
     workflows: tern_scheduled::workflows::state::Workflows,
     /// Decides when the server's workflow runs notify.
     workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
+    /// The threads the server's agents started.
+    coordination: tern_scheduled::coordination::Coordination,
     /// Its provider instances' sign-in and install, by instance id.
     provider_setup: std::collections::HashMap<String, tern_providers_view::host::SetupState>,
     /// The instances whose setup the backend follows.
@@ -1135,6 +1137,7 @@ impl Workspace {
                 terminals: Default::default(),
                 scheduled: ScheduledState::Loading,
                 workflows: Default::default(),
+                coordination: Default::default(),
                 provider_setup: Default::default(),
                 setup_watched: Vec::new(),
                 card_refreshing: Default::default(),
