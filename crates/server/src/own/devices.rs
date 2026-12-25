@@ -8,6 +8,7 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use regex::{Regex, RegexSet};
+use tern_server_auth::remote::Reach;
 use tern_server_devices::hub::{Invalidation, safe_path};
 
 use super::{Own, access, http, now_ms, shell::Shell};
@@ -139,7 +140,7 @@ fn is_websocket_upgrade(request: &Request<Incoming>) -> bool {
 }
 
 /// `/api/device-hub/*`.
-pub async fn route(request: Request<Incoming>, own: Arc<Own>) -> Response<Body> {
+pub async fn route(request: Request<Incoming>, own: Arc<Own>, reach: Reach) -> Response<Body> {
     let hub_path = request.uri().path()[PREFIX.len()..].to_owned();
     let upgrade = is_websocket_upgrade(&request);
     let scope = match admit(&hub_path, request.method(), upgrade) {
@@ -158,7 +159,8 @@ pub async fn route(request: Request<Incoming>, own: Arc<Own>) -> Response<Body> 
     let method = request.method().as_str().to_owned();
     let access = own.access.clone();
     let verdict = tokio::task::spawn_blocking(move || {
-        access.authenticate_media(&presented, &method, now_ms())
+        let verified = access.authenticate_media(&presented, &method, now_ms())?;
+        reach.admit(verified).map_err(access::Error::Refused)
     })
     .await;
     let session = match verdict {

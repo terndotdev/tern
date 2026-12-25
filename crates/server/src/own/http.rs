@@ -10,6 +10,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -18,6 +19,7 @@ use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Map, Value};
 use tern_protocol::ORCHESTRATION_PROTOCOL_VERSION;
+use tern_server_auth::remote::Reach;
 
 use super::reads::PageError;
 use super::{Own, access, now_ms};
@@ -91,11 +93,16 @@ pub const DESCRIPTOR_ROUTES: [&str; 2] = [
     "/.well-known/t3/environment",
 ];
 
-/// `GET /.well-known/tern/environment`.
-pub fn descriptor(request: &Request<Incoming>, own: &Own) -> Response<Body> {
+/// `GET /.well-known/tern/environment`. Anyone may ask, so a remote client is not told what
+/// this computer is called until it has a session.
+pub fn descriptor(request: &Request<Incoming>, own: &Own, reach: Reach) -> Response<Body> {
     match own.environment() {
         Some(environment) if request.method() == Method::GET => {
-            json(StatusCode::OK, &environment.descriptor())
+            let descriptor = match reach {
+                Reach::Local => environment.descriptor(),
+                Reach::Remote => environment.public_descriptor(),
+            };
+            json(StatusCode::OK, &descriptor)
         }
         _ => not_found(),
     }
@@ -136,18 +143,22 @@ pub fn respond(answer: access::http::Answer) -> Response<Body> {
     response
 }
 
-/// The largest body an auth route reads.
+/// The largest body an auth route reads, and how long it waits for one.
 const AUTH_BODY_LIMIT: usize = 64 * 1024;
+const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `POST /oauth/token` and the WebSocket ticket routes.
-pub async fn auth_route(request: Request<Incoming>, own: Arc<Own>, peer: IpAddr) -> Response<Body> {
+pub async fn auth_route(
+    request: Request<Incoming>,
+    own: Arc<Own>,
+    peer: IpAddr,
+    reach: Reach,
+) -> Response<Body> {
     let (parts, body) = request.into_parts();
-    let body = match http_body_util::Limited::new(body, AUTH_BODY_LIMIT)
-        .collect()
-        .await
-    {
-        Ok(body) => body.to_bytes(),
-        Err(_) => return schema_error(),
+    let body = http_body_util::Limited::new(body, AUTH_BODY_LIMIT).collect();
+    let body = match tokio::time::timeout(AUTH_BODY_TIMEOUT, body).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) | Err(_) => return schema_error(),
     };
     let access = own.access.clone();
     let answer = tokio::task::spawn_blocking(move || {
@@ -163,6 +174,7 @@ pub async fn auth_route(request: Request<Incoming>, own: Arc<Own>, peer: IpAddr)
                 headers: &parts.headers,
                 body: &body,
                 peer: Some(peer),
+                reach,
             },
             now_ms(),
         )
@@ -242,6 +254,7 @@ pub async fn history(
     request: Request<Incoming>,
     own: Arc<Own>,
     thread_id: String,
+    reach: Reach,
 ) -> Response<Body> {
     if request.method() != Method::GET {
         return error(
@@ -259,11 +272,13 @@ pub async fn history(
         .to_owned();
     let upgrade = Upgrade::read(request.headers(), &path_and_query);
     let access = own.access.clone();
-    let verdict =
-        tokio::task::spawn_blocking(move || access.authenticate_request(&upgrade, "GET", now_ms()))
-            .await;
+    let verdict = tokio::task::spawn_blocking(move || {
+        let (verified, _) = access.authenticate_request(&upgrade, "GET", now_ms())?;
+        reach.admit(verified).map_err(access::Error::Refused)
+    })
+    .await;
     match verdict {
-        Ok(Ok((verified, _))) if verified.scopes.iter().any(|scope| scope == READ_SCOPE) => {}
+        Ok(Ok(verified)) if verified.scopes.iter().any(|scope| scope == READ_SCOPE) => {}
         Ok(Ok(_)) => return scope_required(READ_SCOPE),
         Ok(Err(access::Error::Refused(refusal))) => return refused(request.headers(), &refusal),
         Ok(Err(access::Error::Store(_))) | Err(_) => {

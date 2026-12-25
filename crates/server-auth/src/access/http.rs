@@ -17,6 +17,7 @@ use super::{
     iso,
 };
 use crate::dpop::{self, Proof};
+use crate::remote::{self, Reach, limits::Limited};
 use crate::{Cause, Refusal, Upgrade};
 use tern_server_files::wire::js_trim;
 
@@ -39,6 +40,7 @@ pub struct Request<'a> {
     pub headers: &'a HeaderMap,
     pub body: &'a [u8],
     pub peer: Option<IpAddr>,
+    pub reach: Reach,
 }
 
 /// What a route answers.
@@ -126,6 +128,23 @@ fn invalid_request(reason: &str) -> Answer {
     )
 }
 
+/// tern's own: a client on another computer has tried too often ([`remote::limits`]).
+pub fn rate_limited(limited: Limited) -> Answer {
+    let seconds = limited.seconds();
+    let mut answer = Answer::json(
+        429,
+        json!({
+            "_tag": "EnvironmentRateLimitedError",
+            "code": "rate_limited",
+            "retryAfterSeconds": seconds,
+            "traceId": trace_id(),
+        }),
+    )
+    .no_store();
+    answer.headers.push(("retry-after", seconds.to_string()));
+    answer
+}
+
 pub fn internal(reason: &str) -> Answer {
     Answer::json(
         500,
@@ -188,7 +207,13 @@ fn ticket(access: &Access, request: &Request<'_>, use_: Option<&str>, now_ms: i6
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("dpop "));
     // A session bound to a key authenticates only with a proof from it, so the proof's key is
     // the session's.
-    let (verified, key) = match access.authenticate_request(&upgrade, "POST", now_ms) {
+    let authenticated = access
+        .authenticate_request(&upgrade, "POST", now_ms)
+        .and_then(|(verified, key)| {
+            let verified = request.reach.admit(verified).map_err(Error::Refused)?;
+            Ok((verified, key))
+        });
+    let (verified, key) = match authenticated {
         Ok(verified) => verified,
         Err(Error::Refused(refusal)) => {
             let answer = auth_invalid(&refusal);
@@ -369,6 +394,12 @@ fn token(access: &Access, request: &Request<'_>, now_ms: i64) -> Answer {
         };
         return renew(access, &form.subject_token, &proof, now_ms).no_store();
     }
+    // The code keeps the scopes a remote client may not hold, so asking for nothing else does
+    // not spend it.
+    let requested = match request.reach {
+        Reach::Local => requested,
+        Reach::Remote => Some(remote::grantable_scopes(requested.as_deref())),
+    };
     let client = Client::derive(request.headers, request.peer, &form.presented);
     exchange(
         access,

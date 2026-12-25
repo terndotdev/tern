@@ -50,6 +50,7 @@ pub use tern_server_scheduled as scheduled_tasks;
 #[cfg(test)]
 mod scheduled_tasks_tests;
 use tern_protocol::backup::BackupLastImport;
+use tern_server_auth::remote::Reach;
 use tern_server_auth::scopes;
 use tern_server_backup::{Backup, pending};
 pub use tern_server_projection::shell_reads as shell;
@@ -94,6 +95,7 @@ pub use settings::Settings;
 use tern_server_projection::coordination::issues::IssueStates;
 pub use threads::thread::iso;
 
+pub mod remote;
 mod web_client;
 pub use tern_server_wire::Body;
 
@@ -142,6 +144,8 @@ pub struct Own {
     pub backup: Arc<Backup>,
     /// The stateless reads: host resources, browsing, file reads and search.
     pub file_reads: Arc<crate::reads::Reads>,
+    /// The web client's files, read when a listener first needs them.
+    web: tokio::sync::OnceCell<web_client::WebClient>,
     /// The `tern-server` program agents run for its subcommands, when it is not this process's.
     server_program: OnceLock<PathBuf>,
     _lock: lock::OwnerLock,
@@ -447,6 +451,7 @@ impl Own {
             workflow_worktrees,
             usage,
             file_reads,
+            web: tokio::sync::OnceCell::new(),
             server_program: OnceLock::new(),
             _lock: lock,
         }))
@@ -560,6 +565,20 @@ impl Own {
 
     fn state_dir(&self) -> PathBuf {
         state_dir(&self.base_dir)
+    }
+
+    /// The web client this server ships, if any.
+    async fn web_client(&self) -> &web_client::WebClient {
+        self.web
+            .get_or_init(|| async {
+                tokio::task::spawn_blocking(web_client::WebClient::discover)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "could not load the web client build");
+                        web_client::WebClient::default()
+                    })
+            })
+            .await
     }
 
     /// Names the `tern-server` program agents run for its subcommands (`acp-mcp-bridge`), for a
@@ -842,23 +861,19 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
             let _ = tokio::task::spawn_blocking(move || access.prune_replay_markers()).await;
         }
     }));
-    let web = Arc::new(
-        tokio::task::spawn_blocking(web_client::WebClient::discover)
-            .await
-            .map_err(std::io::Error::other)?,
-    );
+    own.web_client().await;
     loop {
         let (stream, peer) = listener.accept().await?;
         let own = own.clone();
-        let web = web.clone();
         spawn_boxed(Box::pin(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let own = own.clone();
-                let web = web.clone();
                 async move {
                     let path = request.uri().path();
                     if let Some(thread_id) = http::history_thread(path) {
-                        return Ok::<_, Infallible>(http::history(request, own, thread_id).await);
+                        return Ok::<_, Infallible>(
+                            http::history(request, own, thread_id, Reach::Local).await,
+                        );
                     }
                     if assets::http::handles(path) {
                         let assets = own.assets.clone();
@@ -866,30 +881,27 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
                     }
                     if access::http::handles(path) {
                         return Ok::<_, Infallible>(
-                            http::auth_route(request, own, peer.ip()).await,
+                            http::auth_route(request, own, peer.ip(), Reach::Local).await,
                         );
                     }
                     if devices::handles(path) {
-                        return Ok::<_, Infallible>(devices::route(request, own).await);
+                        return Ok::<_, Infallible>(
+                            devices::route(request, own, Reach::Local).await,
+                        );
                     }
                     if path == mcp::PATH {
                         return Ok::<_, Infallible>(mcp::route(request, own).await);
                     }
                     if http::DESCRIPTOR_ROUTES.contains(&path) {
-                        return Ok::<_, Infallible>(http::descriptor(&request, &own));
+                        return Ok::<_, Infallible>(http::descriptor(&request, &own, Reach::Local));
                     }
                     if path == "/ws" {
-                        return Ok::<_, Infallible>(upgrade_websocket(request, own).await);
-                    }
-                    Ok::<_, Infallible>(web.respond(&request).unwrap_or_else(|| {
-                        let mut response = plain(StatusCode::NOT_FOUND, "Not found");
-                        // A later navigation to the same URL may accept HTML.
-                        response.headers_mut().insert(
-                            header::CACHE_CONTROL,
-                            header::HeaderValue::from_static("no-store"),
+                        return Ok::<_, Infallible>(
+                            upgrade_websocket(request, own, Reach::Local).await,
                         );
-                        response
-                    }))
+                    }
+                    let web = own.web_client().await;
+                    Ok::<_, Infallible>(web.respond(&request).unwrap_or_else(not_found))
                 }
             });
             if let Err(error) = http1::Builder::new()
@@ -904,7 +916,11 @@ pub async fn serve(listener: TcpListener, own: Arc<Own>) -> std::io::Result<()> 
     }
 }
 
-async fn upgrade_websocket(mut request: Request<Incoming>, own: Arc<Own>) -> Response<Body> {
+async fn upgrade_websocket(
+    mut request: Request<Incoming>,
+    own: Arc<Own>,
+    reach: Reach,
+) -> Response<Body> {
     let path_and_query = request
         .uri()
         .path_and_query()
@@ -914,7 +930,10 @@ async fn upgrade_websocket(mut request: Request<Incoming>, own: Arc<Own>) -> Res
     let access = own.access.clone();
     let verdict =
         tokio::task::spawn_blocking(move || access.authenticate_upgrade(&upgrade, now_ms())).await;
-    let session = match verdict {
+    let admitted = verdict.map(|verdict| {
+        verdict.and_then(|verified| reach.admit(verified).map_err(access::Error::Refused))
+    });
+    let session = match admitted {
         Ok(Ok(verified)) => verified,
         Ok(Err(access::Error::Refused(refusal))) => {
             return http::respond(access::http::auth_invalid(&refusal));
@@ -942,7 +961,7 @@ async fn upgrade_websocket(mut request: Request<Incoming>, own: Arc<Own>) -> Res
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
                 .await;
-        socket::serve(socket, own, session).await;
+        socket::serve(socket, own, session, reach).await;
     }));
     #[expect(
         clippy::expect_used,
@@ -969,6 +988,16 @@ fn is_websocket_upgrade(request: &Request<Incoming>) -> bool {
         })
     };
     has(header::CONNECTION, "upgrade") && has(header::UPGRADE, "websocket")
+}
+
+/// A path neither a route nor the web client answers.
+fn not_found() -> Response<Body> {
+    let mut response = plain(StatusCode::NOT_FOUND, "Not found");
+    // A later navigation to the same URL may accept HTML.
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response<Body> {

@@ -192,6 +192,17 @@ impl Environment {
         })
     }
 
+    /// [`Self::descriptor`] for a client that has no session yet and may be anyone: what it
+    /// needs to pair, without the name or the model of this computer.
+    pub fn public_descriptor(&self) -> Value {
+        let mut descriptor = self.descriptor();
+        descriptor["label"] = "tern".into();
+        if let Some(platform) = descriptor["platform"].as_object_mut() {
+            platform.remove("machine");
+        }
+        descriptor
+    }
+
     /// `ServerAuthDescriptor` for a server on loopback: pairing codes, and the session
     /// methods own mode accepts. It issues no browser cookie, so that method is left out.
     pub fn auth_descriptor(&self) -> Value {

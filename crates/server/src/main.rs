@@ -9,19 +9,24 @@ use std::time::Duration;
 
 use tern_server::own;
 use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
+use tern_server_auth::remote::DeviceAccess;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 mod managed_codex_token;
 
-const USAGE: &str = "usage: tern-server [--listen <address:port>] --own <dir> [--exit-with-stdin]
-                   [--no-dev-session] [--app-session]
+const USAGE: &str =
+    "usage: tern-server [--listen <address:port>] [--listen-remote <address:port>] --own <dir>
+                   [--exit-with-stdin] [--no-dev-session] [--app-session]
        tern-server codex-shadow-login --base-dir <absolute-dir> <instance-id>
        tern-server take-in-import <dir>
        tern-server auth pairing create --base-dir <dir> [--json] [--label <label>] [--ttl <ttl>]
-                   [--scope <scope>]... [--base-url <url>]
+                   [--access read|reply|full | --scope <scope>...] [--base-url <url>]
 
   --listen           where to accept clients (default 127.0.0.1:3780; port 0 picks a free one)
+  --listen-remote    where to accept clients from other computers, whose sessions cannot change
+                     the server's settings, providers or devices. An address on this computer:
+                     put what ends TLS, such as a reverse proxy, in front of it
   --own              the base folder to serve; a new one starts with an empty database. Prints a
                      session token for development to stderr
   --exit-with-stdin  stop when standard input closes or the app that started it exits
@@ -35,14 +40,18 @@ that went as JSON and exits. A server that starts does the same first (docs/back
 
 `auth pairing create` mints a one-time pairing code in the base folder, as `t3 auth pairing
 create` does, whether or not the server runs. The code is valid for 5 minutes unless --ttl
-says otherwise (such as 2m, 1h or 30d).
+says otherwise (such as 2m, 1h or 30d). A device paired with it can read projects and threads.
+With --access reply it can also start threads, send messages and answer approvals, so it can run
+code on this computer through agents. With --access full it can also use terminals, files, Git
+and the browser tab. --scope grants exactly the scopes it names instead.
 
 `tern-server acp-mcp-bridge` and `tern-server acp-mcp-call <tool> <arguments-json | ->` are what
 an ACP agent runs to reach its thread's MCP server, with TERN_ACP_MCP_ENDPOINT and
 TERN_ACP_MCP_AUTHORIZATION set. `tern-server antigravity-browser-helper <url>` is what a managed
 Antigravity agent runs in place of a browser while it signs in.
 
-Once it listens, it prints `tern-server listening on http://<address:port>` to standard output.
+Once it listens, it prints `tern-server listening on http://<address:port>` to standard output,
+and then `tern-server listening for remote clients on http://<address:port>` with --listen-remote.
 
 TERN_NODE names the Node that runs the Claude agent SDK through tern's Node program: the packed
 one in TERN_BRIDGE, else the one installed beside tern-server, else its source in this
@@ -53,6 +62,7 @@ Set RUST_LOG=tern_server=debug to log each RPC and how long it took.";
 
 struct Args {
     listen: String,
+    listen_remote: Option<String>,
     mode: Mode,
     exit_with_stdin: bool,
 }
@@ -104,6 +114,7 @@ fn parse_pairing(mut args: impl Iterator<Item = String>) -> Result<Pairing, Stri
     let mut label = None;
     let mut ttl_ms = own::access::pairing::DEFAULT_TTL_MS;
     let mut scopes: Vec<String> = Vec::new();
+    let mut access = None;
     let mut base_url = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -127,6 +138,13 @@ fn parse_pairing(mut args: impl Iterator<Item = String>) -> Result<Pairing, Stri
                     scopes.push(scope);
                 }
             }
+            "--access" => {
+                let name = args.next().ok_or("--access needs a value")?;
+                access = Some(
+                    DeviceAccess::parse(&name)
+                        .ok_or(format!("--access takes read, reply or full, not {name}"))?,
+                );
+            }
             "--base-url" => {
                 let text = args.next().ok_or("--base-url needs a value")?;
                 let url = url::Url::parse(&text)
@@ -141,11 +159,12 @@ fn parse_pairing(mut args: impl Iterator<Item = String>) -> Result<Pairing, Stri
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if access.is_some() && !scopes.is_empty() {
+        return Err("use --access or --scope, not both".into());
+    }
     if scopes.is_empty() {
-        scopes = own::access::STANDARD_SCOPES
-            .iter()
-            .map(|&scope| scope.to_owned())
-            .collect();
+        let granted = access.unwrap_or_default().scopes();
+        scopes = granted.iter().map(|&scope| scope.to_owned()).collect();
     }
     Ok(Pairing {
         base_dir: base_dir.ok_or("--base-dir is required")?,
@@ -161,6 +180,8 @@ fn parse_pairing(mut args: impl Iterator<Item = String>) -> Result<Pairing, Stri
 
 /// The line printed once the listener is bound, which tern waits for.
 const LISTENING: &str = "tern-server listening on http://";
+/// The line printed after it with `--listen-remote`.
+const LISTENING_REMOTE: &str = "tern-server listening for remote clients on http://";
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = args.peekable();
@@ -171,6 +192,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         }
         return Ok(Args {
             listen: String::new(),
+            listen_remote: None,
             mode: Mode::Pairing(parse_pairing(args)?),
             exit_with_stdin: false,
         });
@@ -182,11 +204,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         };
         return Ok(Args {
             listen: String::new(),
+            listen_remote: None,
             mode: Mode::TakeInImport(dir.into()),
             exit_with_stdin: false,
         });
     }
     let mut listen = "127.0.0.1:3780".to_owned();
+    let mut listen_remote = None;
     let mut exit_with_stdin = false;
     let mut own = None;
     let mut dev_session = true;
@@ -194,6 +218,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--listen" => listen = args.next().ok_or("--listen needs a value")?,
+            "--listen-remote" => {
+                listen_remote = Some(args.next().ok_or("--listen-remote needs a value")?);
+            }
             "--exit-with-stdin" => exit_with_stdin = true,
             "--own" => own = Some(PathBuf::from(args.next().ok_or("--own needs a value")?)),
             "--no-dev-session" => dev_session = false,
@@ -209,6 +236,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     };
     Ok(Args {
         listen,
+        listen_remote,
         mode,
         exit_with_stdin,
     })
@@ -386,6 +414,7 @@ fn main() -> ExitCode {
                 app_session,
             } => runtime.block_on(run_own(
                 &args.listen,
+                args.listen_remote.as_deref(),
                 dir,
                 args.exit_with_stdin,
                 Sessions {
@@ -526,6 +555,7 @@ fn create_pairing(pairing: &Pairing) -> ExitCode {
     } else {
         println!("Issued client pairing token {}.", link.id);
         println!("Token: {}", link.credential);
+        println!("Scopes: {}", link.scopes.join(" "));
         if let Some(pair_url) = pair_url {
             println!("Pair URL: {pair_url}");
         }
@@ -648,6 +678,7 @@ const APP_SESSION: &str = "tern-server session ";
 
 async fn run_own(
     listen: &str,
+    listen_remote: Option<&str>,
     dir: PathBuf,
     exit_with_stdin: bool,
     sessions: Sessions,
@@ -689,6 +720,16 @@ async fn run_own(
             }
         }
     }
+    let remote = match listen_remote {
+        Some(address) => match own::remote::bind(address).await {
+            Ok(remote) => Some(remote),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     // The runtime file is in place before the listening line, so whoever waits for the line
     // finds the file too.
     let ready = |listener: &TcpListener| {
@@ -704,6 +745,11 @@ async fn run_own(
     let Some((listener, listen)) = bind(listen, exit_with_stdin, ready).await else {
         return ExitCode::FAILURE;
     };
+    if let Some(address) = remote.as_ref().and_then(|remote| remote.local_addr().ok()) {
+        let mut stdout = std::io::stdout();
+        let _ = writeln!(stdout, "{LISTENING_REMOTE}{address}");
+        let _ = stdout.flush();
+    }
     tracing::info!(%listen, base_dir = %dir.display(), "serving the base folder itself");
     // The provider registry and the adapters run here either way; Node runs only Claude's SDK.
     match bridge {
@@ -732,6 +778,9 @@ async fn run_own(
             Ok(issued) => eprintln!("TERN_SERVER=ws://{listen} TERN_TOKEN={}", issued.token),
             Err(error) => eprintln!("cannot issue a development session: {error:?}"),
         }
+    }
+    if let Some(remote) = remote {
+        tokio::spawn(own::remote::serve(remote, own.clone()));
     }
     let serving = own.clone();
     let code = tokio::select! {
