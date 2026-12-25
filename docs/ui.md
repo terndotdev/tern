@@ -329,6 +329,7 @@ The schedules that start workflows by themselves, in place of the runs (`tern-sc
 - **A newer version:** a schedule goes on with the version it was saved with. When another was approved since, a line says so, and an edit that is saved takes the newer one. The dialog says so as well.
 - **Deleting** asks first, and says that the runs it started stay. An edit of a schedule that someone else changed meanwhile is refused, and the form stays as it was filled in.
 - **While workflows are off** a line over the schedules says that none starts a run, with "설정 열기".
+- **One that looks at GitHub** ([Workflow triggers on GitHub](server-orchestration.md#workflow-triggers-on-github-in-own-mode)) stands among the schedules without "편집…", since the dialog has no fields for its filter yet. Why it started no run for an issue is what the server said.
 - `cargo run -p tern-scheduled-view --example workflows` has a schedule in each state.
 
 ### Workflow decisions

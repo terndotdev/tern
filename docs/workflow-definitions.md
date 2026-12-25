@@ -21,7 +21,7 @@ What this does not guard against is a program that can already write to the serv
 
 A run keeps the definition it started with, and its hash, in tern's column `tern_definition_json` of `workflow_runs`. It is written in the transaction that starts the run and reads the approval. The run builds its plan from that alone, so it goes on as it started, also after a restart, when the definition was changed, approved again or removed meanwhile. When what the run keeps no longer has its hash, the run pauses and says so.
 
-A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule and an agent start only what publishes nothing, an agent also nothing above its own thread's mode, and a person can give steps other agents.
+A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule, GitHub and an agent start only what publishes nothing, an agent also nothing above its own thread's mode, and a person can give steps other agents.
 
 ## The file
 

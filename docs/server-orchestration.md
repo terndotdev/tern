@@ -745,7 +745,7 @@ Clients start, follow and decide workflow runs over `/ws` (#1180). The types are
 | `workflows.retryWithAgents` | unary | `orchestration:operate` | Goes on with a paused run, trying the steps that failed again with other agents |
 | `workflows.answer`, `workflows.withdraw` | unary | `orchestration:operate` | Decides an open question |
 | `workflows.removeWorktree` | unary | `source-control:write` | Removes a worktree a run made, with its branch, when nothing in it can be lost |
-| `workflows.subscribeTriggers` | stream | `orchestration:read` | Every schedule that starts workflows, and the server's time zone |
+| `workflows.subscribeTriggers` | stream | `orchestration:read` | Every schedule that starts workflows, those that look at [GitHub](#workflow-triggers-on-github-in-own-mode) among them, and the server's time zone |
 | `workflows.saveTrigger` | unary | `orchestration:operate` | Saves a new schedule, or an edit of one |
 | `workflows.setTriggerEnabled` | unary | `orchestration:operate` | Turns a schedule on or off |
 | `workflows.deleteTrigger` | unary | `orchestration:operate` | Deletes a schedule and leaves its runs |
@@ -777,6 +777,24 @@ A template with its inputs saved can start runs by itself (#1189, `crates/server
 - **Changing one.** An edit names the version it was made from and is refused as `stale` when someone changed the schedule since. The next occurrence stays unless the schedule or its switch changed. Turning one on checks its inputs again, so one whose project or provider is gone says so then. Turning one off or deleting it checks nothing, and deleting leaves its runs.
 - **What clients read.** The whole list again when one changed, with each schedule's inputs, which the form that edits it needs. They are readable with `orchestration:read`, as a scheduled task's prompt is. `retired` says that this tern lacks its version of the template.
 - **Publishing.** A plan with a step that sends something where others see it (`PlanStep::publishes`) cannot be scheduled, since a person confirms each start of one. No template tern has does so, and a definition says it of each step.
+
+### Workflow triggers on GitHub in own mode
+
+A schedule with a filter (`github` in `workflows.saveTrigger`) starts a run for each issue or pull request that passes it (#1423), and its interval is how often the server looks. There is no webhook and no service of tern's between: the server asks GitHub with the user's own credential for the repository's host. Saving, following, switching and deleting one, its record and what clients read are those of a [schedule](#workflow-schedules-in-own-mode), except as below. What starts a run is decided without I/O in `crates/server-workflow-model/src/github.rs`, what GitHub is asked is in `crates/server-vcs/src/source_control/items.rs`, and the trigger's part in `crates/server-scheduled/src/workflows/triggers/github.rs`.
+
+- **What it waits for.** `issues.opened`, `issues.labeled`, `pull_requests.opened` and `pull_requests.labeled`, with up to ten labels that an item needs all of and up to a hundred authors. An `opened` one that needs labels counts once it has them. A `labeled` one counts from when it got the last of them, however old it is.
+- **Whom the server trusts.** Anyone can open an issue on a public repository, and a run hands its text to agents. So one of these has to hold, and no setting turns that off:
+	- Whoever opened it can write to the repository. When the filter names authors, only theirs count, and being named stands in for being able to write. An app is named with its `[bot]`, as in `renovate[bot]`.
+	- It is an issue, the filter asks for labels, and each of those was put on by someone who can write, after its title and text were last edited. A label by itself says nothing, since an issue template puts its labels on for anyone. The run gets the text that was read together with those labels, as the issue's page shows it: what is only in the Markdown, such as a comment or where a link leads, stays out, since whoever put the label on did not see it.
+- **A stranger's pull request** never starts a run by a label, since commits can be pushed to it afterwards. Name its author in the filter, or start the workflow by hand.
+- **What it starts.** Only a [definition](workflow-definitions.md) whose approved version says so in `on`, with the input that the item's text goes in. tern's own workflows and one that publishes something are refused when the trigger is saved, and again before each look. A client cannot fill that input in itself. The text has the item's address, author, labels and body, without HTML comments and invisible characters, and it is quoted in the prompt as [other material is](workflow-definitions.md#the-file).
+- **From when.** It counts from when it was turned on or its filter was changed, and what is older starts nothing. What comes up while the server or its workflows are off starts once they are on.
+- **Once each.** The record holds how far the trigger has read and the numbers of the items that had their run (`watch`), and it is saved in the transaction that starts the run. The run's idempotency key is the trigger and the item (`trigger:<id>:<owner>/<name>#<number>`). So an item starts one run of a trigger, whatever is edited, labeled or restarted afterwards.
+- **One at a time.** While a trigger's run has not ended, it does not look, and nothing is skipped for that. The next item starts after it, and its agents wait for a place among the two that work at once across all runs, as any run's do.
+- **The repository** is the project's own, as the Issues page finds it, and it is fixed when the trigger is saved. One that names another is refused.
+- **GitHub that cannot be read** starts nothing, and the next look goes on where this one stopped. A rate limit is waited out. A person reads why under the skipped occurrences, as `unread`, and why a labeled item was turned away as `untrusted`, with what to do. Each reason is there once, however often a look comes to it.
+- **An older tern** refuses the record, which has a format of its own, rather than start the workflow on every interval. An edit from an app that does not know of filters, which would drop this one, is refused too.
+- **In tern** the page of schedules lists, switches and deletes these triggers. It has no form to make or edit one yet.
 
 ### Workflow definitions in own mode
 

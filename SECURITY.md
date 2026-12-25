@@ -10,6 +10,7 @@
 ## Trust boundaries
 
 - Preserve authentication and authorization when changing server routes or provider integrations. Validate caller-controlled paths and other inputs at the boundary where the code uses them to access files, run commands, or contact services.
+- Text that anyone can write, such as an issue on a public repository, starts no workflow and reaches no agent until someone who can write to the repository stands behind it. How that is checked is in [docs/server-orchestration.md](docs/server-orchestration.md#workflow-triggers-on-github-in-own-mode).
 - Grant jobs and services only the permissions they need. A GitHub Actions job with write access must not run code supplied by a pull request.
 
 ## Reporting
