@@ -23,7 +23,7 @@ pub const GIT_RESOLVE_PULL_REQUEST: &str = "git.resolvePullRequest";
 /// [`PreparePullRequestThreadResult`].
 pub const GIT_PREPARE_PULL_REQUEST_THREAD: &str = "git.preparePullRequestThread";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PullRequestState {
     Open,
@@ -33,7 +33,7 @@ pub enum PullRequestState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewDecision {
     Approved,
@@ -44,7 +44,7 @@ pub enum ReviewDecision {
 }
 
 /// The checks of a pull request summed up in one state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChecksState {
     Passing,
@@ -56,7 +56,7 @@ pub enum ChecksState {
 
 /// A pull request linked to a thread: by hand, made by the thread, or found
 /// by the server.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPullRequestLink {
     /// Such as `github.com`.
@@ -73,7 +73,7 @@ pub struct ThreadPullRequestLink {
     pub snapshot: Option<PullRequestSnapshot>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestSnapshot {
     pub state: PullRequestState,

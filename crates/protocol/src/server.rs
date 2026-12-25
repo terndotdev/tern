@@ -127,6 +127,12 @@ impl ServerConfig {
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.workflow_definitions)
     }
+
+    pub fn supports_coordination(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.coordination)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -191,6 +197,10 @@ pub struct EnvironmentCapabilities {
     /// (`crate::workflow::READ_WORKFLOW_DEFINITION`).
     #[serde(default)]
     pub workflow_definitions: bool,
+    /// Whether it streams the threads its agents started, with what each is at
+    /// (`crate::coordination`).
+    #[serde(default)]
+    pub coordination: bool,
 }
 
 /// The server's settings. Only the ones tern shows are here.

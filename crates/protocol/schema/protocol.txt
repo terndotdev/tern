@@ -104,6 +104,7 @@ method tern.backup.import takes backup::BackupImportInput gives backup::BackupSt
 method tern.backup.inspect takes backup::BackupInspectInput gives backup::BackupPreview
 method tern.backup.lastImport gives backup::BackupLastImport
 method tern.backup.survey gives backup::BackupFolders, backup::BackupSurvey
+method tern.coordination.subscribe gives coordination::CoordinationItem
 method tern.performance.subscribe takes performance::Mode gives performance::Pressure, performance::Sample
 method tern.threadResources.subscribe takes thread_resources::SubscribeInput gives thread_resources::Sample
 method vcs.createRef takes vcs::CreateRefInput gives vcs::CreateRefResult
@@ -654,6 +655,103 @@ type command::WorkspaceStrategy (written) = one of tagged by "type" {
     baseRef: string
     branch?: string
   }
+}
+type coordination::CoordinationAsk (read and written) = {
+  id: ids::RuntimeRequestId
+  kind: coordination::CoordinationAskKind
+  text?: string | null (as read)
+  text: string | null (as written)
+  choices?: array<string> (as read)
+  choices: array<string> (as written)
+  askedAt: string
+}
+type coordination::CoordinationAskKind (read and written) = one of {
+  "approval"
+  "question"
+  "secret"
+  "unknown" and any other
+}
+type coordination::CoordinationGraph (read and written) = {
+  coordinatorId: ids::ThreadId
+  threads: array<coordination::CoordinationThread>
+  older?: u32 (as read)
+  older: u32 (as written)
+}
+type coordination::CoordinationIssue (read and written) = {
+  projectId: ids::ProjectId
+  displayKey: string
+  title: string
+  url: string
+  state?: issue_list::IssueState | null (as read)
+  state: issue_list::IssueState | null (as written)
+}
+type coordination::CoordinationItem (read and written) = one of tagged by "kind" {
+  "snapshot" {
+    sequence: u64
+    graphs: array<coordination::CoordinationGraph>
+  }
+  "graph.updated" {
+    sequence: u64
+    graph: coordination::CoordinationGraph
+  }
+  "graph.removed" {
+    sequence: u64
+    coordinatorId: ids::ThreadId
+  }
+  "Unknown" and any other
+}
+type coordination::CoordinationOrigin (read and written) = one of {
+  "delegated"
+  "launched"
+  "unknown" and any other
+}
+type coordination::CoordinationStatus (read and written) = one of {
+  "idle"
+  "running"
+  "waiting"
+  "blocked"
+  "completed"
+  "failed"
+  "stopped"
+  "unknown" and any other
+}
+type coordination::CoordinationThread (read and written) = {
+  threadId: ids::ThreadId
+  projectId: ids::ProjectId
+  title: string
+  startedBy?: ids::ThreadId | null (as read)
+  startedBy: ids::ThreadId | null (as written)
+  origin?: coordination::CoordinationOrigin | null (as read)
+  origin: coordination::CoordinationOrigin | null (as written)
+  status: coordination::CoordinationStatus
+  waitsOn?: coordination::CoordinationWait | null (as read)
+  waitsOn: coordination::CoordinationWait | null (as written)
+  asks?: array<coordination::CoordinationAsk> (as read)
+  asks: array<coordination::CoordinationAsk> (as written)
+  modelSelection: shell::ModelSelection
+  branch?: string | null (as read)
+  branch: string | null (as written)
+  worktreePath?: string | null (as read)
+  worktreePath: string | null (as written)
+  pullRequests?: array<pull_request::ThreadPullRequestLink> (as read)
+  pullRequests: array<pull_request::ThreadPullRequestLink> (as written)
+  issues?: array<coordination::CoordinationIssue> (as read)
+  issues: array<coordination::CoordinationIssue> (as written)
+  error?: string | null (as read)
+  error: string | null (as written)
+  createdAt: string
+  startedAt?: string | null (as read)
+  startedAt: string | null (as written)
+  endedAt?: string | null (as read)
+  endedAt: string | null (as written)
+}
+type coordination::CoordinationWait (read and written) = one of {
+  "queue"
+  "threads"
+  "pull_request"
+  "background"
+  "usage_limit"
+  "unknown" and any other
 }
 type device::ActionUnavailable (read) = one of {
   "unsupported"
@@ -1272,12 +1370,13 @@ type issue_list::IssueRef (written) = {
   scope: string
   key: string
 }
-type issue_list::IssueState (read) = {
+type issue_list::IssueState (read and written) = {
   category: issue_list::IssueStateCategory
   name: string
-  closeReason?: string | null
+  closeReason?: string | null (as read)
+  closeReason: string | null (as written)
 }
-type issue_list::IssueStateCategory (read) = one of {
+type issue_list::IssueStateCategory (read and written) = one of {
   "open"
   "closed" and any other
 }
@@ -2021,7 +2120,7 @@ type pull_request::CheckStatus (read) = one of {
   "cancelled"
   "unknown" and any other
 }
-type pull_request::ChecksState (read) = one of {
+type pull_request::ChecksState (read and written) = one of {
   "passing"
   "failing"
   "pending"
@@ -2065,21 +2164,28 @@ type pull_request::PullRequestRefInput (written) = {
   cwd: string
   reference: string
 }
-type pull_request::PullRequestSnapshot (read) = {
+type pull_request::PullRequestSnapshot (read and written) = {
   state: pull_request::PullRequestState
   title: string
   headBranch: string
   baseBranch: string
   isDraft: bool
-  updatedAt?: string | null
-  reviewDecision?: pull_request::ReviewDecision | null
-  checksState?: pull_request::ChecksState | null
-  autoMergeEnabled?: bool | null
-  additions?: u64 | null
-  deletions?: u64 | null
-  changedFiles?: u64 | null
+  updatedAt?: string | null (as read)
+  updatedAt: string | null (as written)
+  reviewDecision?: pull_request::ReviewDecision | null (as read)
+  reviewDecision: pull_request::ReviewDecision | null (as written)
+  checksState?: pull_request::ChecksState | null (as read)
+  checksState: pull_request::ChecksState | null (as written)
+  autoMergeEnabled?: bool | null (as read)
+  autoMergeEnabled: bool | null (as written)
+  additions?: u64 | null (as read)
+  additions: u64 | null (as written)
+  deletions?: u64 | null (as read)
+  deletions: u64 | null (as written)
+  changedFiles?: u64 | null (as read)
+  changedFiles: u64 | null (as written)
 }
-type pull_request::PullRequestState (read) = one of {
+type pull_request::PullRequestState (read and written) = one of {
   "open"
   "closed"
   "merged"
@@ -2096,20 +2202,21 @@ type pull_request::ResolvedPullRequest (read) = {
   headBranch: string
   state: pull_request::PullRequestState
 }
-type pull_request::ReviewDecision (read) = one of {
+type pull_request::ReviewDecision (read and written) = one of {
   "approved"
   "changes-requested"
   "review-required"
   "unknown" and any other
 }
-type pull_request::ThreadPullRequestLink (read) = {
+type pull_request::ThreadPullRequestLink (read and written) = {
   host: string
   repository: string
   number: u64
   url: string
   source: string
   linkedAt: string
-  snapshot?: pull_request::PullRequestSnapshot | null
+  snapshot?: pull_request::PullRequestSnapshot | null (as read)
+  snapshot: pull_request::PullRequestSnapshot | null (as written)
 }
 type pull_request_list::ChecksFilter (read and written) = one of {
   "passing"
@@ -2450,6 +2557,7 @@ type server::EnvironmentCapabilities (read) = {
   customHooks?: bool
   workflows?: bool
   workflowDefinitions?: bool
+  coordination?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string

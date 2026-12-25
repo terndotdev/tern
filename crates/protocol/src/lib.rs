@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod backup;
 pub mod command;
 pub mod context_links;
+pub mod coordination;
 pub mod device;
 pub mod diff;
 pub mod editor;

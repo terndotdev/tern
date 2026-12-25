@@ -75,7 +75,7 @@ pub struct IssueListInput {
     pub sort: Option<IssueListSort>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IssueStateCategory {
     Open,
@@ -83,7 +83,7 @@ pub enum IssueStateCategory {
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssueState {
     pub category: IssueStateCategory,
