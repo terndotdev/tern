@@ -54,7 +54,7 @@ pub(super) struct Text {
 static EN: Text = Text {
     list: Words {
         loading: "Loading the schedules",
-        offline_hint: "tern keeps trying. The schedules show once the server is back.",
+        offline_hint: "tern keeps trying to connect. The schedules show once the server is back.",
         unread: "Couldn't load the schedules",
         stale: "Not connected to the server. These are the schedules as they were last.",
         updating: "Updating the schedules…",
@@ -118,7 +118,7 @@ static KO: Text = Text {
     },
     off: "이 서버에서 워크플로우가 꺼져 있어서 일정이 되어도 시작하지 않아요.",
     none: "아직 일정이 없어요",
-    none_hint: "일정을 만들면 워크플로우가 매일 또는 일정한 간격으로 저절로 시작해요.",
+    none_hint: "매일 또는 일정한 간격으로 워크플로우를 시작할 수 있어요.",
     new: "새 일정",
     state: |state| match state {
         ScheduleState::On => "켜짐",

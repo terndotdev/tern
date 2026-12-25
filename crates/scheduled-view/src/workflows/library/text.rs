@@ -134,7 +134,7 @@ impl Text {
 pub(super) static EN: Text = Text {
     list: Words {
         loading: "Loading the workflows",
-        offline_hint: "tern keeps trying. The workflows show once the server is back.",
+        offline_hint: "tern keeps trying to connect. The workflows show once the server is back.",
         unread: "Couldn't load the workflows",
         stale: "Not connected to the server. These are the workflows as they were last.",
         updating: "Updating the workflows…",

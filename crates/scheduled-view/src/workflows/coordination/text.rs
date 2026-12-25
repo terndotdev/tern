@@ -17,8 +17,8 @@ pub(in crate::workflows) fn t(cx: &App) -> &'static Text {
 }
 
 pub(in crate::workflows) struct Text {
-    /// In an empty list, that threads show there too.
-    pub hint: &'static str,
+    /// The page's own `no_runs_hint`, where threads show in the list too.
+    pub no_runs_hint: &'static str,
     /// While none of the list is open.
     pub pick: &'static str,
     pub unread: &'static str,
@@ -94,7 +94,7 @@ impl Text {
 }
 
 static EN: Text = Text {
-    hint: "Threads that an agent starts show here too.",
+    no_runs_hint: "A workflow runs agents step by step and asks you when it needs a decision. Runs show here, and so do threads that an agent starts.",
     pick: "Pick a run or a coordinator to see its steps or threads",
     unread: "Couldn't load the threads agents started",
     stale_unread: |reason| format!("Couldn't update the threads agents started. {reason}"),
@@ -155,7 +155,7 @@ static EN: Text = Text {
 };
 
 static KO: Text = Text {
-    hint: "에이전트가 시작한 스레드도 여기에 보여요.",
+    no_runs_hint: "워크플로우는 일을 단계별로 진행하고 결정이 필요할 때 물어봐요. 에이전트가 시작한 스레드도 여기에 보여요.",
     pick: "실행이나 코디네이터를 고르면 단계나 스레드가 보여요",
     unread: "에이전트가 시작한 스레드를 불러오지 못했어요",
     stale_unread: |reason| format!("에이전트가 시작한 스레드를 새로 불러오지 못했어요. {reason}"),
