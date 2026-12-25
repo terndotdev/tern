@@ -13,6 +13,7 @@ use std::time::Duration;
 pub mod fake_provider;
 pub mod paths;
 pub mod replay;
+pub mod tls;
 
 use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
