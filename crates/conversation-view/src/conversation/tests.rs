@@ -354,6 +354,39 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn both_arrow_buttons_take_clicks_across_the_resting_mark_axis(cx: &mut TestAppContext) {
+    let items = (0..5)
+        .map(|i| asked(i, &format!("q{i}"), "Question"))
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    let click = |x, y, expected, cx: &mut VisualTestContext| {
+        let position = point(px(x), px(y));
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        let top = view.read_with(cx, |v, cx| {
+            v.conversation
+                .scroller
+                .read(cx)
+                .logical_scroll_top()
+                .item_ix
+        });
+        assert_eq!(top, expected, "click at ({x}, {y})");
+    };
+    // The strip starts at 62px. The mark is centered at 68px and the
+    // 20px buttons extend from 58px to 78px, including the hover target.
+    click(68., 200., 2, cx);
+    for (y, target) in [(166., 1), (230., 2)] {
+        click(59., y, target, cx);
+        click(79., y, target, cx);
+        click(57., y, target, cx);
+    }
+}
+
+#[gpui_kit::test]
 fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppContext) {
     // The 80px viewport has room for only four marks.
     let items = (0..20)

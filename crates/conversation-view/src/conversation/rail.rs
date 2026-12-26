@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_ui::look::{self, Lucide};
@@ -23,6 +23,7 @@ const MARK_INSET: Pixels = px(2.);
 const REST_LENGTH: f32 = 8.;
 const GAP: Pixels = px(10.);
 const BUTTON: Pixels = px(24.);
+const ARROW_WIDTH: Rems = rems(1.25);
 const CARD_WIDTH: Pixels = px(320.);
 const GROUP: &str = "message-rail";
 
@@ -367,10 +368,10 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
     )))
 }
 
-// The row button is 1.25rem wide. Move just its glyph so the hit area
-// stays put and the mark can grow to the right without moving the arrow.
-fn arrow_offset(rem: Pixels) -> Pixels {
-    MARK_INSET + px(REST_LENGTH / 2.) - rems(0.625).to_pixels(rem)
+// A 1.25rem row button centered on the resting mark extends left of
+// the strip. Include that part of both buttons in the hover group.
+fn button_overhang(rem: Pixels) -> Pixels {
+    ARROW_WIDTH.to_pixels(rem) / 2. - MARK_INSET - px(REST_LENGTH / 2.)
 }
 
 fn controls<V: Host>(
@@ -384,32 +385,38 @@ fn controls<V: Host>(
     let rail = &conversation.rail;
     let count = rail.questions.len();
     let first = rail.current(lit.start);
+    let overhang = button_overhang(rem);
     let t = t(cx);
     let arrow = |name: &'static str, icon, label: &'static str, index: Option<usize>| {
         let id = index
             .and_then(|i| rail.questions.get(i))
             .map(|&row| conversation.rows[row].id().clone());
         div()
+            .id(name)
+            .w(ARROW_WIDTH)
             .h(BUTTON)
             .flex_none()
+            // Clear the button tint even when the pointer stays in the group.
+            .on_hover(cx.listener(|_, over: &bool, _, cx| {
+                if !over {
+                    cx.notify();
+                }
+            }))
             .invisible()
             .group_hover(GROUP, |s| s.visible())
             .child(
-                look::row_icon_button(
-                    name,
-                    Icon::new(icon).relative().left(arrow_offset(rem)),
-                    label,
-                )
-                .disabled(id.is_none())
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(id) = &id {
-                        jump(view, id, cx);
-                    }
-                })),
+                look::row_icon_button(name, icon, label)
+                    .disabled(id.is_none())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(id) = &id {
+                            jump(view, id, cx);
+                        }
+                    })),
             )
     };
     let strip = div()
         .id("rail-marks")
+        .ml(overhang)
         .w(STRIP)
         .h(layout.strip().size.height)
         .flex_none()
@@ -456,9 +463,9 @@ fn controls<V: Host>(
         .group(GROUP)
         .occlude()
         .absolute()
-        .left(layout.left)
+        .left(layout.left - overhang)
         .top(layout.top - BUTTON)
-        .w(STRIP)
+        .w(STRIP + overhang)
         .child(arrow(
             "rail-previous",
             Lucide::ChevronUp,
@@ -612,7 +619,7 @@ fn preview<V: Host>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, MARK_INSET, Motion, arrow_offset, visible};
+    use super::{Layout, MARK_INSET, Motion, button_overhang, visible};
     use gpui_kit::{Bounds, Pixels, point, px, size};
     use std::time::{Duration, Instant};
 
@@ -689,7 +696,7 @@ mod tests {
         let rest = Motion::default().length(0, Instant::now());
         let axis = MARK_INSET + px(rest / 2.);
         for (rem, button_width) in [(12., 15.), (16., 20.), (20., 25.)] {
-            assert_eq!(px(button_width / 2.) + arrow_offset(px(rem)), axis);
+            assert_eq!(px(button_width / 2.) - button_overhang(px(rem)), axis);
         }
     }
 
