@@ -1,6 +1,6 @@
 //! Coordinators among the runs, and the open one with its workers.
 
-use gpui_kit::{Bounds, Pixels, TestAppContext, px, size};
+use gpui_kit::{Bounds, Pixels, TestAppContext, px};
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, CoordinationEvent};
 use tern_core::RpcError;
@@ -33,7 +33,7 @@ const WORKERS: [&str; 7] = [
 ];
 
 /// The page `width` wide on a server with runs and coordinators.
-fn beside_runs(width: f32, cx: &mut TestAppContext) -> Shown<'_> {
+pub(super) fn beside_runs(width: f32, cx: &mut TestAppContext) -> Shown<'_> {
     on(width, loaded(), coordination(Timestamp::now()), cx)
 }
 
@@ -49,8 +49,7 @@ fn on(
         fake.coordination = Some(coordination);
         cx.notify();
     });
-    shown.cx.simulate_resize(size(px(width), px(900.)));
-    shown.draw();
+    shown.resize(width, 900.);
     shown
 }
 
@@ -82,7 +81,7 @@ impl Shown<'_> {
         self.draw();
     }
 
-    fn receive_graph(&mut self, graph: CoordinationGraph) {
+    pub(super) fn receive_graph(&mut self, graph: CoordinationGraph) {
         self.coordinate(|coordination| testing::receive_graph(coordination, graph));
     }
 
@@ -133,6 +132,31 @@ fn a_run_and_a_coordinator_open_in_each_others_place(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_panel_has_what_the_threads_ask_and_what_went_wrong(cx: &mut TestAppContext) {
+    let mut shown = beside_runs(1200., cx);
+    shown.click(ASKING_ROW);
+    let has_panel = |shown: &mut Shown| {
+        shown
+            .page
+            .read_with(shown.cx, |page, _| page.has_inspector())
+    };
+    assert!(shown.shows("workflow-ask-ask-1") && shown.shows("workflow-ask-ask-2"));
+    shown.tab_to("workflow-ask-answer-ask-1");
+    shown.press("enter");
+    assert_eq!(shown.asked(), ["export-zones"]);
+
+    let mut graph = asking_graph(Timestamp::now());
+    for thread in &mut graph.threads {
+        thread.asks.clear();
+    }
+    shown.receive_graph(graph.clone());
+    assert!(!has_panel(&mut shown) && !shown.shows("workflow-inspector"));
+    graph.threads[0].error = Some("The provider is not signed in.".into());
+    shown.receive_graph(graph);
+    assert!(has_panel(&mut shown) && shown.shows("workflow-inspector"));
+}
+
+#[gpui_kit::test]
 fn every_thread_opens_from_its_card(cx: &mut TestAppContext) {
     let mut shown = beside_runs(1200., cx);
     shown.click(ASKING_ROW);
@@ -144,8 +168,7 @@ fn every_thread_opens_from_its_card(cx: &mut TestAppContext) {
         }
         testing::receive_graph(coordination, graph);
     });
-    shown.cx.simulate_resize(size(px(1200.), px(1400.)));
-    shown.draw();
+    shown.resize(1200., 1400.);
     shown.click(COORDINATOR);
     for worker in WORKERS {
         shown.click(worker);

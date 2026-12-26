@@ -8,9 +8,9 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement as _,
-    KeyBinding, KeyUpEvent, Keystroke, Modifiers, Task, TestAppContext, VisualTestContext, Window,
-    px, size,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Pixels, Render,
+    Styled as _, Task, TestAppContext, VisualTestContext, Window, div, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
@@ -33,6 +33,7 @@ mod coordination;
 mod fan_out;
 mod first_frame;
 mod flow;
+mod heading;
 mod launcher;
 mod library;
 mod question;
@@ -279,7 +280,29 @@ impl Host for FakeHost {
     }
 }
 
-/// The page in a window `width` wide, focused as the app opens it.
+/// How wide the app's right panel is, beside the page.
+const PANEL: f32 = 360.;
+
+/// The page and the app's right panel, which leaves the page as wide while it is
+/// put away.
+struct Beside(Entity<WorkflowsPage>, Entity<Fake>);
+
+impl Render for Beside {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As in the app, no one else reads what the page gets here.
+        let panel = self.1.update(cx, |fake, cx| {
+            let (workflows, coordination) = (fake.workflows.as_ref(), fake.coordination.as_ref());
+            self.0.update(cx, |page, cx| {
+                page.render_inspector(workflows, coordination, window, cx)
+            })
+        });
+        let page = div().h_full().flex_1().min_w_0().child(self.0.clone());
+        let panel = div().h_full().w(px(PANEL)).children(panel);
+        div().flex().size_full().child(page).child(panel)
+    }
+}
+
+/// The page `width` wide in a window, focused as the app opens it.
 struct Shown<'a> {
     fake: Entity<Fake>,
     page: Entity<WorkflowsPage>,
@@ -310,15 +333,15 @@ impl<'a> Shown<'a> {
             let shown = cx.new(|cx| WorkflowsPage::new(host, window, cx));
             shown.read(cx).focus.clone().focus(window, cx);
             page = Some(shown.clone());
-            Root::new(shown, window, cx)
+            let beside = cx.new(|_| Beside(shown, fake.clone()));
+            Root::new(beside, window, cx)
         });
         let page = page.unwrap();
         page.update(cx, |_, cx| {
             cx.observe(&fake, |_, _, cx| cx.notify()).detach();
         });
-        cx.simulate_resize(size(px(width), px(500.)));
         let mut shown = Self { fake, page, cx };
-        shown.draw();
+        shown.resize(width, 500.);
         shown
     }
 
@@ -329,6 +352,12 @@ impl<'a> Shown<'a> {
         let run = Some(WorkflowRunId(run.into()));
         shown.change(|workflows| testing::open_workflow_run(workflows, run, now));
         shown
+    }
+
+    /// Gives the page another size.
+    fn resize(&mut self, width: f32, height: f32) {
+        self.cx.simulate_resize(size(px(width + PANEL), px(height)));
+        self.draw();
     }
 
     /// Draws until what the page measured and put off is taken in.
@@ -363,6 +392,39 @@ impl<'a> Shown<'a> {
         let center = bounds.unwrap_or_else(|| panic!("no {selector}")).center();
         self.cx.simulate_click(center, Modifiers::default());
         self.draw();
+    }
+
+    /// Opens the app's right panel, or puts it away.
+    fn toggle_panel(&mut self) {
+        self.page.update(self.cx, WorkflowsPage::toggle_inspector);
+        self.draw();
+    }
+
+    /// Where what is beside the flow shows, which scrolls by itself.
+    fn beside_flow(&mut self) -> Bounds<Pixels> {
+        self.page
+            .read_with(self.cx, |page, _| page.inspector.scroll().bounds())
+    }
+
+    /// Goes on with Tab to the button or the field `selector`.
+    fn tab_to(&mut self, selector: &'static str) {
+        let reached = (0..60).any(|_| {
+            self.press("tab");
+            let at = self.cx.debug_bounds(selector);
+            at.is_some() && self.focused() == at
+        });
+        assert!(reached, "Tab does not come to {selector}");
+    }
+
+    /// Where the button or the field is that has the focus, as far as the open
+    /// run has one.
+    fn focused(&mut self) -> Option<Bounds<Pixels>> {
+        let page = self.page.clone();
+        self.cx.update(|window, cx| {
+            let page = page.read(cx);
+            let mut stops = [&page.stops, &page.fixed].into_iter();
+            stops.find_map(|stops| Some(stops.focused(window, cx)?.1))
+        })
     }
 
     fn shows(&mut self, selector: &'static str) -> bool {
@@ -492,8 +554,7 @@ fn a_narrow_page_shows_the_list_or_the_run(cx: &mut TestAppContext) {
 
     // With room for both again, the run stands beside the list.
     shown.click("workflow-run-run-1");
-    shown.cx.simulate_resize(size(px(1000.), px(500.)));
-    shown.draw();
+    shown.resize(1000., 500.);
     assert_eq!(shown.listed(), [1, 3]);
     assert!(shown.shows("workflow-run-title"));
 }

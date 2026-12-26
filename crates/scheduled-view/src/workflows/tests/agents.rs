@@ -1,6 +1,6 @@
 //! Another agent for a step, under the pointer and the keyboard.
 
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::TestAppContext;
 use serde_json::json;
 use tern_backend::ConnectionStatus;
 use tern_protocol::shell::ModelSelection;
@@ -26,8 +26,7 @@ fn opus() -> ModelSelection {
 /// The page over `run`, large enough for all of it.
 fn on<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
     let mut shown = Shown::at(1000., run, cx);
-    shown.cx.simulate_resize(size(px(2200.), px(1400.)));
-    shown.draw();
+    shown.resize(2200., 1400.);
     shown
 }
 
@@ -107,8 +106,10 @@ fn the_keyboard_gives_all_steps_of_a_role_another_agent(cx: &mut TestAppContext)
     let mut shown = on("run-11", cx);
     shown.click("workflow-step-review-2");
     shown.pick_agent();
-    // Past the picker, the way back to the plan's agent and this step only.
-    shown.press("tab tab tab tab enter");
+    // Past the tabs, the picker, the way back to the plan's agent and this step
+    // only.
+    shown.tab_to(ROLE);
+    shown.press("enter");
     // The arrows stay off the steps while the keys are here.
     shown.press("down");
     assert_eq!(shown.picked().as_deref(), Some("review-2"));
@@ -169,14 +170,12 @@ fn a_failed_step_is_tried_again_by_another_agent(cx: &mut TestAppContext) {
     assert!(!shown.shows("workflow-pause"));
     // The card that says why the run paused leads to the step, also where that
     // is out of sight.
-    shown.cx.simulate_resize(size(px(1000.), px(420.)));
-    shown.draw();
+    shown.resize(1000., 420.);
     shown.click("workflow-retry");
-    let view = shown.page.read_with(shown.cx, |page, _| page.view);
+    let view = shown.beside_flow();
     let apply = shown.cx.debug_bounds(APPLY).unwrap();
     assert_eq!(apply.intersect(&view), apply);
-    shown.cx.simulate_resize(size(px(1000.), px(1400.)));
-    shown.draw();
+    shown.resize(1000., 1400.);
     assert_eq!(shown.picked().as_deref(), Some("implementation"));
     assert!(shown.picker_is_open());
     assert!(!shown.shows("workflow-retry"));

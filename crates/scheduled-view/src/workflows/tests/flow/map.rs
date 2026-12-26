@@ -72,7 +72,7 @@ fn a_flow_has_a_map_while_only_a_part_of_it_shows(cx: &mut TestAppContext) {
     for (width, height, has_map) in [
         (800., 900., true),
         (420., 900., true),
-        (200., 900., false),
+        (160., 900., false),
         (1000., 400., true),
         (1000., 260., false),
     ] {
