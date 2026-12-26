@@ -18,6 +18,7 @@ use tern_server_paths::access::{Identity, identity_at};
 use tokio::io::AsyncReadExt;
 
 use super::installation::Installation;
+use super::settings::GOOGLE_TOKEN_FILES;
 use crate::manifest::compatibility::broken_version_detail;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,10 +33,11 @@ pub type KeychainReader =
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LocalAuth {
     pub authenticated: bool,
+    /// The account eligible for a usage check, if the store supports one.
     pub account_key: Option<String>,
     pub email: Option<String>,
     pub label: Option<String>,
-    /// The token file it came from; none when it came from the Keychain.
+    /// The CLI token file that can be copied for a usage check.
     pub token_path: Option<PathBuf>,
     /// A digest of the stored sign-in, which tells a new `agy acp --login` apart from a sign-in
     /// agy refused; never the token itself.
@@ -91,7 +93,7 @@ pub(crate) fn parse_stored_token(raw: &str) -> Option<LocalAuth> {
 }
 
 /// `readLocalAgyAuth`: the Keychain entry agy keeps, unless tern's Keychain use is off or agy
-/// keeps its sign-in in a file; else the file under the user's profile.
+/// keeps its sign-in in a file; otherwise check the stores under the user's profile.
 pub(crate) async fn read_local_auth(
     environment: &HashMap<String, String>,
     gemini_home: &Path,
@@ -108,17 +110,59 @@ pub(crate) async fn read_local_auth(
     {
         return parsed;
     }
-    let token_path = gemini_home
-        .join("antigravity-cli")
-        .join("antigravity-oauth-token");
-    let read = tokio::fs::read(&token_path).await.ok();
-    match read.and_then(|raw| parse_stored_token(&String::from_utf8_lossy(&raw))) {
-        Some(parsed) => LocalAuth {
-            token_path: Some(token_path),
-            ..parsed
-        },
-        None => LocalAuth::default(),
+    let home = gemini_home.to_owned();
+    tokio::task::spawn_blocking(move || file_auth(&home))
+        .await
+        .unwrap_or_default()
+}
+
+fn file_auth(home: &Path) -> LocalAuth {
+    for folder in ["antigravity-cli", "antigravity-acp"] {
+        let dir = home.join(folder);
+        for name in GOOGLE_TOKEN_FILES {
+            let path = dir.join(name);
+            let cli = folder == "antigravity-cli" && name == GOOGLE_TOKEN_FILES[0];
+            if let Some(mut auth) = read_store(&path, cli) {
+                if cli {
+                    auth.token_path = Some(path);
+                } else {
+                    // Don't copy a Unified or ACP store into a CLI home for `agy usage`.
+                    auth.account_key = None;
+                }
+                return auth;
+            }
+        }
     }
+    LocalAuth::default()
+}
+
+fn read_store(path: &Path, cli: bool) -> Option<LocalAuth> {
+    use super::identity::MAX_STORE_BYTES;
+    use std::io::Read;
+
+    // Preserve links to the original CLI file. Don't follow links at new probe locations.
+    let resolved;
+    let path = if cli {
+        resolved = tern_server_paths::canonicalize(path).ok()?;
+        &resolved
+    } else {
+        if !path.parent()?.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        path
+    };
+    let file = tern_server_paths::access::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = String::new();
+    file.take(MAX_STORE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_STORE_BYTES {
+        return None;
+    }
+    parse_stored_token(&raw)
 }
 
 /// `readLocalAgyVersion`: the first word `agy --version` prints, or none when it fails.
@@ -330,6 +374,93 @@ impl Rejections {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FILE: &str =
+        r#"{"token":{"access_token":"fake-file"},"id_token_email":"file@example.invalid"}"#;
+
+    #[tokio::test]
+    async fn existing_sign_in_checks_each_store_but_only_copies_the_cli_token_for_usage() {
+        let home = tempfile::tempdir().unwrap();
+        let malformed: KeychainReader = Arc::new(|| Box::pin(async { Some("invalid".into()) }));
+        for folder in ["antigravity-cli", "antigravity-acp"] {
+            let dir = home.path().join(folder);
+            std::fs::create_dir(&dir).unwrap();
+            for name in GOOGLE_TOKEN_FILES {
+                let path = dir.join(name);
+                std::fs::write(&path, FILE).unwrap();
+                let auth = read_local_auth(&HashMap::new(), home.path(), Some(&malformed)).await;
+                assert!(auth.authenticated, "{folder}/{name}");
+                assert_eq!(auth.email.as_deref(), Some("file@example.invalid"));
+                let cli = folder == "antigravity-cli" && name == "antigravity-oauth-token";
+                assert_eq!(auth.account_key.is_some(), cli);
+                assert_eq!(auth.token_path.as_ref(), cli.then_some(&path));
+                std::fs::write(path, "invalid").unwrap();
+            }
+        }
+        let auth = read_local_auth(&HashMap::new(), home.path(), None).await;
+        assert_eq!(auth, LocalAuth::default());
+    }
+
+    #[tokio::test]
+    async fn file_mode_skips_the_keychain_and_prefers_the_original_cli_file() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("antigravity-cli");
+        std::fs::create_dir(&cli).unwrap();
+        let original = cli.join("antigravity-oauth-token");
+        std::fs::write(&original, FILE).unwrap();
+        std::fs::write(cli.join("antigravity-oauth-token-unified"), FILE).unwrap();
+        let forbidden: KeychainReader = Arc::new(|| panic!("unexpected keychain lookup"));
+        for (name, value) in [
+            ("TERN_KEYCHAIN", "off"),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", " True "),
+        ] {
+            let env = HashMap::from([(name.to_owned(), value.to_owned())]);
+            let auth = read_local_auth(&env, home.path(), Some(&forbidden)).await;
+            assert_eq!(auth.token_path.as_ref(), Some(&original));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_keychain_wins_over_a_stale_file_without_keeping_the_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("antigravity-cli");
+        std::fs::create_dir(&cli).unwrap();
+        std::fs::write(cli.join("antigravity-oauth-token"), FILE).unwrap();
+        let reader: KeychainReader = Arc::new(|| {
+            Box::pin(async {
+                Some(r#"{"token":{"refresh_token":"fake-secret"},"id_token_email":"key@example.invalid"}"#.into())
+            })
+        });
+        let auth = read_local_auth(&HashMap::new(), home.path(), Some(&reader)).await;
+        assert_eq!(auth.email.as_deref(), Some("key@example.invalid"));
+        assert!(auth.token_path.is_none());
+        assert!(!format!("{auth:?}").contains("fake-secret"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_store_locations_ignore_links_and_oversized_files() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("antigravity-cli");
+        let other = home.path().join("other");
+        std::fs::create_dir(&cli).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let target = other.join("antigravity-oauth-token");
+        std::fs::write(&target, FILE).unwrap();
+        symlink(&other, home.path().join("antigravity-acp")).unwrap();
+        symlink(&target, cli.join("antigravity-oauth-token-unified")).unwrap();
+        std::fs::write(
+            cli.join("antigravity-oauth-token-unified-session"),
+            format!("{FILE}{}", " ".repeat(1024 * 1024)),
+        )
+        .unwrap();
+        assert_eq!(file_auth(home.path()), LocalAuth::default());
+        let original = cli.join("antigravity-oauth-token");
+        symlink(&target, &original).unwrap();
+        assert_eq!(file_auth(home.path()).token_path, Some(original));
+    }
 
     #[test]
     fn a_stored_sign_in_reads_as_its_account_without_its_token() {
