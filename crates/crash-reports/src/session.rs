@@ -569,10 +569,13 @@ mod tests {
             assert!(!marker.exists());
         }
         assert_eq!(store::unread(folder.path()), []);
-        // What an older, longer marker leaves behind a run is not read.
+        // What an older, longer marker leaves behind a run is not read. The
+        // made-up run has a fixed date, so the computer's start has one too:
+        // this computer's own may be later, which makes it a restart.
         let run = serde_json::to_string(&testing::run()).unwrap();
         fs::write(&marker, run + "\n}").unwrap();
-        begin(folder.path()).end();
+        collect(folder.path(), Some(testing::START), &Redactor::default()).unwrap();
+        assert!(!marker.exists());
         assert_eq!(store::unread(folder.path()).len(), 1);
     }
 
