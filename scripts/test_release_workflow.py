@@ -19,8 +19,8 @@ WORKFLOW = ROOT / ".github/workflows/release.yml"
 WINDOWS_WORKFLOW = ROOT / ".github/workflows/release-windows.yml"
 LINUX_WORKFLOW = ROOT / ".github/workflows/release-linux.yml"
 MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
-CUT_WORKFLOW = ROOT / ".github/workflows/cut-release.yml"
-TAG_WORKFLOW = ROOT / ".github/workflows/tag-release.yml"
+CUT_WORKFLOW = ROOT / ".github/workflows/release-cut.yml"
+TAG_WORKFLOW = ROOT / ".github/workflows/release-tag.yml"
 TABLE = ROOT / ".github/release-platforms.json"
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
@@ -288,13 +288,13 @@ class PlatformContract(unittest.TestCase):
         ])
 
     def test_windows_pc_artifacts_are_separate_from_the_release_handoff(self):
-        workflow = ROOT / ".github/workflows/windows-zip.yml"
+        workflow = ROOT / ".github/workflows/ci-windows-package.yml"
         text = workflow.read_text()
         self.assertIn("  contents: read", text)
         self.assertNotIn(": write", text)
         self.assertNotIn("secrets.", text)
         self.assertIn("persist-credentials: false", text)
-        job = job_lines(workflow, "zip")
+        job = job_lines(workflow, "package")
         self.assertIn("          name: tern-windows-x86_64", job)
         artifact = job.index("          name: tern-windows-installer-test")
         self.assertLess(job.index("        run: ./scripts/check-windows-installer.ps1"), artifact)
@@ -1092,7 +1092,7 @@ class MilestoneRollover(unittest.TestCase):
 
 
 class CutRelease(unittest.TestCase):
-    """cut-release.yml: when it refuses to start and what it opens."""
+    """release-cut.yml: when it refuses to start and what it opens."""
 
     check = workflow_step("Check that main has a release to cut", CUT_WORKFLOW)
     refusal = staticmethod(check["refusal"])
@@ -1184,7 +1184,7 @@ class CutRelease(unittest.TestCase):
 
     def test_a_failed_stage_says_what_it_left_and_what_to_do(self):
         for failing, left, next_step in [
-            ("ref", "Nothing was created", "Run Cut release again"),
+            ("ref", "Nothing was created", "Run **Release: Cut** again"),
             ("commit", "exists without the version commit", "Delete `chore/release-1.20261219.0`"),
             ("pull", "holds the version commit", "by hand"),
         ]:
@@ -1223,7 +1223,7 @@ class FakeCutGitHub:
 
 
 class TagRelease(unittest.TestCase):
-    """tag-release.yml: which pushes create a tag, and when the tag is refused."""
+    """release-tag.yml: which pushes create a tag, and when the tag is refused."""
 
     find = workflow_step("Find a release commit in the push", TAG_WORKFLOW)
     release_version = staticmethod(find["release_version"])

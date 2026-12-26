@@ -1,4 +1,4 @@
-name: Linux packages
+name: "Release: Linux"
 
 on:
   workflow_call:

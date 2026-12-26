@@ -1,4 +1,4 @@
-name: macOS
+name: "CI: macOS"
 
 # tern's checks on macOS: the crates a change affects, the client's and the
 # server's together, pass clippy with -D warnings, which compiles every

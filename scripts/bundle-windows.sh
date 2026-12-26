@@ -5,9 +5,9 @@
 # Node: the person installs it (docs/windows.md).
 #
 # Runs on Windows x86_64 in Git Bash, with the MSVC toolchain, and with Node
-# and its npm to pack the adapter. CI makes the zip with it
-# (.github/workflows/windows-zip.yml), and scripts/smoke-windows.py checks the
-# folder.
+# and its npm to pack the adapter. CI makes the package with it
+# (.github/workflows/ci-windows-package.yml), and scripts/smoke-windows.py
+# checks the folder.
 #
 # usage: scripts/bundle-windows.sh <new output folder>
 set -euo pipefail
@@ -20,7 +20,7 @@ cd "$root"
 cargo="${CARGO:-cargo}"
 host="$(rustc -vV | sed -n 's/^host: //p')"
 if [[ "$host" != x86_64-pc-windows-msvc ]]; then
-	echo "Build the Windows zip on Windows x86_64 with the MSVC toolchain, not $host." >&2
+	echo "Build the Windows package on Windows x86_64 with the MSVC toolchain, not $host." >&2
 	exit 1
 fi
 mkdir "$out"

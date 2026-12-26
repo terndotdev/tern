@@ -44,7 +44,7 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 | `release tag creation` | tags `v1.*` | Blocks creating a tag, except for a repository admin and the release app, which bypass it always. |
 
 - The queue writes its entries on `gh-readonly-queue/main/**`. Removing that from `branch names` makes the queue drop every pull request at once ([CI](ci.md#the-merge-queue)).
-- `crate-map` holds the README's crate map, which `.github/workflows/crate-map.yml` redraws after each push to `main`.
+- `crate-map` holds the README's crate map, which `.github/workflows/repo-crate-map.yml` redraws after each push to `main`.
 - `check` is the one status that stands for every CI job, so jobs can change without changing the ruleset ([CI](ci.md)).
 - A release tag is the release milestone's version `1.YYYYMMDD.N` with a `v` in front, such as `v1.20261219.0` ([Versions and releases](../CLAUDE.md#versions-and-releases)). Both tag rulesets match `v1.*`, and `release.yml` refuses a tag that is not exactly that form.
 
@@ -53,12 +53,12 @@ Branches and release tags are guarded by repository rulesets, not by classic bra
 - `release` holds the secrets that sign a release ([Releases](release.md#signing-in-ci)). Only `v*` tags can deploy to it, and a run waits for a required reviewer, a maintainer, who may approve their own run. Only the `release-<id>` signing jobs in `release.yml` name it, so pull requests, the merge queue and manual runs never read its secrets.
 - Its secrets are `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER` and `RELEASE_SIGNING_PRIVATE_KEY`. Each is also kept outside GitHub, since no Developer ID certificate can be created once the Apple Developer Program membership ends.
 
-- `release-cut` holds the release app's credentials ([Release app](#release-app)). Only `main` can deploy to it, and it has no required reviewer: running **Cut release** is the maintainer's decision, and **Tag release** must tag the release commit as soon as it lands. Only `cut-release.yml`'s `cut` job and `tag-release.yml`'s `tag` job name it.
+- `release-cut` holds the release app's credentials ([Release app](#release-app)). Only `main` can deploy to it, and it has no required reviewer: running **Release: Cut** is the maintainer's decision, and **Release: Tag** must tag the release commit as soon as it lands. Only `release-cut.yml`'s `cut` job and `release-tag.yml`'s `tag` job name it.
 - Its secrets are `RELEASE_APP_CLIENT_ID`, the app's client ID, and `RELEASE_APP_PRIVATE_KEY`, a private key generated for the app, in PEM. They are not repository secrets and not in `release`, so a signing job never holds them and a release job never holds the signing keys.
 
 ## Release app
 
-A GitHub App, `terndotdev release` (app ID 6297514; `tern release` was taken), cuts releases for **Cut release** and **Tag release** ([Releases](release.md#cutting-a-release)). It exists because GitHub starts no workflow for what the built-in token does: a pull request the token opened would never run `check`, and a tag it pushed would never start `release.yml`.
+A GitHub App, `terndotdev release` (app ID 6297514; `tern release` was taken), cuts releases for **Release: Cut** and **Release: Tag** ([Releases](release.md#cutting-a-release)). It exists because GitHub starts no workflow for what the built-in token does: a pull request the token opened would never run `check`, and a tag it pushed would never start `release.yml`.
 
 - It is owned by `terndotdev` and installed on `tern` only. It has no webhook and no user authorization.
 - Repository permissions: Contents read and write, to create the release branch, its commit and the tag; Pull requests read and write, to open the release pull request and turn on its auto-merge. Nothing else. Metadata read comes with every app.
@@ -70,5 +70,5 @@ A GitHub App, `terndotdev release` (app ID 6297514; `tern release` was taken), c
 ## GitHub Actions
 
 - The built-in token is read-only by default, and it cannot approve pull requests. A workflow asks for more in its own `permissions`, and only the jobs that need it get it ([CI](ci.md)).
-- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its publish job holds write access, and the Cut release and Tag release workflows pin `actions/create-github-app-token` by commit, since it holds the release app's private key.
+- Every action is allowed. Workflows refer to actions by major version tag, and Dependabot keeps them current. The release workflow pins `actions/download-artifact` by commit, since its publish job holds write access, and the **Release: Cut** and **Release: Tag** workflows pin `actions/create-github-app-token` by commit, since it holds the release app's private key.
 - Dependabot opens security updates and grouped monthly version updates for cargo and GitHub Actions (`.github/dependabot.yml`).

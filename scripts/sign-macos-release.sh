@@ -14,9 +14,9 @@
 # - packs <output dir>/tern-macos-arm64.zip and latest-macos.json from the
 #   signed app with scripts/bundle-macos-zip.sh, for the curl installer and the
 #   in-app updater, and adds the installer, install-macos.sh.
-# The macOS release workflow runs it in its sign job, on the app its build job
-# tested (.github/workflows/release-macos.yml). SHA256SUMS-macos and its
-# signature are scripts/sign-release-checksums.sh's.
+# The release-macos job in release.yml runs it, on the app the Release: macOS
+# workflow built and tested (.github/workflows/release-macos.yml).
+# SHA256SUMS-macos and its signature are scripts/sign-release-checksums.sh's.
 #
 # The secrets come from the environment, as the `release` environment gives
 # them:

@@ -1,4 +1,4 @@
-name: Cut release
+name: "Release: Cut"
 
 # The button that starts a release (docs/release.md, "Cutting a release").
 # `check` refuses to start unless main has something new to release and no
@@ -6,7 +6,7 @@ name: Cut release
 # scripts/bump-version.sh, commits it to chore/release-<version> through the
 # API, so GitHub signs it, opens `chore(release): <version>` and turns on
 # auto-merge, so the merge queue merges it once `check` and `codex-review`
-# pass. tag-release.yml then tags the commit the queue squashed, and the tag
+# pass. release-tag.yml then tags the commit the queue squashed, and the tag
 # starts release.yml.
 #
 # `cut` writes with the release app's token from the `release-cut`
@@ -19,7 +19,7 @@ on:
 
 # A second run waits for the first and then finds its pull request open.
 concurrency:
-  group: cut-release
+  group: release-cut
   cancel-in-progress: false
 
 permissions: {}
@@ -58,24 +58,24 @@ jobs:
               release tooling are titled `chore(release): ` too.
               """
               if ref != "refs/heads/main":
-                  return (f"Cut release runs only on main, and this run is on {ref}.",
+                  return (f"Release: Cut runs only on main, and this run is on {ref}.",
                           "Run it again with `main` selected under **Use workflow from**.")
               for pull in pulls:
                   if RELEASE_TITLE.fullmatch(pull["title"]) or pull["branch"].startswith("chore/release-1."):
                       return (f"Release pull request #{pull['number']} is already open: {pull['url']}",
                               "Let it merge through the queue, which tags it, or close it and delete its branch. "
-                              "Then run Cut release again.")
+                              "Then run **Release: Cut** again.")
               short = head["sha"][:12]
               released = sorted(name for name, commit in tags.items() if commit == head["sha"])
               if released:
                   return (f"main's head {short} is already released as {', '.join(released)}, "
                           "so there is nothing new to release.",
-                          "Merge what the next release ships first, then run Cut release again.")
+                          "Merge what the next release ships first, then run **Release: Cut** again.")
               release = RELEASE_TITLE.fullmatch(head["title"])
               if release:
-                  return (f"main's head {short} is the release commit for {release[1]}, and Tag release has not "
+                  return (f"main's head {short} is the release commit for {release[1]}, and Release: Tag has not "
                           "tagged it yet.",
-                          "Wait for the Tag release run on that commit. If it failed, its summary says what to do "
+                          "Wait for the **Release: Tag** run on that commit. If it failed, its summary says what to do "
                           "next (docs/release.md, \"Cutting a release\").")
               return None
 
@@ -110,17 +110,17 @@ jobs:
                   nodes = api("graphql", "-f", f"query={TAGS}", "-f", f"owner={owner}", "-f",
                               f"name={name}")["data"]["repository"]["refs"]["nodes"]
               except (subprocess.SubprocessError, KeyError, ValueError) as error:
-                  summary("## Cut release did not start\n\n"
+                  summary("## Release: Cut did not start\n\n"
                           f"It could not read main, its open pull requests or its tags: {error}\n\n"
-                          "Run Cut release again. If this repeats, check [GitHub's status](https://www.githubstatus.com).")
+                          "Run **Release: Cut** again. If this repeats, check [GitHub's status](https://www.githubstatus.com).")
                   sys.exit(f"Could not read the repository: {error}")
               tags = {node["name"]: node["target"].get("target", node["target"])["oid"]
                       for node in nodes if node["name"].startswith("v")}
               why = refusal(os.environ["GITHUB_REF"], head, pulls, tags)
               if why:
                   reason, next_step = why
-                  summary(f"## Cut release did not start\n\n{reason}\n\n**What to do:** {next_step}")
-                  print(f"::error title=Cut release did not start::{reason}")
+                  summary(f"## Release: Cut did not start\n\n{reason}\n\n**What to do:** {next_step}")
+                  print(f"::error title=Release: Cut did not start::{reason}")
                   sys.exit(1)
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                   print(f"base={head['sha']}", file=out)
@@ -206,8 +206,8 @@ jobs:
                   plan = f"No milestone is named `1.{day}.0`."
               return (f"Sets the workspace version to `{version}` for the release of {date} (KST).\n\n"
                       f"{plan}\n\n"
-                      f"Opened by [Cut release]({run_url}). Auto-merge is on, so the merge queue merges this once "
-                      "`check` and `codex-review` pass. Tag release then tags the squashed commit "
+                      f"Opened by [Release: Cut]({run_url}). Auto-merge is on, so the merge queue merges this once "
+                      "`check` and `codex-review` pass. **Release: Tag** then tags the squashed commit "
                       f"`v{version}`, which starts `release.yml` (docs/release.md, \"Cutting a release\").\n")
 
           class GitHub:
@@ -243,7 +243,7 @@ jobs:
                                  "version.", "Check how main's version fell behind its tags before cutting again.")
                   if gh.api(f"repos/{gh.repo}/git/ref/heads/{branch}", missing=True):
                       raise Stop(stage, f"The branch {branch} already exists from an earlier run.",
-                                 f"If no open pull request uses it, delete `{branch}` and run Cut release again.")
+                                 f"If no open pull request uses it, delete `{branch}` and run **Release: Cut** again.")
                   milestones = [m for page in gh.api(f"repos/{gh.repo}/milestones?state=all&per_page=100",
                                                      "--paginate", "--slurp") for m in page]
                   milestone = next((m for m in milestones if m["title"] == milestone_title), None)
@@ -286,11 +286,11 @@ jobs:
                       "Turn on auto-merge": "The release pull request is open.",
                   }[stage]
                   next_step = {
-                      "Check the release is new": "Run Cut release again.",
-                      "Create the release branch": "Run Cut release again.",
-                      "Commit the version": f"Delete `{branch}` and run Cut release again.",
+                      "Check the release is new": "Run **Release: Cut** again.",
+                      "Create the release branch": "Run **Release: Cut** again.",
+                      "Commit the version": f"Delete `{branch}` and run **Release: Cut** again.",
                       "Open the release pull request": f"Open `{title}` from `{branch}` by hand, or delete the branch "
-                                                       "and run Cut release again.",
+                                                       "and run **Release: Cut** again.",
                       "Turn on auto-merge": "Turn on auto-merge on the pull request by hand.",
                   }[stage]
                   raise Stop(stage, f"{detail.strip()} {left}", next_step) from error
@@ -304,12 +304,12 @@ jobs:
                   try:
                       url = cut(GitHub(repo), version, os.environ["BASE"], run_url)
                   except Stop as stop:
-                      print(f"## Cut release stopped at: {stop.stage}\n\n{stop.reason}\n\n"
+                      print(f"## Release: Cut stopped at: {stop.stage}\n\n{stop.reason}\n\n"
                             f"**What to do:** {stop.next_step}", file=out)
-                      print(f"::error title=Cut release stopped at: {stop.stage}::{stop.reason}")
+                      print(f"::error title=Release: Cut stopped at: {stop.stage}::{stop.reason}")
                       sys.exit(1)
                   print(f"## Release pull request for {version}\n\n{url}\n\n"
-                        "The merge queue merges it once `check` and `codex-review` pass, and Tag release tags it. "
+                        "The merge queue merges it once `check` and `codex-review` pass, and **Release: Tag** tags it. "
                         "Then approve the `release` environment when release.yml asks.", file=out)
 
           if __name__ == "__main__":
@@ -325,7 +325,7 @@ jobs:
           # shellcheck disable=SC2016 # The text names `files` and steps, not variables.
           if [[ "$CHECKOUT" == failure ]]; then
             stage='Check out main'
-            next='Run Cut release again.'
+            next='Run **Release: Cut** again.'
           elif [[ "$VERSION" == failure ]]; then
             stage='Compute the next version'
             next='Read the step log. Run `scripts/bump-version.sh` on main locally to see the same error.'
@@ -335,4 +335,4 @@ jobs:
           else
             exit 0
           fi
-          printf '## Cut release stopped at: %s\n\n**What to do:** %s\n' "$stage" "$next" >> "$GITHUB_STEP_SUMMARY"
+          printf '## Release: Cut stopped at: %s\n\n**What to do:** %s\n' "$stage" "$next" >> "$GITHUB_STEP_SUMMARY"

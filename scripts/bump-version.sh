@@ -2,7 +2,7 @@
 # Sets the workspace version to 1.<YYYYMMDD>.<n> using today's date in Korea
 # (KST), the time zone releases are dated and planned in (CLAUDE.md).
 # n starts at 0 each day and counts up for later releases on the same day.
-# It runs on macOS and Linux alike: the Cut release workflow runs it on Linux
+# It runs on macOS and Linux alike: the Release: Cut workflow runs it on Linux
 # (docs/release.md, "Cutting a release").
 set -euo pipefail
 

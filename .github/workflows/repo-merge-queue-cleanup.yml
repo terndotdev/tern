@@ -1,4 +1,4 @@
-name: Merge queue cleanup
+name: "Repo: Merge queue cleanup"
 
 # Cancels the CI runs of merge queue entries that are gone (docs/ci.md, "Runs
 # of destroyed entries"). When an entry fails or leaves the queue, GitHub
@@ -9,9 +9,9 @@ name: Merge queue cleanup
 # GitHub announces this as `merge_group`'s `destroyed`, but only to webhooks:
 # Actions starts a workflow for `checks_requested` alone, and would run the
 # queued code's copy of this file with a token that can cancel runs. So each
-# start of CI runs this file from `main` instead, as codex-review.yml does: the
-# rebuilt entries start CI seconds after the old refs are deleted, and any other
-# run that starts wants the runners too. It reads which entries exist, not
+# start of CI runs this file from `main` instead, as repo-codex-review.yml does:
+# the rebuilt entries start CI seconds after the old refs are deleted, and any
+# other run that starts wants the runners too. It reads which entries exist, not
 # what the event says, so one run covers every entry destroyed before it.
 #
 # The job can cancel runs, so it never checks out or runs code from a pull
@@ -26,7 +26,7 @@ permissions: {}
 # Entries rebuilt together start CI together. One run waits for the one before
 # it, and a newer one takes the place of the one waiting.
 concurrency:
-  group: merge-queue-cleanup
+  group: repo-merge-queue-cleanup
   cancel-in-progress: false
 
 jobs:

@@ -1,4 +1,4 @@
-name: Codex review
+name: "Repo: Codex review"
 
 # Publishes the `codex-review` status that `main` requires (docs/ci.md). Every
 # trigger runs this file from `main` with a token that can write statuses, so
@@ -21,9 +21,9 @@ name: Codex review
 # it would hold the draft's required checks until it is marked ready. It still
 # gets success when a clean review covers its head.
 #
-# Cut release's pull request gets success without a review: it changes only the
-# release version, the release workflow builds and tests that commit on its
-# tag, and Codex does not review a pull request an app opened.
+# The pull request Release: Cut opens gets success without a review: it changes
+# only the release version, the release workflow builds and tests that commit
+# on its tag, and Codex does not review a pull request an app opened.
 on:
   workflow_run:
     workflows: [CI]
@@ -66,7 +66,7 @@ jobs:
       # in this repository. A fork's pull request is grouped by its head commit.
       # A queue entry is grouped by its own commit, so a review finishing on its
       # pull request at the same moment never cancels the entry's status.
-      group: codex-review-${{ github.event.workflow_run.event == 'merge_group' && format('queue-{0}', github.event.workflow_run.head_sha) || github.event.issue.number || inputs.pull-request || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
+      group: repo-codex-review-${{ github.event.workflow_run.event == 'merge_group' && format('queue-{0}', github.event.workflow_run.head_sha) || github.event.issue.number || inputs.pull-request || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
       cancel-in-progress: true
     steps:
       - uses: actions/github-script@v9
@@ -231,10 +231,10 @@ jobs:
               ...status, state: 'success', description, target_url: summary.html_url,
             });
 
-            // Whether a pull request is Cut release's: opened by the release app from its
-            // branch in this repository, and changing nothing but `version = "1.YYYYMMDD.N"`
-            // lines in Cargo.toml and Cargo.lock, every one from the same old version to the
-            // same new one. Anything else is reviewed as usual, whoever opened it.
+            // Whether a pull request is one that Release: Cut opened. The release app opened it
+            // from its branch in this repository, and it changes nothing but
+            // `version = "1.YYYYMMDD.N"` lines in Cargo.toml and Cargo.lock, every one from the
+            // same old version to the same new one. Anything else is reviewed as usual, whoever opened it.
             async function isReleaseVersionBump(pr) {
               if (pr.user?.login !== 'terndotdev-release[bot]' || pr.user?.type !== 'Bot'
                   || pr.head.repo?.full_name !== `${repo.owner}/${repo.repo}`

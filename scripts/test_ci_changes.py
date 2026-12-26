@@ -194,7 +194,7 @@ CARGO = ["Cargo.toml", "Cargo.lock"]
 
 
 class VersionBump(unittest.TestCase):
-    """Cut release's pull request needs no job, and nothing else passes for one."""
+    """The pull request Release: Cut opens needs no job, and nothing else passes for one."""
 
     def test_a_release_version_bump_needs_no_job(self):
         self.assertTrue(ci_changes.version_bump_only(CARGO, BUMP))
@@ -390,7 +390,7 @@ class PullRequest(unittest.TestCase):
             ".cargo/config.toml",
             "clippy.toml",
             ".github/workflows/ci.yml",
-            ".github/workflows/macos.yml",
+            ".github/workflows/ci-macos.yml",
             "scripts/ci-changes.py",
             "scripts/ci-rust.sh",
             "scripts/macos_code.py",

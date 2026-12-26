@@ -1,4 +1,4 @@
-name: Tag release
+name: "Release: Tag"
 
 # Tags the release commit once the merge queue lands it on main
 # (docs/release.md, "Cutting a release"). `find` reads the push without
@@ -88,7 +88,7 @@ jobs:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                   if len(candidates) > 1:
                       found = ", ".join(f"{sha[:12]} ({version})" for sha, version in candidates)
-                      print(f"## Tag release found more than one release commit\n\n{found}\n\n"
+                      print(f"## Release: Tag found more than one release commit\n\n{found}\n\n"
                             "**What to do:** Tag the one that should ship by hand (docs/release.md, "
                             "\"Cutting a release\").", file=summary)
                       sys.exit("More than one release commit in one push")
@@ -98,12 +98,12 @@ jobs:
                       why = check_release(version, parents, manifest_at(repo, commit),
                                           manifest_at(repo, parents[0]) if parents else "")
                   except (subprocess.SubprocessError, KeyError, ValueError) as error:
-                      print(f"## Tag release could not read {commit[:12]}\n\n{error}\n\n"
+                      print(f"## Release: Tag could not read {commit[:12]}\n\n{error}\n\n"
                             "**What to do:** Re-run this job. If it fails again, tag the commit by hand "
                             "(docs/release.md, \"Cutting a release\").", file=summary)
                       sys.exit(f"Could not read the release commit: {error}")
                   if why:
-                      print(f"## Tag release did not tag {commit[:12]}\n\nIts title releases {version}, but {why}.\n\n"
+                      print(f"## Release: Tag did not tag {commit[:12]}\n\nIts title releases {version}, but {why}.\n\n"
                             "**What to do:** If it should be a release, fix the version in a new release pull request "
                             "(docs/release.md, \"Cutting a release\").", file=summary)
                       print(f"::warning title=Not a release commit::{commit[:12]} is titled for {version}, but {why}.")
@@ -123,7 +123,7 @@ jobs:
     environment: release-cut
     # Never two tag runs at once, so a retry and a new run cannot both create a tag.
     concurrency:
-      group: tag-release
+      group: release-tag
       cancel-in-progress: false
     permissions: {}
     steps:
@@ -219,11 +219,11 @@ jobs:
                   except (subprocess.SubprocessError, RuntimeError, KeyError, ValueError) as error:
                       action, message = "refuse", f"GitHub refused the tag: {error}"
                   if action == "refuse":
-                      print(f"## Tag release did not tag {version}\n\n{message}\n\n**What to do:** If v{version} "
+                      print(f"## Release: Tag did not tag {version}\n\n{message}\n\n**What to do:** If v{version} "
                             "does not exist, re-run this job, or tag the release commit by hand. If it exists on "
                             "another commit, cut a new release with the next number (docs/release.md, "
                             "\"Cutting a release\").", file=summary)
-                      print(f"::error title=Tag release did not tag {version}::{message}")
+                      print(f"::error title=Release: Tag did not tag {version}::{message}")
                       sys.exit(1)
                   print(f"## v{version}\n\n{message}", file=summary)
 
@@ -233,6 +233,6 @@ jobs:
         if: failure() && steps.app.outcome == 'failure'
         run: |
           # shellcheck disable=SC2016 # The text names environment secrets, not variables.
-          printf '%s\n' "## Tag release stopped at: Create the release app's token" '' \
+          printf '%s\n' "## Release: Tag stopped at: Create the release app's token" '' \
             '**What to do:** Check that the release app is installed on this repository and that the `release-cut` environment holds `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY` (docs/repository.md, "Environments"). Then re-run this job, or tag the release commit by hand (docs/release.md, "Cutting a release").' \
             >> "$GITHUB_STEP_SUMMARY"

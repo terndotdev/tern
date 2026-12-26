@@ -1,4 +1,4 @@
-name: Crate map
+name: "Repo: Crate map"
 
 # Draws the README's map of the code (scripts/crate-map.py) after each push to
 # main and keeps it as the one commit of the `crate-map` branch, so the map
@@ -11,11 +11,11 @@ on:
       - "bridge/**"
       - "Cargo.toml"
       - "scripts/crate-map.py"
-      - ".github/workflows/crate-map.yml"
+      - ".github/workflows/repo-crate-map.yml"
   workflow_dispatch:
 
 concurrency:
-  group: crate-map
+  group: repo-crate-map
   cancel-in-progress: true
 
 permissions:
