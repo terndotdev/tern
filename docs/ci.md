@@ -4,6 +4,22 @@ CI is tern's last line of defense. Whatever can break what a user installs is ca
 
 `.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/ci-macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/repo-merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/release-cut.yml` runs by hand and `.github/workflows/release-tag.yml` after a push to `main` ([Release: Cut and Release: Tag](#release-cut-and-release-tag)). `.github/workflows/ci-benchmarks.yml` runs by hand ([CI: Benchmarks](#ci-benchmarks)).
 
+## Workflow names
+
+Every workflow under `.github/workflows/` belongs to one of three categories, which its filename and its display name (`name:`) both start with:
+
+| Category | File | `name:` | Workflows |
+| --- | --- | --- | --- |
+| CI: checks, builds and measurements of a change | `ci-<role>.yml` | `CI: <Role>` | `ci-macos.yml`, `ci-windows-package.yml`, `ci-benchmarks.yml` |
+| Release: cutting a release and building what it ships | `release-<role>.yml` | `Release: <Role>` | `release-cut.yml`, `release-tag.yml`, `release-macos.yml`, `release-linux.yml`, `release-windows.yml` |
+| Repo: automation that keeps the repository itself in order | `repo-<role>.yml` | `Repo: <Role>` | `repo-codex-review.yml`, `repo-merge-queue-cleanup.yml`, `repo-crate-map.yml` |
+
+- **Role.** The filename has it in lowercase words joined by hyphens, and the display name in the same words, with a capital first letter unless the word is a name such as macOS: `repo-merge-queue-cleanup.yml` is `Repo: Merge queue cleanup`. The colon makes YAML need quotes around the display name.
+- **Entry points.** `ci.yml` (`CI`) and `release.yml` (`Release`) start their category and have no role. Keep both display names: `repo-codex-review.yml` and `repo-merge-queue-cleanup.yml` start on `workflows: [CI]`, and under another name CI would no longer start them.
+- **Platform releases.** `release-<id>.yml` takes the platform's `id` from `.github/release-platforms.json` ([Releases](release.md#platform-contract)).
+- **Concurrency groups.** A workflow's group is its filename without `.yml`, followed by what tells its runs apart when they may run side by side, such as `ci-windows-package-${{ github.ref }}`.
+- **Required statuses.** The ruleset requires `check`, a job in `ci.yml`, and `codex-review`, a commit status `repo-codex-review.yml` publishes. Neither is a workflow's name, so renaming a workflow leaves both as they are.
+
 ## The required check
 
 `main` requires the CI status `check`. It needs every other job in `ci.yml`, and it passes when each check the change needs passed. Merge queue entries skip **macos** (which runs post-merge on pushes to `main`), while a pull request that selects **macos** still requires it to pass. A macOS job that ran and failed always fails `check`. CI jobs can be added, split or renamed without changing how the ruleset refers to `check`.
