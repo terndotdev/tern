@@ -209,16 +209,21 @@ fn failure(failure: &ReadFailure) -> Failure<'_> {
 }
 
 impl PullRequestWatches {
-    /// Starts the sweeps: one now, then `SWEEP` after each ends.
-    pub fn start(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
-        let watches = Arc::new(Self {
+    /// The watches without their timer, which a test sweeps itself.
+    pub fn new(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
+        Arc::new(Self {
             threads,
             source_control,
             state: Mutex::default(),
             reported_poison: AtomicBool::new(false),
             passes: tokio::sync::Mutex::new(false),
             writes: Arc::default(),
-        });
+        })
+    }
+
+    /// Starts the sweeps: one now, then `SWEEP` after each ends.
+    pub fn start(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
+        let watches = Self::new(threads, source_control);
         let sweeper = watches.clone();
         tokio::spawn(async move {
             loop {

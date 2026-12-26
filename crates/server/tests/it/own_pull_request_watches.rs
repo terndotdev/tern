@@ -122,7 +122,8 @@ impl Hub {
     }
 }
 
-/// A server with a thread that watches the pull request until it merges, and its sweeps.
+/// A server with a thread that watches the pull request until it merges, and its watches without
+/// the timer, so every sweep is one the test asks for.
 struct Fixture {
     own: Arc<Own>,
     hub: Arc<Mutex<Hub>>,
@@ -131,7 +132,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Watches the pull request as `hub` has it, whose first read is the watch's baseline.
+    /// Watches the pull request as `hub` has it, up to the first sweep, which reads its baseline.
     async fn watching(base: &Path, hub: Hub) -> TestResult<Self> {
         let (own, address) = start_own_with(base, scratch_tools(base)).await?;
         let turns = fake_provider::controlled(&own);
@@ -168,13 +169,19 @@ impl Fixture {
             let exit = call(&mut socket, 1, method, &input).await?;
             assert_eq!(exit["_tag"], "Success", "{input}: {exit}");
         }
-        let watches = PullRequestWatches::start(own.threads.clone(), own.source_control.clone());
-        Ok(Self {
+        let watches = PullRequestWatches::new(own.threads.clone(), own.source_control.clone());
+        let fixture = Self {
             own,
             hub,
             watches,
             turns,
-        })
+        };
+        let baseline = fixture.sweep().await;
+        for name in [FINGERPRINT, DETAIL] {
+            assert!(baseline.iter().any(|asked| asked == name), "{baseline:?}");
+        }
+        assert_eq!(fixture.link()?["watch"]["checksPending"], false);
+        Ok(fixture)
     }
 
     /// Sweeps once and returns what that asked GitHub, in the order of its names.
@@ -183,16 +190,6 @@ impl Fixture {
         let mut asked = std::mem::take(&mut locked(&self.hub).asked);
         asked.sort();
         asked
-    }
-
-    /// Sweeps until one asks `last` alone, which takes the baseline and the first entity tag.
-    async fn sweep_until(&self, last: &str) -> TestResult {
-        for _ in 0..5 {
-            if self.sweep().await == [last] {
-                return Ok(());
-            }
-        }
-        Err(format!("no sweep asked {last} alone").into())
     }
 
     fn link(&self) -> TestResult<Value> {
@@ -226,11 +223,8 @@ const DETAIL: &str = "PullRequestCore";
 async fn a_merge_wakes_the_thread_at_the_next_sweep_and_quiet_sweeps_cost_no_quota() -> TestResult {
     let base = tempfile::tempdir()?;
     let mut fixture = Fixture::watching(base.path(), open_pull("SUCCESS")).await?;
-    let baseline = fixture.sweep().await;
-    assert!(baseline.iter().any(|name| name == DETAIL), "{baseline:?}");
-    assert_eq!(fixture.link()?["watch"]["checksPending"], false);
     // The first entity tag comes with a fingerprint, and after it only what costs nothing.
-    fixture.sweep_until("issue unchanged").await?;
+    assert_eq!(fixture.sweep().await, [FINGERPRINT, "issue"]);
     for _ in 0..3 {
         assert_eq!(fixture.sweep().await, ["issue unchanged"]);
     }
@@ -270,7 +264,7 @@ async fn a_merge_wakes_the_thread_at_the_next_sweep_and_quiet_sweeps_cost_no_quo
 async fn a_rate_limit_stops_every_request_and_keeps_the_watch() -> TestResult {
     let base = tempfile::tempdir()?;
     let fixture = Fixture::watching(base.path(), open_pull("SUCCESS")).await?;
-    fixture.sweep_until("issue unchanged").await?;
+    assert_eq!(fixture.sweep().await, [FINGERPRINT, "issue"]);
     {
         let mut hub = locked(&fixture.hub);
         hub.limited = true;
@@ -292,7 +286,7 @@ async fn a_repository_without_issues_is_watched_by_its_fingerprint_alone() -> Te
         ..open_pull("SUCCESS")
     };
     let fixture = Fixture::watching(base.path(), hub).await?;
-    fixture.sweep_until("issue gone").await?;
+    assert_eq!(fixture.sweep().await, ["issue gone"]);
     // It is asked once, and its fingerprint waits for its turn.
     assert_eq!(fixture.sweep().await, Vec::<String>::new());
     assert!(fixture.link()?["watch"].is_object());
