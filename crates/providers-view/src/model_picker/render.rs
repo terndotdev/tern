@@ -23,6 +23,7 @@ use tern_providers::model_picker::{self, OptionLayout, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
+use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 use super::{
     CONTEXT, Column, ModelPicker, ModelPickerState, OptionRow, PickModel1, PickModel2, PickModel3,
@@ -657,11 +658,7 @@ fn render_list(
                             .gap_1p5()
                             .child(star)
                             .children(jump.map(|jump| {
-                                let modifier = if cfg!(target_os = "linux") {
-                                    "Ctrl+"
-                                } else {
-                                    "⌘"
-                                };
+                                let modifier = if PRIMARY_IS_CONTROL { "Ctrl+" } else { "⌘" };
                                 kbd(format!("{modifier}{}", jump + 1), cx)
                             })),
                     )
