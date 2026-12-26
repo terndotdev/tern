@@ -85,11 +85,12 @@ impl Workspace {
     }
 
     fn title_bar_panel(&self, tabs_width: Option<Pixels>, cx: &App) -> Panel {
+        let page = self.workflows.as_ref().map(|page| page.read(cx));
         let listing = self.listing.is_some();
         let (dock, open) = if listing {
             (Dock::Right, self.listing_panel_shown())
-        } else if self.workflows.is_some() {
-            (Dock::Right, false)
+        } else if let Some(page) = page {
+            (Dock::Right, page.shows_inspector())
         } else {
             (prefs::get(cx).panels.tools.dock, self.panel.tabs.is_shown())
         };
@@ -97,7 +98,10 @@ impl Workspace {
             tabs_width,
             at_bottom: dock == Dock::Bottom,
             open,
-            disabled: self.workflows.is_some() || listing && self.panel.tabs.is_empty(),
+            disabled: match page {
+                Some(page) => !page.has_inspector(),
+                None => listing && self.panel.tabs.is_empty(),
+            },
         }
     }
 }

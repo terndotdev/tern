@@ -1,4 +1,4 @@
-use gpui_kit::{App, Entity, OwnedMenuItem, TestAppContext, VisualTestContext};
+use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
@@ -7,7 +7,7 @@ use tern_l10n::Locale;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
-use tern_scheduled::testing::workflow_runs;
+use tern_scheduled::testing::{workflow_run, workflow_runs};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::Host as _;
@@ -208,6 +208,54 @@ fn servers_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(this.shown(), Shown::Thread, "the connect form shows");
         });
     });
+}
+
+#[test]
+fn the_right_panel_has_what_there_is_to_know_beside_the_flow() {
+    run("panel_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn panel_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let draw = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let at = ["workflow-flow", "workflow-inspector"].map(|part| cx.debug_bounds(part));
+        at.map(|at| at.map(|at: Bounds<Pixels>| (at.left(), at.right())))
+    };
+    let press_button = |cx: &mut VisualTestContext| {
+        let button = cx.debug_bounds("toggle-right-panel").unwrap();
+        cx.simulate_click(button.center(), Default::default());
+    };
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_workflow_run(step().run_id, window, cx);
+            let run = WorkflowEvent::Run(Box::new(workflow_run(Timestamp::now())));
+            this.receive(&ServerKey(SERVER.into()), Event::Workflows(run), cx);
+        });
+    });
+    // It asks something, so the panel is open.
+    let [Some(flow), Some(panel)] = draw(cx) else {
+        panic!("the flow or the panel does not show");
+    };
+    assert!(flow.1 <= panel.0);
+    press_button(cx);
+    assert_eq!(draw(cx), [Some((flow.0, panel.1)), None]);
+    press_button(cx);
+    assert_eq!(draw(cx), [Some(flow), Some(panel)]);
+
+    // With no run open there is nothing for it, and the button does nothing.
+    workspace.update(cx, |this, cx| {
+        this.follow_workflow_run(None);
+        cx.notify();
+    });
+    draw(cx);
+    press_button(cx);
+    assert_eq!(draw(cx), [None, None]);
 }
 
 #[test]

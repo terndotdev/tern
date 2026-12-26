@@ -9,6 +9,7 @@ use tern_explorer_view::files_tab;
 use tern_panel_view::docks;
 use tern_panel_view::placement::{PanelMode, Surface as DockSurface};
 use tern_panel_view::tabs::{self, Face, TabScroll};
+use tern_scheduled_view::workflows::WorkflowsPage;
 
 use super::*;
 
@@ -462,8 +463,12 @@ impl Workspace {
     }
 
     /// Puts the panel away with its tabs, or brings it back. With no tab
-    /// open it comes back to pick what to open, with the keys on its list.
+    /// open it comes back to pick what to open, with the keys on its list. The
+    /// workflows have there what is to be known of the open one.
     pub(super) fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &self.workflows {
+            return page.update(cx, WorkflowsPage::toggle_inspector);
+        }
         if let Some(listing) = &self.listing {
             if !self.panel.tabs.is_empty() {
                 self.listing_panel_open = !self.listing_panel_shown();

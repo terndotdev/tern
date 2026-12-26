@@ -1764,8 +1764,11 @@ impl Render for Workspace {
             .flatten();
         self.sync_previews(tools.is_some(), window, cx);
         self.report_previews(window, cx);
-        let layout = self.arrange_docks(tools.is_some(), drawer.is_some(), window, cx);
-        let title_tabs = layout.title_tabs_width();
+        let inspector = self.render_workflow_inspector(window, cx);
+        let beside = tools.is_some() || inspector.is_some();
+        let layout = self.arrange_docks(beside, drawer.is_some(), window, cx);
+        // Only the thread's tools have tabs to put there.
+        let title_tabs = layout.title_tabs_width().filter(|_| inspector.is_none());
         let conversation_visible = layout.fill.is_none();
         let title_bar = self.render_title_bar(title_tabs, window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
@@ -1811,15 +1814,14 @@ impl Render for Workspace {
                 .children(card);
             conversation.into_any_element()
         });
-        let main = (show_workspace || show_listing).then(|| {
+        let main = (self.settings.is_none() && self.archive.is_none()).then(|| {
             let tools = tools.map(|content| {
                 tern_panel_view::tabs::with_header(self, content, title_tabs.is_some(), cx)
             });
-            let center = self
-                .listing
-                .as_ref()
-                .map(Self::render_listing)
-                .or(conversation);
+            let tools = tools.or(inspector);
+            let page = self.workflows.clone().map(IntoElement::into_any_element);
+            let listing = self.listing.as_ref().map(Self::render_listing);
+            let center = page.or(listing).or(conversation);
             panel_docks::compose(self, layout, center, tools, drawer, cx)
         });
         v_flex()
@@ -2032,14 +2034,11 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .children(sidebar)
-                        .map(|this| match (&self.archive, &self.workflows) {
-                            (Some(archive), _) => this.child(archive.clone()),
-                            (None, workflows) => {
-                                let page = workflows.clone().map(IntoElement::into_any_element);
-                                this.children(page.or(main).map(|shown| {
-                                    div().flex_1().min_w_0().min_h_0().h_full().child(shown)
-                                }))
-                            }
+                        .map(|this| match &self.archive {
+                            Some(archive) => this.child(archive.clone()),
+                            None => this.children(main.map(|shown| {
+                                div().flex_1().min_w_0().min_h_0().h_full().child(shown)
+                            })),
                         })
                         .children(sidebar_edge)
                         .on_drag_move(cx.listener(
