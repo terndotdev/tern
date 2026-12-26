@@ -13,18 +13,23 @@
 //! and the kit's scrollbar over the list.
 
 mod bottom_anchored;
+mod drag;
+mod paging;
+mod scrollbar;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use scrollbar::ScrollbarMoves;
 
 /// How far past the viewport rows are laid out, as `MessageScroller`'s.
 const LIST_OVERDRAW: Pixels = px(400.);
@@ -47,13 +52,23 @@ pub struct ScrollerState {
     /// Set when the scrollbar moved the list, which the list's scroll
     /// handler does not hear of.
     scrollbar_moved: Rc<Cell<bool>>,
+    scrollbar: Rc<RefCell<scrollbar::Position>>,
+    row_width: Pixels,
+    /// The former first row whose top padding went away on prepend.
+    prepended: Option<Prepend>,
+}
+
+struct Prepend {
+    top: ListOffset,
+    // How much of the new predecessor is in view. Its height can change
+    // again when its Markdown finishes parsing.
+    visible: Option<Pixels>,
 }
 
 impl ScrollerState {
     /// A list of `item_count` rows that follows its newest row.
     pub fn new(item_count: usize, cx: &mut Context<Self>) -> Self {
-        // Only the rows near the screen are measured, so the kit's thumb
-        // covers those and moves as rows above are first laid out. Measuring
+        // Measure only the rows near the screen. Measuring
         // every row as it arrives (`measure_all`) kept the thumb steady, but
         // in a release build the list's layout took up to 20ms a frame while
         // a long answer streamed in, against 4ms without it, and up to 88ms
@@ -66,7 +81,10 @@ impl ScrollerState {
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
             cx.defer(move |cx| {
-                let _ = weak_state.update(cx, |_, cx| cx.notify());
+                let _ = weak_state.update(cx, |state, cx| {
+                    state.scrollbar.borrow_mut().paging.wheel();
+                    cx.notify();
+                });
             });
         });
         Self {
@@ -75,6 +93,9 @@ impl ScrollerState {
             falls_short: false,
             pending: None,
             scrollbar_moved: Rc::default(),
+            scrollbar: Rc::default(),
+            row_width: px(0.),
+            prepended: None,
         }
     }
 
@@ -97,6 +118,22 @@ impl ScrollerState {
     /// there is nothing to scroll. Observers hear when it turns true.
     pub fn falls_short(&self) -> bool {
         self.falls_short
+    }
+
+    /// Whether a scroll calls for one more page. Ask only when no page
+    /// is in flight, so a burst of wheel events consumes one request.
+    pub fn take_older_request(&self) -> bool {
+        if self.falls_short {
+            return true;
+        }
+        let distance = -self.list_state.scroll_px_offset_for_scrollbar().y;
+        let near = !self.is_following_tail() && distance <= self.viewport().size.height * 2.;
+        self.scrollbar.borrow_mut().paging.take_request(near)
+    }
+
+    /// Stop an outstanding gesture when its conversation goes away.
+    pub fn cancel_drag(&self) {
+        self.scrollbar.borrow_mut().cancel();
     }
 
     /// Forgets the rows' extent, which the next layout measures again.
@@ -137,7 +174,15 @@ impl ScrollerState {
             }
         }
         self.rows_changed();
+        let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
+        let new_page = touches_start && count > 0;
         self.list_state.splice(old_range, count);
+        self.scrollbar
+            .borrow_mut()
+            .rows_changed(new_page, if prepend { count } else { 0 });
+        let top = self.list_state.logical_scroll_top();
+        self.prepended = (prepend && top.item_ix == count && !self.is_following_tail())
+            .then_some(Prepend { top, visible: None });
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
         if let Some(last) = self.list_state.item_count().checked_sub(1) {
@@ -183,6 +228,9 @@ impl ScrollerState {
         let left = self.list_state.max_offset_for_scrollbar().y
             + self.list_state.scroll_px_offset_for_scrollbar().y;
         self.list_state.scroll_by(distance.min(left.max(px(0.))));
+        if distance < px(0.) {
+            self.scrollbar.borrow_mut().paging.wheel();
+        }
         cx.notify();
     }
 
@@ -232,6 +280,11 @@ impl ScrollerState {
     /// whether it is in view is whether they meet [`Self::viewport`].
     pub fn item_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
         self.list_state.bounds_for_item(index)
+    }
+
+    /// Width inside the row padding, available even while laying out the list.
+    pub fn row_width(&self) -> Pixels {
+        self.row_width
     }
 
     /// The list's viewport on screen.
@@ -344,6 +397,8 @@ fn reading_row(
     }
 }
 
+type RowEstimate = dyn Fn(usize, Pixels) -> Pixels;
+
 /// Draws the row at an index.
 type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static>;
 
@@ -354,6 +409,7 @@ pub struct Scroller {
     id: ElementId,
     state: Entity<ScrollerState>,
     renderer: RowRenderer,
+    estimate: Option<Box<RowEstimate>>,
     style: StyleRefinement,
     jump_button_label: SharedString,
 }
@@ -367,12 +423,23 @@ impl Scroller {
         Self {
             id: id.into(),
             state,
+            estimate: None,
             renderer: Box::new(move |index, window, cx| {
                 renderer(index, window, cx).into_any_element()
             }),
             style: StyleRefinement::default(),
             jump_button_label: "Jump to latest".into(),
         }
+    }
+
+    /// Approximate the height of an unvisited row without rendering it.
+    /// Called once per row when a drag first moves.
+    pub fn estimate_heights(
+        mut self,
+        estimate: impl Fn(usize, Pixels) -> Pixels + 'static,
+    ) -> Self {
+        self.estimate = Some(Box::new(estimate));
+        self
     }
 
     /// What the jump button's tooltip says.
@@ -400,6 +467,7 @@ impl RenderOnce for Scroller {
         // observers hear of it once the frame is drawn, as they hear of a
         // wheel scroll.
         let scrollbar = ScrollbarMoves::of(self.state.read(cx));
+        scrollbar.advance(&self.state, window, cx);
         if scrollbar.moved.take() {
             let state = self.state.downgrade();
             cx.defer(move |cx| {
@@ -420,8 +488,10 @@ impl RenderOnce for Scroller {
         let item_count = self.state.read(cx).item_count();
         // The room around the rows rides on the rows, so the list's extent
         // covers it and its end is the end of the last row.
-        let list =
-            bottom_anchored::bottom_anchored_list(self.state.clone(), move |index, window, cx| {
+        let list = bottom_anchored::bottom_anchored_list(
+            self.state.clone(),
+            self.estimate,
+            move |index, window, cx| {
                 div()
                     .w_full()
                     .when(index == 0, |this| this.pt_2())
@@ -434,7 +504,8 @@ impl RenderOnce for Scroller {
                             .child(renderer(index, window, cx)),
                     )
                     .into_any_element()
-            });
+            },
+        );
         let tokens = cx.theme().semantic_tokens();
         div()
             .id(id.clone())
@@ -502,52 +573,6 @@ fn scrollbar_strip(scrollbar: &ScrollbarMoves) -> impl IntoElement {
         .child(Scrollbar::vertical(scrollbar).viewport_from_layout())
 }
 
-/// The list's handle for the kit's scrollbar, as the kit's own for a
-/// `ListState`, which also notes that the scrollbar moved the list: the
-/// list tells its scroll handler of a wheel scroll but not of a drag, and
-/// the views that own the rows load older rows and paint pages on either.
-#[derive(Clone)]
-struct ScrollbarMoves {
-    list_state: ListState,
-    moved: Rc<Cell<bool>>,
-}
-
-impl ScrollbarMoves {
-    fn of(state: &ScrollerState) -> Self {
-        Self {
-            list_state: state.list_state.clone(),
-            moved: state.scrollbar_moved.clone(),
-        }
-    }
-}
-
-impl ScrollbarHandle for ScrollbarMoves {
-    fn viewport_bounds(&self) -> Bounds<Pixels> {
-        ScrollbarHandle::viewport_bounds(&self.list_state)
-    }
-
-    fn offset(&self) -> Point<Pixels> {
-        ScrollbarHandle::offset(&self.list_state)
-    }
-
-    fn set_offset(&self, offset: Point<Pixels>) {
-        ScrollbarHandle::set_offset(&self.list_state, offset);
-        self.moved.set(true);
-    }
-
-    fn content_size(&self) -> Size<Pixels> {
-        ScrollbarHandle::content_size(&self.list_state)
-    }
-
-    fn start_drag(&self) {
-        ScrollbarHandle::start_drag(&self.list_state);
-    }
-
-    fn end_drag(&self) {
-        ScrollbarHandle::end_drag(&self.list_state);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
@@ -599,21 +624,26 @@ mod tests {
         assert_eq!(reading_row(0, 0, px(25.), px(400.), bottom), None);
     }
 
-    /// A list of rows `height` high each in a window 400 high.
+    /// Rows in a 400px window, with a multi-screen reply at index 90.
     struct Rows {
         state: Entity<ScrollerState>,
         height: Pixels,
+        reply: Pixels,
+        hint: Option<Pixels>,
         painted_bottoms: Rc<RefCell<Vec<(usize, Pixels)>>>,
     }
 
     impl Render for Rows {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let height = self.height;
+            let reply = self.reply;
             let painted_bottoms = self.painted_bottoms.clone();
-            div().size_full().child(
-                Scroller::new("rows", self.state.clone(), move |index, _, _| {
-                    let painted_bottoms = painted_bottoms.clone();
-                    div().h(height).w_full().child(
+            let list = Scroller::new("rows", self.state.clone(), move |index, _, _| {
+                let painted_bottoms = painted_bottoms.clone();
+                div()
+                    .h(if index == 90 { reply } else { height })
+                    .w_full()
+                    .child(
                         canvas(
                             |bounds, _, _| bounds.bottom(),
                             move |_, bottom, _, _| {
@@ -622,9 +652,14 @@ mod tests {
                         )
                         .size_full(),
                     )
-                })
-                .size_full(),
-            )
+            });
+            let list = match self.hint {
+                Some(hint) => {
+                    list.estimate_heights(move |index, _| if index == 90 { hint } else { height })
+                }
+                None => list,
+            };
+            div().size_full().child(list.size_full())
         }
     }
 
@@ -633,6 +668,8 @@ mod tests {
         let (rows, cx) = cx.add_window_view(|_, cx| Rows {
             state: cx.new(|cx| ScrollerState::new(count, cx)),
             height: px(100.),
+            reply: px(1800.),
+            hint: None,
             painted_bottoms: Rc::default(),
         });
         cx.simulate_resize(size(px(600.), px(400.)));
@@ -646,6 +683,334 @@ mod tests {
 
     fn state(rows: &Entity<Rows>, cx: &mut VisualTestContext) -> Entity<ScrollerState> {
         rows.read_with(cx, |rows, _| rows.state.clone())
+    }
+
+    // #1557: 100 rows of 100px except for the 1800px reply at index 90,
+    // just past the 400px overdraw. The first and last rows have 8px padding.
+    fn reading_pixel(handle: &ScrollbarMoves) -> Pixels {
+        let top = handle.list.logical_scroll_top();
+        px(100. * top.item_ix as f32)
+            + if top.item_ix > 90 { px(1700.) } else { px(0.) }
+            + if top.item_ix > 0 { px(8.) } else { px(0.) }
+            + top.offset_in_item
+    }
+
+    // gpui-kit's vertical thumb, with its 48px minimum and 4px inset.
+    fn thumb(handle: &ScrollbarMoves) -> (Pixels, Pixels) {
+        let height = handle.viewport_bounds().size.height;
+        let content = handle.content_size().height;
+        let travel = height - (height * (height / content)).max(px(48.));
+        let scale = (content - height) / travel;
+        (px(4.) - handle.offset().y / scale, px(scale))
+    }
+
+    #[gpui_kit::test]
+    fn wheeling_up_past_a_long_reply_keeps_the_thumb_moving_up(cx: &mut TestAppContext) {
+        let (rows, cx) = list(100, cx);
+        let handle = state(&rows, cx).read_with(cx, |state, _| ScrollbarMoves::of(state));
+        assert_eq!(reading_pixel(&handle), px(11316.));
+        let mut previous = thumb(&handle).0;
+        for step in 1..=2 {
+            cx.simulate_event(gpui_kit::ScrollEvent {
+                position: point(px(300.), px(200.)),
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(60.))),
+                modifiers: Default::default(),
+                touch_phase: gpui_kit::TouchPhase::Moved,
+                source: gpui_kit::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            let current = thumb(&handle).0;
+            assert_eq!(reading_pixel(&handle), px(11316. - 60. * step as f32));
+            assert!(current < previous, "{previous:?} -> {current:?}");
+            previous = current;
+        }
+    }
+
+    fn check_drag(distance: f32, cx: &mut TestAppContext) {
+        let (rows, cx) = list(100, cx);
+        let scroller = state(&rows, cx);
+        let handle = scroller.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let start = handle.offset().y;
+        let (_, scale) = thumb(&handle);
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            reading_pixel(&handle)
+        };
+        let drag = |distance: f32| handle.set_offset(point(px(0.), start + scale * distance));
+        handle.start_drag();
+        drag(distance);
+        let first = draw(cx);
+        assert!(first < px(11316.));
+        assert_eq!(draw(cx), first);
+        drag(distance + 1.);
+        let next = draw(cx);
+        drag(distance + 1.);
+        handle.end_drag();
+        let released = draw(cx);
+        assert!((handle.offset().y - start - scale * (distance + 1.)).abs() < px(0.01));
+        assert!(next < first && first - next <= scale * 2.);
+        assert_eq!(released, next);
+    }
+
+    #[gpui_kit::test]
+    fn one_more_pixel_and_release_after_a_long_drag(cx: &mut TestAppContext) {
+        check_drag(55., cx);
+    }
+
+    #[gpui_kit::test]
+    fn one_more_pixel_as_the_reply_enters_overdraw(cx: &mut TestAppContext) {
+        check_drag(5., cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_fast_drag_and_small_steps_reach_the_same_line_in_a_long_reply(cx: &mut TestAppContext) {
+        let mut arrivals = Vec::new();
+        for stride in [1, 11, 55] {
+            let (rows, cx) = list(100, cx);
+            let handle = state(&rows, cx).read_with(cx, |state, _| ScrollbarMoves::of(state));
+            let start = handle.offset().y;
+            let scale = thumb(&handle).1;
+            let mut previous = reading_pixel(&handle);
+            handle.start_drag();
+            for step in (stride..=110).step_by(stride) {
+                handle.set_offset(point(px(0.), start + scale * step as f32));
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let current = reading_pixel(&handle);
+                assert!(current < previous && previous - current < scale * (2 * stride) as f32);
+                if step == 55 {
+                    assert_eq!(handle.list.logical_scroll_top().item_ix, 90);
+                    arrivals.push(current);
+                }
+                previous = current;
+            }
+            assert!(handle.list.logical_scroll_top().item_ix < 90);
+            handle.end_drag();
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(previous, reading_pixel(&handle));
+        }
+        assert_eq!(arrivals, [arrivals[0]; 3]);
+    }
+
+    #[gpui_kit::test]
+    fn a_distant_reply_has_one_destination_even_if_it_finishes_parsing(cx: &mut TestAppContext) {
+        let mut arrivals = Vec::new();
+        for stride in [1, 10, 140] {
+            let (rows, cx) = list(150, cx);
+            rows.update(cx, |rows, _| {
+                rows.hint = Some(px(1500.));
+                // On a direct seek the fenced code block is still parsing.
+                if stride == 140 {
+                    rows.reply = px(1795.);
+                }
+            });
+            let handle = state(&rows, cx).read_with(cx, |state, _| ScrollbarMoves::of(state));
+            let start = handle.offset().y;
+            let scale = thumb(&handle).1;
+            let draw = |cx: &mut VisualTestContext| {
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                reading_pixel(&handle)
+            };
+            let drag = |step| handle.set_offset(point(px(0.), start + scale * step as f32));
+            let mut previous = reading_pixel(&handle);
+            handle.start_drag();
+            for step in (stride..=140).step_by(stride) {
+                drag(step);
+                let current = draw(cx);
+                assert!(current < previous && previous - current < scale * (2 * stride) as f32);
+                previous = current;
+            }
+            assert_eq!(handle.list.logical_scroll_top().item_ix, 90);
+            rows.update(cx, |rows, _| rows.reply = px(1800.));
+            let arrival = draw(cx);
+            assert!((arrival - previous).abs() <= px(5.));
+            assert_eq!(draw(cx), arrival);
+            arrivals.push(arrival);
+            drag(175);
+            assert!(draw(cx) < arrival);
+            assert!(handle.list.logical_scroll_top().item_ix < 90);
+            drag(140);
+            assert_eq!(draw(cx), arrival);
+            handle.end_drag();
+            assert_eq!(draw(cx), arrival);
+        }
+        assert_eq!(arrivals, [arrivals[0]; 3]);
+    }
+
+    #[gpui_kit::test]
+    fn a_long_seek_only_measures_the_anchor_and_destination(cx: &mut TestAppContext) {
+        use super::{drag::Drag, scrollbar::Range};
+        let (rows, cx) = list(2000, cx);
+        let handle = state(&rows, cx).read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let mut measured = Vec::new();
+        let mut height = |index| {
+            measured.push(index);
+            px(100.)
+        };
+        let thumb = Range {
+            top: px(500.),
+            max: px(500.),
+        };
+        let drag = Drag::new(&handle.list, thumb, 0, Some(&|_, _| px(100.)), &mut height);
+        drag.seek(&handle.list, px(50.), 0, px(8.), &mut height);
+        assert_eq!(measured.len(), 2);
+        assert!(measured[0] > 1900 && measured[1] < 210);
+    }
+
+    #[gpui_kit::test]
+    fn an_older_page_does_not_accelerate_the_rest_of_a_drag(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        let handle = scroller.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let scale = thumb(&handle).1;
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), -scale * 10.));
+        draw(cx);
+        let before = handle.list.bounds_for_item(2).unwrap().top();
+        scroller.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        let mut last = handle.list.bounds_for_item(22).unwrap().top();
+        assert_eq!(last, before);
+        for step in (0..10).rev() {
+            handle.set_offset(point(px(0.), -scale * step as f32));
+            draw(cx);
+            let top = handle.list.bounds_for_item(22).unwrap().top();
+            assert!(top > last && top - last < scale * 2.);
+            last = top;
+        }
+        handle.end_drag();
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert_eq!(handle.list.bounds_for_item(22).unwrap().top(), last);
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_keeps_the_line_on_prepend_and_follows_at_the_bottom(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        let handle = scroller.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+
+        handle.start_drag();
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        assert_eq!(handle.list.logical_scroll_top().item_ix, 0);
+        let first_text = handle.list.bounds_for_item(0).unwrap().top() + px(8.);
+        scroller.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), first_text);
+        handle.set_offset(point(px(0.), px(400.) - handle.content_size().height));
+        handle.end_drag();
+        draw(cx);
+        assert!(handle.list.is_following_tail());
+        scroller.update(cx, |state, cx| state.splice(70..70, 1, cx));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(70).unwrap().bottom(), px(400.));
+    }
+
+    #[gpui_kit::test]
+    fn a_page_prefetched_by_the_wheel_does_not_reverse_the_thumb(cx: &mut TestAppContext) {
+        let (rows, cx) = list(15, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            thumb(&handle).0
+        };
+        state.update(cx, |state, cx| state.scroll_by(px(-400.), cx));
+        let before = draw(cx);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        state.update(cx, |state, cx| state.splice(0..0, 40, cx));
+        assert_eq!(draw(cx), before);
+        state.update(cx, |state, cx| state.scroll_by(px(-60.), cx));
+        assert!(draw(cx) < before);
+    }
+
+    #[gpui_kit::test]
+    fn the_wheel_looks_ahead_by_viewport_height(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        state.update(cx, |s, cx| {
+            s.scroll_to_item(12, cx);
+            s.scroll_by(px(-60.), cx);
+            assert!(!s.take_older_request());
+            s.scroll_by(px(-500.), cx);
+            assert!(s.logical_scroll_top().item_ix > 3);
+            assert!(s.take_older_request());
+            assert!(!s.take_older_request());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn holding_the_top_advances_but_releasing_pins_a_late_page(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
+        cx.executor().advance_clock(Duration::from_millis(450));
+        draw(cx);
+        assert_eq!(handle.list.logical_scroll_top().item_ix, 0);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        handle.end_drag();
+        draw(cx);
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        // The predecessor at index 19 grows once its Markdown is ready.
+        rows.update(cx, |rows, _| rows.height = px(500.));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_a_hold_ignores_the_kits_final_pointer_event(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        state.read_with(cx, |state, _| state.cancel_drag());
+        draw(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        handle.set_offset(point(px(0.), px(0.)));
+        handle.end_drag();
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
     }
 
     #[gpui_kit::test]
@@ -749,7 +1114,7 @@ mod tests {
         handle.end_drag();
         rows.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        // The top of the track is the first row the list has laid out.
+        // The top of the track reaches the first loaded row.
         assert!(reading(&rows, cx) < Some(49));
         // The thread view hears of it, to load the page above.
         assert_eq!(*heard.borrow(), 1);

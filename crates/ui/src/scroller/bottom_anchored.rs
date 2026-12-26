@@ -1,15 +1,19 @@
 use gpui_kit::*;
 
-use super::ScrollerState;
+use super::{ScrollbarMoves, ScrollerState};
 
 /// Lays out a short list at the bottom of its slot before its first paint.
 /// The list stays top-aligned so its scroll anchors and row bounds agree.
 pub(super) fn bottom_anchored_list(
     state: Entity<ScrollerState>,
+    estimate: Option<Box<super::RowEstimate>>,
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
+            state.update(cx, |state, _| {
+                state.row_width = (bounds.size.width - window.rem_size() * 1.5).max(px(0.));
+            });
             let scroller = state.read(cx);
             let list_state = scroller.list_state.clone();
             let count = list_state.item_count();
@@ -49,7 +53,51 @@ pub(super) fn bottom_anchored_list(
                     }
                 }
             }
+            // The old first row lost its pt_2. If that padding was still
+            // visible, put the bottom of its new predecessor in its place.
+            // Only do this while the reader is still at that anchor.
+            let mut previous = None;
+            let padding = window.rem_size() * 0.5;
+            if let Some(mut anchor) = state.update(cx, |state, _| state.prepended.take())
+                && anchor.top == list_state.logical_scroll_top()
+                && !list_state.is_following_tail()
+            {
+                if anchor.visible.is_none() {
+                    anchor.top.offset_in_item -= padding;
+                    if anchor.top.offset_in_item < px(0.) {
+                        anchor.top.item_ix -= 1;
+                        anchor.visible = Some(-anchor.top.offset_in_item);
+                    }
+                }
+                if let Some(visible) = anchor.visible {
+                    let mut row = render_row(anchor.top.item_ix, window, cx);
+                    let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                    anchor.top.offset_in_item =
+                        (row.layout_as_root(space, window, cx).height - visible).max(px(0.));
+                    previous = Some((anchor.top.item_ix, row));
+                }
+                list_state.scroll_to(anchor.top);
+                if anchor.visible.is_some() {
+                    state.update(cx, |state, _| state.prepended = Some(anchor));
+                }
+            }
+            let scrollbar = ScrollbarMoves::of(state.read(cx));
+            let mut target = None;
+            scrollbar.before_layout(bounds.size, padding, estimate.as_deref(), |index| {
+                let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                let mut row = render_row(index, window, cx);
+                let height = row.layout_as_root(space, window, cx).height;
+                // The last row sought is also the first one the list draws.
+                target = Some((index, row));
+                height
+            });
             let mut list = list(list_state, move |index, window, cx| {
+                if let Some((_, row)) = target.take_if(|(ix, _)| *ix == index) {
+                    return row;
+                }
+                if let Some((_, row)) = previous.take_if(|(ix, _)| *ix == index) {
+                    return row;
+                }
                 measured
                     .get_mut(count - 1 - index)
                     .and_then(Option::take)
@@ -61,6 +109,7 @@ pub(super) fn bottom_anchored_list(
             let origin = bounds.origin + point(px(0.), inset);
             let size = size(bounds.size.width, bounds.size.height - inset);
             list.prepaint_as_root(origin, size.into(), window, cx);
+            scrollbar.after_layout(window, cx);
             list
         },
         |_, mut list, window, cx| list.paint(window, cx),

@@ -258,10 +258,27 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         width,
     } = list;
     let state = scroller.clone();
+    let estimates = rows.clone();
+    let open = expanded.clone();
     Scroller::new("conversation", scroller, move |index, window, cx| {
         // The selected match scrolls into its row once the list has
         // brought the row into view.
         let positioning = state.read(cx).is_positioning();
+        let available = state.read(cx).row_width();
+        if let Row::Message {
+            author: Author::User,
+            id,
+            text,
+            chips: None,
+            ..
+        } = &rows[index]
+            && !heights.borrow().contains_key(id)
+            && !text.is_empty()
+        {
+            let lane = width.map_or(available, |max| available.min(max));
+            let h = user_messages::body_height::<V>(text, lane, window, cx);
+            heights.borrow_mut().insert(id.clone(), h);
+        }
         let marks = find
             .as_ref()
             .zip(rows[index].searched())
@@ -279,6 +296,57 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         .pb(rows[index].gap(rows.get(index + 1)))
         .into_any_element()
     })
+    .estimate_heights(move |index, available| {
+        let lane = width.map_or(available, |max| max.min(available));
+        estimate_height(&estimates[index], lane, &open)
+    })
+}
+
+// The drag needs relative distances, not a second layout of the transcript.
+// Count wrapped lines in approximate Latin character widths. A three-byte
+// CJK character occupies about twice the space of a Latin character.
+fn estimate_height(row: &Row, width: Pixels, expanded: &HashSet<SharedString>) -> Pixels {
+    let (text, user, can_fold) = match row {
+        Row::Message {
+            text,
+            author: Author::User,
+            id,
+            attribution,
+            scheduled_task,
+            ..
+        } => {
+            if tern_conversation::user_message::fold(*attribution, scheduled_task.is_some(), text)
+                .is_some()
+            {
+                if !expanded.contains(id) {
+                    return px(90.);
+                }
+                (text, true, false)
+            } else {
+                (
+                    text,
+                    true,
+                    expanded.is_empty() || !expanded.contains(format!("full-{id}").as_str()),
+                )
+            }
+        }
+        Row::Message { text, .. } => (text, false, false),
+        Row::Plan { markdown, .. } => (markdown, false, false),
+        Row::Page { height, .. } => return px(*height),
+        _ => return px(60.),
+    };
+    let columns = (f32::from(width) * if user { 0.8 } else { 1. } / 7.5).max(1.) as usize;
+    let lines = text
+        .lines()
+        .map(|line| {
+            let cells = (line.len() + line.chars().count()) / 2;
+            cells.div_ceil(columns).max(1)
+        })
+        .sum::<usize>();
+    if can_fold && lines >= 16 {
+        return px(280.);
+    }
+    px(23. * lines as f32 + if user { 76. } else { 48. })
 }
 
 /// `content` centered in a column at most `width` wide, as upstream's chat

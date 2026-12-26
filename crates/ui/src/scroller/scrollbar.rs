@@ -1,0 +1,288 @@
+//! Keep the thumb and the list in two coordinate systems. An input moves
+//! both. Layout can then move the pixel origin under the very same line of
+//! text, so it updates only the list side of that correspondence.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui_kit::component::scroll::ScrollbarHandle;
+use gpui_kit::*;
+
+use super::{RowEstimate, ScrollerState, drag::Drag};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Range {
+    pub(super) top: Pixels,
+    pub(super) max: Pixels,
+}
+
+impl Range {
+    fn of(list: &ListState) -> Self {
+        let max = list.max_offset_for_scrollbar().y;
+        Self {
+            top: (-list.scroll_px_offset_for_scrollbar().y).clamp(px(0.), max),
+            max,
+        }
+    }
+
+    // Rows measured during startup can differ by a few lines between
+    // frames. Give identical painted thumbs the same travel from the tail.
+    // Below the kit's 48px minimum, travel is already fixed.
+    fn at_tail(self, height: Pixels) -> Self {
+        if self.max <= px(0.) || self.top != self.max {
+            return self;
+        }
+        let length = (height * (height / (height + self.max))).round();
+        if length < px(48.) || length >= height {
+            return self;
+        }
+        let max = height * (height / length - 1.);
+        Self { top: max, max }
+    }
+
+    // Map each side of the current position separately. Both ends of the
+    // track still reach their respective ends after a measurement.
+    pub(super) fn map(self, top: Pixels, to: Self) -> Pixels {
+        if top < self.top {
+            to.top * (top / self.top)
+        } else if top > self.top {
+            to.top + (to.max - to.top) * ((top - self.top) / (self.max - self.top))
+        } else {
+            to.top
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Position {
+    list: Range,
+    thumb: Range,
+    viewport: Size<Pixels>,
+    dragging: bool,
+    cancelled: bool,
+    cancellation: Option<(Subscription, Subscription)>,
+    pub(super) paging: super::paging::Paging,
+    pending: Option<Range>,
+    drag: Option<Drag>,
+    first: usize,
+    seed: bool,
+    reset: bool,
+    keep_thumb: bool,
+}
+
+impl Position {
+    pub(super) fn cancel(&mut self) {
+        self.cancelled |= self.dragging;
+        self.cancellation = None;
+        self.dragging = false;
+        self.pending = None;
+        self.drag = None;
+        self.first = 0;
+        self.paging = Default::default();
+    }
+
+    pub(super) fn rows_changed(&mut self, new_page: bool, prepend: usize) {
+        if self.dragging && prepend > 0 {
+            self.first += prepend;
+        } else {
+            self.drag = None;
+            if new_page {
+                self.first = 0;
+            }
+        }
+        // A wheel can request a page well before the top. Its arrival
+        // changes the list coordinates, not the direction of the wheel.
+        self.keep_thumb = prepend > 0
+            && !self.dragging
+            && self.thumb.top > px(0.)
+            && self.thumb.top < self.thumb.max;
+        self.seed |= new_page;
+        self.reset = true;
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ScrollbarMoves {
+    pub(super) list: ListState,
+    position: Rc<RefCell<Position>>,
+    pub(super) moved: Rc<Cell<bool>>,
+}
+
+impl ScrollbarMoves {
+    pub(super) fn of(state: &ScrollerState) -> Self {
+        Self {
+            list: state.list_state.clone(),
+            position: state.scrollbar.clone(),
+            moved: state.scrollbar_moved.clone(),
+        }
+    }
+
+    pub(super) fn advance(&self, state: &Entity<ScrollerState>, window: &mut Window, cx: &mut App) {
+        let mut p = self.position.borrow_mut();
+        if p.dragging && p.cancellation.is_none() {
+            let source = window.window_handle();
+            let weak = state.downgrade();
+            let escape = cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() == source && event.keystroke.key == "escape" {
+                    let _ = weak.update(cx, |state, cx| {
+                        state.cancel_drag();
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            });
+            let activation = state.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |state, window, cx| {
+                    if !window.is_window_active() {
+                        state.cancel_drag();
+                        cx.notify();
+                    }
+                })
+            });
+            p.cancellation = Some((escape, activation));
+        }
+        if p.dragging && p.first > 0 && p.paging.advance(window, cx) {
+            // Rebase the next move at the newly loaded top. Ordinary
+            // prepends keep the original drag map and the line in place.
+            p.first = 0;
+            p.drag = None;
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            self.moved.set(true);
+        }
+    }
+
+    pub(super) fn before_layout(
+        &self,
+        size: Size<Pixels>,
+        padding: Pixels,
+        estimate: Option<&RowEstimate>,
+        mut height: impl FnMut(usize) -> Pixels,
+    ) {
+        let mut p = self.position.borrow_mut();
+        if p.viewport != size {
+            p.keep_thumb = false;
+            p.drag = None;
+            p.reset = true;
+        }
+        if p.seed && p.viewport.width == size.width {
+            // Give the unvisited rows room on the track. This retains known
+            // heights and lays out only the viewport and overdraw as usual.
+            self.list.clone().with_uniform_item_height(px(100.));
+            p.reset = true;
+        }
+        p.seed = false;
+        let pending = p.pending.take();
+        let top = p.thumb.top;
+        let first = p.first;
+        if let Some(from) = pending
+            && p.drag.is_none()
+            && first < self.list.item_count()
+        {
+            p.drag = Some(Drag::new(&self.list, from, first, estimate, &mut height));
+        }
+        if top == p.thumb.max || (top == px(0.) && first == 0) {
+            if pending.is_some() {
+                let end = if top == px(0.) {
+                    px(0.)
+                } else {
+                    self.list.max_offset_for_scrollbar().y
+                };
+                self.list.set_offset_from_scrollbar(point(px(0.), -end));
+            }
+        } else if let Some(drag) = &p.drag
+            && (pending.is_some() || p.dragging)
+        {
+            // A long Markdown answer can finish parsing while the pointer
+            // rests. Keep the same fraction of that row under the thumb.
+            drag.seek(&self.list, top, first, padding, &mut height);
+        }
+        if pending.is_none() && !p.reset && !p.dragging {
+            // Wheel and keyboard scrolling have already moved the list.
+            let input = Range::of(&self.list);
+            p.thumb.top = p.list.map(input.top.min(p.list.max), p.thumb);
+        }
+    }
+
+    pub(super) fn after_layout(&self, window: &mut Window, cx: &mut App) {
+        let mut p = self.position.borrow_mut();
+        let size = self.list.viewport_bounds().size;
+        p.list = Range::of(&self.list);
+        // GPUI discards hints on the first layout at a new width. Supply
+        // them on the next pass, once the visible rows have real heights.
+        if p.viewport.width != size.width && p.list.max > px(0.) {
+            p.seed = true;
+            let view = window.current_view();
+            cx.defer(move |cx| cx.notify(view));
+        }
+        p.viewport = size;
+        if !p.dragging {
+            p.drag = None;
+            p.first = 0;
+        }
+        if p.keep_thumb {
+            p.keep_thumb = false;
+            p.reset = false;
+        }
+        if !p.dragging && (p.reset || self.list.is_following_tail() || p.list.top == px(0.)) {
+            p.thumb = p.list.at_tail(size.height);
+            p.reset = false;
+        }
+    }
+}
+
+impl ScrollbarHandle for ScrollbarMoves {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.list.viewport_bounds()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        point(px(0.), -self.position.borrow().thumb.top)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let mut p = self.position.borrow_mut();
+        if p.cancelled {
+            return;
+        }
+        let top = (-offset.y).clamp(px(0.), p.thumb.max);
+        // The kit sends the last pointer position again on mouse up.
+        if (top - p.thumb.top).abs() <= p.thumb.max * f32::EPSILON {
+            return;
+        }
+        // Resolve the latest motion in layout, where row sizes are available.
+        let from = p.thumb;
+        if p.dragging {
+            p.paging.moved(from.top, top, from.max, Instant::now());
+        }
+        p.pending.get_or_insert(from);
+        p.thumb.top = top;
+        self.moved.set(true);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        let mut size = self.viewport_bounds().size;
+        size.height += self.position.borrow().thumb.max;
+        size
+    }
+
+    fn start_drag(&self) {
+        let mut p = self.position.borrow_mut();
+        p.dragging = true;
+        p.cancelled = false;
+        p.paging.start();
+        p.first = 0;
+        p.drag = None;
+    }
+
+    fn end_drag(&self) {
+        let mut p = self.position.borrow_mut();
+        p.dragging = false;
+        p.cancelled = false;
+        p.cancellation = None;
+        p.paging = Default::default();
+    }
+}

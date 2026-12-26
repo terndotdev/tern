@@ -651,6 +651,7 @@ impl ThreadView {
     /// Forgets what the thread held. After a reconnect the server sends a new
     /// snapshot, and until then the old conversation may be out of date.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.conversation.scroller().read(cx).cancel_drag();
         self.conversation.reset();
         self.responding.clear();
         self.stopping = false;
