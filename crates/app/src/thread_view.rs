@@ -138,6 +138,7 @@ pub struct ThreadView {
     _scrolling: Subscription,
     /// The chat width and text size the rows were measured at.
     column: (ChatWidth, TextSize),
+    show_message_rail: bool,
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
@@ -377,6 +378,10 @@ impl ThreadView {
                 this.set_rows(cx);
                 cx.notify();
             }
+            if this.show_message_rail != prefs.show_message_rail {
+                this.show_message_rail = prefs.show_message_rail;
+                cx.notify();
+            }
             let column = column_of(prefs);
             if column != this.column {
                 this.column = column;
@@ -425,6 +430,7 @@ impl ThreadView {
             _composer_events: composer_events,
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
+            show_message_rail: prefs::get(cx).show_message_rail,
             _prefs: prefs_changes,
             composer_controls: None,
             mention_menu,
@@ -770,7 +776,7 @@ impl Render for ThreadView {
             None => {
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);
-                conversation::body(self, width, painter, cx)
+                conversation::body(self, width, self.show_message_rail, painter, cx)
             }
         };
 

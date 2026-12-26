@@ -271,6 +271,7 @@ impl Section {
                 Item::Theme,
                 Item::Language,
                 Item::Conversation(ConversationItem::ChatWidth),
+                Item::Conversation(ConversationItem::MessageRail),
                 Item::TextSize,
                 Item::CustomThemes,
             ],
@@ -1136,11 +1137,13 @@ fn server_settings(cx: &App) -> Option<&ServerSettings> {
 fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
     conversation_settings::Settings {
         chat_width: prefs.chat_width,
+        show_message_rail: prefs.show_message_rail,
         chat_diagrams: prefs.chat_diagrams,
         open_files_with: prefs.open_files_with,
         open_html_files_with: prefs.open_html_files_with,
         auto_save: prefs.auto_save,
         save_chat_width: prefs::set_chat_width,
+        save_message_rail: prefs::set_show_message_rail,
         save_chat_diagrams: prefs::set_chat_diagrams,
         save_open_files_with: |choice, cx| {
             prefs::set_open_files_with(choice, cx);

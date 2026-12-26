@@ -3,8 +3,9 @@ use std::ops::Range;
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    App, Context, Empty, Entity, IntoElement, Pixels, Point, Render, SharedString, TestAppContext,
-    VisualTestContext, Window,
+    App, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px, size,
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
@@ -17,7 +18,7 @@ use crate::images::{ImageHost, Items, SentImages};
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
 
-/// A view that holds a conversation, draws none of it, and keeps what it
+/// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
 struct View {
     conversation: Conversation,
@@ -64,8 +65,11 @@ impl Host for View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(super::rail::overlay(Some(px(600.)), cx))
     }
 }
 
@@ -312,4 +316,233 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
     }
     assert_eq!(asked_for(&view, cx), ["Fetch c1"]);
     assert!(view.read_with(cx, |view, _| view.conversation.expanded.contains("c1")));
+}
+
+#[gpui_kit::test]
+fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestAppContext) {
+    let (view, cx) = view(
+        vec![
+            asked(6, "q6", "Six"),
+            asked(7, "q7", "Seven"),
+            asked(8, "q8", "Eight"),
+        ],
+        Some("page"),
+        cx,
+    );
+    cx.simulate_resize(size(px(800.), px(400.)));
+    view.update(cx, super::load_older);
+    cx.run_until_parked();
+    let middle = point(px(76.), px(200.));
+    cx.simulate_mouse_move(middle, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    older(
+        &view,
+        "page",
+        Ok((vec![asked(0, "q0", "Zero"), asked(1, "q1", "One")], None)),
+        cx,
+    );
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    cx.simulate_click(middle, Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let c = &view.conversation;
+        let top = c.scroller.read(cx).logical_scroll_top().item_ix;
+        assert_eq!(top, 3);
+        assert_eq!(c.rows[top].id().as_ref(), "q7");
+    });
+}
+
+#[gpui_kit::test]
+fn both_arrow_buttons_take_clicks_across_the_resting_mark_axis(cx: &mut TestAppContext) {
+    let items = (0..5)
+        .map(|i| asked(i, &format!("q{i}"), "Question"))
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    let click = |x, y, expected, cx: &mut VisualTestContext| {
+        let position = point(px(x), px(y));
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_click(position, Default::default());
+        cx.run_until_parked();
+        let top = view.read_with(cx, |v, cx| {
+            v.conversation
+                .scroller
+                .read(cx)
+                .logical_scroll_top()
+                .item_ix
+        });
+        assert_eq!(top, expected, "click at ({x}, {y})");
+    };
+    // The strip starts at 62px. The mark is centered at 68px and the
+    // 20px buttons extend from 58px to 78px, including the hover target.
+    click(68., 200., 2, cx);
+    for (y, target) in [(166., 1), (230., 2)] {
+        click(59., y, target, cx);
+        click(79., y, target, cx);
+        click(57., y, target, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppContext) {
+    // The 80px viewport has room for only four marks.
+    let items = (0..20)
+        .map(|i| asked(i, &format!("q{i}"), "Question"))
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(80.)));
+    cx.run_until_parked();
+    // Read question 10 while previewing the first group.
+    view.update(cx, |v, cx| {
+        v.conversation
+            .scroller
+            .update(cx, |s, cx| s.scroll_to_item(10, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let position = point(px(76.), px(29.));
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q0").is_some());
+    let top = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            v.conversation
+                .scroller
+                .read(cx)
+                .logical_scroll_top()
+                .item_ix
+        })
+    };
+    for (delta, expected, preview) in [
+        (ScrollDelta::Lines(point(0., -3.)), 11, "preview-q11"),
+        (
+            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            11,
+            "preview-q11",
+        ),
+        (
+            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            12,
+            "preview-q12",
+        ),
+        (ScrollDelta::Lines(point(0., 3.)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., 0.5)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., 0.5)), 10, "preview-q10"),
+        (ScrollDelta::Lines(point(0., 3.)), 9, "preview-q9"),
+    ] {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(preview).is_some());
+        assert_eq!(top(cx), expected);
+    }
+    cx.simulate_click(position, Default::default());
+    cx.run_until_parked();
+    assert_eq!(top(cx), 9);
+}
+
+#[gpui_kit::test]
+fn the_wheel_follows_the_answer_and_clicks_but_not_the_pointer(cx: &mut TestAppContext) {
+    let items = (0..10)
+        .flat_map(|i| {
+            [
+                asked(2 * i, &format!("q{i}"), "Question"),
+                answered(2 * i + 1, &format!("a{i}"), "Answer"),
+            ]
+        })
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(400.)));
+    let read_answer = |i, cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            let c = &v.conversation;
+            let row = c
+                .rows
+                .iter()
+                .position(|r| r.id().as_ref() == format!("a{i}"))
+                .unwrap();
+            c.scroller.update(cx, |s, cx| s.scroll_to_item(row, cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let wheel = |position, y, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., y)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let first = point(px(76.), px(164.));
+    let last = point(px(76.), px(236.));
+    read_answer(7, cx);
+    wheel(first, 3., cx);
+    assert!(cx.debug_bounds("preview-q6").is_some());
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    read_answer(2, cx);
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q3").is_some());
+    cx.simulate_mouse_move(first, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_click(first, Default::default());
+    cx.run_until_parked();
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q1").is_some());
+}
+
+#[gpui_kit::test]
+fn the_rail_requests_one_page_and_keeps_its_place_until_the_next_step(cx: &mut TestAppContext) {
+    let (view, cx) = view(
+        vec![asked(2, "q2", "Two"), asked(3, "q3", "Three")],
+        Some("page"),
+        cx,
+    );
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    let position = point(px(76.), px(204.));
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    let up = |cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    for _ in 0..3 {
+        up(cx);
+    }
+    assert!(cx.debug_bounds("preview-q2").is_some());
+    assert_eq!(asked_for(&view, cx), ["page"]);
+    older(
+        &view,
+        "page",
+        Ok((
+            vec![asked(0, "q0", "Zero"), asked(1, "q1", "One")],
+            Some("more"),
+        )),
+        cx,
+    );
+    assert!(cx.debug_bounds("preview-q2").is_some());
+    up(cx);
+    assert!(cx.debug_bounds("preview-q1").is_some());
+    up(cx);
+    assert!(cx.debug_bounds("preview-q0").is_some());
+    assert_eq!(asked_for(&view, cx), ["page", "more"]);
+    // A response after changing threads must not move the new thread.
+    view.update(cx, |v, _| v.conversation.reset());
+    older(&view, "more", Ok((vec![asked(0, "old", "Old")], None)), cx);
+    assert!(cx.debug_bounds("preview-q0").is_none());
+    assert!(cx.debug_bounds("preview-old").is_none());
 }
