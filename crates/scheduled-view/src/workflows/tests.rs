@@ -400,6 +400,11 @@ impl<'a> Shown<'a> {
         self.draw();
     }
 
+    /// Whether there is anything for that panel.
+    fn has_panel(&mut self) -> bool {
+        self.page.read_with(self.cx, |page, _| page.has_inspector())
+    }
+
     /// Where what is beside the flow shows, which scrolls by itself.
     fn beside_flow(&mut self) -> Bounds<Pixels> {
         self.page

@@ -20,6 +20,9 @@ use tern_ui::look::{self, Lucide};
 use super::super::stops::Stops;
 use super::super::text::t;
 
+/// What takes a press beside the steps of a flow.
+pub(in super::super) type PressBeside = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
 /// How far a press moves before it moves the flow instead of picking a step.
 const DRAG_SLOP: f32 = 4.;
 
@@ -227,12 +230,14 @@ impl FlowView {
     }
 
     /// The `flow`, as large as all that can be moved into its frame, in the
-    /// frame of `viewport`, with the `map` over it.
+    /// frame of `viewport`, with the `map` over it. A press on none of its
+    /// steps is for `press_beside`.
     pub(super) fn frame(
         self: &Rc<Self>,
         viewport: &Viewport,
         flow: impl IntoElement,
         map: Option<AnyElement>,
+        press_beside: PressBeside,
     ) -> Stateful<Div> {
         let frame = viewport.frame();
         let flow = div()
@@ -245,6 +250,13 @@ impl FlowView {
             .track_scroll(&self.scroll)
             .child(flow);
         let framed = div().id("workflow-flow-frame").relative();
+        let framed = framed.on_click(move |event, window, cx| {
+            let dragged = matches!(event, ClickEvent::Mouse(press)
+                if (press.up.position - press.down.position).magnitude() > DRAG_SLOP.into());
+            if !dragged {
+                press_beside(event, window, cx);
+            }
+        });
         if !viewport.zooms() {
             return framed.child(flow);
         }

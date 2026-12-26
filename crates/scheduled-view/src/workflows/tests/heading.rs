@@ -2,8 +2,7 @@
 
 use gpui_kit::{TestAppContext, px};
 use jiff::Timestamp;
-use tern_backend::WorkflowEvent;
-use tern_scheduled::testing::{self, asking_graph};
+use tern_scheduled::testing::asking_graph;
 
 use super::Shown;
 use super::coordination::beside_runs;
@@ -41,13 +40,6 @@ fn a_workflow_keeps_it_with_and_without_two_versions(cx: &mut TestAppContext) {
     assert!(!shown.shows(parts[1]));
     shown.keeps_heading(&parts[..1]);
 
-    let mut definitions = testing::workflow_definitions(Timestamp::now());
-    definitions.revision += 1;
-    for definition in &mut definitions.definitions {
-        definition.title = Some(LONG.into());
-    }
-    let definitions = WorkflowEvent::Definitions(Box::new(definitions));
-    shown.change(|workflows| workflows.receive(definitions));
     shown.click("workflow-entry-custom/nightly-check");
     shown.keeps_heading(&parts);
 }

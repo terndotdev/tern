@@ -46,6 +46,19 @@ impl Shown<'_> {
         bounds.unwrap_or_else(|| panic!("no {selector}"))
     }
 
+    /// Presses what the flow is on over the card `step`, and lets go of it as
+    /// much further right.
+    pub(super) fn press_over(&mut self, step: &'static str, right: f32) {
+        let card = self.place(step);
+        let start = point(card.center().x, card.top() - px(8.));
+        let to = start + point(px(right), px(0.));
+        let (left, no_keys) = (MouseButton::Left, Modifiers::default());
+        self.cx.simulate_mouse_down(start, left, no_keys);
+        self.cx.simulate_mouse_move(to, left, no_keys);
+        self.cx.simulate_mouse_up(to, left, no_keys);
+        self.draw();
+    }
+
     /// Where the steps of [`JOINED`] are in the flow, and how large.
     fn places(&mut self) -> [Bounds<Pixels>; 7] {
         let flow = self.place("workflow-flow").origin;
@@ -369,7 +382,7 @@ fn a_run_opened_at_a_step_scrolls_to_its_flow(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_press_on_a_step_shows_it_in_the_panel_and_another_lets_go(cx: &mut TestAppContext) {
+fn a_press_on_a_step_shows_it_in_the_panel_and_one_beside_lets_go(cx: &mut TestAppContext) {
     let step = "workflow-step-first-implementation";
     let picked = "workflow-picked-step";
     let mut shown = Shown::at(1200., "run-10", cx);
@@ -391,6 +404,22 @@ fn a_press_on_a_step_shows_it_in_the_panel_and_another_lets_go(cx: &mut TestAppC
     shown.click(step);
     assert!(!shown.shows(picked));
     assert_eq!(shown.picked(), None);
+
+    // Beside the steps, the panel goes too, but not for a drag, the map or the
+    // zoom, which a flow that shows whole has not.
+    for (width, others) in [
+        (1000., &["workflow-flow-map", "workflow-zoom-in"][..]),
+        (1600., &[]),
+    ] {
+        shown.resize(width, 900.);
+        shown.click(step);
+        shown.press_over(step, 30.);
+        others.iter().for_each(|other| shown.click(other));
+        assert!(shown.shows(picked), "{width}");
+        shown.press_over(step, 2.);
+        assert!(!shown.shows("workflow-inspector"), "{width}");
+        assert_eq!(shown.picked(), None);
+    }
 }
 
 #[gpui_kit::test]
@@ -399,17 +428,12 @@ fn what_there_is_to_say_takes_the_place_of_a_flow_that_is_not_there(cx: &mut Tes
     assert!(shown.shows("workflow-run-failure") && !shown.shows("workflow-flow"));
 
     let mut shown = Shown::at(1000., "run-10", cx);
-    let has_panel = |shown: &mut Shown| {
-        shown
-            .page
-            .read_with(shown.cx, |page, _| page.has_inspector())
-    };
-    assert!(has_panel(&mut shown));
+    assert!(shown.has_panel());
     shown.receive(|detail| {
         detail.plan = None;
         detail.steps.clear();
     });
-    assert!(!has_panel(&mut shown));
+    assert!(!shown.has_panel());
     let start = shown.place("workflow-heading").bottom_left();
     let page = Bounds::from_corners(start, point(px(1000.), px(500.)));
     assert_eq!(shown.place("workflow-inspector"), page);

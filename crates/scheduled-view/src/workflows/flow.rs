@@ -26,7 +26,7 @@ use super::stops::Stops;
 use super::text::t;
 use super::{WorkflowsPage, agents, marks};
 
-pub(super) use view::FlowView;
+pub(super) use view::{FlowView, PressBeside};
 
 use map::Drawn;
 
@@ -87,6 +87,7 @@ pub(super) struct Around<'a> {
     pub(super) opens_at: Option<usize>,
     /// What tells the state of each on the map, as on its card.
     pub(super) colors: Vec<Hsla>,
+    pub(super) press_beside: PressBeside,
 }
 
 /// The surface that a flow is on, all of the `room` for it. It stays while the
@@ -167,7 +168,7 @@ pub(super) fn render<S>(
         .child(zoomed(at(16.), steps));
     surface(around.room, cx)
         .debug_selector(|| "workflow-flow".into())
-        .child(view.frame(&viewport, content, map))
+        .child(view.frame(&viewport, content, map, around.press_beside))
         .children(view.controls(&viewport, around.stops, cx))
         .into_any_element()
 }
@@ -238,7 +239,9 @@ pub(super) fn frame(
         spread_radius: px(2.),
         inset: false,
     };
-    card.border_1()
+    // The flow under it takes what is pressed beside the cards.
+    card.on_click(|_, _, cx| cx.stop_propagation())
+        .border_1()
         .border_color(border)
         .bg(fill)
         .focus_visible(move |style| style.shadow(vec![ring]))
@@ -314,6 +317,7 @@ impl WorkflowsPage {
             picked,
             opens_at: picked.or_else(current),
             colors,
+            press_beside: Box::new(cx.listener(|page, _, _, cx| page.press_step(None, cx))),
         };
         render(&flow, cards, around, window, cx)
     }

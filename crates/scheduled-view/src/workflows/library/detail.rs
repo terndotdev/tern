@@ -303,6 +303,7 @@ impl LibraryPane {
         let starts = (text.starts, starts.filter(|starts| !starts.is_empty()));
         let known = match entry {
             Entry::Definition(definition) => {
+                let state = DefinitionState::of(definition);
                 let approved = definition.approved.as_ref();
                 let approved = approved.map(|approved| {
                     let version = (text.version)(approved.version);
@@ -310,11 +311,13 @@ impl LibraryPane {
                 });
                 let saved = definition.saved.as_ref().map(|saved| when(saved, cx));
                 let saved = saved.or_else(|| Some(text.by_hand.to_owned()));
-                let there = DefinitionState::of(definition) != DefinitionState::Missing;
                 facts(
                     [
                         (text.name, Some(definition.name.clone())),
-                        (text.saved, saved.filter(|_| there)),
+                        (
+                            text.saved,
+                            saved.filter(|_| state != DefinitionState::Missing),
+                        ),
                         (text.approved, approved),
                         starts,
                     ],
@@ -673,13 +676,14 @@ impl LibraryPane {
             opens_at: picked,
             // Nothing ran yet.
             colors: vec![cx.theme().muted_foreground; flow.nodes.len()],
+            press_beside: Box::new(cx.listener(|pane, _, _, cx| pane.press_step(None, cx))),
         };
         flow::render(&flow, cards, around, window, cx)
     }
 
     /// Shows what there is to say of `step`, whose card was pressed, or lets go
-    /// of it where that shows already.
-    fn press_step(&mut self, step: String, cx: &mut Context<Self>) {
+    /// of it where that shows already or the press was beside the cards.
+    fn press_step(&mut self, step: Option<String>, cx: &mut Context<Self>) {
         let pick = self.inspector.press(step, &self.panel);
         self.flow.show_picked();
         // The app reaches the page, which is busy with this.
@@ -720,7 +724,9 @@ impl LibraryPane {
             .aria_label(said.join(". "))
             .aria_selected(picked)
             .cursor_pointer()
-            .on_click(cx.listener(move |pane, _, _, cx| pane.press_step(pressed.clone(), cx)));
+            .on_click(
+                cx.listener(move |pane, _, _, cx| pane.press_step(Some(pressed.clone()), cx)),
+            );
         let icon = |icon: Lucide, color: Hsla| {
             let icon = Icon::new(icon).size_3p5().flex_none();
             icon.text_color(color).into_any_element()

@@ -130,7 +130,7 @@ impl WorkflowsPage {
             .aria_label(shown.said_of(step, cx).join(". "))
             .aria_selected(picked)
             .cursor_pointer()
-            .on_click(cx.listener(move |page, _, _, cx| page.press_step(pressed.clone(), cx)))
+            .on_click(cx.listener(move |page, _, _, cx| page.press_step(Some(pressed.clone()), cx)))
     }
 
     /// Opens the thread `step` works in, if it has one.

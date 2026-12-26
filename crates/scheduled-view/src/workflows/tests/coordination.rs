@@ -135,25 +135,25 @@ fn a_run_and_a_coordinator_open_in_each_others_place(cx: &mut TestAppContext) {
 fn the_panel_has_what_the_threads_ask_and_what_went_wrong(cx: &mut TestAppContext) {
     let mut shown = beside_runs(1200., cx);
     shown.click(ASKING_ROW);
-    let has_panel = |shown: &mut Shown| {
-        shown
-            .page
-            .read_with(shown.cx, |page, _| page.has_inspector())
-    };
     assert!(shown.shows("workflow-ask-ask-1") && shown.shows("workflow-ask-ask-2"));
     shown.tab_to("workflow-ask-answer-ask-1");
     shown.press("enter");
     assert_eq!(shown.asked(), ["export-zones"]);
+    shown.click(COORDINATOR);
+    assert!(shown.shows("workflow-inspector"));
+    shown.press_over(COORDINATOR, 0.);
+    assert!(!shown.shows("workflow-inspector"));
+    shown.toggle_panel();
 
     let mut graph = asking_graph(Timestamp::now());
     for thread in &mut graph.threads {
         thread.asks.clear();
     }
     shown.receive_graph(graph.clone());
-    assert!(!has_panel(&mut shown) && !shown.shows("workflow-inspector"));
+    assert!(!shown.has_panel() && !shown.shows("workflow-inspector"));
     graph.threads[0].error = Some("The provider is not signed in.".into());
     shown.receive_graph(graph);
-    assert!(has_panel(&mut shown) && shown.shows("workflow-inspector"));
+    assert!(shown.has_panel() && shown.shows("workflow-inspector"));
 }
 
 #[gpui_kit::test]

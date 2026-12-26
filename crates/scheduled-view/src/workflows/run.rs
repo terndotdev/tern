@@ -176,8 +176,8 @@ impl WorkflowsPage {
     }
 
     /// Shows what there is to say of `step`, whose card was pressed, or lets go
-    /// of it where that shows already.
-    pub(super) fn press_step(&mut self, step: String, cx: &mut Context<Self>) {
+    /// of it where that shows already or the press was beside the cards.
+    pub(super) fn press_step(&mut self, step: Option<String>, cx: &mut Context<Self>) {
         let pick = self.inspector.press(step, &self.panel);
         self.flow.show_picked();
         // The app reaches the page, which is busy with this.
@@ -356,22 +356,25 @@ fn render_known(workflows: &Workflows, listed: &Listed, cx: &App) -> Div {
     let subject = run.subject.as_ref().map(|subject| subject.title.clone());
     let current = run.current_steps.iter().map(String::as_str);
     let current = (!run.current_steps.is_empty()).then(|| names.steps(current));
-    v_flex().children(render_notes(listed, cx)).child(facts(
-        [
-            (
-                text.workflow,
-                Some(workflow_title(workflows, &run.workflow, cx).to_owned()),
-            ),
-            (text.subject, subject.filter(|title| !title.is_empty())),
-            (text.current_step, current),
-            (text.started, when(&run.started_at)),
-            match &run.ended_at {
-                Some(ended) => (text.ended, when(ended)),
-                None => (text.updated, when(&run.updated_at)),
-            },
-        ],
-        cx,
-    ))
+    v_flex()
+        // How it ended, or why it cannot go on, comes first.
+        .children(render_notes(listed, cx))
+        .child(facts(
+            [
+                (
+                    text.workflow,
+                    Some(workflow_title(workflows, &run.workflow, cx).to_owned()),
+                ),
+                (text.subject, subject.filter(|title| !title.is_empty())),
+                (text.current_step, current),
+                (text.started, when(&run.started_at)),
+                match &run.ended_at {
+                    Some(ended) => (text.ended, when(ended)),
+                    None => (text.updated, when(&run.updated_at)),
+                },
+            ],
+            cx,
+        ))
 }
 
 /// What is open, over its flow: the title, which tests know by its name, with

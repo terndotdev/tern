@@ -247,6 +247,7 @@ impl WorkflowsPage {
             picked: None,
             opens_at: None,
             colors,
+            press_beside: Box::new(cx.listener(|page, _, _, cx| page.press_step(None, cx))),
         };
         flow::render(&flow, cards, around, window, cx)
     }
@@ -267,21 +268,19 @@ impl WorkflowsPage {
             &self.fixed,
             cx,
         );
-        let word = (
-            marks::step_icon(state, cx),
-            (page.step_state)(state),
-            marks::step_color(state, cx),
+        let facts = facts_line(
+            "workflow-graph-facts",
+            [
+                (text.project, project(&host::task_choices(cx), coordinator)),
+                (
+                    page.workers,
+                    Some((text.workers_at_work)(graph.worker_count(), at_work)),
+                ),
+                (page.started, when(&coordinator.created_at)),
+                (page.updated, when(graph.changed_at())),
+            ],
+            cx,
         );
-        let facts = [
-            (text.project, project(&host::task_choices(cx), coordinator)),
-            (
-                page.workers,
-                Some((text.workers_at_work)(graph.worker_count(), at_work)),
-            ),
-            (page.started, when(&coordinator.created_at)),
-            (page.updated, when(graph.changed_at())),
-        ];
-        let facts = facts_line("workflow-graph-facts", facts, cx).into_any_element();
         let older = (graph.older > 0).then(|| {
             one_line("workflow-graph-older", (text.older)(graph.older))
                 .debug_selector(|| "workflow-graph-older".into())
@@ -290,8 +289,18 @@ impl WorkflowsPage {
                 .text_color(cx.theme().muted_foreground)
                 .into_any_element()
         });
-        let title = ("workflow-graph-title", coordinator.title.clone());
-        heading(title, vec![open], word, Some(facts), older, cx)
+        heading(
+            ("workflow-graph-title", coordinator.title.clone()),
+            vec![open],
+            (
+                marks::step_icon(state, cx),
+                (page.step_state)(state),
+                marks::step_color(state, cx),
+            ),
+            Some(facts.into_any_element()),
+            older,
+            cx,
+        )
     }
 
     /// A button of the `stops` that opens `thread`, which `said` says to a

@@ -78,6 +78,9 @@ fn the_panel_has_what_a_workflow_asks_and_what_else_there_is_to_know(cx: &mut Te
     // Another one starts with what it asks of the user.
     shown.click(CHANGED);
     assert!(shown.shows("workflow-approval") && !shown.shows("workflow-json"));
+    shown.press_over("workflow-step-review", 0.);
+    assert!(!shown.shows("workflow-inspector"));
+    shown.toggle_panel();
     shown.click(COMPARE);
     assert!(!shown.shows("workflow-part-asks") && shown.shows("workflow-part-overview"));
     shown.click("workflow-section-schedules");

@@ -143,8 +143,16 @@ impl Inspector {
     }
 
     /// Shows what there is to say of `step`, whose card was pressed, in the
-    /// `panel`, and has the step to pick: none where that shows already.
-    pub(super) fn press(&mut self, step: String, panel: &Panel) -> Option<String> {
+    /// `panel`, and has the step to pick: none where that shows already. A press
+    /// beside the cards has no step, and puts the panel away.
+    pub(super) fn press(&mut self, step: Option<String>, panel: &Panel) -> Option<String> {
+        let Some(step) = step else {
+            // Away already, it still opens for what comes to ask something.
+            if panel.shows() {
+                panel.set(false);
+            }
+            return None;
+        };
         let shows = self.part() == Part::Step && self.step.as_ref() == Some(&step);
         let shows = shows && panel.shows();
         self.show(Part::Step);
