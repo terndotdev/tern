@@ -3,8 +3,8 @@ use std::ops::Range;
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    App, Context, Empty, Entity, IntoElement, Pixels, Point, Render, SharedString, TestAppContext,
-    VisualTestContext, Window,
+    App, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
@@ -17,7 +17,7 @@ use crate::images::{ImageHost, Items, SentImages};
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
 
-/// A view that holds a conversation, draws none of it, and keeps what it
+/// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
 struct View {
     conversation: Conversation,
@@ -64,8 +64,11 @@ impl Host for View {
 }
 
 impl Render for View {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(super::rail::overlay(Some(px(600.)), cx))
     }
 }
 
@@ -312,4 +315,39 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
     }
     assert_eq!(asked_for(&view, cx), ["Fetch c1"]);
     assert!(view.read_with(cx, |view, _| view.conversation.expanded.contains("c1")));
+}
+
+#[gpui_kit::test]
+fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestAppContext) {
+    let (view, cx) = view(
+        vec![
+            asked(6, "q6", "Six"),
+            asked(7, "q7", "Seven"),
+            asked(8, "q8", "Eight"),
+        ],
+        Some("page"),
+        cx,
+    );
+    cx.simulate_resize(size(px(800.), px(400.)));
+    view.update(cx, super::load_older);
+    cx.run_until_parked();
+    let middle = point(px(76.), px(200.));
+    cx.simulate_mouse_move(middle, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    older(
+        &view,
+        "page",
+        Ok((vec![asked(0, "q0", "Zero"), asked(1, "q1", "One")], None)),
+        cx,
+    );
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    cx.simulate_click(middle, Default::default());
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        let c = &view.conversation;
+        let top = c.scroller.read(cx).logical_scroll_top().item_ix;
+        assert_eq!(top, 3);
+        assert_eq!(c.rows[top].id().as_ref(), "q7");
+    });
 }

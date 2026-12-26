@@ -27,6 +27,7 @@ use crate::steps::{Need, StepRetry};
 use crate::{chip_text, mcp_sign_in, older};
 
 pub mod finding;
+mod rail;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,7 @@ pub struct Conversation {
     /// images a step opened are found in.
     folder: Option<SharedString>,
     rows: Rc<[Row]>,
+    rail: rail::Rail,
     /// Whether stream items changed the thread since the rows were built.
     /// Items that arrive together build them once.
     pub stale: bool,
@@ -127,6 +129,7 @@ impl Conversation {
             locale,
             folder: None,
             rows: Rc::from([]),
+            rail: rail::Rail::default(),
             stale: false,
             scroller: cx.new(|cx| ScrollerState::new(0, cx)),
             context: None,
@@ -150,6 +153,7 @@ impl Conversation {
     /// are read again.
     pub fn reset(&mut self) {
         self.thread = Thread::default();
+        self.rail.dismiss();
         self.closed = None;
         self.retrying = None;
         self.expanded = Rc::default();
@@ -328,6 +332,9 @@ impl Conversation {
         )
         .into();
         let relayout = relayout(&self.rows, &rows);
+        if relayout.spliced.is_some() {
+            self.rail.read(&rows);
+        }
         self.rows = rows;
         self.texts.keep(&self.rows, cx);
         self.scroller.update(cx, |scroller, cx| {
@@ -422,6 +429,7 @@ impl Conversation {
 pub fn body<V: Host + rows::Host + older::Host>(
     view: &V,
     width: Option<Pixels>,
+    show_message_rail: bool,
     over: Option<AnyElement>,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -447,6 +455,7 @@ pub fn body<V: Host + rows::Host + older::Host>(
         .size_full()
         .child(list)
         .children(over)
+        .children(show_message_rail.then(|| rail::overlay(width, cx)))
         .children(conversation.older_status(cx))
         .into_any_element()
 }

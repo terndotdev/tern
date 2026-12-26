@@ -521,7 +521,7 @@ impl answers::Host for Example {
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = conversation::body(self, Some(px(680.)), None, cx);
+        let body = conversation::body(self, Some(px(680.)), true, None, cx);
         let bar = self.conversation.find_bar(Empty, cx);
         let open = (!self.conversation.find_open()).then(|| {
             h_flex().p_2().child(
