@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use super::ScrollerState;
+use super::{ScrollbarMoves, ScrollerState};
 
 /// Lays out a short list at the bottom of its slot before its first paint.
 /// The list stays top-aligned so its scroll anchors and row bounds agree.
@@ -49,7 +49,31 @@ pub(super) fn bottom_anchored_list(
                     }
                 }
             }
+            // The old first row lost its pt_2. If that padding was still
+            // visible, put the bottom of its new predecessor in its place.
+            // Only do this while the reader is still at that anchor.
+            let mut previous = None;
+            if let Some(mut top) = state.update(cx, |state, _| state.prepended.take())
+                && top == list_state.logical_scroll_top()
+                && !list_state.is_following_tail()
+            {
+                top.offset_in_item -= window.rem_size() * 0.5;
+                if top.offset_in_item < px(0.) {
+                    top.item_ix -= 1;
+                    let mut row = render_row(top.item_ix, window, cx);
+                    let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                    top.offset_in_item += row.layout_as_root(space, window, cx).height;
+                    top.offset_in_item = top.offset_in_item.max(px(0.));
+                    previous = Some((top.item_ix, row));
+                }
+                list_state.scroll_to(top);
+            }
+            let scrollbar = ScrollbarMoves::of(state.read(cx));
+            scrollbar.before_layout(bounds.size);
             let mut list = list(list_state, move |index, window, cx| {
+                if let Some((_, row)) = previous.take_if(|(ix, _)| *ix == index) {
+                    return row;
+                }
                 measured
                     .get_mut(count - 1 - index)
                     .and_then(Option::take)
@@ -61,6 +85,7 @@ pub(super) fn bottom_anchored_list(
             let origin = bounds.origin + point(px(0.), inset);
             let size = size(bounds.size.width, bounds.size.height - inset);
             list.prepaint_as_root(origin, size.into(), window, cx);
+            scrollbar.after_layout(window, cx);
             list
         },
         |_, mut list, window, cx| list.paint(window, cx),
