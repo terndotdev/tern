@@ -6,10 +6,12 @@
 //! code a person pastes back (`antigravityLoginResponse`).
 
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use regex::Regex;
 use tern_server_acp_core::rpc::process::StderrHandler;
 use tern_server_acp_core::rpc::{AcpError, LineFilter};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 /// `ANTIGRAVITY_AUTH_STDOUT_PREFIX`: the line agy prints before its sign-in link.
 pub const ANTIGRAVITY_AUTH_STDOUT_PREFIX: &str =
@@ -29,6 +31,8 @@ const MAX_BROWSER_HELPER_LINE_LENGTH: usize = {
     let prefix = ANTIGRAVITY_AUTH_STDOUT_PREFIX.len();
     (if marker > prefix { marker } else { prefix }) + MAX_AUTHORIZATION_URL_LENGTH + 2
 };
+/// How long agy has to answer a delivered redirect.
+const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 /// `maxStdoutLineBytes`.
 const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no
@@ -246,6 +250,35 @@ pub fn antigravity_callback_url(
         return Err("The redirect URL is not a Google sign-in response.");
     }
     Ok(callback)
+}
+
+/// `forwardAntigravityCallback`: the pasted redirect, sent to agy's callback on this computer as
+/// the browser would have; whether agy took it.
+pub async fn deliver_antigravity_callback(callback: &url::Url) -> bool {
+    let request = async {
+        let port = callback.port()?;
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        let target = match callback.query() {
+            Some(query) => format!("{}?{query}", callback.path()),
+            None => callback.path().to_owned(),
+        };
+        let request =
+            format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.ok()?;
+        let mut response = BufReader::new(stream);
+        let mut status = String::new();
+        response.read_line(&mut status).await.ok()?;
+        let code: u16 = status.split_whitespace().nth(1)?.parse().ok()?;
+        // As upstream, the answer counts once it has ended.
+        let _ = response.read_to_end(&mut Vec::new()).await;
+        Some((200..300).contains(&code))
+    };
+    matches!(
+        tokio::time::timeout(FORWARD_TIMEOUT, request).await,
+        Ok(Some(true))
+    )
 }
 
 /// `isAntigravitySignInRequiredError`: an error that means the agent has no sign-in.

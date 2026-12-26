@@ -5,8 +5,8 @@ use crate::auth::{
     ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AuthorizationUrlSink, RedirectKind,
     antigravity_callback_url, antigravity_login_response, antigravity_stderr_handler,
     antigravity_stderr_handler_to, antigravity_stdout_filter, antigravity_stdout_filter_to,
-    is_antigravity_sign_in_required_error, parse_antigravity_authorization_url,
-    parse_authorization_url,
+    deliver_antigravity_callback, is_antigravity_sign_in_required_error,
+    parse_antigravity_authorization_url, parse_authorization_url,
 };
 use tern_server_acp_core::rpc::AcpError;
 
@@ -227,4 +227,42 @@ fn a_pasted_redirect_answers_only_its_own_loopback_sign_in() {
         antigravity_callback_url(&pending, &long).unwrap_err(),
         "The sign-in response URL is too long."
     );
+}
+
+/// A stand-in for agy's callback that answers `status`, and the request line it got.
+async fn callback(status: &'static str) -> (u16, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        let answer = format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        stream.get_mut().write_all(answer.as_bytes()).await.unwrap();
+        line
+    });
+    (port, served)
+}
+
+#[tokio::test]
+async fn a_pasted_redirect_reaches_agys_callback_as_the_browser_would_send_it() {
+    let (port, served) = callback("200 OK").await;
+    let redirect =
+        url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=4%2Fabc")).unwrap();
+    assert!(deliver_antigravity_callback(&redirect).await);
+    assert_eq!(
+        served.await.unwrap(),
+        "GET /?state=abc&code=4%2Fabc HTTP/1.1\r\n"
+    );
+    // agy refusing it, or nothing listening, fails the delivery.
+    let (port, _) = callback("500 Internal Server Error").await;
+    let refused = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
+    assert!(!deliver_antigravity_callback(&refused).await);
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    let nobody = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
+    assert!(!deliver_antigravity_callback(&nobody).await);
 }
