@@ -1,11 +1,12 @@
-//! A managed instance's sign-in and sign-out (upstream's `AntigravityAuth.ts`, with the code
-//! sign-in of `AntigravityDriver.ts`), as the registry's [`Authenticator`].
+//! An instance's sign-in and a managed one's sign-out (upstream's `AntigravityAuth.ts`, with the
+//! code sign-in of `AntigravityDriver.ts`), as the registry's [`Authenticator`].
 //!
 //! A Google account signs in through `agy acp --login`: agy prints a Google link, the person
 //! pastes back the code the Antigravity page shows, and agy stores the sign-in in the profile.
-//! Then a throwaway session proves it and lists the models. Other methods go straight to that
-//! session, which authenticates with the configured credentials; a link it prints instead goes
-//! to the person as a browser step.
+//! Then a throwaway session proves it and lists the models. The existing mode does the same with
+//! the user's own agy, which keeps the sign-in where it does for a terminal. Other methods go
+//! straight to that session, which authenticates with the configured credentials; a link it
+//! prints instead goes to the person as a browser step.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -18,11 +19,12 @@ use tern_server_acp_antigravity::auth::{
     AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_callback_url,
     antigravity_login_response, deliver_antigravity_callback, parse_authorization_url,
 };
+use tern_server_acp_antigravity::local::local_agy_environment;
 use tern_server_acp_antigravity::login::{LoginLaunch, login};
 use tern_server_acp_core::rpc::AcpError;
 use tokio::sync::oneshot;
 
-use super::catalog::{disposable, publish};
+use super::catalog::{disposable, load_new_sign_in, publish};
 use super::identity::{self, Account, EmptyProfile};
 use super::sessions::Failure;
 use super::settings::GOOGLE_TOKEN_FILES;
@@ -42,9 +44,12 @@ const EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
 const GOOGLE_LOGOUT_UNVERIFIED: &str =
     "Antigravity could not confirm Google sign-out. Try again or update the provider.";
+const LOCAL_LOGOUT: &str = "tern leaves your own agy CLI signed in. Sign out in agy itself.";
+/// For a store this server does not read, such as Windows' Credential Manager.
+const LOCAL_NOT_FOUND: &str = "agy signed in, but tern could not find where it keeps the sign-in. Run this instance with the managed runtime and sign in there.";
 const FORWARDING_FAILED: &str = "Could not deliver the sign-in response. Start sign-in again.";
 
-/// The registry's side of a managed instance's sign-in.
+/// The registry's side of an instance's sign-in.
 pub(crate) struct SignIn {
     pub core: Weak<Core>,
     pub method: String,
@@ -140,6 +145,9 @@ impl Authenticator for SignIn {
         let core = self.core("logout");
         Box::pin(async move {
             let core = core?;
+            if !core.managed() {
+                return Err(SetupError::new(&core.id, "logout", LOCAL_LOGOUT));
+            }
             match tokio::time::timeout(LOGOUT_TIMEOUT, async {
                 let _complete = core.shared.google_logins.complete.lock().await;
                 logout(&core, None).await
@@ -161,7 +169,9 @@ impl Authenticator for SignIn {
     }
 
     fn is_logout_prompt(&self, text: &str, has_attachments: bool) -> bool {
-        !has_attachments && text.trim() == "/logout"
+        // The user's own agy is not tern's to sign out, so there it is a message like any other.
+        let managed = self.core.upgrade().is_some_and(|core| core.managed());
+        managed && !has_attachments && text.trim() == "/logout"
     }
 }
 
@@ -396,6 +406,9 @@ fn ensure_current(core: &Arc<Core>, operation: &str) -> Result<(), Failure> {
 /// `runSignIn`, after the sessions stopped: the code sign-in when it applies, then a throwaway
 /// session that proves the sign-in and lists the models.
 async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
+    if !core.managed() {
+        return sign_in_local(core, run).await;
+    }
     let google = core.settings.managed_google();
     let pending = if google {
         let _complete = core.shared.google_logins.complete.lock().await;
@@ -487,6 +500,31 @@ async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
     publish(core, &mut runtime, &started, None).await;
     runtime.close().await;
     Ok(())
+}
+
+/// Signs the user's own agy in, as the user would in a terminal: the same program with the same
+/// environment, so the sign-in goes where the user's agy and this instance's sessions read it.
+async fn sign_in_local(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
+    let unusable = |detail| Failure::setup("resolve", detail);
+    let executable = core.local_executable().map_err(unusable)?;
+    if let (_, Some(refused)) = core.local_version(&executable).await {
+        return Err(unusable(refused));
+    }
+    let cwd = login_folder()?;
+    run.login(LoginLaunch {
+        command: &executable,
+        args: &["acp".to_owned()],
+        env: local_agy_environment(&core.settings.environment),
+        cwd: cwd.path(),
+    })
+    .await?;
+    run.flow
+        .verifying_with("Checking Antigravity access and models.");
+    if load_new_sign_in(core).await? {
+        Ok(())
+    } else {
+        Err(Failure::setup("start", LOCAL_NOT_FOUND))
+    }
 }
 
 /// `codeLogin`: `agy acp --login` on the profile, which stores the sign-in where `agy acp` reads

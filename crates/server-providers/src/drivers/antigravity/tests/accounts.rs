@@ -2,7 +2,7 @@ use super::*;
 use tern_server_paths::links;
 use tern_server_store::settings::Settings as Store;
 
-fn no_sessions() -> StopSessions {
+pub(super) fn no_sessions() -> StopSessions {
     Box::pin(async { Ok(()) })
 }
 
@@ -10,14 +10,14 @@ async fn sign_in(instance: &Arc<dyn Instance>) {
     sign_in_with(instance, "4/the-code", "succeeded").await;
 }
 
-async fn answer(flow: &AuthFlow, waiting: &Value, code: &str) {
+pub(super) async fn answer(flow: &AuthFlow, waiting: &Value, code: &str) {
     let id = &waiting["flowId"];
     let answer = json!({ "flowId": id, "interactionId": id,
         "response": { "type": "credentials", "values": { "code": code } } });
     flow.respond("me", &answer).await.unwrap();
 }
 
-async fn sign_in_with(instance: &Arc<dyn Instance>, code: &str, phase: &str) -> Value {
+pub(super) async fn sign_in_with(instance: &Arc<dyn Instance>, code: &str, phase: &str) -> Value {
     let flow = instance.auth().unwrap();
     flow.start("me", no_sessions(), None).await.unwrap();
     let waiting = until_phase(&flow, "waiting").await;
@@ -59,7 +59,7 @@ async fn reopening_the_server_keeps_added_profiles_managed_and_leaves_old_modes_
         ] {
             reopened.apply_provider_defaults(&mut entry);
             let instance = fixture.named_instance(id, entry["config"].clone()).await;
-            assert_eq!(instance.auth().is_some(), managed);
+            assert_eq!(antigravity_instance(&instance).unwrap().managed(), managed);
             instance.close();
             instance.snapshot().close();
         }

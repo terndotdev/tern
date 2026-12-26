@@ -231,7 +231,7 @@ async fn assert_modes(socket: &mut Socket, local: bool) -> common::TestResult {
             .ok_or_else(|| format!("missing provider {id}"))?;
         assert_eq!(provider["installed"], true, "{id}: {provider}");
         assert_eq!(
-            provider["setup"]["canAuthenticate"], !existing,
+            provider["setup"]["canAuthenticate"], true,
             "{id}: {provider}"
         );
         assert_eq!(

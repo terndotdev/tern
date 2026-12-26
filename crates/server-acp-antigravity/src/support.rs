@@ -91,13 +91,13 @@ pub enum AntigravitySignIn<'a> {
     /// as upstream does. A sign-in link agy prints goes through tern's browser helper to the
     /// provider's sign-in flow, or fails the runtime as "sign in first".
     Managed(&'a str),
-    /// The user's own agy (`setupMode: "existing"`), signed in with `agy acp --login` in a
-    /// terminal. `authenticate` is agy's interactive sign-in: whenever the saved login needs
-    /// checking again it starts Google's OAuth and opens the default browser itself, and the
-    /// user's agy has no browser helper of tern's to catch it. The saved login serves
-    /// `session/new` without it, so tern never sends it, not even when `session/new` reports
-    /// that a sign-in is required: that error ends the runtime and the user signs in in a
-    /// terminal.
+    /// The user's own agy (`setupMode: "existing"`), signed in with `agy acp --login`
+    /// ([`crate::login`]) when the user asks for it, from tern or in a terminal. `authenticate`
+    /// is agy's interactive sign-in: whenever the saved login needs checking again it starts
+    /// Google's OAuth and opens the default browser itself, and the user's agy has no browser
+    /// helper of tern's to catch it. The saved login serves `session/new` without it, so tern
+    /// never sends it, not even when `session/new` reports that a sign-in is required: that error
+    /// ends the runtime, and the user signs in again.
     Existing,
 }
 

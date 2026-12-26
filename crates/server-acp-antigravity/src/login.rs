@@ -19,6 +19,7 @@ pub struct LoginLaunch<'a> {
     pub args: &'a [String],
     /// The complete environment.
     pub env: HashMap<String, String>,
+    /// A temporary folder of this sign-in's own, which it runs in.
     pub cwd: &'a Path,
 }
 
@@ -34,6 +35,9 @@ pub async fn login(
     let mut env = launch.env;
     env.remove("DISPLAY");
     env.remove("WAYLAND_DISPLAY");
+    if let Err(error) = hide_browser(launch.cwd, &mut env) {
+        tracing::warn!(%error, "agy may open the Google sign-in page on this computer as well");
+    }
     let mut command = Command::new(launch.command);
     command
         .args(launch.args)
@@ -101,5 +105,90 @@ async fn read_links(
                 return Ok(());
             }
         }
+    }
+}
+
+/// Keeps agy from opening the link itself: the person may be at another computer or a phone, and
+/// opens it from tern there. On macOS agy does so whatever the environment says, unless it seems
+/// to run over SSH, and then an older one keeps the sign-in out of the Keychain. It finds the
+/// program that opens a page on `PATH`, so ones that open nothing go first there.
+#[cfg(unix)]
+fn hide_browser(folder: &Path, env: &mut HashMap<String, String>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(path) = env.get_mut("PATH") else {
+        return Ok(());
+    };
+    let folder = folder.join("no-browser");
+    std::fs::create_dir(&folder)?;
+    for name in ["open", "xdg-open"] {
+        let program = folder.join(name);
+        std::fs::write(&program, "#!/bin/sh\n")?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+    }
+    *path = format!("{}:{path}", folder.display());
+    Ok(())
+}
+
+/// On Windows a system program opens the page, which nothing here stands in for: it opens on this
+/// computer too, beside the link tern shows.
+#[cfg(not(unix))]
+fn hide_browser(_folder: &Path, _env: &mut HashMap<String, String>) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// An agy that opens its link itself, and signs in with one code.
+    const AGY: &str = r#"#!/bin/sh
+[ "$*" = "acp --login" ] || exit 2
+echo "Open this link:"
+echo "  https://accounts.google.com/sign-in"
+open https://accounts.google.com/sign-in
+xdg-open https://accounts.google.com/sign-in
+read -r code
+[ "$code" = "the code" ]
+"#;
+
+    #[tokio::test]
+    async fn the_link_goes_to_the_person_and_no_browser_opens_here() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (bin, cwd) = (scratch.path().join("bin"), scratch.path().join("cwd"));
+        for folder in [&bin, &cwd] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let agy = tern_server_stand_ins::write(&bin, "agy", AGY).unwrap();
+        let opened = scratch.path().join("opened");
+        let browser = format!("#!/bin/sh\ntouch '{}'\n", opened.display());
+        for name in ["open", "xdg-open"] {
+            tern_server_stand_ins::write(&bin, name, &browser).unwrap();
+        }
+        for (code, signed_in) in [("the code", true), ("another", false)] {
+            let (submit, answer) = oneshot::channel();
+            let mut submit = Some(submit);
+            let mut links = Vec::new();
+            let folder = tempfile::tempdir_in(&cwd).unwrap();
+            let launch = LoginLaunch {
+                command: &agy,
+                args: &["acp".to_owned()],
+                env: HashMap::from([(
+                    "PATH".to_owned(),
+                    format!("{}:/usr/bin:/bin", bin.display()),
+                )]),
+                cwd: folder.path(),
+            };
+            let result = login(launch, answer, |link| {
+                links.push(link.to_owned());
+                submit
+                    .take()
+                    .is_some_and(|submit| submit.send(code.to_owned()).is_ok())
+            })
+            .await;
+            assert_eq!(result.is_ok(), signed_in, "{result:?}");
+            assert_eq!(links, ["https://accounts.google.com/sign-in"]);
+        }
+        assert!(!opened.exists(), "agy opened a browser here");
     }
 }

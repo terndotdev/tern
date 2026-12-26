@@ -26,7 +26,7 @@ use crate::auth::flow::{Access, Stop};
 
 /// How long a stop waits for the agent to end.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-const GATE_REFUSED: &str =
+pub(super) const GATE_REFUSED: &str =
     "Antigravity sign-in or sign-out is in progress. Try again after it finishes.";
 
 /// Why a managed start could not be prepared, or a throwaway runtime failed.
