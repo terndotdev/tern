@@ -15,21 +15,22 @@ async fn read_from(address: Address) -> Option<String> {
     }
     let bus = Builder::address(address).ok()?.build().await.ok()?;
     let service = Service::new(&bus).await.ok()?;
-    let login = service
-        .collections()
-        .await
-        .ok()?
-        .into_iter()
-        .find(|c| c.inner().path().as_str() == "/org/freedesktop/secrets/collection/login");
-    let collection = match login {
+    let login = "/org/freedesktop/secrets/collection/login";
+    let all = service.collections().await.ok()?;
+    let collection = match all.into_iter().find(|c| c.inner().path().as_str() == login) {
         Some(login) => login,
         None => service.read_alias("default").await.ok()??,
     };
     if collection.is_locked().await.ok()? {
         return None;
     }
-    let attrs = [("service", "gemini"), ("username", "antigravity")];
-    let items = collection.search_items(&attrs).await.ok()?;
+    // Only an absent Unified entry permits using an older sign-in.
+    let attrs = |username| [("service", "gemini"), ("username", username)];
+    let unified = attrs("antigravity-unified");
+    let mut items = collection.search_items(&unified).await.ok()?;
+    if items.is_empty() {
+        items = collection.search_items(&attrs("antigravity")).await.ok()?;
+    }
     let [item] = items.as_slice() else {
         return None;
     };

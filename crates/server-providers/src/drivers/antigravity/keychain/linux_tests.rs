@@ -22,7 +22,11 @@ const TOKEN: &str =
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     #[default]
-    Login,
+    Unified,
+    Legacy,
+    Both,
+    DuplicateLegacy,
+    SearchError,
     Alias,
     LockedCollection,
     LockedItem,
@@ -103,22 +107,25 @@ impl Collection {
         &self,
         attrs: HashMap<String, String>,
     ) -> fdo::Result<Vec<OwnedObjectPath>> {
-        assert_eq!(
-            attrs,
-            HashMap::from([
-                ("service".into(), "gemini".into()),
-                ("username".into(), "antigravity".into()),
-            ])
-        );
+        assert_eq!(attrs.len(), 2);
+        assert_eq!(attrs["service"], "gemini");
+        let search = match attrs["username"].as_str() {
+            "antigravity-unified" => "unified",
+            "antigravity" => "legacy",
+            _ => return Err(failure(())),
+        };
         let mode = {
             let mut state = lock(&self.0);
-            state.calls.push("search");
+            state.calls.push(search);
             state.mode
         };
-        let count = match mode {
-            Mode::Missing => 0,
-            Mode::Duplicate => 2,
-            Mode::Stall => {
+        let count = match (search, mode) {
+            (_, Mode::Missing)
+            | ("legacy", Mode::Unified)
+            | ("unified", Mode::Legacy | Mode::DuplicateLegacy) => 0,
+            ("legacy", Mode::DuplicateLegacy) | ("unified", Mode::Duplicate) => 2,
+            ("unified", Mode::SearchError) => return Err(failure(())),
+            ("unified", Mode::Stall) => {
                 self.1.notified().await;
                 0
             }
@@ -143,10 +150,12 @@ impl Item {
         let mut state = lock(&self.0);
         state.calls.push("read");
         let key = state.key.take().ok_or_else(|| failure(()))?;
-        let text = if state.mode == Mode::Invalid {
-            "not json"
-        } else {
-            TOKEN
+        let text = match state.mode {
+            Mode::Invalid => "not json",
+            Mode::Legacy => TOKEN,
+            _ => {
+                r#"{"unified":true,"token":{"access_token":"fake-secret"},"id_token_email":"unified@example.invalid"}"#
+            }
         };
         let mut iv = crypto::generate_iv().map_err(failure)?;
         let data = crypto::encrypt(text, &key, &iv).map_err(failure)?;
@@ -194,14 +203,13 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
     let reader: KeychainReader = Arc::new(move || Box::pin(read_from(private.clone())));
     let cli = home.path().join("antigravity-cli");
     std::fs::create_dir(&cli)?;
-    std::fs::write(
-        cli.join("antigravity-oauth-token"),
-        TOKEN.replace("agy@", "file@"),
-    )?;
+    let file = cli.join("antigravity-oauth-token");
+    std::fs::write(&file, TOKEN.replace("agy@", "file@"))?;
     let environment = HashMap::new();
     let probe = || read_local_auth(&environment, home.path(), Some(&reader));
     assert_eq!(probe().await.email.as_deref(), Some("file@example.invalid"));
 
+    std::fs::remove_file(&file)?;
     let state = Shared::default();
     let resume = Arc::new(tokio::sync::Notify::new());
     let server = Builder::address(address)?
@@ -211,6 +219,13 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
         .name("org.freedesktop.secrets")?
         .build();
     let _server = timeout(Duration::from_secs(5), server).await??;
+    // agy 1.6.4 with a Unified item only and no file storage.
+    let auth = probe().await;
+    assert!(auth.authenticated);
+    assert_eq!(auth.email.as_deref(), Some("unified@example.invalid"));
+    assert_eq!(lock(&state).calls, ["unified", "session", "read"]);
+    lock(&state).calls.clear();
+    std::fs::write(file, TOKEN.replace("agy@", "file@"))?;
     for (key, value) in [
         ("TERN_KEYCHAIN", "off"),
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
@@ -222,35 +237,50 @@ async fn only_an_unlocked_unique_agy_item_can_replace_the_file()
     }
     for (mode, expected, calls) in [
         (
-            Mode::Login,
-            "agy@example.invalid",
-            vec!["search", "session", "read"],
+            Mode::Both,
+            "unified@example.invalid",
+            vec!["unified", "session", "read"],
         ),
         (
             Mode::Alias,
-            "agy@example.invalid",
-            vec!["alias", "search", "session", "read"],
+            "unified@example.invalid",
+            vec!["alias", "unified", "session", "read"],
         ),
         (Mode::LockedCollection, "file@example.invalid", vec![]),
-        (Mode::LockedItem, "file@example.invalid", vec!["search"]),
-        (Mode::Missing, "file@example.invalid", vec!["search"]),
-        (Mode::Duplicate, "file@example.invalid", vec!["search"]),
+        (Mode::LockedItem, "file@example.invalid", vec!["unified"]),
+        (
+            Mode::Missing,
+            "file@example.invalid",
+            vec!["unified", "legacy"],
+        ),
+        (
+            Mode::Legacy,
+            "agy@example.invalid",
+            vec!["unified", "legacy", "session", "read"],
+        ),
+        (
+            Mode::DuplicateLegacy,
+            "file@example.invalid",
+            vec!["unified", "legacy"],
+        ),
+        (Mode::SearchError, "file@example.invalid", vec!["unified"]),
+        (Mode::Duplicate, "file@example.invalid", vec!["unified"]),
         (
             Mode::Invalid,
             "file@example.invalid",
-            vec!["search", "session", "read"],
+            vec!["unified", "session", "read"],
         ),
         (
             Mode::InvalidIv,
             "file@example.invalid",
-            vec!["search", "session", "read"],
+            vec!["unified", "session", "read"],
         ),
         (
             Mode::Unsupported,
             "file@example.invalid",
-            vec!["search", "unsupported"],
+            vec!["unified", "unsupported"],
         ),
-        (Mode::Stall, "file@example.invalid", vec!["search"]),
+        (Mode::Stall, "file@example.invalid", vec!["unified"]),
     ] {
         *lock(&state) = State {
             mode,
