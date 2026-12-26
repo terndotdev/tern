@@ -49,7 +49,7 @@ The server holds one request across threads, including scheduled and web turns, 
 The request leaves screen blanking and locking alone. It does not change system settings or override a decision to sleep. The operating system has the final say.
 
 - macOS uses IOKit's `PreventUserIdleSystemSleep` assertion.
-- Linux uses UPower for power status and the [Inhibit portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html) for suspend only. A session without the portal, such as a headless server, may have no inhibition. Plasma and GNOME decide how to handle a manual suspend.
+- Linux uses UPower for power status. On KDE Plasma the server asks PowerDevil to prevent automatic suspend so the battery widget can identify tern. If PowerDevil is unavailable, and on other desktops, it requests suspend prevention through the [Inhibit portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html). A headless server may have neither service. Plasma and GNOME decide how to handle a manual suspend.
 - Windows uses [PowerRequestSystemRequired](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest). On battery, Modern Standby can end the request five minutes after the system sleep timeout. Explicit sleep also ends it.
 
 ### Where tern keeps its files
