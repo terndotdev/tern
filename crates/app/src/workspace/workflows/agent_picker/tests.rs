@@ -104,11 +104,7 @@ fn picked_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert!(is_open(&workspace, cx));
     // The keys that go to a thread pick a model while it is open.
-    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
-        "ctrl-2"
-    } else {
-        "cmd-2"
-    });
+    cx.simulate_keystrokes(crate::keymap::primary_key!("2"));
     draw(cx);
     cx.update(|_, cx| picker.set_option("effort", OptionValue::Choice("low".into()), cx));
     let picked = cx.update(|_, cx| picker.state(cx)).selection.unwrap();
