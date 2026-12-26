@@ -93,12 +93,7 @@ pub(crate) async fn read_local_auth(
     gemini_home: &Path,
     keychain: Option<&KeychainReader>,
 ) -> LocalAuth {
-    let force_file = environment
-        .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case("true") || value.trim() == "1");
-    let skip_keychain =
-        environment.get("TERN_KEYCHAIN").map(String::as_str) == Some("off") || force_file;
-    if !skip_keychain
+    if !tern_server_acp_antigravity::local::file_storage_forced(environment)
         && let Some(read) = keychain
         && let Ok(Some(raw)) = tokio::time::timeout(Duration::from_secs(5), read()).await
         && let Some(parsed) = parse_stored_token(&raw)

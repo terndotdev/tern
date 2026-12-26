@@ -160,3 +160,51 @@ fn agy_is_found_on_the_instances_path_or_at_its_binary_path() {
         ))
     );
 }
+
+#[test]
+fn sign_in_and_usage_follow_the_platforms_environment_name_rules() {
+    use crate::local::{file_storage_forced, gemini_home, user_home};
+    use crate::usage_environment::{local_environment, use_token_profile};
+
+    let base = HashMap::from([
+        ("UserProfile".into(), local("/profiles/user")),
+        ("Gemini_Home".into(), local("/profiles/custom")),
+        ("Tern_Keychain".into(), "off".into()),
+        ("Agy_Cli_Force_File_Token_Storage".into(), "0".into()),
+    ]);
+    let default = PathBuf::from(local("/default"));
+    let home = user_home(&base, &default);
+    let profile = gemini_home(&base, &home);
+    if cfg!(windows) {
+        assert_eq!(home, PathBuf::from(local("/profiles/user")));
+        assert_eq!(profile, PathBuf::from(local("/profiles/custom")));
+    } else {
+        assert_eq!(home, default);
+        assert_eq!(profile, home.join(".gemini"));
+    }
+    assert_eq!(file_storage_forced(&base), cfg!(windows));
+    let mut env = local_environment(&base, &home);
+    let mut forced = env.clone();
+    forced.remove("Tern_Keychain");
+    assert_eq!(file_storage_forced(&forced), cfg!(windows));
+
+    let scratch = tempfile::tempdir().unwrap();
+    use_token_profile(&mut env, scratch.path());
+    assert_eq!(gemini_home(&env, &home), scratch.path().join(".gemini"));
+    assert!(file_storage_forced(&env));
+    if cfg!(windows) {
+        assert_eq!(user_home(&env, &default), scratch.path());
+        for name in [
+            "GEMINI_HOME",
+            "USERPROFILE",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        ] {
+            assert_eq!(
+                env.keys()
+                    .filter(|key| key.eq_ignore_ascii_case(name))
+                    .count(),
+                1
+            );
+        }
+    }
+}

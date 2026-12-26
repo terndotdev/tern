@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use tern_server_paths::programs;
+
 /// `STRIPPED_MANAGED_USAGE_ENV_KEYS`, compared in upper case.
 const STRIPPED_MANAGED_KEYS: [&str; 9] = [
     "ELECTRON_RUN_AS_NODE",
@@ -20,10 +22,7 @@ const STRIPPED_MANAGED_KEYS: [&str; 9] = [
 /// from its file.
 pub fn local_environment(base: &HashMap<String, String>, home: &Path) -> HashMap<String, String> {
     let mut env = crate::local::local_agy_environment(base);
-    if base.get("TERN_KEYCHAIN").map(String::as_str) == Some("off") {
-        env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
-    }
-    env.insert("HOME".into(), home.display().to_string());
+    programs::set(&mut env, "HOME", home.display().to_string());
     env
 }
 
@@ -49,11 +48,12 @@ pub fn managed_environment(base: &HashMap<String, String>) -> HashMap<String, St
 /// Point agy at the temporary home containing the single sign-in to check.
 pub fn use_token_profile(env: &mut HashMap<String, String>, home: &Path) {
     let path = home.display().to_string();
-    env.insert("HOME".into(), path.clone());
-    env.insert("USERPROFILE".into(), path);
-    env.insert(
-        "GEMINI_HOME".into(),
+    programs::set(env, "HOME", path.clone());
+    programs::set(env, "USERPROFILE", path);
+    programs::set(
+        env,
+        "GEMINI_HOME",
         home.join(".gemini").display().to_string(),
     );
-    env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
+    programs::set(env, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into());
 }
