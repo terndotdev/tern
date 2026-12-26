@@ -57,6 +57,10 @@ impl Reads {
             "summary" => self.summary(project, &repo, number).await,
             "detail" => self.detail(db, project, &repo, number).await,
             "watchFingerprint" => self.watch_fingerprint(&repo, number).await,
+            "watchChanges" => {
+                self.watch_changes(&repo, number, input["etag"].as_str())
+                    .await
+            }
             "stack" => {
                 self.stack(&repo, number, options["includeDetails"] != false)
                     .await

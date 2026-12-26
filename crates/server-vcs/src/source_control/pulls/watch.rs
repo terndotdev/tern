@@ -1,4 +1,5 @@
-//! Lightweight watch fingerprints and native GitHub stacks.
+//! Lightweight watch fingerprints, whether a pull request changed since a copy of it, and native
+//! GitHub stacks.
 
 use serde_json::{Value, json};
 
@@ -39,15 +40,51 @@ impl Reads {
                 }),
             )
             .await;
-        let pr = match result {
-            Ok(response) => response.body["data"]["repository"]["pullRequest"].clone(),
+        let response = match result {
+            Ok(response) => response,
             Err(Error::NotFound) => return Ok(Value::Null),
             Err(error) => return Err(error),
         };
+        let pr = &response.body["data"]["repository"]["pullRequest"];
         if pr.is_null() {
             return Ok(Value::Null);
         }
-        fingerprint(&pr)
+        let mut answer = fingerprint(pr)?;
+        if let Some((limit, remaining)) = response.quota() {
+            answer["quota"] = json!({ "limit": limit, "remaining": remaining });
+        }
+        Ok(answer)
+    }
+
+    /// Whether the pull request changed since the copy with the entity tag `known`, and the tag
+    /// of the one there is now. Asking costs none of the account's quota while it did not.
+    ///
+    /// It is asked for as an issue, which every GitHub pull request is too: that answer holds its
+    /// state, its comment count and when it was last updated. The pull request's own answer also
+    /// holds its whole repository, so its tag changes while the pull request does not. Neither
+    /// tells of checks, so a watch reads its fingerprint sooner for this and never leaves one out
+    /// for it.
+    ///
+    /// `null` when the host does not tell: a repository with issues turned off has none, and a
+    /// token can be allowed pull requests alone.
+    pub(super) async fn watch_changes(
+        &self,
+        repo: &Repository,
+        number: u64,
+        known: Option<&str>,
+    ) -> Result<Value, Error> {
+        let path = format!("/repos/{}/{}/issues/{number}", repo.owner, repo.name);
+        let answer = self.client.get_if_changed(&repo.host, &path, known).await;
+        Ok(match answer {
+            Ok(None) => json!({ "changed": false }),
+            Ok(Some(response)) => match response.entity_tag() {
+                Some(tag) => json!({ "changed": true, "etag": tag }),
+                None => Value::Null,
+            },
+            Err(Error::NotFound) => Value::Null,
+            Err(Error::Response(status)) if !status.is_server_error() => Value::Null,
+            Err(error) => return Err(error),
+        })
     }
 
     pub(super) async fn stack(

@@ -181,6 +181,30 @@ impl Client {
             .checked(host, false)
     }
 
+    /// A GET for what is no longer the copy with the entity tag `known`, or `None` while it is.
+    /// GitHub does not count such a `304` against the rate limit.
+    pub(super) async fn get_if_changed(
+        &self,
+        host: &Host,
+        path: &str,
+        known: Option<&str>,
+    ) -> Result<Option<Response>, Error> {
+        let url = host.uri(Api::Rest(path))?;
+        let known = known
+            .map(hyper::header::HeaderValue::from_str)
+            .transpose()
+            .map_err(|_| Error::InvalidRequest)?;
+        let authorized = self.authorize(host).await?;
+        let response = authorized
+            .http
+            .get_if_changed(url, authorized.authorization.clone(), known)
+            .await?;
+        if response.status == hyper::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        response.checked(host, false).map(Some)
+    }
+
     pub(super) async fn post(
         &self,
         host: &Host,
