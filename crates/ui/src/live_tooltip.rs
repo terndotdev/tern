@@ -32,12 +32,26 @@ pub trait LiveTooltip: StatefulInteractiveElement + ParentElement + Sized {
         self,
         content: impl Fn(&mut Window, &mut App) -> E + 'static,
     ) -> Self {
+        self.live_tooltip_if(|| true, content)
+    }
+
+    /// [`Self::live_tooltip_element`], which opens only where there is a `need`
+    /// for it once the pointer rests on the element.
+    fn live_tooltip_if<E: IntoElement>(
+        self,
+        need: impl Fn() -> bool + 'static,
+        content: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
         let latest = Rc::new(OnceCell::new());
         let keep = KeepContent {
             content: Rc::new(move |window, cx| content(window, cx).into_any_element()),
             latest: latest.clone(),
         };
         self.child(keep).tooltip(move |window, cx| {
+            if !need() {
+                // GPUI takes no answer that there is none.
+                return cx.new(|_| EmptyView).into();
+            }
             let latest = latest.clone();
             Tooltip::element(move |window, cx| {
                 // Set since the element was laid out, before the pointer
