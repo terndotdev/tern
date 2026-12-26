@@ -921,6 +921,25 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_page_prefetched_by_the_wheel_does_not_reverse_the_thumb(cx: &mut TestAppContext) {
+        let (rows, cx) = list(15, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            thumb(&handle).0
+        };
+        state.update(cx, |state, cx| state.scroll_by(px(-400.), cx));
+        let before = draw(cx);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        state.update(cx, |state, cx| state.splice(0..0, 40, cx));
+        assert_eq!(draw(cx), before);
+        state.update(cx, |state, cx| state.scroll_by(px(-60.), cx));
+        assert!(draw(cx) < before);
+    }
+
+    #[gpui_kit::test]
     fn the_wheel_looks_ahead_by_viewport_height(cx: &mut TestAppContext) {
         let (rows, cx) = list(50, cx);
         let state = state(&rows, cx);

@@ -68,6 +68,7 @@ pub(super) struct Position {
     first: usize,
     seed: bool,
     reset: bool,
+    keep_thumb: bool,
 }
 
 impl Position {
@@ -90,6 +91,12 @@ impl Position {
                 self.first = 0;
             }
         }
+        // A wheel can request a page well before the top. Its arrival
+        // changes the list coordinates, not the direction of the wheel.
+        self.keep_thumb = prepend > 0
+            && !self.dragging
+            && self.thumb.top > px(0.)
+            && self.thumb.top < self.thumb.max;
         self.seed |= new_page;
         self.reset = true;
     }
@@ -157,6 +164,7 @@ impl ScrollbarMoves {
     ) {
         let mut p = self.position.borrow_mut();
         if p.viewport != size {
+            p.keep_thumb = false;
             p.drag = None;
             p.reset = true;
         }
@@ -214,6 +222,10 @@ impl ScrollbarMoves {
         if !p.dragging {
             p.drag = None;
             p.first = 0;
+        }
+        if p.keep_thumb {
+            p.keep_thumb = false;
+            p.reset = false;
         }
         if !p.dragging && (p.reset || self.list.is_following_tail() || p.list.top == px(0.)) {
             p.thumb = p.list.at_tail(size.height);
