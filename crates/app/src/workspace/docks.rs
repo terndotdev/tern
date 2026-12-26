@@ -2,7 +2,7 @@
 //! [`tern_panel_view::docks`] lays out, and where the keys go once one of
 //! them is put away.
 
-use tern_panel_view::docks::{Docks, Host, Layout, Shown};
+use tern_panel_view::docks::{self, Docks, Host, Layout, Shown};
 use tern_panel_view::placement::{PanelLayouts, PanelMode};
 
 use super::*;
@@ -41,7 +41,10 @@ impl Workspace {
         let shown = Shown {
             tools,
             terminal,
-            listing: self.listing.is_some(),
+            page: match (&self.listing, &self.workflows) {
+                (Some(_), _) => Some(docks::LISTING_WIDTH),
+                (None, workflows) => workflows.as_ref().map(|_| docks::MAIN_WIDTH),
+            },
         };
         self.docks
             .arrange(shown, sidebar, prefs::get(cx).panels, window, cx)

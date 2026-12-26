@@ -1,6 +1,6 @@
 //! The open run is in its place from the first frame that has it.
 
-use gpui_kit::{App, Bounds, Entity, Pixels, Point, TestAppContext};
+use gpui_kit::{Bounds, Pixels, TestAppContext};
 use jiff::Timestamp;
 use tern_backend::WorkflowEvent;
 use tern_protocol::ids::WorkflowRunId;
@@ -9,11 +9,22 @@ use tern_scheduled::workflows::state::Workflows;
 
 use super::{Shown, WorkflowsPage};
 
-/// Where each part of the open run was last drawn, and how far it is scrolled.
-fn places(page: &Entity<WorkflowsPage>, cx: &App) -> (Vec<Bounds<Pixels>>, Point<Pixels>) {
-    let scroll = &page.read(cx).steps.scroll;
-    let parts = (0..).map_while(|part| scroll.bounds_for_item(part));
-    (parts.collect(), scroll.offset())
+/// Parts of a flow, and of what is beside it.
+const PARTS: [&str; 9] = [
+    "workflow-heading",
+    "workflow-flow-steps",
+    "workflow-flow-map",
+    "workflow-step-first-setup",
+    "workflow-step-worker-2",
+    "workflow-part",
+    "workflow-question-question-1",
+    "workflow-choice-question-1-none",
+    "workflow-picked-step",
+];
+
+/// Where each of [`PARTS`] was last drawn, if it was.
+fn places(shown: &mut Shown) -> [Option<Bounds<Pixels>>; PARTS.len()] {
+    PARTS.map(|part| shown.cx.debug_bounds(part))
 }
 
 /// Opens a run with `open` on a page `width` wide, and checks its first frame
@@ -21,16 +32,15 @@ fn places(page: &Entity<WorkflowsPage>, cx: &App) -> (Vec<Bounds<Pixels>>, Point
 fn check(width: f32, open: impl FnOnce(&mut Workflows), cx: &mut TestAppContext) {
     let mut shown = Shown::new(width, Some(testing::shaped_workflows(Timestamp::now())), cx);
     let (page, fake) = (shown.page.clone(), shown.fake.clone());
-    let first = shown.cx.update(|window, cx| {
+    shown.cx.update(|window, cx| {
         fake.update(cx, |fake, _| open(fake.workflows.as_mut().unwrap()));
         page.update(cx, WorkflowsPage::arrive);
         window.draw(cx).clear(cx);
-        places(&page, cx)
     });
-    assert!(first.0.len() > 3, "{first:?}");
+    let first = places(&mut shown);
+    assert!(first.iter().flatten().count() > 3, "{first:?}");
     shown.draw();
-    let last = shown.cx.update(|_, cx| places(&page, cx));
-    assert_eq!(first, last);
+    assert_eq!(first, places(&mut shown));
 }
 
 fn open(workflows: &mut Workflows, run: &str) {

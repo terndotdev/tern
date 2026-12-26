@@ -10,13 +10,16 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::WorkflowAgentLock;
 use tern_scheduled::workflows::state::agents::{AgentEdit, AgentEditing, Missed, Pick, Reach};
 use tern_scheduled::workflows::state::{OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::steps::{Step, StepAgent};
 use tern_ui::look::{self, Lucide};
+use tern_ui::one_line::one_line;
 
+use super::inspector::Part;
 use super::question::{aside, complaint, tinted};
-use super::run::{fact, fact_with_control};
+use super::run::{fact, fact_over};
 use super::steps::Shown;
 use super::{WorkflowsPage, names};
 use text::t;
@@ -47,7 +50,7 @@ impl WorkflowsPage {
     /// What the app's picker is to do now, in this order: `true` opens it. It
     /// closes once the step it was there for takes no other agent, or is not
     /// picked any more, and opens for a step the user wants tried again, which
-    /// the run is scrolled to.
+    /// then shows beside the flow.
     pub(super) fn follow_agent(&mut self, workflows: Option<&Workflows>) -> Vec<bool> {
         let open = workflows.and_then(Workflows::open_run);
         let named = |open: &OpenRun, step: &str| (open.id().clone(), step.to_owned());
@@ -61,7 +64,9 @@ impl WorkflowsPage {
         let before = std::mem::replace(&mut self.agent, Followed { offered, again });
         let closes = before.offered.is_some() && before.offered != self.agent.offered;
         let opens = self.agent.again.is_some() && before.again != self.agent.again;
-        self.reveal_picked |= opens;
+        if opens {
+            self.inspector.show(Part::Step);
+        }
         let turns = [closes.then_some(false), opens.then_some(true)];
         turns.into_iter().flatten().collect()
     }
@@ -92,7 +97,7 @@ impl WorkflowsPage {
         let Some(agent) = shown.agent(step) else {
             // Nothing can be changed about it: it is no agent's, or the server
             // is an older one.
-            let model = model.map(|model| div().child(model));
+            let model = model.map(|model| one_line("model", model));
             return (model.is_some() || missed.is_some()).then(|| {
                 let about = v_flex().gap_2().children(model).children(missed);
                 fact(name, about, cx)
@@ -110,7 +115,7 @@ impl WorkflowsPage {
             Some(picker) => picker,
             None => h_flex()
                 .gap_1p5()
-                .children(model.clone().map(|model| div().min_w_0().child(model)))
+                .children(model.map(|model| one_line("model", model)))
                 .children(
                     mark(Some(agent), shown)
                         .map(|mark| mark.text_color(cx.theme().muted_foreground)),
@@ -128,7 +133,7 @@ impl WorkflowsPage {
                 .children(waits.map(|waits| aside(waits, cx))),
             None => v_flex()
                 .gap_2()
-                .child(aside(waits.unwrap_or((t(cx).takes)(agent)), cx))
+                .child(render_takes(agent, waits, cx))
                 .children(
                     (agent == StepAgent::OnRetry).then(|| self.render_retry(waits.is_none(), cx)),
                 ),
@@ -143,7 +148,7 @@ impl WorkflowsPage {
             .child(about)
             .children(missed.map(|missed| div().py_1().child(missed)));
         Some(match has_picker {
-            true => fact_with_control(name, about, cx),
+            true => fact_over(name, about, cx),
             false => fact(name, about, cx),
         })
     }
@@ -352,6 +357,21 @@ impl WorkflowsPage {
                     .child(div().flex_1().min_w_0().child(line))
                     .child(self.stops.button(id, dismiss, cx)),
             )
+    }
+}
+
+/// Whether the step takes another `agent`, or what that `waits` for. Where there
+/// is nothing to do about it, why it does not is on one line.
+fn render_takes(agent: StepAgent, waits: Option<&'static str>, cx: &App) -> AnyElement {
+    let line = waits.unwrap_or((t(cx).takes)(agent));
+    match agent {
+        StepAgent::Locked(lock) if lock != WorkflowAgentLock::Failed => {
+            one_line("workflow-agent-locked", line)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        }
+        _ => aside(line, cx).into_any_element(),
     }
 }
 

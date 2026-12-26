@@ -366,7 +366,6 @@ impl SchedulesPane {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            // As the run's `VIEW_PADDING` says.
             .px_6()
             .pt_4()
             .pb_6()

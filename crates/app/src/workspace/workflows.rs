@@ -306,6 +306,27 @@ impl Workspace {
         }
     }
 
+    /// What there is to know of what is open on the page, for the right panel.
+    /// The page follows what is open as it is asked.
+    pub(super) fn render_workflow_inspector(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let page = self
+            .workflows
+            .as_ref()
+            .filter(|_| self.settings.is_none())?;
+        let server = self.servers.active();
+        let (workflows, coordination) = match server {
+            Some(server) => (Some(&server.workflows), Some(&server.coordination)),
+            None => (None, None),
+        };
+        page.update(cx, |page, cx| {
+            page.render_inspector(workflows, coordination, window, cx)
+        })
+    }
+
     /// Shows on the page what it is to open with: the server that became
     /// active, or the run that was opened from elsewhere.
     pub(super) fn show_workflows_anew(&self, cx: &mut Context<Self>) {

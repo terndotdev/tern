@@ -1,4 +1,4 @@
-//! The open run's activity under its steps: what failed, what was started
+//! The open run's activity: what failed, what was started
 //! again and how far each step got, the latest first, after upstream's
 //! `WorkflowRunFeed`.
 

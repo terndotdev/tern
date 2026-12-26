@@ -25,8 +25,7 @@ const LEAST: Extent = Extent {
     height: 44.,
 };
 
-/// The most that a map takes of the width and the height the page has for the
-/// flow.
+/// The most that a map takes of the width and the height there is for the flow.
 const SHARE: [f32; 2] = [0.4, 0.25];
 
 /// Around the map on its card, with the card's border, and around the card.
@@ -51,8 +50,8 @@ pub(super) struct Drawn {
 }
 
 impl Drawn {
-    /// `flow`, which is `full` large with its padding, on a page with `room`
-    /// for its frame at least. `None` on a page too narrow for a map.
+    /// `flow`, which is `full` large with its padding, in a `room` for it.
+    /// `None` in one too narrow for a map.
     pub(super) fn new<S>(flow: &Flow<S>, full: Extent, room: Extent, rem: Pixels) -> Option<Self> {
         let [across, down] = SHARE;
         let least = Extent {

@@ -1,6 +1,6 @@
 //! A step that works through a list, and the workers that take its place.
 
-use gpui_kit::{Bounds, Pixels, TestAppContext, px, size};
+use gpui_kit::{Bounds, Pixels, TestAppContext};
 use tern_l10n::Locale;
 use tern_scheduled::testing::{self, split};
 use tern_scheduled::workflows::Done;
@@ -31,8 +31,7 @@ const MISSED: &str = "workflow-agent-missed";
 /// The page over `run`, high enough for all of it.
 fn on<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
     let mut shown = Shown::at(1200., run, cx);
-    shown.cx.simulate_resize(size(px(1200.), px(1400.)));
-    shown.draw();
+    shown.resize(1200., 1400.);
     shown
 }
 

@@ -319,6 +319,7 @@ fn panel_toggles<H: Host>(
         t.show_right_panel
     };
     let toggle = look::icon_button("toggle-right-panel", icon, tooltip)
+        .debug_selector(|| "toggle-right-panel".into())
         .size(px(BAR_BUTTON))
         .selected(panel.open)
         .disabled(panel.disabled)

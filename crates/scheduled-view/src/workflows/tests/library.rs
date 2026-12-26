@@ -15,8 +15,7 @@ impl<'a> Shown<'a> {
         let workflows = testing::workflow_library(Timestamp::now());
         let mut shown = Self::new(width, Some(workflows), cx);
         // Tall, so that all of a workflow is in view.
-        shown.cx.simulate_resize(size(px(width), px(1600.)));
-        shown.draw();
+        shown.resize(width, 1600.);
         shown.click("workflow-section-library");
         shown
     }
@@ -62,13 +61,42 @@ fn a_server_without_definitions_has_no_library(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_panel_has_what_a_workflow_asks_and_what_else_there_is_to_know(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.click(COMPARE);
+    assert!(!shown.shows("workflow-inspector"), "tern's own ask nothing");
+    shown.click(DRAFT);
+    assert!(shown.shows("workflow-approval") && !shown.shows("workflow-json"));
+    // Its tabs stand level with the page's.
+    let tabs = ["workflow-part-asks", "workflow-section-library"];
+    let [part, section] = tabs.map(|tab| shown.place(tab).center().y);
+    assert_eq!(part, section);
+    shown.click("workflow-part-overview");
+    shown.click("workflow-json");
+    assert!(shown.shows("workflow-whole") && !shown.shows("workflow-approval"));
+
+    // Another one starts with what it asks of the user.
+    shown.click(CHANGED);
+    assert!(shown.shows("workflow-approval") && !shown.shows("workflow-json"));
+    shown.press_over("workflow-step-review", 0.);
+    assert!(!shown.shows("workflow-inspector"));
+    shown.toggle_panel();
+    shown.click(COMPARE);
+    assert!(!shown.shows("workflow-part-asks") && shown.shows("workflow-part-overview"));
+    shown.click("workflow-section-schedules");
+    assert!(!shown.shows("workflow-inspector"));
+}
+
+#[gpui_kit::test]
 fn a_draft_is_read_then_approved(cx: &mut TestAppContext) {
     let mut shown = Shown::library(1100., cx);
     shown.click(DRAFT);
     assert!(shown.shows("workflow-approval") && shown.shows("workflow-flow"));
     shown.click("workflow-step-fix");
-    assert!(shown.shows("workflow-picked-step"));
+    assert!(shown.shows("workflow-picked-step") && !shown.shows("workflow-approval"));
 
+    // What waits for the user is a press away.
+    shown.click("workflow-part-asks");
     shown.click("workflow-approve");
     let sent = shown.sent();
     let [Command::Approve(input)] = &sent[..] else {

@@ -3,7 +3,7 @@
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{Modifiers, TestAppContext, point, px, size};
+use gpui_kit::{Modifiers, TestAppContext, point, px};
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::WorkflowRunId;
@@ -34,8 +34,7 @@ fn on_run<'a>(run: &str, cx: &'a mut TestAppContext) -> Shown<'a> {
 
 fn on(workflows: Workflows, cx: &mut TestAppContext) -> Shown<'_> {
     let mut shown = Shown::new(700., Some(workflows), cx);
-    shown.cx.simulate_resize(size(px(700.), px(900.)));
-    shown.draw();
+    shown.resize(700., 900.);
     shown
 }
 
@@ -82,9 +81,9 @@ fn first_was(decision: WorkflowDecision) -> Failure {
 #[gpui_kit::test]
 fn the_keyboard_reads_the_results_and_answers(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
-    // The way back and the run's two buttons, then what the three steps said,
-    // then the choices.
-    shown.press("tab tab tab tab enter tab tab enter");
+    // The three tabs, then what the three steps said, then the choices.
+    shown.tab_to("workflow-parts");
+    shown.press("tab tab tab enter tab tab enter");
     assert_eq!(shown.asked(), ["thread-first-answer", "thread-compare"]);
     shown.press("tab tab enter");
     assert_eq!(shown.answers(), [("second".into(), None)]);
@@ -212,8 +211,8 @@ fn a_result_opens_in_full(cx: &mut TestAppContext) {
     let mut shown = on(workflows, cx);
     let height = |shown: &mut Shown| shown.cx.debug_bounds(CARD).unwrap().size.height;
     let short = height(&mut shown);
-    // Past the way back, the run's button and the first step's thread.
-    shown.press("tab tab tab tab enter");
+    shown.tab_to("workflow-fold-question-1-first-answer");
+    shown.press("enter");
     assert!(height(&mut shown) > short + px(200.));
     shown.press("enter");
     assert_eq!(height(&mut shown), short);
@@ -229,6 +228,42 @@ fn a_question_answered_elsewhere_takes_no_answer_here(cx: &mut TestAppContext) {
     });
     assert!(shown.shows(CARD) && !shown.shows(NONE) && !shown.shows(REASON));
     assert!(shown.answers().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_panel_opens_for_a_question_unless_the_user_put_it_away(cx: &mut TestAppContext) {
+    let now = Timestamp::now();
+    let runs = |revision, asks: bool| {
+        let mut runs = testing::workflow_runs(now);
+        runs.revision += revision;
+        runs.questions.retain(|_| asks);
+        WorkflowEvent::Runs(Box::new(runs))
+    };
+    let mut workflows = testing::workflows(now);
+    workflows.receive(runs(1, false));
+    testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
+    let mut shown = on(workflows, cx);
+    let open = |shown: &mut Shown, run: &str| {
+        let run = Some(WorkflowRunId(run.into()));
+        shown.change(|workflows| testing::open_workflow_run(workflows, run, now));
+    };
+    const PANEL: &str = "workflow-inspector";
+    assert!(!shown.shows(PANEL));
+    shown.change(|workflows| workflows.receive(runs(2, true)));
+    assert!(shown.shows(CARD));
+
+    // It stays away while the same run is open, and for one that asks nothing.
+    shown.toggle_panel();
+    shown.change(|workflows| workflows.receive(runs(3, false)));
+    shown.change(|workflows| workflows.receive(runs(4, true)));
+    assert!(!shown.shows(PANEL));
+    open(&mut shown, "run-4");
+    assert!(!shown.shows(PANEL));
+    open(&mut shown, "run-1");
+    assert!(shown.shows(CARD));
+    // Open, it is so for the next one too.
+    open(&mut shown, "run-4");
+    assert!(shown.shows(PANEL));
 }
 
 #[gpui_kit::test]
@@ -273,9 +308,8 @@ fn a_run_is_not_ended_in_place_of_the_one_the_user_was_asked_about(cx: &mut Test
 fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppContext) {
     let mut shown = on_run("run-1", cx);
     // Beside the list, and too low for the whole question.
-    shown.cx.simulate_resize(size(px(1000.), px(320.)));
-    shown.draw();
-    let view = |shown: &mut Shown| shown.page.read_with(shown.cx, |page, _| page.view);
+    shown.resize(1000., 320.);
+    let view = Shown::beside_flow;
     let at = |shown: &mut Shown, what| shown.cx.debug_bounds(what).unwrap();
     assert!(at(&mut shown, NONE).top() > view(&mut shown).bottom());
 
@@ -296,8 +330,8 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
             None => {}
         }
     }
-    // The run's two buttons, three threads and four choices.
-    assert_eq!(stops, 9);
+    // Three threads and four choices.
+    assert_eq!(stops, 7);
 
     shown.press("shift-tab");
     let list = shown.open_run();
@@ -307,7 +341,7 @@ fn the_run_scrolls_to_what_has_the_focus_and_by_the_arrows(cx: &mut TestAppConte
     shown.press("end");
     assert!(at(&mut shown, CARD).top() < before);
     shown.press("home");
-    assert!(view(&mut shown).contains(&at(&mut shown, "workflow-run-title").center()));
+    assert!(view(&mut shown).contains(&at(&mut shown, CARD).origin));
     assert_eq!(shown.open_run(), list);
 }
 
@@ -324,14 +358,13 @@ fn the_run_scrolls_to_the_buttons_of_code_in_a_question(cx: &mut TestAppContext)
     workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
     testing::open_workflow_run(&mut workflows, Some(WorkflowRunId("run-1".into())), now);
     let mut shown = on(workflows, cx);
-    shown.cx.simulate_resize(size(px(700.), px(320.)));
-    shown.draw();
+    shown.resize(700., 320.);
     let focused = |shown: &mut Shown| {
         let page = shown.page.clone();
         shown.cx.update(|window, cx| {
             let page = page.read(cx);
             let stop = page.stops.focused(window, cx);
-            stop.map(|(_, at)| (at, page.view.contains(&at.origin)))
+            stop.map(|(_, at)| (at, page.inspector.scroll().bounds().contains(&at.origin)))
         })
     };
     let short = "workflow-question-text-question-1-code-0";
@@ -414,9 +447,8 @@ fn a_review_under_a_question_reads_as_markdown_too(cx: &mut TestAppContext) {
     let mut shown = on(workflows, cx);
     let height = |shown: &mut Shown| shown.cx.debug_bounds(CARD).unwrap().size.height;
     let folded = height(&mut shown);
-    // The button that opens the result, past the way back, the run's two buttons
-    // and the first step's thread.
-    shown.press("tab tab tab tab tab enter");
+    shown.tab_to("workflow-fold-question-1-first-answer");
+    shown.press("enter");
     let written = height(&mut shown);
     assert!(written > folded);
     // Back over the button that copies the code.

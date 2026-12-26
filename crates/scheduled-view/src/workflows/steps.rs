@@ -11,7 +11,7 @@ use tern_providers_interface::ModelChoice;
 use tern_scheduled::workflows::steps::{self, Produced, Step, StepAgent, StepState, Workers};
 use tern_ui::look::{self, Lucide};
 
-use super::run::{fact, facts, known};
+use super::run::{fact, fact_over, facts, known};
 use super::said::Said;
 use super::text::t;
 use super::{WorkflowsPage, agents, marks, names};
@@ -118,12 +118,10 @@ impl WorkflowsPage {
         step: &Step,
         shown: &Shown,
         focus: FocusHandle,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let picked = shown.picked == Some(step.name);
-        let app = self.app.clone();
-        // Picked again, it is let go of.
-        let pick = (!picked).then(|| step.name.to_owned());
+        let pressed = step.name.to_owned();
         element
             .id(SharedString::from(format!("workflow-step-{}", step.name)))
             .debug_selector(|| format!("workflow-step-{}", step.name))
@@ -132,7 +130,7 @@ impl WorkflowsPage {
             .aria_label(shown.said_of(step, cx).join(". "))
             .aria_selected(picked)
             .cursor_pointer()
-            .on_click(move |_, _, cx| app.pick_step(pick.clone(), cx))
+            .on_click(cx.listener(move |page, _, _, cx| page.press_step(Some(pressed.clone()), cx)))
     }
 
     /// Opens the thread `step` works in, if it has one.
@@ -161,17 +159,11 @@ impl WorkflowsPage {
         shown: &Shown,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let thread = step.taken.and_then(|taken| taken.thread.clone());
         v_flex()
             .debug_selector(|| "workflow-picked-step".into())
             .w_full()
-            .px_3()
-            .py(px(10.))
             .gap_2()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
             .child(
                 h_flex()
                     .items_start()
@@ -206,15 +198,10 @@ impl WorkflowsPage {
                             })
                     })),
             )
+            .children(render_why(step, shown, cx))
             .child(
-                v_flex()
-                    .pl(px(INDENT))
-                    .gap_2()
-                    .children(render_why(step, shown, cx))
-                    .child(
-                        self.render_facts(step, shown, cx)
-                            .children(self.render_result(step, shown, cx)),
-                    ),
+                self.render_facts(step, shown, cx)
+                    .children(self.render_result(step, shown, cx)),
             )
             .into_any_element()
     }
@@ -272,7 +259,7 @@ impl WorkflowsPage {
             }
             Produced::Data(data) => div().line_clamp(lines).text_ellipsis().child(data),
         };
-        Some(fact(t(cx).result, result, cx))
+        Some(fact_over(t(cx).result, result, cx))
     }
 
     fn render_facts(&self, step: &Step, shown: &Shown, cx: &Context<Self>) -> Div {
@@ -318,15 +305,13 @@ impl WorkflowsPage {
                     .filter(|ahead| *ahead > 0)
                     .map(|ahead| ahead.to_string()),
             ),
-            (
-                text.decision,
-                taken
-                    .and_then(|taken| taken.decision.as_ref())
-                    .map(decision),
-            ),
         ];
+        let decided = taken.and_then(|taken| taken.decision.as_ref());
+        let decided =
+            decided.map(|decided| fact(text.decision, div().child(decision(decided)), cx));
         kind.children(self.render_agent(step, shown, cx))
             .children(known(rest, cx))
+            .children(decided)
     }
 }
 

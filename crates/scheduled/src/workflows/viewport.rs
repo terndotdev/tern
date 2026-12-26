@@ -5,8 +5,9 @@
 //! - A flow opens large enough to read, however long it is. One that is only a
 //!   little too large for the page is drawn that much smaller, so all of it
 //!   shows. Of any other, the frame shows a part at its full size.
-//! - The frame follows from the flow and the room on the page alone. So
-//!   nothing around it moves while the user zooms.
+//! - The frame is all of the room that the page has for the flow, but for what
+//!   the zoom's controls take. So nothing around it moves while the user
+//!   zooms, and a flow smaller than it is in the middle.
 //! - A flow that shows whole from the start has nothing to move or to zoom.
 //! - Of one that does not, a [`Map`] tells which part is in the frame, from
 //!   the lower right corner of it. What it covers there, the user can move the
@@ -21,10 +22,6 @@ mod map;
 /// The least of its full size that a flow opens at for all of it to show. Its
 /// smallest text is 12px at full size.
 const READABLE: f32 = 0.9;
-
-/// How much of a step's height the frame of a flow that zooms has at least, over
-/// its map: a flow of one row stays in sight at 150%.
-const ROOMY: f32 = 1.5;
 
 /// The sizes that a step of the zoom goes through.
 const LEVELS: [f32; 7] = [0.25, 0.5, 0.75, 1., 1.25, 1.5, 2.];
@@ -56,13 +53,13 @@ pub enum Zoom {
     At(f32),
 }
 
-/// What a page has for the frame of a flow.
+/// What a page has for a flow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
-    /// The largest the frame can be.
     pub most: Extent,
-    /// The smallest it gets. Its width gives way to a narrower page.
-    pub least: Extent,
+    /// How high a step is, with the padding around the flow. The map leaves as
+    /// much of the frame.
+    pub step: f32,
     /// What the controls of the zoom take of the height, where there are any.
     pub controls: f32,
     /// What the map takes of the frame's lower right corner, with the space
@@ -93,15 +90,15 @@ impl Viewport {
         // A page can be made too small for anything.
         let mut most = Extent {
             width: room.most.width.max(1.),
-            height: room.most.height.max(room.least.height).max(1.),
+            height: room.most.height.max(1.),
         };
         let mut opening = opening(full, most);
         let opens_whole = fits(full, opening, most);
-        let (mut map, mut height) = (Extent::default(), full.height * opening);
+        let mut map = Extent::default();
         if !opens_whole {
-            most.height = (most.height - room.controls).max(room.least.height).max(1.);
+            most.height = (most.height - room.controls).max(1.);
             // A low page has its room for a step.
-            if room.least.height + room.map.height <= most.height {
+            if room.step + room.map.height <= most.height {
                 map = room.map;
             }
             let over_map = Extent {
@@ -109,15 +106,10 @@ impl Viewport {
                 ..most
             };
             opening = self::opening(full, over_map);
-            let roomy = room.least.height * ROOMY;
-            height = (full.height * opening).max(roomy) + map.height;
         }
         Self {
             full,
-            frame: Extent {
-                width: (full.width * opening).max(room.least.width).min(most.width),
-                height: height.min(most.height),
-            },
+            frame: most,
             opening,
             opens_whole,
             map,

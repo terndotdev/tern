@@ -9,10 +9,11 @@ use tern_ui::look;
 /// Below this width, the conversation and a side dock cannot both show
 /// their controls comfortably. Use the bottom until there is room again.
 const SIDE_BY_SIDE_WIDTH: f32 = 640.;
-const MAIN_WIDTH: f32 = 360.;
+/// The least a page with a side dock keeps, as the conversation does.
+pub const MAIN_WIDTH: f32 = 360.;
 const MAIN_HEIGHT: f32 = 200.;
-// Leave room for the list beside its detail pane.
-const LISTING_WIDTH: f32 = 540.;
+/// The least that leaves room for a list beside its detail pane.
+pub const LISTING_WIDTH: f32 = 540.;
 
 #[derive(Clone, Copy)]
 struct Area {
@@ -29,19 +30,19 @@ impl Area {
         dock: Dock,
         requested: f32,
         sibling: f32,
-        listing: bool,
+        page: Option<f32>,
     ) -> Split {
         let (total, edge, main) = match dock {
-            Dock::Right => (
-                self.width,
-                self.right,
-                if listing { LISTING_WIDTH } else { MAIN_WIDTH },
-            ),
+            Dock::Right => (self.width, self.right, page.unwrap_or(MAIN_WIDTH)),
             Dock::Bottom => (self.height, self.bottom, MAIN_HEIGHT),
         };
         // On a small window, proportionally share the space left. In
         // particular, neither bottom pane can squeeze the other to zero.
-        let share = if listing || sibling > 0. { 3. } else { 2. };
+        let share = if page.is_some() || sibling > 0. {
+            3.
+        } else {
+            2.
+        };
         let max = (total - main - sibling)
             .max(total / share)
             .min(f32::from(Surface::max_extent(dock)));
@@ -129,15 +130,15 @@ pub struct Layout {
 
 impl Layout {
     /// Lays out the surfaces that show in a window `viewport` large, beside
-    /// a sidebar `sidebar` wide. `listing` is whether a list such as the
-    /// pull requests shows in place of the conversation.
+    /// a sidebar `sidebar` wide. A `page` such as the pull requests, which
+    /// shows in place of the conversation, keeps that much of the width.
     pub(super) fn new(
         viewport: Size<Pixels>,
         sidebar: f32,
         prefs: PanelLayouts,
         tools: bool,
         terminal: bool,
-        listing: bool,
+        page: Option<f32>,
         drag: Option<DraggedExtent>,
     ) -> Self {
         let right = f32::from(viewport.width);
@@ -150,7 +151,7 @@ impl Layout {
         };
         let compact = rest.width < SIDE_BY_SIDE_WIDTH;
         let dock_for = |surface| {
-            if listing && surface == Surface::Tools {
+            if page.is_some() && surface == Surface::Tools {
                 Dock::Right
             } else if compact {
                 Dock::Bottom
@@ -165,7 +166,7 @@ impl Layout {
         let fill = [Surface::Tools, Surface::Terminal]
             .into_iter()
             .find(|&surface| {
-                shown(surface) && !listing && prefs.get(surface).mode == PanelMode::Maximized
+                shown(surface) && page.is_none() && prefs.get(surface).mode == PanelMode::Maximized
             });
         // Ordinarily the tools are the outer dock. While they fill the
         // workspace the drawer can still take a split against its own edge.
@@ -187,7 +188,7 @@ impl Layout {
             let extent = drag
                 .filter(|drag| drag.surface == surface && drag.dock == dock)
                 .map_or_else(|| saved.extent(dock), |drag| drag.extent);
-            rest.take(surface, dock, extent, sibling, listing)
+            rest.take(surface, dock, extent, sibling, page)
         };
         let outer = splits
             .next()
@@ -242,7 +243,7 @@ mod tests {
             prefs,
             true,
             true,
-            false,
+            None,
             None,
         )
     }
@@ -315,7 +316,7 @@ mod tests {
             panels,
             true,
             false,
-            true,
+            Some(super::LISTING_WIDTH),
             None,
         );
         assert_eq!(layout.fill, None);
@@ -330,10 +331,15 @@ mod tests {
             panels,
             true,
             false,
-            true,
+            Some(super::LISTING_WIDTH),
             None,
         );
         assert_eq!(narrower.rest.width, super::LISTING_WIDTH);
+        // A page of one pane gives way to a panel at its narrowest.
+        let small = size(px(1000.), px(800.));
+        let page = Some(super::MAIN_WIDTH);
+        let layout = Layout::new(small, 280., panels, true, false, page, None);
+        assert_eq!(layout.split(Surface::Tools).unwrap().extent, 360.);
     }
 
     #[test]

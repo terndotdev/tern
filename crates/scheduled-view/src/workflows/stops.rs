@@ -1,6 +1,7 @@
 //! What takes the focus in the open run, or in the open workflow of the
 //! library, beside its steps: the buttons, the choices, the fields and the
-//! cards around them. The page scrolls to the one that focus came to.
+//! cards around them. What scrolls goes to the one that focus came to
+//! ([`Stops::follow_focus`]), so what stays in view has stops of its own.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -146,8 +147,8 @@ impl Stops {
             *followed = None;
             return;
         };
-        // A new one has its place once it was drawn.
-        if at.is_empty() || followed.as_ref() == Some(&focus) {
+        // A new one has its place once it was drawn, and so does the view.
+        if at.is_empty() || view.is_empty() || followed.as_ref() == Some(&focus) {
             return;
         }
         *followed = Some(focus);

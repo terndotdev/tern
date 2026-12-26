@@ -1,5 +1,6 @@
-//! The open workflow: what it is and where it stands, what a person approves of
-//! it, its steps with what each may do, and what a start gives it.
+//! The open workflow: where it stands over its steps with what each may do, and
+//! for beside them what a person approves of it, the step that is picked, and
+//! what else there is to know, such as what a start gives it.
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -20,22 +21,21 @@ use tern_scheduled::workflows::state::library::{
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Command, steps};
 use tern_ui::look::{self, Lucide};
+use tern_ui::one_line::{one_line, one_line_of};
 use tern_ui::room::in_room;
 use tern_ui::surfaces;
 
+use super::super::inspector::{self, Asks, Item, Part};
 use super::super::launcher::Purpose;
 use super::super::question::{aside, failure_card, tinted};
 use super::super::rows::Place;
-use super::super::run::{column, fact, facts, note, section, skeleton};
-use super::super::steps::{INDENT, stands_for};
+use super::super::run::{WIDTH, fact, fact_over, facts, heading, note, section, skeleton};
+use super::super::steps::stands_for;
 use super::super::text::t as page;
 use super::super::{Leave, flow, launcher, list, marks, names, open_pane, tabs};
 use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
-
-/// The narrowest the title goes with a button beside it.
-const TITLE_WIDTH: f32 = 140.;
 
 /// What the steps of the open workflow are drawn from besides themselves.
 struct Shown<'a> {
@@ -151,127 +151,149 @@ impl LibraryPane {
             });
             ("workflow-library-back", t(cx).back, leave)
         });
-        open_pane(in_room(cx.processor(Self::render_parts)), back, cx)
+        let body = in_room(cx.processor(Self::render_parts));
+        open_pane(inspector::under(self.render_heading(cx), body), back, cx)
     }
 
-    /// What there is of the open workflow, in the `room` it has.
+    /// Takes in what there is to say of the open workflow, and whether that has
+    /// a place beside its steps.
+    pub(in super::super) fn follow(&mut self, workflows: &Workflows) -> Option<inspector::Open> {
+        let library = workflows.library();
+        let open = library.and_then(Library::open);
+        self.turn_to(open.map(OpenEntry::workflow));
+        let (library, open) = library.zip(open)?;
+        let entry = workflows.entry(open.workflow());
+        let needs = match &entry {
+            Some(Entry::Definition(definition)) => needs(workflows, definition, open),
+            _ => 0,
+        };
+        let entry = entry.as_ref();
+        let steps = open.plan().is_some() && entry.is_some_and(|it| template(it, open).is_some());
+        let asks = Asks {
+            open: needs,
+            closed: 0,
+        };
+        self.inspector.follow(asks, steps, open.step());
+        Some(inspector::Open {
+            item: Item::Workflow(open.workflow().to_owned()),
+            beside: entry.is_some() && (steps || waits(library, open)),
+            calls: needs > 0 || (steps && open.failure().is_some()),
+        })
+    }
+
+    /// The steps of the open workflow under its heading, in the `room` there,
+    /// or what there is to say of it instead.
     fn render_parts(
         &mut self,
         room: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.view = room;
-        // Each part is a child of the scrolled element, so the flow can be
-        // scrolled to.
-        let mut parts: Vec<AnyElement> = Vec::new();
-        let app = self.app.clone();
-        if let Some(workflows) = app.workflows(cx)
-            && let Some(library) = workflows.library()
-            && let Some(open) = library.open()
-        {
-            self.add_parts(workflows, library, open, &mut parts, window, cx);
-        }
-        div()
-            .id("workflow-definition")
-            .debug_selector(|| "workflow-definition".into())
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.steps.scroll)
-            // As the run's `VIEW_PADDING` says.
-            .px_6()
-            .pt_4()
-            .pb_6()
-            .children(parts)
-    }
-
-    fn add_parts(
-        &mut self,
-        workflows: &Workflows,
-        library: &Library,
-        open: &OpenEntry,
-        parts: &mut Vec<AnyElement>,
-        window: &Window,
-        cx: &Context<Self>,
-    ) {
+    ) -> AnyElement {
         let text = t(cx);
-        let Some(entry) = workflows.entry(open.workflow()) else {
-            parts.push(match library.standing() {
-                Standing::Loaded => {
-                    look::empty_state(Lucide::Workflow, text.gone, Some(text.gone_hint.into()), cx)
-                        .into_any_element()
-                }
-                _ => column(skeleton(text.loading_open, cx)),
-            });
-            return;
+        let app = self.app.clone();
+        let Some((workflows, library, open)) = app.workflows(cx).and_then(opened) else {
+            return div().into_any_element();
         };
-        let read = open.content().map(|content| &content.template);
-        let template = match &entry {
-            Entry::Definition(_) => read,
-            Entry::BuiltIn(template) => Some(*template),
-        };
-        parts.push(column(
-            self.render_heading(workflows, &entry, open, template, cx),
-        ));
-        if let Entry::Definition(definition) = &entry {
-            parts.extend(self.render_standing(workflows, definition, open, cx));
+        let entry = workflows.entry(open.workflow());
+        if let Some((plan, shown)) = entry.as_ref().and_then(|entry| shown(entry, open, cx)) {
+            return self.render_steps(plan, &shown, room.size, window, cx);
         }
-        if let Some(failure) = open.failure() {
-            let reason = text.refused(failure).map(str::to_owned);
-            let reason = reason.unwrap_or_else(|| page(cx).failure(failure));
-            let again = list::try_again(
-                "workflow-definition-retry",
-                &self.app,
-                |app, cx| app.browse(Browsing::Refresh, cx),
-                cx,
-            );
-            let note = note(cx.theme().danger, (text.open_unread)(&reason)).child(again);
-            parts.push(column(div().pb_3().child(note)));
-        }
-        let (Some(template), Some(plan)) = (template, open.plan()) else {
-            if open.needs_project() {
-                parts.push(column(aside(text.needs_project, cx)));
-            } else if open.is_reading() && *library.standing() != Standing::Disconnected {
-                parts.push(column(skeleton(text.loading_open, cx)));
+        // None of another workflow's are left for the keys to go to.
+        self.steps.draw(Vec::new(), Place::Flow, None, window, cx);
+        let wait = match &entry {
+            Some(_) if !waits(library, open) => return self.render_beside(cx),
+            None if *library.standing() == Standing::Loaded => {
+                let hint = Some(text.gone_hint.into());
+                return look::empty_state(Lucide::Workflow, text.gone, hint, cx).into_any_element();
             }
-            // None of another workflow's are left for the keys to go to.
-            let place = Place::After(parts.len());
-            self.steps.draw(Vec::new(), place, None, window, cx);
-            return;
+            Some(_) if open.needs_project() && open.failure().is_none() => {
+                aside(text.needs_project, cx).into_any_element()
+            }
+            _ => match self.render_failure(open, cx) {
+                Some(failure) => failure,
+                None => skeleton(text.loading_open, cx).into_any_element(),
+            },
         };
-        let shown = Shown {
-            open,
-            names: names(open.workflow(), cx),
-            template,
-            models: host::task_choices(cx).models,
-        };
-        if !workflows.can_approve() {
-            let permissions = section(text.permissions, cx).pb_4();
-            parts.push(column(
-                permissions.child(render_permissions(plan, &shown, cx)),
-            ));
-        }
-        self.add_steps(plan, &shown, parts, window, cx);
-        parts.extend(render_inputs(&shown, cx).map(column));
-        parts.extend(self.render_whole(open, cx).map(column));
+        let surface = flow::surface(room.size, cx);
+        surface.px_4().py_3().child(wait).into_any_element()
     }
 
-    /// The title of the workflow with what there is to do with it, where it
-    /// stands, and what is known of it.
-    fn render_heading(
+    /// What there is to say of the open workflow beside its steps.
+    pub(in super::super) fn render_beside(&self, cx: &Context<Self>) -> AnyElement {
+        let parts = cx.processor(|pane: &mut Self, _: Bounds<Pixels>, _, cx| {
+            let app = pane.app.clone();
+            let opened = app.workflows(cx).and_then(opened);
+            let parts = opened.and_then(|(workflows, _, open)| {
+                let entry = workflows.entry(open.workflow())?;
+                Some(pane.render_inspector(workflows, &entry, open, cx))
+            });
+            parts.unwrap_or_else(|| div().into_any_element())
+        });
+        in_room(parts).into_any_element()
+    }
+
+    fn render_inspector(
         &self,
         workflows: &Workflows,
         entry: &Entry,
         open: &OpenEntry,
-        template: Option<&WorkflowTemplate>,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
+        let drawn = shown(entry, open, cx);
+        let drawn = drawn.as_ref().map(|(plan, shown)| (*plan, shown));
+        let mut content = Vec::new();
+        // Without the steps, it stands in their place.
+        if drawn.is_some() {
+            content.extend(self.render_failure(open, cx));
+        }
+        match (self.inspector.part(), entry, drawn) {
+            (Part::Asks, Entry::Definition(definition), _) => {
+                content.extend(self.render_standing(workflows, definition, open, cx));
+            }
+            (Part::Step, _, Some((plan, shown))) => content.push(render_step(plan, shown, cx)),
+            _ => content.push(self.render_overview(entry, open, drawn, cx)),
+        }
+        let pane = cx.entity();
+        let choose = move |part, _: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| {
+                pane.inspector.show(part);
+                cx.notify();
+            });
+        };
+        let tabs = self.inspector.tabs(&self.fixed, choose, cx);
+        self.inspector.render(Some(tabs), content, cx)
+    }
+
+    /// Why the workflow could not be read, with the button that reads it again.
+    fn render_failure(&self, open: &OpenEntry, cx: &App) -> Option<AnyElement> {
         let text = t(cx);
-        let theme = cx.theme();
-        let names = names(open.workflow(), cx);
+        let failure = open.failure()?;
+        let reason = text.refused(failure).map(str::to_owned);
+        let reason = reason.unwrap_or_else(|| page(cx).failure(failure));
+        let again = list::try_again(
+            "workflow-definition-retry",
+            &self.app,
+            |app, cx| app.browse(Browsing::Refresh, cx),
+            cx,
+        );
+        let note = note(cx.theme().danger, (text.open_unread)(&reason)).child(again);
+        Some(div().max_w(px(WIDTH)).pb_3().child(note).into_any_element())
+    }
+
+    /// What the workflow is for, who saved and approved it, what may start it
+    /// and what a start gives it, and all of it as its file has it.
+    fn render_overview(
+        &self,
+        entry: &Entry,
+        open: &OpenEntry,
+        drawn: Option<(&WorkflowPlan, &Shown)>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let text = t(cx);
+        let template = template(entry, open);
         let about = match entry {
             Entry::Definition(_) => template.and_then(|template| template.description.clone()),
-            Entry::BuiltIn(_) => names.about().map(str::to_owned),
+            Entry::BuiltIn(_) => names(open.workflow(), cx).about().map(str::to_owned),
         };
         let starts = template.map(|template| {
             let starts = template.starts.iter();
@@ -279,10 +301,9 @@ impl LibraryPane {
             starts.join(", ")
         });
         let starts = (text.starts, starts.filter(|starts| !starts.is_empty()));
-        let (standing, known) = match entry {
+        let known = match entry {
             Entry::Definition(definition) => {
                 let state = DefinitionState::of(definition);
-                let word = div().text_color(marks::definition_color(state, cx));
                 let approved = definition.approved.as_ref();
                 let approved = approved.map(|approved| {
                     let version = (text.version)(approved.version);
@@ -290,7 +311,7 @@ impl LibraryPane {
                 });
                 let saved = definition.saved.as_ref().map(|saved| when(saved, cx));
                 let saved = saved.or_else(|| Some(text.by_hand.to_owned()));
-                let known = facts(
+                facts(
                     [
                         (text.name, Some(definition.name.clone())),
                         (
@@ -301,57 +322,23 @@ impl LibraryPane {
                         starts,
                     ],
                     cx,
-                );
-                let icon = marks::definition_icon(state, cx);
-                let standing = h_flex().child(icon).child(word.child((text.state)(state)));
-                (standing, known)
+                )
             }
-            Entry::BuiltIn(_) => {
-                let word = div().text_color(theme.muted_foreground);
-                let standing = h_flex().child(word.child(text.built_in));
-                (standing, facts([starts], cx))
-            }
+            Entry::BuiltIn(_) => facts([starts], cx),
         };
-        let delete = match entry {
-            Entry::Definition(definition) => Some(self.delete_button(workflows, definition, cx)),
-            Entry::BuiltIn(_) => None,
-        };
-        let launch = [Purpose::Start, Purpose::Schedule]
-            .into_iter()
-            .filter_map(|purpose| self.launch_button(workflows, entry, purpose, cx));
+        let permissions = drawn.map(|(plan, shown)| {
+            let permissions = section(text.permissions, cx).pt_4();
+            permissions.child(render_permissions(plan, shown, cx))
+        });
+        let inputs = drawn.map(|(_, shown)| render_inputs(shown, cx));
         v_flex()
-            .gap_3()
-            .pb_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        // The buttons go below the title without room for both.
-                        h_flex()
-                            .flex_wrap()
-                            .items_start()
-                            .gap_x_3()
-                            .gap_y_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(TITLE_WIDTH))
-                                    .text_lg()
-                                    .font_semibold()
-                                    .child(title(entry, cx)),
-                            )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_2()
-                                    .children(launch)
-                                    .children(delete),
-                            ),
-                    )
-                    .child(standing.gap_1p5().text_sm()),
-            )
-            .children(about.map(|about| div().text_sm().child(about)))
+            .w_full()
+            .children(about.map(|about| div().pb_3().text_sm().child(about)))
             .child(known)
+            .children(permissions)
+            .children(inputs.into_iter().flatten())
+            .children(self.render_whole(open, cx))
+            .into_any_element()
     }
 
     /// The button that has the workflow run, now or on a schedule as `purpose`
@@ -402,7 +389,7 @@ impl LibraryPane {
                 let (workflow, title) = (workflow.clone(), title.clone());
                 launcher::open(app, workflow, title, purpose, pane.clone(), window, cx);
             });
-        Some(self.stops.button(id, button, cx))
+        Some(self.fixed.button(id, button, cx))
     }
 
     /// The button that deletes `definition`, once the user confirmed it.
@@ -441,7 +428,7 @@ impl LibraryPane {
                         })
                 });
             });
-        self.stops.button("workflow-delete", button, cx)
+        self.fixed.button("workflow-delete", button, cx)
     }
 
     /// What keeps a definition from being used as its file has it, and the way
@@ -492,8 +479,8 @@ impl LibraryPane {
         }
         let parts = parts.into_iter();
         parts
-            .map(|part| column(div().pb_3().child(part)))
-            .collect::<Vec<_>>()
+            .map(|part| div().pb_3().child(part).into_any_element())
+            .collect()
     }
 
     /// That the file holds something else than what is on screen, and the
@@ -604,18 +591,15 @@ impl LibraryPane {
         Some(div().child(card))
     }
 
-    /// Adds the steps to the `parts`: their heading, with which content they are
-    /// of, then their flow and what there is to say of the picked one.
-    fn add_steps(
-        &mut self,
-        plan: &WorkflowPlan,
-        shown: &Shown,
-        parts: &mut Vec<AnyElement>,
-        window: &Window,
-        cx: &Context<Self>,
-    ) {
+    /// The title of the workflow with what there is to do with it, and where it
+    /// stands. With a change to approve, tabs go between what the file has now
+    /// and what was approved.
+    fn render_heading(&self, cx: &Context<Self>) -> Option<Div> {
+        let workflows = self.app.workflows(cx)?;
+        let open = workflows.library()?.open()?;
+        let entry = workflows.entry(open.workflow())?;
         let text = t(cx);
-        let sides = shown.open.has_both_sides().then(|| {
+        let sides = open.has_both_sides().then(|| {
             let app = self.app.clone();
             tabs::tabs(
                 "workflow-sides",
@@ -628,26 +612,51 @@ impl LibraryPane {
                         "workflow-side-approved".into(),
                     ),
                 ],
-                shown.open.side(),
+                open.side(),
                 false,
                 move |side, _, cx| app.browse(Browsing::Show(side), cx),
                 cx,
             )
         });
-        let heading = h_flex()
-            .justify_between()
-            .gap_3()
-            .pb(px(6.))
-            .child(section(page(cx).steps, cx).w_auto())
-            .children(sides);
-        parts.push(column(heading));
+        let sides = sides.map(|sides| sides.flex_none().into_any_element());
+        let muted = cx.theme().muted_foreground;
+        let (word, delete) = match &entry {
+            Entry::Definition(definition) => {
+                let state = DefinitionState::of(definition);
+                let icon = marks::definition_icon(state, cx);
+                let color = marks::definition_color(state, cx);
+                let delete = self.delete_button(workflows, definition, cx);
+                ((icon, (text.state)(state), color), Some(delete))
+            }
+            Entry::BuiltIn(_) => {
+                let icon = Icon::new(Lucide::Workflow).size_3p5().flex_none();
+                let icon = icon.text_color(muted).into_any_element();
+                ((icon, text.built_in, muted), None)
+            }
+        };
+        let launch = [Purpose::Start, Purpose::Schedule]
+            .into_iter()
+            .filter_map(|purpose| self.launch_button(workflows, &entry, purpose, cx));
+        let title = ("workflow-definition-title", title(&entry, cx));
+        let buttons = launch.chain(delete).collect();
+        Some(heading(title, buttons, word, None, sides, cx))
+    }
+
+    /// The steps of `plan` as a flow in the `room` for it.
+    fn render_steps(
+        &mut self,
+        plan: &WorkflowPlan,
+        shown: &Shown,
+        room: gpui_kit::Size<Pixels>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let flow = Flow::of_plan(plan, &flow::METRICS);
         let keys = flow.nodes.iter().map(|node| node.step.name.to_owned());
         let picked = shown.open.step().map(str::to_owned);
-        let place = Place::In(parts.len());
         let focuses = self
             .steps
-            .draw(keys.collect(), place, picked.as_ref(), window, cx);
+            .draw(keys.collect(), Place::Flow, picked.as_ref(), window, cx);
         let cards = flow.nodes.iter().zip(focuses);
         let cards: Vec<_> = cards
             .filter_map(|(node, focus)| {
@@ -659,26 +668,28 @@ impl LibraryPane {
         let picked = picked.and_then(|name| flow.nodes.iter().position(|it| it.step.name == name));
         let around = flow::Around {
             label: page(cx).steps,
-            room: self.view.size,
+            room,
             steps: &self.steps,
             view: &self.flow,
-            stops: &self.stops,
+            stops: &self.fixed,
             picked,
             opens_at: picked,
             // Nothing ran yet.
             colors: vec![cx.theme().muted_foreground; flow.nodes.len()],
+            press_beside: Box::new(cx.listener(|pane, _, _, cx| pane.press_step(None, cx))),
         };
-        parts.push(flow::render_box(&flow, cards, around, window, cx));
-        let steps = steps::planned(plan);
-        let picked = steps
-            .into_iter()
-            .find(|step| Some(step.name) == shown.open.step());
-        if let Some((step, planned)) = picked.and_then(|step| Some((step, step.planned?))) {
-            let workers = step.workers(plan);
-            let workers = workers.map(|(count, at_once)| (page(cx).workers_line)(count, at_once));
-            let picked = render_picked(planned, workers, shown, cx);
-            parts.push(column(div().pt_3().child(picked)));
-        }
+        flow::render(&flow, cards, around, window, cx)
+    }
+
+    /// Shows what there is to say of `step`, whose card was pressed, or lets go
+    /// of it where that shows already or the press was beside the cards.
+    fn press_step(&mut self, step: Option<String>, cx: &mut Context<Self>) {
+        let pick = self.inspector.press(step, &self.panel);
+        self.flow.show_picked();
+        // The app reaches the page, which is busy with this.
+        let app = self.app.clone();
+        cx.defer(move |cx| app.browse(Browsing::PickStep(pick), cx));
+        cx.notify();
     }
 
     /// A step: its name, then what it may do and how many it stands for, then
@@ -689,7 +700,7 @@ impl LibraryPane {
         stands_for: Option<String>,
         shown: &Shown,
         focus: FocusHandle,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let text = t(cx);
         let theme = cx.theme();
@@ -703,9 +714,7 @@ impl LibraryPane {
         said.extend(stands_for.clone());
         said.extend(publishes.filter(|words| *words != who).map(str::to_owned));
         said.retain(|line| !line.is_empty());
-        let app = self.app.clone();
-        // Picked again, it is let go of.
-        let pick = (!picked).then(|| step.name.clone());
+        let pressed = step.name.clone();
         let id = format!("workflow-step-{}", step.name);
         let card = flow::card()
             .id(SharedString::from(id.clone()))
@@ -715,7 +724,9 @@ impl LibraryPane {
             .aria_label(said.join(". "))
             .aria_selected(picked)
             .cursor_pointer()
-            .on_click(move |_, _, cx| app.browse(Browsing::PickStep(pick.clone()), cx));
+            .on_click(
+                cx.listener(move |pane, _, _, cx| pane.press_step(Some(pressed.clone()), cx)),
+            );
         let icon = |icon: Lucide, color: Hsla| {
             let icon = Icon::new(icon).size_3p5().flex_none();
             icon.text_color(color).into_any_element()
@@ -775,6 +786,62 @@ impl LibraryPane {
             .ml_neg_1()
             .child(self.stops.button("workflow-json", button, cx));
         Some(v_flex().pt_4().gap_2().child(button).children(whole))
+    }
+}
+
+/// How much [`LibraryPane::render_standing`] has to say of `definition`.
+fn needs(workflows: &Workflows, definition: &WorkflowDefinition, open: &OpenEntry) -> usize {
+    use DefinitionState::{Changed, Draft, Invalid, Missing};
+    let state = DefinitionState::of(definition);
+    let sent = workflows.command_on_definition(&definition.name);
+    let failed = sent.is_some_and(|sent| sent.failure().is_some());
+    let hash = open.detail().and_then(|it| it.definition.hash.as_ref());
+    let read = open.content().is_some() && hash.is_some();
+    let approves = matches!(state, Draft | Changed) && read && open.side() == Side::Draft;
+    [
+        matches!(state, Invalid | Missing),
+        open.is_outdated() || failed,
+        approves && !open.is_outdated(),
+    ]
+    .map(usize::from)
+    .iter()
+    .sum()
+}
+
+/// The workflow that is open in the library of `workflows`.
+fn opened(workflows: &Workflows) -> Option<(&Workflows, &Library, &OpenEntry)> {
+    let library = workflows.library()?;
+    Some((workflows, library, library.open()?))
+}
+
+/// The steps of `entry` with what they are drawn from, once they came.
+fn shown<'a>(
+    entry: &Entry<'a>,
+    open: &'a OpenEntry,
+    cx: &App,
+) -> Option<(&'a WorkflowPlan, Shown<'a>)> {
+    let shown = Shown {
+        open,
+        names: names(open.workflow(), cx),
+        template: template(entry, open)?,
+        models: host::task_choices(cx).models,
+    };
+    Some((open.plan()?, shown))
+}
+
+/// Whether something stands in place of the steps until they came: why they did
+/// not, or that they are on their way. A definition can have none to show.
+fn waits(library: &Library, open: &OpenEntry) -> bool {
+    let comes = open.is_reading() && *library.standing() != Standing::Disconnected;
+    open.failure().is_some() || open.needs_project() || comes
+}
+
+/// What a start gives `entry` and which of that names its agents, once it is
+/// known.
+fn template<'a>(entry: &Entry<'a>, open: &'a OpenEntry) -> Option<&'a WorkflowTemplate> {
+    match entry {
+        Entry::Definition(_) => open.content().map(|content| &content.template),
+        Entry::BuiltIn(template) => Some(*template),
     }
 }
 
@@ -846,8 +913,21 @@ fn render_permissions(plan: &WorkflowPlan, shown: &Shown, cx: &App) -> Div {
     }))
 }
 
-/// All there is to say of the step picked in the flow, with the whole of what
-/// its agent is told and how many `workers` work through its list.
+/// All there is to say of the step of `plan` that is picked in the flow, or how
+/// to have that.
+fn render_step(plan: &WorkflowPlan, shown: &Shown, cx: &App) -> AnyElement {
+    let mut steps = steps::planned(plan).into_iter();
+    let step = steps.find(|step| Some(step.name) == shown.open.step());
+    let Some((step, planned)) = step.and_then(|step| Some((step, step.planned?))) else {
+        return aside(page(cx).pick_step, cx).into_any_element();
+    };
+    let workers = step.workers(plan);
+    let workers = workers.map(|(count, at_once)| (page(cx).workers_line)(count, at_once));
+    render_picked(planned, workers, shown, cx).into_any_element()
+}
+
+/// All there is to say of a picked step, with the whole of what its agent is
+/// told and how many `workers` work through its list.
 fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown, cx: &App) -> Div {
     let (text, page) = (t(cx), page(cx));
     let theme = cx.theme();
@@ -859,9 +939,10 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
         let id = access.runtime_mode.as_deref();
         let modes = modes::RUNTIME_MODES.iter();
         let known = modes.into_iter().find(|mode| Some(mode.id) == id);
+        let means = known.map(|mode| one_line("means", mode.description(locale)));
         div()
             .child(mode_label(id, cx))
-            .children(known.map(|mode| div().text_color(muted).child(mode.description(locale))))
+            .children(means.map(|means| means.text_color(muted)))
     });
     let place = access.filter(|_| is_agent).map(|access| {
         let place = match &access.worktree {
@@ -869,7 +950,8 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
             Some(name) => (text.worktree)(name),
             None => text.in_project.to_owned(),
         };
-        div().child(look::with_code(&place, cx))
+        let whole = place.replace('`', "");
+        div().child(one_line_of("place", look::with_code(&place, cx), whole))
     });
     let question = step.question.as_ref();
     let asked = question.and_then(|question| question.title.as_deref());
@@ -877,18 +959,19 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
     let choices = question.map(|question| {
         v_flex()
             .gap_1()
-            .children(question.choices.iter().map(|choice| {
+            .children(question.choices.iter().enumerate().map(|(at, choice)| {
                 let means = shown.names.means(choice).map(|means| means.into_owned());
+                let means = means.map(|means| one_line(("means", at), means).text_color(muted));
                 div()
                     .child(shown.names.choice(&choice.value).into_owned())
-                    .children(means.map(|means| div().text_color(muted).child(means)))
+                    .children(means)
             }))
     });
-    let ways = shown.ways(step, cx).into_iter();
-    let ways = v_flex().children(ways.map(|way| div().child(way)));
+    let ways = shown.ways(step, cx).into_iter().enumerate();
+    let ways = v_flex().children(ways.map(|(at, way)| one_line(("way", at), way)));
     let prompt = shown.words(step, "prompt");
     let role = shown.words(step, "role");
-    let line = |words: String| div().child(words);
+    let line = |words: String| div().child(one_line("line", words));
     let rows = [
         (
             page.kind,
@@ -906,22 +989,14 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
         (text.question, asked),
         (text.choices, choices),
         (text.next, Some(ways)),
-        (
-            text.prompt,
-            // Plain, so that nothing of it is drawn as something else.
-            prompt.map(|prompt| line(prompt.to_owned())),
-        ),
     ];
     let rows = rows.into_iter();
+    // Plain, so that nothing of it is drawn as something else.
+    let prompt = prompt.map(|prompt| fact_over(text.prompt, prompt.to_owned(), cx));
     v_flex()
         .debug_selector(|| "workflow-picked-step".into())
         .w_full()
-        .px_3()
-        .py(px(10.))
         .gap_2()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
         .child(
             h_flex()
                 .gap_2()
@@ -942,10 +1017,10 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
         )
         .child(
             v_flex()
-                .pl(px(INDENT))
                 .gap_1()
                 .text_xs()
-                .children(rows.filter_map(|(name, value)| Some(fact(name, value?, cx)))),
+                .children(rows.filter_map(|(name, value)| Some(fact(name, value?, cx).id(name))))
+                .children(prompt),
         )
 }
 

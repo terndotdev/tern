@@ -4,13 +4,13 @@
 //! same way ([`super::coordination`]). Where each sits,
 //! `tern_scheduled::workflows::layout` says.
 //!
-//! The cards are large enough to read, however long the flow is. One that is
-//! too large for the page has a frame that the user moves it around in and
-//! zooms ([`FlowView`]), with a map of where that is ([`map`]).
+//! It has all the room that the inspector beside it leaves
+//! ([`super::inspector`]). The cards are large enough to read, however long the
+//! flow is. One that is too large for the room is moved around in it and zoomed
+//! ([`FlowView`]), with a map of where that is ([`map`]).
 
 use std::rc::Rc;
 
-use gpui_kit::base::RoundedFrameCover;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -21,21 +21,19 @@ use tern_scheduled::workflows::viewport::{Extent, Room, Viewport, Zoom};
 use tern_ui::zoom::zoomed;
 
 use super::rows::{Place, Rows};
-use super::run::{VIEW_PADDING, WIDTH};
 use super::steps::{INDENT, Shown, render_state};
 use super::stops::Stops;
 use super::text::t;
 use super::{WorkflowsPage, agents, marks};
 
-pub(super) use view::FlowView;
+pub(super) use view::{FlowView, PressBeside};
 
 use map::Drawn;
 
 mod map;
 mod view;
 
-/// A flow at its full size, with 16px text. Three columns fit in the width of
-/// the run's lines.
+/// A flow at its full size, with 16px text.
 pub(super) const METRICS: Metrics = Metrics {
     step_width: 200.,
     step_height: 86.,
@@ -43,11 +41,8 @@ pub(super) const METRICS: Metrics = Metrics {
     row_gap: 28.,
 };
 
-/// Around the flow in its box.
+/// Around the flow in its room.
 const PADDING: f32 = 18.;
-
-/// The box's borders, which stay as wide as they are.
-const BORDERS: f32 = 2.;
 
 /// How much of what is beside a step comes into the frame with it: the line to
 /// the next one and the start of that.
@@ -76,11 +71,11 @@ pub(super) fn beside<S>(
     Some(id(&flow.nodes[to].step).to_owned())
 }
 
-/// What a flow's box is drawn from besides the flow and its cards.
+/// What a flow is drawn from besides itself and its cards.
 pub(super) struct Around<'a> {
-    /// What the box goes by.
+    /// What its list of steps goes by.
     pub(super) label: &'static str,
-    /// The room of the page around it.
+    /// The room it has, all of which it takes.
     pub(super) room: gpui_kit::Size<Pixels>,
     /// Its steps under the keyboard, in the flow's order.
     pub(super) steps: &'a Rows<String>,
@@ -92,10 +87,23 @@ pub(super) struct Around<'a> {
     pub(super) opens_at: Option<usize>,
     /// What tells the state of each on the map, as on its card.
     pub(super) colors: Vec<Hsla>,
+    pub(super) press_beside: PressBeside,
 }
 
-/// `flow` in its box, with one of `cards` for each of its steps.
-pub(super) fn render_box<S>(
+/// The surface that a flow is on, all of the `room` for it. It stays while the
+/// flow is on its way.
+pub(super) fn surface(room: gpui_kit::Size<Pixels>, cx: &App) -> Div {
+    v_flex()
+        .flex_none()
+        .w(room.width)
+        .h(room.height)
+        .overflow_hidden()
+        .bg(cx.theme().muted)
+}
+
+/// `flow` in the room there is `around` it, with one of `cards` for each of its
+/// steps.
+pub(super) fn render<S>(
     flow: &Flow<S>,
     cards: impl IntoIterator<Item = Stateful<Div>>,
     around: Around,
@@ -110,9 +118,6 @@ pub(super) fn render_box<S>(
     let opens_at = view.opens().then(|| around.opens_at.unwrap_or(0));
     let picked = view.picks(around.picked);
     let came_to = view.came_to(around.steps.focused(window), window);
-    if let Some(index) = came_to {
-        around.steps.scroll_to_index(index);
-    }
     let shows = came_to.or(picked).or(opens_at);
     if let Some(node) = shows.and_then(|index| flow.nodes.get(index)) {
         let corner = layout::Point {
@@ -161,25 +166,10 @@ pub(super) fn render_box<S>(
         .w(px(content.width))
         .h(px(content.height))
         .child(zoomed(at(16.), steps));
-    // What moves in the frame is cut straight, also where the box is round.
-    let corners = viewport.moves().then(|| {
-        RoundedFrameCover::uniform(theme.radius_lg)
-            .frame_border(px(BORDERS / 2.))
-            .backdrop(theme.background)
-    });
-    // The corners go over what is before them, as in a block.
-    div()
+    surface(around.room, cx)
         .debug_selector(|| "workflow-flow".into())
-        .relative()
-        .w(px(viewport.frame().width + BORDERS))
-        .mx_auto()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
-        .child(view.frame(&viewport, content, map))
+        .child(view.frame(&viewport, content, map, around.press_beside))
         .children(view.controls(&viewport, around.stops, cx))
-        .children(corners)
         .into_any_element()
 }
 
@@ -189,35 +179,26 @@ fn length(full: f32, rem: Pixels) -> f32 {
     f32::from(rem) * full / 16.
 }
 
-/// `flow` as it opens in the `room` of a page, and its map where there is room
-/// for one.
+/// `flow` as it opens in the `room` for it, and its map where that has room for
+/// one.
 fn viewport<S>(
     flow: &Flow<S>,
     room: gpui_kit::Size<Pixels>,
     rem: Pixels,
 ) -> (Viewport, Option<Drawn>) {
     let padded = |across: f32| length(across + 2. * PADDING, rem);
-    let [across, down] = VIEW_PADDING.map(|padding| f32::from(rem) * padding + BORDERS);
     let most = Extent {
-        width: f32::from(room.width) - across,
-        height: f32::from(room.height) - down,
-    };
-    let least = Extent {
-        width: WIDTH - BORDERS,
-        height: padded(flow.metrics.step_height),
+        width: room.width.into(),
+        height: room.height.into(),
     };
     let full = Extent {
         width: padded(flow.width),
         height: padded(flow.height),
     };
-    let at_least = Extent {
-        width: most.width.min(least.width),
-        height: most.height,
-    };
-    let map = Drawn::new(flow, full, at_least, rem);
+    let map = Drawn::new(flow, full, most, rem);
     let room = Room {
         most,
-        least,
+        step: padded(flow.metrics.step_height),
         controls: view::CONTROLS,
         map: map.as_ref().map_or_else(Extent::default, Drawn::takes),
     };
@@ -258,7 +239,9 @@ pub(super) fn frame(
         spread_radius: px(2.),
         inset: false,
     };
-    card.border_1()
+    // The flow under it takes what is pressed beside the cards.
+    card.on_click(|_, _, cx| cx.stop_propagation())
+        .border_1()
         .border_color(border)
         .bg(fill)
         .focus_visible(move |style| style.shadow(vec![ring]))
@@ -293,12 +276,12 @@ pub(super) fn line(cx: &App) -> Div {
 }
 
 impl WorkflowsPage {
-    /// The steps of `detail` as a flow, drawn after `before` parts of the run.
+    /// The steps of `detail` as a flow in the `room` for it.
     pub(super) fn render_flow(
         &mut self,
         detail: &WorkflowRunDetail,
         shown: &Shown,
-        before: usize,
+        room: gpui_kit::Size<Pixels>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -315,7 +298,7 @@ impl WorkflowsPage {
         let picked = shown.picked.map(str::to_owned);
         let focuses = self
             .steps
-            .draw(names, Place::In(before), picked.as_ref(), window, cx);
+            .draw(names, Place::Flow, picked.as_ref(), window, cx);
         let cards = flow.nodes.iter().zip(focuses);
         let cards: Vec<_> = cards
             .map(|(node, focus)| self.render_card(node, shown, focus, cx))
@@ -327,15 +310,16 @@ impl WorkflowsPage {
         let colors = states.map(|state| marks::step_color(state, cx)).collect();
         let around = Around {
             label: t(cx).steps,
-            room: self.view.size,
+            room,
             steps: &self.steps,
             view: &self.flow,
-            stops: &self.stops,
+            stops: &self.fixed,
             picked,
             opens_at: picked.or_else(current),
             colors,
+            press_beside: Box::new(cx.listener(|page, _, _, cx| page.press_step(None, cx))),
         };
-        render_box(&flow, cards, around, window, cx)
+        render(&flow, cards, around, window, cx)
     }
 
     /// A step: its name and the thread it works in, then how far it is and
@@ -346,7 +330,7 @@ impl WorkflowsPage {
         node: &Node<Step>,
         shown: &Shown,
         focus: FocusHandle,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
         let text = t(cx);
         let theme = cx.theme();

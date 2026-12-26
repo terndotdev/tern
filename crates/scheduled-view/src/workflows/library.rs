@@ -3,7 +3,8 @@
 //! person reads of one before they approve it.
 //!
 //! The list and the open workflow stand side by side, or in each other's place
-//! without room for both, as the runs do.
+//! without room for both, as the runs do. So do its steps and what else there is
+//! to know of it.
 
 use std::rc::Rc;
 
@@ -21,6 +22,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
 use super::flow::{self, FlowView};
+use super::inspector::{Inspector, Panel};
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
 use super::{Go, Host, NARROW, list, marks, names, side_by_side};
@@ -37,34 +39,44 @@ pub(super) struct LibraryPane {
     entries: Rows<String>,
     steps: Rows<String>,
     /// What of their flow shows.
-    flow: Rc<FlowView>,
-    /// The open workflow's buttons.
+    pub(super) flow: Rc<FlowView>,
+    /// What there is to know beside it, and whether that shows.
+    pub(super) inspector: Inspector,
+    panel: Rc<Panel>,
+    /// The buttons in the inspector, which scrolls to them.
     stops: Rc<Stops>,
+    /// The buttons that stay: over the flow, under it, and the inspector's tabs.
+    fixed: Rc<Stops>,
     /// The workflow that was last drawn.
     shown: Option<String>,
     /// Whether all that the open definition says shows, as its file has it.
     whole: bool,
     /// Where the pane is drawn. Empty before the first frame.
     bounds: Bounds<Pixels>,
-    /// Where the open workflow is drawn, below the way back to the list.
-    view: Bounds<Pixels>,
 }
 
 impl EventEmitter<Go> for LibraryPane {}
 
 impl LibraryPane {
-    pub(super) fn new(app: Rc<dyn Host>, focus: FocusHandle, cx: &Context<Self>) -> Self {
+    pub(super) fn new(
+        app: Rc<dyn Host>,
+        focus: FocusHandle,
+        panel: Rc<Panel>,
+        cx: &Context<Self>,
+    ) -> Self {
         Self {
             app,
             focus,
             entries: Rows::default(),
             steps: Rows::default(),
             flow: FlowView::new(cx.entity_id()),
+            inspector: Inspector::default(),
+            panel,
             stops: Stops::new(cx.entity_id()),
+            fixed: Stops::new(cx.entity_id()),
             shown: None,
             whole: false,
             bounds: Bounds::default(),
-            view: Bounds::default(),
         }
     }
 
@@ -74,15 +86,17 @@ impl LibraryPane {
 
     /// Up, down, Home and End move among the rows that have focus, those of the
     /// list otherwise, and the arrows go along the lines of the flow. With focus
-    /// on a button of the open workflow, they scroll it instead.
+    /// on a button of the open workflow, they scroll what is beside the flow
+    /// instead.
     pub(super) fn key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         let Some(library) = app.workflows(cx).and_then(Workflows::library) else {
             return;
         };
-        if self.stops.focused(window, cx).is_some() {
+        let held = |stops: &Stops| stops.focused(window, cx).is_some();
+        if held(&self.fixed) || held(&self.stops) {
             if let Some(to) = Move::of(key) {
-                to.scroll(&self.steps.scroll);
+                to.scroll(self.inspector.scroll());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -348,7 +362,7 @@ impl LibraryPane {
         if self.shown.as_deref() != workflow {
             self.shown = workflow.map(str::to_owned);
             self.whole = false;
-            self.steps.scroll.set_offset(Point::default());
+            self.inspector.open();
             self.flow.turn();
         }
     }
@@ -371,12 +385,10 @@ fn definition_title(definition: &WorkflowDefinition) -> &str {
 
 impl Render for LibraryPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app = self.app.clone();
+        self.fixed.start_frame();
         self.stops.start_frame();
-        self.stops
-            .follow_focus(&self.steps.scroll, self.view, window, cx);
-        let library = app.workflows(cx).and_then(Workflows::library);
-        self.turn_to(library.and_then(Library::open).map(OpenEntry::workflow));
+        let scroll = self.inspector.scroll();
+        self.stops.follow_focus(scroll, scroll.bounds(), window, cx);
         let panes = cx.processor(Self::render_panes);
         div().size_full().min_w_0().child(in_room(panes))
     }

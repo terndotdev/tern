@@ -69,8 +69,9 @@ impl ModelPickerHost for StepAgentHost {
     }
 
     fn anchor(&self) -> Anchor {
-        // Over the flow, so what is said below of the pick stays in view.
-        Anchor::BottomLeft
+        // Below its button in the panel, so what is said above it of the step
+        // stays in view.
+        Anchor::TopLeft
     }
 }
 

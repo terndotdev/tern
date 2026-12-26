@@ -18,8 +18,10 @@ use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::state::Workflows;
 use tern_scheduled::workflows::state::decisions::{Finding, Stage};
 
+use super::inspector::Asks;
 use super::said::Said;
 use super::stops::Stops;
 use super::{Host, names};
@@ -31,6 +33,17 @@ mod text;
 
 pub(super) use card::{aside, complaint, tinted};
 pub(super) use course::{cancel_button, failure_card, pause_button};
+
+/// How much [`Decisions`] shows of the open run.
+pub(super) fn asks(workflows: &Workflows) -> Asks {
+    let waits = |stage: &Stage| matches!(stage, Stage::Open | Stage::Sent(_));
+    let questions = workflows.asked();
+    let open = questions.iter().filter(|(_, stage)| waits(stage)).count();
+    Asks {
+        open: usize::from(course::paused(workflows).is_some()) + workflows.failures().len() + open,
+        closed: questions.len() - open,
+    }
+}
 
 /// The field a reason is written in.
 struct Reason {

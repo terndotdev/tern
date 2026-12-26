@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
-use tern_protocol::workflow::{WorkflowRunStatus, WorkflowStep};
+use tern_protocol::workflow::{WorkflowRun, WorkflowRunStatus, WorkflowStep};
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{OpenRun, Sent, Standing, Workflows};
@@ -22,6 +22,13 @@ use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
 use crate::workflows::{Host, agents, names};
 
+/// The open run while it is paused.
+pub(super) fn paused(workflows: &Workflows) -> Option<(&OpenRun, &WorkflowRun)> {
+    let open = workflows.open_run()?;
+    let run = workflows.run(open.id())?;
+    (run.status == WorkflowRunStatus::Paused).then_some((open, run))
+}
+
 impl Decisions {
     /// Why the run stopped, what going on does, and the button for it.
     pub(super) fn render_pause(
@@ -29,11 +36,7 @@ impl Decisions {
         workflows: &Workflows,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let open = workflows.open_run()?;
-        let run = workflows.run(open.id())?;
-        if run.status != WorkflowRunStatus::Paused {
-            return None;
-        }
+        let (open, run) = paused(workflows)?;
         let text = t(cx);
         let theme = cx.theme();
         let names = self.names(open.id(), cx);
