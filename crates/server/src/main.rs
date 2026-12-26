@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 mod managed_codex_token;
+mod power;
 
 const USAGE: &str =
     "usage: tern-server [--listen <address:port>] [--listen-remote <address:port>] --own <dir>
@@ -764,6 +765,7 @@ async fn run_own(
         return ExitCode::FAILURE;
     }
     own.recover(own::turns::recovery::Trigger::Startup).await;
+    let sleep_policy = tokio::spawn(power::run(own.db.clone(), own.settings.clone()));
     own.import_legacy_transcripts_later();
     own.maintain_database();
     own.settle_threads_automatically();
@@ -794,6 +796,8 @@ async fn run_own(
         }
         () = signals.wait() => ExitCode::SUCCESS,
     };
+    sleep_policy.abort();
+    let _ = sleep_policy.await;
     own.recover(own::turns::recovery::Trigger::Shutdown).await;
     own.terminals.shutdown().await;
     let _ = tokio::time::timeout(DEVICE_SHUTDOWN_GRACE, own.devices.shutdown_hosts()).await;

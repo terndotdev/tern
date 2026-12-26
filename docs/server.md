@@ -40,6 +40,18 @@ tern-server --listen 127.0.0.1:0 --own <dir> --exit-with-stdin --no-dev-session 
 - **Settings.** Settings, Local server, has the Node path only. The settings that paired with, started and fronted the server tern used to connect to are gone, and the keys they left in tern's `settings.json` are dropped when it is next written.
 - **The code.** `tern_connections::front` decides which server tern runs and runs the process, GPUI-free and tested; `tern_connections::local_server` names this Mac's entry and when to start the server again; `tern_connections::node` finds and checks Node. `tern_connections_view::front` gives each followed server's backend its route and restarts the server; `tern_connections_view::local` adds this Mac's entry. `tern_backend::Route` dials and moves the connection.
 
+### Preventing idle sleep
+
+In **Settings → General → Power**, choose when the connected server should stay awake while agents work. The server saves `preventSleep` in its own `userdata/settings.json`. **Only when plugged in** (`pluggedIn`, the default) requires a known external power source. **Always** (`always`) includes battery power and can drain the battery. **Off** (`off`) releases the request even during a turn.
+
+The server holds one request across threads, including scheduled and web turns, running commands and background tasks. Closing a client leaves that work running. A queue, a passive monitor or a wait for approval or a reply alone does not keep the server awake. When work stops or the server shuts down, it releases the request. Power checks run every five seconds during work in the default mode. Unavailable power information or a refused request generates a server log warning and a retry while work continues.
+
+The request leaves screen blanking and locking alone. It does not change system settings or override a decision to sleep. The operating system has the final say.
+
+- macOS uses IOKit's `PreventUserIdleSystemSleep` assertion.
+- Linux uses UPower for power status and the [Inhibit portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html) for suspend only. A session without the portal, such as a headless server, may have no inhibition. Plasma and GNOME decide how to handle a manual suspend.
+- Windows uses [PowerRequestSystemRequired](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest). On battery, Modern Standby can end the request five minutes after the system sleep timeout. Explicit sleep also ends it.
+
 ### Where tern keeps its files
 
 `tern_core::dirs` gives each OS its own place. `config` holds what the user chose: `settings.json`, `server.json` and `muted-threads.json`. `data` holds the rest: `server`, `tern-server.log`, `window.json`, `crashes` ([crash reports](crash-reports.md)), the Claude accounts' folders and list, and tokens kept in a file.
