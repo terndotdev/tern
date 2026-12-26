@@ -4,7 +4,7 @@
 //! requests start, `pull_requests` those a run publishes, and `worktrees` the worktrees a run made.
 
 mod definitions;
-mod github;
+pub(crate) mod github;
 mod pull_requests;
 mod schedules;
 mod worktrees;

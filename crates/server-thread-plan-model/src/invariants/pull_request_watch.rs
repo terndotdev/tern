@@ -1,7 +1,8 @@
 //! Invariants for `threads::pull_request_watch`: a watch the last read did not see reads
-//! everything, a read of comments always reads the detail, a quiet group waits out its reread
-//! and a due check deadline reads the detail; a landed read keeps when remarks were last read
-//! complete; a failed detail read waits out a rate limit, keeps a watch through transport
+//! everything, a read of comments always reads the detail, a quiet group waits out its reread,
+//! what no fingerprint covers and comments after comments wait for a slow sweep, and a due check
+//! deadline reads the detail; a landed read keeps when remarks were last read, how completely and
+//! which ones, so remarks it did not read stay owed; a failed detail read waits out a rate limit, keeps a watch through transport
 //! failures and gives up only at the limit, naming the host's instruction only when the host is
 //! unusable; cached tails are reused only while nothing they cover changed and a page comment read
 //! twice is kept once; a merge or close counts as the agent's while it runs and, when it ended,
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 use tern_server_projection_model::pull_requests::Key;
 
 use super::{CASES, Draw};
+use crate::threads::pull_request_cadence::{SLOW_SWEEPS, sweeps_passed};
 use crate::threads::pull_request_sync::LinkedThread;
 use crate::threads::pull_request_watch::{
     AgentEnds, DetailFailure, FINGERPRINT_REREAD_MS, Failure, Fingerprint, Landed, LastRead,
@@ -61,9 +63,11 @@ fn awaited_since() -> Vec<String> {
 fn last_read(draw: &mut Draw) -> LastRead {
     LastRead {
         at: NOW - draw.below(40) as f64 * 60_000.0,
+        detail_at: NOW - draw.below(10) as f64 * 30_000.0,
         fingerprint: draw.pick(&["", "a", "b"]).to_string(),
         in_flight: draw.below(2) == 0,
         remarks_complete: draw.below(3) != 0,
+        remarks_waiting: draw.below(3) == 0,
         watches: WATCHES
             .iter()
             .filter(|_| draw.below(4) != 0)
@@ -171,21 +175,29 @@ fn invariant_a_quiet_group_waits_out_its_reread_and_a_due_check_reads_the_detail
         if checks_due {
             assert!(plan.detail, "{case}");
         }
-        let (reread, changed) = match &fingerprint {
+        let (reread, changed, since) = match &fingerprint {
             None => (
                 QUIET_REREAD_MS,
                 last.in_flight || last.fingerprint != group_fingerprint,
+                last.detail_at,
             ),
-            Some(fingerprint) => (FINGERPRINT_REREAD_MS, last.remarks != fingerprint.remarks),
+            Some(fingerprint) => (
+                FINGERPRINT_REREAD_MS,
+                last.remarks != fingerprint.remarks,
+                last.at,
+            ),
         };
-        let activity = changed || !last.remarks_complete || NOW - last.at >= reread;
+        let activity = sweeps_passed(SLOW_SWEEPS, since, NOW)
+            && (changed || !last.remarks_complete || NOW - last.at >= reread);
         assert_eq!(plan.activity, activity, "{case}");
         let quiet = match &fingerprint {
             None => !activity,
             Some(fingerprint) => {
                 !activity
                     && last.status == fingerprint.status
-                    && !(last.in_flight && !fingerprint.covers_detail)
+                    && !(last.in_flight
+                        && !fingerprint.covers_detail
+                        && sweeps_passed(SLOW_SWEEPS, last.detail_at, NOW))
             }
         };
         assert_eq!(plan.detail, !quiet || checks_due, "{case}");
@@ -193,7 +205,7 @@ fn invariant_a_quiet_group_waits_out_its_reread_and_a_due_check_reads_the_detail
 }
 
 #[test]
-fn invariant_a_landed_read_keeps_when_remarks_were_last_read_complete() {
+fn invariant_a_landed_read_keeps_when_and_which_remarks_were_last_read() {
     let mut draw = Draw::new(0x5EED_2313);
     for _ in 0..CASES {
         let last = (draw.below(3) != 0).then(|| last_read(&mut draw));
@@ -247,12 +259,36 @@ fn invariant_a_landed_read_keeps_when_remarks_were_last_read_complete() {
                 .iter()
                 .any(|check| check["status"] == "pending");
         assert_eq!(read.in_flight, in_flight, "{case}");
+        assert_eq!(read.detail_at, NOW, "{case}");
         assert_eq!(read.fingerprint, "g");
         assert_eq!(read.watches, watches);
-        assert_eq!(
-            (read.status, read.remarks),
-            fingerprint.map_or((None, None), |f| (f.status, f.remarks))
-        );
+        let (status, says) = fingerprint
+            .clone()
+            .map_or((None, None), |f| (f.status, f.remarks));
+        assert_eq!(read.status, status, "{case}");
+        // Remarks the fingerprint names and no activity read answered are still owed.
+        let remarks = match &last {
+            Some(last) if !plan.activity => last.remarks.clone(),
+            _ => says.clone(),
+        };
+        assert_eq!(read.remarks, remarks, "{case}");
+        let waiting = fingerprint.is_some() && remarks != says;
+        assert_eq!(read.remarks_waiting, waiting, "{case}");
+        if let Some(fingerprint) = &fingerprint {
+            let mut later = read.clone();
+            later.unchanged(fingerprint, "h");
+            assert_eq!(later.fingerprint, "h");
+            assert_eq!(later.remarks_waiting, waiting, "{case}");
+            let plan = plan_read(
+                &[],
+                Some(&later),
+                Some(fingerprint),
+                "h",
+                read.at + QUIET_REREAD_MS,
+                NO_CHECKS_MS,
+            );
+            assert!(plan.activity || !waiting, "{case}");
+        }
     }
 }
 

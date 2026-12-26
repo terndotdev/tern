@@ -28,6 +28,7 @@ mod own_legacy_import;
 mod own_mac_app;
 mod own_pages;
 mod own_projects;
+mod own_pull_request_watches;
 mod own_remote;
 mod own_scopes;
 mod own_scratch;

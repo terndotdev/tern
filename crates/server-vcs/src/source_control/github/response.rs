@@ -58,6 +58,21 @@ impl Response {
         }
         Ok(self)
     }
+
+    /// The entity tag of what it answers, for a later read to name as the copy it has.
+    pub(in crate::source_control) fn entity_tag(&self) -> Option<&str> {
+        header(&self.headers, "etag")
+    }
+
+    /// The account's hourly quota the read counted against, as its limit and what is left of it.
+    /// `None` from a host without a rate limit.
+    pub(in crate::source_control) fn quota(&self) -> Option<(u64, u64)> {
+        let number = |name| header(&self.headers, name)?.parse().ok();
+        Some((
+            number("x-ratelimit-limit")?,
+            number("x-ratelimit-remaining")?,
+        ))
+    }
 }
 
 fn names_limit(message: &Value) -> bool {
@@ -104,6 +119,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_quota_is_read_only_where_the_host_names_both_numbers() {
+        let mut response = Response {
+            status: StatusCode::OK,
+            headers: HeaderMap::new(),
+            body: json!(null),
+        };
+        assert_eq!(response.quota(), None);
+        let headers = &mut response.headers;
+        headers.insert("x-ratelimit-limit", HeaderValue::from_static("5000"));
+        assert_eq!(response.quota(), None);
+        let headers = &mut response.headers;
+        headers.insert("x-ratelimit-remaining", HeaderValue::from_static("4957"));
+        assert_eq!(response.quota(), Some((5000, 4957)));
+    }
 
     #[test]
     fn distinguishes_forbidden_from_rate_limited() {

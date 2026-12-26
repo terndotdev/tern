@@ -1,11 +1,12 @@
-//! The pull request watches (`PullRequestWatchReactor.ts`): every two minutes, and at once for a
-//! new watch or when an agent's merge or close command ends, Rust reads each watched pull
-//! request from its host, evaluates what changed since the watch last looked
+//! The pull request watches (`PullRequestWatchReactor.ts`): twice a minute, and at once for a new
+//! watch or when an agent's merge or close command ends, Rust asks the host about the watched pull
+//! requests that are due, evaluates what changed since each watch last looked
 //! (`tern_server_vcs::pull_requests::watch`), and records it with the wake it owes as
 //! `thread.pull-request-watch.sync`, which queues the wake as the agent's message
 //! (`watches`). A pass holds its wakes back and sends each thread one for everything it found.
 //! What a pass reads and what its answers do are decided in
-//! `tern_server_threads_model::threads::pull_request_watch`.
+//! `tern_server_threads_model::threads::pull_request_watch`, and which pull requests are due in
+//! its `pull_request_cadence`, which spares the account's quota.
 //!
 //! The GitHub reads run in `tern-server-vcs`. Left out: the host
 //! change feeds (`pullRequests.changes`, which only a GitHub app sign-in on github.com streams),
@@ -15,11 +16,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use jiff::Timestamp;
 use serde_json::{Value, json};
+use tern_server_threads_model::threads::pull_request_cadence::{
+    Ask, Cadence, Quota, SWEEP, Waiting,
+};
 use tern_server_threads_model::threads::pull_request_sync::CommandItem;
 use tern_server_threads_model::threads::pull_request_watch::{
     AgentEnds, FailedRead, Failure, Fingerprint, Grouped, Landed, LastRead, Life, Lives,
@@ -40,8 +43,6 @@ use tern_server_vcs::pull_requests::watch::{
 use tern_server_vcs::pull_requests::{APP_NAME, Key, shell};
 use tern_server_vcs::source_control::{ReadFailure, SourceControl};
 
-/// Checks take minutes; faster sweeps waste the account's shared host quota.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(2 * 60);
 /// Group reads in flight at once, inside the host's own request limit.
 const GROUP_READS: usize = 4;
 
@@ -103,11 +104,30 @@ struct Group {
     key: String,
     targets: Vec<Target>,
     fingerprint: String,
+    /// Whether the sync saw it merge.
+    merged: bool,
 }
 
 impl Group {
     fn read_watches(&self) -> Vec<ReadWatch<'_>> {
         self.targets.iter().map(Target::read_watch).collect()
+    }
+
+    fn host(&self) -> &str {
+        &self.targets[0].key.host
+    }
+
+    /// The group as the cadence sees it, after its `last` read.
+    fn waiting<'a>(&'a self, last: Option<&'a LastRead>, at_once: bool) -> Waiting<'a> {
+        Waiting {
+            key: &self.key,
+            host: self.host(),
+            watches: self.read_watches(),
+            last,
+            fingerprint: &self.fingerprint,
+            merged: self.merged,
+            at_once,
+        }
     }
 }
 
@@ -133,6 +153,7 @@ struct State {
     lives: Lives,
     read_failures: ReadFailures,
     last_reads: HashMap<String, LastRead>,
+    cadence: Cadence,
     agent_ends: AgentEnds,
     thread_tails: HashMap<String, Tails>,
 }
@@ -188,24 +209,34 @@ fn failure(failure: &ReadFailure) -> Failure<'_> {
 }
 
 impl PullRequestWatches {
-    /// Starts the sweeps: one now, then two minutes after each ends.
-    pub fn start(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
-        let watches = Arc::new(Self {
+    /// The watches without their timer, which a test sweeps itself.
+    pub fn new(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
+        Arc::new(Self {
             threads,
             source_control,
             state: Mutex::default(),
             reported_poison: AtomicBool::new(false),
             passes: tokio::sync::Mutex::new(false),
             writes: Arc::default(),
-        });
+        })
+    }
+
+    /// Starts the sweeps: one now, then `SWEEP` after each ends.
+    pub fn start(threads: Arc<Threads>, source_control: Arc<SourceControl>) -> Arc<Self> {
+        let watches = Self::new(threads, source_control);
         let sweeper = watches.clone();
         tokio::spawn(async move {
             loop {
-                sweeper.pass(None).await;
-                tokio::time::sleep(SWEEP_INTERVAL).await;
+                sweeper.sweep().await;
+                tokio::time::sleep(SWEEP).await;
             }
         });
         watches
+    }
+
+    /// One sweep over every watch, as the timer runs it, which asks only for what is due.
+    pub async fn sweep(self: &Arc<Self>) {
+        self.pass(None).await;
     }
 
     fn state(&self) -> Result<MutexGuard<'_, State>, String> {
@@ -530,15 +561,47 @@ impl PullRequestWatches {
 
     /// `fingerprintOf`: `Err(())` while the host's rate limit holds.
     async fn fingerprint_of(&self, group: &Group) -> Result<Option<Fingerprint>, ()> {
-        match self
+        let read = self
             .read("watchFingerprint", Self::reference_of(group))
-            .await
-        {
-            Ok(answer) => Ok(Fingerprint::read(&answer)),
-            Err(read) if failure(&read).rate_limited() => Err(()),
+            .await;
+        let mut state = self.state().map_err(drop)?;
+        let cadence = &mut state.cadence;
+        match read {
+            Ok(answer) => {
+                cadence.answered(&group.key, group.host(), Quota::read(&answer), now_ms());
+                Ok(Fingerprint::read(&answer))
+            }
+            Err(read) if failure(&read).rate_limited() => {
+                cadence.limited(group.host(), read.retry_at, now_ms());
+                Err(())
+            }
             Err(failure) => {
+                cadence.answered(&group.key, group.host(), None, now_ms());
                 tracing::debug!(pull_request = group.key, reason = %failure.message, "pull request watch fingerprint failed");
                 Ok(None)
+            }
+        }
+    }
+
+    /// Whether the host says the group changed since the copy `known`, which has its fingerprint
+    /// read now rather than when it is due. A host that cannot say leaves it due when it was.
+    async fn moved_since(&self, group: &Group, known: Option<String>) -> bool {
+        let mut input = Self::reference_of(group);
+        input["etag"] = json!(known);
+        let read = self.read("watchChanges", input).await;
+        let Ok(mut state) = self.state() else {
+            return false;
+        };
+        match read {
+            Ok(answer) => state.cadence.told(&group.key, &answer),
+            Err(read) => {
+                if failure(&read).rate_limited() {
+                    state
+                        .cadence
+                        .changes_limited(group.host(), read.retry_at, now_ms());
+                }
+                tracing::debug!(pull_request = group.key, reason = %read.message, "asking whether a watched pull request changed failed");
+                false
             }
         }
     }
@@ -561,7 +624,13 @@ impl PullRequestWatches {
             now,
             NO_CHECKS_MS,
         );
-        if !plan.detail {
+        // A merge the sync saw is read whatever the fingerprint says, which can lag behind it.
+        if !plan.detail && !group.merged {
+            if let Some(fingerprint) = &fingerprint
+                && let Some(last) = self.state()?.last_reads.get_mut(&group.key)
+            {
+                last.unchanged(fingerprint, &group.fingerprint);
+            }
             return Ok(());
         }
         if fresh_tails(&watches, last.as_ref(), fingerprint.as_ref()) {
@@ -867,6 +936,7 @@ impl PullRequestWatches {
             .into_iter()
             .map(|(key, targets)| Group {
                 fingerprint: group_fingerprint(targets.iter().map(|target| &target.link)),
+                merged: targets.iter().any(|target| merged_snapshot(&target.link)),
                 key,
                 targets,
             })
@@ -881,6 +951,16 @@ impl PullRequestWatches {
             state
                 .thread_tails
                 .retain(|key, _| present.contains(key.as_str()));
+            let State {
+                cadence,
+                last_reads,
+                ..
+            } = &mut *state;
+            cadence.begin_sweep(
+                groups
+                    .iter()
+                    .map(|group| group.waiting(last_reads.get(&group.key), false)),
+            );
         }
         for (target, reason) in &ending {
             match self.record(target, None, None, None).await {
@@ -895,7 +975,7 @@ impl PullRequestWatches {
         let held = Mutex::new(Vec::new());
         let reads: Vec<_> = groups
             .iter()
-            .map(|group| self.read_one(group, &held))
+            .map(|group| self.read_one(group, changed.is_some(), &held))
             .collect();
         futures_util::stream::iter(reads)
             .buffer_unordered(GROUP_READS)
@@ -908,8 +988,31 @@ impl PullRequestWatches {
         Ok(())
     }
 
-    /// One group's fingerprint, then its read unless the host's rate limit holds.
-    async fn read_one(&self, group: &Group, held: &Mutex<Vec<Held>>) {
+    /// What is due of one group: its fingerprint, then its read unless the host's rate limit
+    /// holds. `at_once` has it read whether or not it is due.
+    async fn read_one(&self, group: &Group, at_once: bool, held: &Mutex<Vec<Held>>) {
+        let ask = {
+            let Ok(state) = self.state() else {
+                return;
+            };
+            let last = state.last_reads.get(&group.key);
+            state
+                .cadence
+                .ask(&group.waiting(last, at_once), now_ms(), NO_CHECKS_MS)
+        };
+        match ask {
+            Ask::Fingerprint => {}
+            Ask::Changes { known } => {
+                if !self.moved_since(group, known).await {
+                    return;
+                }
+            }
+            Ask::Nothing => return,
+            Ask::Paused => {
+                self.end_merged_snapshots(group, held).await;
+                return;
+            }
+        }
         match self.fingerprint_of(group).await {
             Err(()) => {
                 self.end_merged_snapshots(group, held).await;
@@ -1022,6 +1125,8 @@ impl PullRequestWatches {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn target(watch: Value) -> Target {
@@ -1054,6 +1159,7 @@ mod tests {
             key: "g".into(),
             targets: vec![target(watch())],
             fingerprint: String::new(),
+            merged: false,
         };
         let now = tern_server_vcs::pull_requests::date_parse("2026-12-06T12:05:00Z");
         let mut state = State::default();
@@ -1063,9 +1169,11 @@ mod tests {
             group.key.clone(),
             LastRead {
                 at: now,
+                detail_at: now,
                 fingerprint: String::new(),
                 in_flight: false,
                 remarks_complete: true,
+                remarks_waiting: false,
                 watches: HashSet::from([group.targets[0].watch_key()]),
                 status: None,
                 remarks: None,

@@ -8,13 +8,14 @@
 //! (`batch_creation`, `issues`, `pull_requests`) and what dispatching a command decides around it
 //! (`dispatch`) are its own, and what a command decides (`plan`), what each thread command does
 //! (`decide`, `work`), the queue commands (`control`), the pull request watches (`watches`,
-//! `pull_request_snapshot`, `pull_request_sync`, `pull_request_watch`) and the palette visit a
-//! thread open records (`opens`) are `tern-server-thread-plan-model`'s.
+//! `pull_request_snapshot`, `pull_request_sync`, `pull_request_watch`, `pull_request_cadence`) and
+//! the palette visit a thread open records (`opens`) are `tern-server-thread-plan-model`'s.
 
 pub use tern_server_thread_commands_model::threads::{
     agents, batch_creation, continuations, control, decide, delegation, dispatch, issues, launch,
-    limit_recovery, metadata, opens, plan, pull_request_snapshot, pull_request_sync,
-    pull_request_watch, pull_requests, respond, settlement, stop, watches, work, workspace,
+    limit_recovery, metadata, opens, plan, pull_request_cadence, pull_request_snapshot,
+    pull_request_sync, pull_request_watch, pull_requests, respond, settlement, stop, watches, work,
+    workspace,
 };
 
 pub mod titles;

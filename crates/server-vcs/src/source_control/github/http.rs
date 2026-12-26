@@ -8,6 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::header::{self, HeaderValue};
+use hyper::http::request;
 use hyper::{Method, Request, Uri};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
@@ -145,13 +146,7 @@ impl Http {
         body: Option<Value>,
         max_bytes: usize,
     ) -> Result<Response, Error> {
-        let mut request = Request::builder()
-            .uri(uri)
-            .method(method)
-            .header(header::ACCEPT, "application/vnd.github+json")
-            .header(header::USER_AGENT, "tern-server")
-            .header("x-github-api-version", "2022-11-28")
-            .header(header::AUTHORIZATION, authorization);
+        let mut request = Self::api(uri, method, authorization);
         if body.is_some() {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
@@ -161,6 +156,34 @@ impl Http {
             .map_err(|_| Error::InvalidRequest)?;
 
         self.execute(request, max_bytes).await
+    }
+
+    /// A GET that GitHub answers with `304 Not Modified` while `known` is still the entity tag of
+    /// what it has there.
+    pub(super) async fn get_if_changed(
+        &self,
+        uri: Uri,
+        authorization: HeaderValue,
+        known: Option<HeaderValue>,
+    ) -> Result<Response, Error> {
+        let mut request = Self::api(uri, Method::GET, authorization);
+        if let Some(known) = known {
+            request = request.header(header::IF_NONE_MATCH, known);
+        }
+        let request = request
+            .body(Full::default())
+            .map_err(|_| Error::InvalidRequest)?;
+        self.execute(request, MAX_RESPONSE_BYTES).await
+    }
+
+    fn api(uri: Uri, method: Method, authorization: HeaderValue) -> request::Builder {
+        Request::builder()
+            .uri(uri)
+            .method(method)
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header(header::USER_AGENT, "tern-server")
+            .header("x-github-api-version", "2022-11-28")
+            .header(header::AUTHORIZATION, authorization)
     }
 
     /// GitHub's device-flow endpoints use forms and no Authorization header.
