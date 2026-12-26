@@ -4,8 +4,8 @@
 //! The open one is a flow of cards as a run's steps are ([`super::flow`]): the
 //! coordinator's first, and each worker's right of the thread that started it,
 //! whatever threads the server says there are. A card opens its thread. What the
-//! threads ask of the user stands above the flow in full, and is answered in the
-//! thread, where all that led to it is.
+//! threads ask of the user is in the app's right panel in full, and is answered
+//! in the thread, where all that led to it is.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::*;
@@ -17,16 +17,20 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::issue_list::IssueStateCategory;
 use tern_protocol::pull_request::{ChecksState, PullRequestState, ThreadPullRequestLink};
 use tern_protocol::workflow::WorkflowThread;
-use tern_scheduled::coordination::{Graph, goes_on, span, state};
+use tern_scheduled::coordination::{Coordination, Graph, goes_on, span, state};
+use tern_scheduled::entries::EntryId;
 use tern_scheduled::workflows::layout::Metrics;
 use tern_scheduled::workflows::steps::StepState;
 use tern_ui::look::Lucide;
+use tern_ui::one_line::one_line;
 use tern_ui::room::in_room;
 
+use super::inspector::{self, Asks, Item};
 use super::list::Row;
 use super::question::{complaint, tinted};
 use super::rows::Place;
-use super::run::{VIEW_PADDING, column, facts, heading, section};
+use super::run::{facts_line, heading};
+use super::stops::Stops;
 use super::text::t as page;
 use super::{WorkflowsPage, flow, marks};
 use crate::host::{self, TaskChoices};
@@ -154,77 +158,80 @@ fn held_up(thread: &CoordinationThread, cx: &App) -> Option<&'static str> {
 impl WorkflowsPage {
     /// The open coordinator, with the way back to the list when it takes the
     /// list's place.
-    pub(super) fn render_graph(&self, back: bool, cx: &Context<Self>) -> AnyElement {
-        let graph = cx.processor(Self::render_open_graph);
-        self.in_pane(in_room(graph), back, cx)
+    pub(super) fn render_graph(&self, graph: &Graph, back: bool, cx: &Context<Self>) -> AnyElement {
+        let heading = self.render_graph_heading(graph, cx);
+        let body = in_room(cx.processor(Self::render_open_graph));
+        self.in_pane(inspector::under(Some(heading), body), back, cx)
     }
 
-    /// The open coordinator in the `room` it has.
+    /// Takes in what the open coordinator, the `entry` of the list, has beside
+    /// its threads: what they ask, and what went wrong with it.
+    pub(super) fn follow_graph(&mut self, graph: &Graph, entry: EntryId) -> inspector::Open {
+        let open = graph.asks().len();
+        self.inspector.follow(Asks { open, closed: 0 }, false, None);
+        let beside = open > 0 || graph.coordinator.error.is_some();
+        inspector::Open {
+            item: Item::Entry(entry),
+            beside,
+            calls: beside,
+        }
+    }
+
+    /// The threads of the open coordinator under its heading, in the `room`
+    /// there.
     fn render_open_graph(
         &mut self,
         room: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        self.view = room;
-        // Each part is a child of the scrolled element, so the flow can be
-        // scrolled to.
-        let mut parts = Vec::new();
+    ) -> AnyElement {
         let app = self.app.clone();
-        if let Some(coordination) = app.coordination(cx)
-            && let Some(graph) = coordination.open_graph()
-        {
-            let shown = Shown {
-                choices: host::task_choices(cx),
-                stale: coordination.is_stale(),
-                now: Timestamp::now(),
-            };
-            self.render_graph_parts(&graph, &shown, &mut parts, window, cx);
-        }
-        let [across, _] = VIEW_PADDING;
-        div()
-            .id("workflow-graph")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.steps.scroll)
-            .px(rems(across / 2.))
-            .pt_4()
-            .pb_6()
-            .children(parts)
+        let coordination = app.coordination(cx);
+        let Some((coordination, graph)) = coordination.and_then(|it| Some((it, it.open_graph()?)))
+        else {
+            return div().into_any_element();
+        };
+        let shown = Shown {
+            choices: host::task_choices(cx),
+            stale: coordination.is_stale(),
+            now: Timestamp::now(),
+        };
+        self.render_threads(&graph, &shown, room.size, window, cx)
     }
 
-    /// Adds the `parts` of `graph`: where it stands, what its threads ask, and
-    /// the threads.
-    fn render_graph_parts(
+    /// What the open coordinator has beside its threads.
+    pub(super) fn render_graph_parts(&self, cx: &Context<Self>) -> AnyElement {
+        let coordination = self.app.coordination(cx);
+        let Some(graph) = coordination.and_then(Coordination::open_graph) else {
+            return div().into_any_element();
+        };
+        let error = graph.coordinator.error.clone();
+        let error = error.map(|error| complaint(error, cx).pb_3().into_any_element());
+        let asks = graph.asks();
+        let head = (!asks.is_empty()).then(|| render_requests(asks.len(), cx));
+        let asks = asks.iter().map(|(thread, ask)| {
+            let ask = self.render_ask(thread, ask, cx);
+            div().pb_2().child(ask).into_any_element()
+        });
+        let content = error.into_iter().chain(asks).collect();
+        self.inspector.render(head, content, cx)
+    }
+
+    /// The threads of `graph` as a flow in the `room` for it.
+    fn render_threads(
         &mut self,
         graph: &Graph,
         shown: &Shown,
-        parts: &mut Vec<AnyElement>,
+        room: gpui_kit::Size<Pixels>,
         window: &Window,
         cx: &Context<Self>,
-    ) {
-        let text = t(cx);
-        parts.push(column(self.render_graph_heading(graph, shown, cx)));
-        if let Some(error) = &graph.coordinator.error {
-            let error = complaint(error.clone(), cx).pb_3();
-            parts.push(column(error));
-        }
-        let asks = graph.asks();
-        if !asks.is_empty() {
-            let asks = asks.iter();
-            let asks = asks.map(|(thread, ask)| self.render_ask(thread, ask, cx));
-            let asks = section(text.requests, cx)
-                .gap_2()
-                .pb_4()
-                .children(asks.collect::<Vec<_>>());
-            parts.push(column(asks));
-        }
-        parts.push(column(section(text.threads, cx).pb(px(6.))));
+    ) -> AnyElement {
         let flow = graph.flow(&METRICS);
         let threads = flow.nodes.iter().map(|node| node.step);
         let ids = threads.clone().map(|thread| thread.thread_id.to_string());
-        let place = Place::In(parts.len());
-        let focuses = self.steps.draw(ids.collect(), place, None, window, cx);
+        let focuses = self
+            .steps
+            .draw(ids.collect(), Place::Flow, None, window, cx);
         let cards = threads.zip(focuses);
         let cards: Vec<_> = cards
             .map(|(thread, focus)| self.render_thread(thread, shown, focus, cx))
@@ -232,30 +239,21 @@ impl WorkflowsPage {
         let states = flow.nodes.iter().map(|node| state(node.step));
         let colors = states.map(|state| marks::step_color(state, cx)).collect();
         let around = flow::Around {
-            label: text.threads,
-            room: self.view.size,
+            label: t(cx).threads,
+            room,
             steps: &self.steps,
             view: &self.flow,
-            stops: &self.stops,
+            stops: &self.fixed,
             picked: None,
             opens_at: None,
             colors,
         };
-        parts.push(flow::render_box(&flow, cards, around, window, cx));
-        if graph.older > 0 {
-            let older = div()
-                .debug_selector(|| "workflow-graph-older".into())
-                .pt_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child((text.older)(graph.older));
-            parts.push(column(older));
-        }
+        flow::render(&flow, cards, around, window, cx)
     }
 
-    /// Where all of `graph` stands. What there is to say of the coordinator
-    /// itself is on its card.
-    fn render_graph_heading(&self, graph: &Graph, shown: &Shown, cx: &App) -> AnyElement {
+    /// Where all of `graph` stands, and how many of its workers are left out.
+    /// What there is to say of the coordinator itself is on its card.
+    fn render_graph_heading(&self, graph: &Graph, cx: &App) -> Div {
         let (text, page) = (t(cx), page(cx));
         let coordinator = graph.coordinator;
         let state = graph.state();
@@ -266,43 +264,45 @@ impl WorkflowsPage {
             page.open_thread,
             None,
             coordinator,
+            &self.fixed,
             cx,
         );
-        let facts = facts(
-            [
-                (text.project, project(&shown.choices, coordinator)),
-                (
-                    page.workers,
-                    Some((text.workers_at_work)(graph.worker_count(), at_work)),
-                ),
-                (page.started, when(&coordinator.created_at)),
-                (page.updated, when(graph.changed_at())),
-            ],
-            cx,
+        let word = (
+            marks::step_icon(state, cx),
+            (page.step_state)(state),
+            marks::step_color(state, cx),
         );
-        heading(
-            div()
-                .debug_selector(|| "workflow-graph-title".into())
-                .child(coordinator.title.clone()),
-            vec![open],
+        let facts = [
+            (text.project, project(&host::task_choices(cx), coordinator)),
             (
-                marks::step_icon(state, cx),
-                (page.step_state)(state),
-                marks::step_color(state, cx),
+                page.workers,
+                Some((text.workers_at_work)(graph.worker_count(), at_work)),
             ),
-        )
-        .child(facts)
-        .into_any_element()
+            (page.started, when(&coordinator.created_at)),
+            (page.updated, when(graph.changed_at())),
+        ];
+        let facts = facts_line("workflow-graph-facts", facts, cx).into_any_element();
+        let older = (graph.older > 0).then(|| {
+            one_line("workflow-graph-older", (text.older)(graph.older))
+                .debug_selector(|| "workflow-graph-older".into())
+                // The facts keep room of their own.
+                .max_w(relative(0.5))
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        });
+        let title = ("workflow-graph-title", coordinator.title.clone());
+        heading(title, vec![open], word, Some(facts), older, cx)
     }
 
-    /// A button that opens `thread`, which `said` says to a screen reader where
-    /// its `label` alone does not.
+    /// A button of the `stops` that opens `thread`, which `said` says to a
+    /// screen reader where its `label` alone does not.
     fn open_button(
         &self,
         id: impl Into<SharedString>,
         label: &'static str,
         said: Option<String>,
         thread: &CoordinationThread,
+        stops: &Stops,
         cx: &App,
     ) -> Div {
         let id = id.into();
@@ -313,7 +313,7 @@ impl WorkflowsPage {
             .label(label)
             .accessibility_label(said.unwrap_or_else(|| label.into()))
             .on_click(move |_, window, cx| app.open_thread(thread.clone(), window, cx));
-        self.stops.button(id, button, cx)
+        stops.button(id, button, cx)
     }
 
     /// What `thread` asks of the user, with the way to where it is answered.
@@ -326,6 +326,7 @@ impl WorkflowsPage {
             text.answer,
             Some((text.answer_in)(&thread.title)),
             thread,
+            &self.stops,
             cx,
         );
         let choices = ask.choices.iter().map(|choice| {
@@ -439,6 +440,17 @@ impl WorkflowsPage {
             .child(detail(role_icon(thread), model).children(links(thread, cx)))
             .children(place.map(|(icon, name)| detail(icon, name)))
     }
+}
+
+/// What stands over the requests: how many of them wait for the user.
+fn render_requests(open: usize, cx: &App) -> Div {
+    h_flex()
+        .gap_1p5()
+        .text_xs()
+        .font_medium()
+        .text_color(cx.theme().warning)
+        .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
+        .child((t(cx).requests_waiting)(open))
 }
 
 /// The thread `id` of the server the page shows.

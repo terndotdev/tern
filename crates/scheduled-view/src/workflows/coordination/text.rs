@@ -31,7 +31,6 @@ pub(in crate::workflows) struct Text {
     /// The above under their name.
     pub(super) workers_at_work: fn(usize, usize) -> String,
     pub(super) requests_waiting: fn(usize) -> String,
-    pub(super) requests: &'static str,
     pub(super) ask: fn(CoordinationAskKind) -> &'static str,
     pub(super) answer: &'static str,
     /// The above for one thread, as a screen reader says it.
@@ -115,7 +114,6 @@ static EN: Text = Text {
         1 => "1 request waiting".into(),
         count => format!("{count} requests waiting"),
     },
-    requests: "Requests",
     ask: |kind| match kind {
         CoordinationAskKind::Approval => "Approval",
         CoordinationAskKind::Question => "Question",
@@ -171,7 +169,6 @@ static KO: Text = Text {
         at_work => format!("{count}개 중 {at_work}개 작업 중"),
     },
     requests_waiting: |count| format!("요청 {count}개 대기 중"),
-    requests: "요청",
     ask: |kind| match kind {
         CoordinationAskKind::Approval => "승인 요청",
         CoordinationAskKind::Question => "질문",

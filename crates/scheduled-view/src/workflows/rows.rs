@@ -18,8 +18,8 @@ pub(super) struct Rows<K> {
 pub(super) enum Place {
     /// One of its own, after this many others.
     After(usize),
-    /// All of the rows are in this one, which has them in view itself.
-    In(usize),
+    /// None: they are the steps of a flow, which brings them into view itself.
+    Flow,
     /// Each is one of its own, in two groups: after `before` others come the
     /// `first` rows, and after `between` more the rest.
     Groups {
@@ -166,21 +166,15 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         }
     }
 
-    pub(super) fn scroll_to(&self, key: &K) {
-        if let Some(index) = self.position(key) {
-            self.scroll_to_index(index);
-        }
-    }
-
     fn focus_at(&self, index: usize, window: &mut Window, cx: &mut App) {
         self.rows[index].1.focus(window, cx);
         self.scroll_to_index(index);
     }
 
-    pub(super) fn scroll_to_index(&self, index: usize) {
+    fn scroll_to_index(&self, index: usize) {
         self.scroll.scroll_to_item(match self.place {
             Place::After(before) => before + index,
-            Place::In(child) => child,
+            Place::Flow => return,
             Place::Groups {
                 before,
                 first,

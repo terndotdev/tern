@@ -1,8 +1,10 @@
-//! How a page shows a flow that is too large for it: how far the user zoomed,
-//! which part of the flow is in its frame, and what the pointer, the wheel and
-//! the zoom's buttons do about either.
+//! How a page shows a flow that is too large for its room: how far the user
+//! zoomed, which part of the flow is in the frame, and what the pointer, the
+//! wheel and the zoom's buttons do about either.
 //!
-//! The pages hold it beside what they show, and draw again after each change.
+//! Nothing around the frame scrolls, so a wheel that has the flow at its end
+//! ends there. The pages hold this beside what they show, and draw again after
+//! each change.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -82,6 +84,12 @@ impl FlowView {
     /// Has the flow open at a step again.
     pub(in super::super) fn open(&self) {
         self.opens.set(true);
+    }
+
+    /// Has the step that is picked come into view, where less may show from now
+    /// on.
+    pub(in super::super) fn show_picked(&self) {
+        self.picked.take();
     }
 
     /// Whether the flow that is drawn opens now, which it does once.
@@ -259,7 +267,7 @@ impl FlowView {
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                 pressed.press(event.position, cx)
             })
-            // The page scrolls once the flow is at its end.
+            // Each takes the wheel its way, also over a card.
             .child(ScrollableMask::new(Axis::Vertical, &self.scroll))
             .child(ScrollableMask::new(Axis::Horizontal, &self.scroll))
             .scrollbar(&self.scroll, ScrollbarAxis::Both)
@@ -317,7 +325,8 @@ impl FlowView {
         .size_full()
     }
 
-    /// The buttons that zoom, under the frame of a flow that takes them.
+    /// The buttons that zoom, under the frame of a flow that takes them. They
+    /// are of the `stops` that nothing scrolls to.
     pub(super) fn controls(
         self: &Rc<Self>,
         viewport: &Viewport,

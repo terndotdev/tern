@@ -640,7 +640,13 @@ impl Host for ExampleHost {
 }
 
 impl Render for Example {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (workflows, coordination) = (self.workflows.as_ref(), Some(&self.coordination));
+        let page = self.page.clone();
+        let inspector = page.update(cx, |page, cx| {
+            page.render_inspector(workflows, coordination, window, cx)
+        });
+        let has_inspector = page.read(cx).has_inspector();
         let thread = ThreadId(THREAD.into());
         let tasks = self.tasks.clone();
         let automations = thread_panel::automations_section(&tasks, &[], &thread, cx);
@@ -711,6 +717,14 @@ impl Render for Example {
             .children(servers)
             .children(staff)
             .child(
+                Button::new("panel")
+                    .outline()
+                    .xsmall()
+                    .label("Panel")
+                    .disabled(!has_inspector)
+                    .on_click(move |_, _, cx| page.update(cx, WorkflowsPage::toggle_inspector)),
+            )
+            .child(
                 Button::new("theme")
                     .outline()
                     .xsmall()
@@ -757,6 +771,10 @@ impl Render for Example {
                     .min_h_0()
                     .items_stretch()
                     .child(div().flex_1().min_w_0().child(self.page.clone()))
+                    .children(inspector.map(|inspector| {
+                        let panel = div().flex_none().w(px(360.)).border_l_1();
+                        panel.border_color(border).child(inspector)
+                    }))
                     .child(card),
             )
     }

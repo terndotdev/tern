@@ -14,6 +14,10 @@
 //!
 //! The list and what is open of it stand side by side. Where there is no room
 //! for both, what is open takes the list's place until the user goes back.
+//!
+//! What is open is as large as the page and does not scroll: it is a flow under
+//! its heading. The rest of what there is to know, [`inspector`] has for the
+//! app's right panel ([`WorkflowsPage::render_inspector`]).
 
 use std::rc::Rc;
 
@@ -32,11 +36,12 @@ use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::Browsing;
-use tern_scheduled::workflows::state::{CommandId, Standing, Workflows};
+use tern_scheduled::workflows::state::{CommandId, OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
+use inspector::{Inspector, Panel};
 use library::LibraryPane;
 use question::Decisions;
 use rows::{Move, Rows};
@@ -49,6 +54,7 @@ mod activity;
 mod agents;
 mod coordination;
 mod flow;
+mod inspector;
 mod launcher;
 mod library;
 mod list;
@@ -72,6 +78,9 @@ pub const CONTEXT: &str = "WorkflowsPage";
 /// The page's widest without room for the list beside the open run.
 const NARROW: f32 = 720.;
 const LIST_WIDTH: f32 = 320.;
+
+/// How high the header is, and the inspector's beside it.
+const HEADER: f32 = 48.;
 
 gpui_kit::actions!(
     tern,
@@ -215,11 +224,9 @@ pub struct WorkflowsPage {
     /// What the list shows. `None` until it came, when the list opens with what
     /// matters most.
     filter: Option<Filter>,
-    /// Whether the step that is picked is yet to be scrolled to, once the
-    /// server sent the open run.
+    /// Whether the step that is picked is yet to take the keys, once the server
+    /// sent the open run.
     reveal: bool,
-    /// Whether what there is to say of the picked step is to be scrolled to.
-    reveal_picked: bool,
     /// What the model picker is there for.
     agent: agents::Followed,
     /// The run or the coordinator that was last drawn.
@@ -230,18 +237,23 @@ pub struct WorkflowsPage {
     steps: Rows<String>,
     /// What of their flow shows.
     flow: Rc<flow::FlowView>,
+    /// What there is to know beside it, and whether that shows.
+    inspector: Inspector,
+    panel: Rc<Panel>,
+    /// Holds focus in the panel, so Esc and the arrows reach the page.
+    beside: FocusHandle,
     /// What the open run asks of the user.
     decisions: Entity<Decisions>,
     /// What the picked step came to in words, and which step that is.
     result: Option<((WorkflowRunId, String), Said)>,
-    /// The open run's buttons and fields.
+    /// The buttons and fields in the inspector, which scrolls to them.
     stops: Rc<Stops>,
+    /// The buttons that stay: over the flow, under it, and the inspector's tabs.
+    fixed: Rc<Stops>,
     /// Draws the page again when a time on it changes.
     clock: Option<Task<()>>,
     /// Where what is under the header is drawn. Empty before the first frame.
     bounds: Bounds<Pixels>,
-    /// Where the open run is drawn, below the way back to the list.
-    view: Bounds<Pixels>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -251,14 +263,17 @@ impl WorkflowsPage {
         // keys nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |page, window, cx| {
             let target = window.focus_lost_restore_target(cx);
-            if let Some(target) = target.filter(|target| page.focus.contains(target, window)) {
+            let held = [&page.focus, &page.beside];
+            let mine = |target: &FocusHandle| held.iter().any(|it| it.contains(target, window));
+            if let Some(target) = target.filter(mine) {
                 target.focus(window, cx);
             }
         });
         let stops = Stops::new(cx.entity_id());
         let decisions = cx.new(|_| Decisions::new(app.clone(), stops.clone()));
         let focus = cx.focus_handle();
-        let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), cx));
+        let panel = Rc::<Panel>::default();
+        let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), panel.clone(), cx));
         let schedules = cx.new(|cx| SchedulesPane::new(app.clone(), focus.clone(), cx));
         let subscriptions = [
             focus_lost,
@@ -278,30 +293,131 @@ impl WorkflowsPage {
             arrived: false,
             filter: None,
             reveal: true,
-            reveal_picked: false,
             agent: agents::Followed::default(),
             shown: None,
             entries: Rows::default(),
             steps: Rows::default(),
             flow: flow::FlowView::new(cx.entity_id()),
+            inspector: Inspector::default(),
+            panel,
+            beside: cx.focus_handle(),
             decisions,
             result: None,
             stops,
+            fixed: Stops::new(cx.entity_id()),
             clock: None,
             bounds: Bounds::default(),
-            view: Bounds::default(),
             _subscriptions: subscriptions,
         }
     }
 
     /// Shows what the app opened anew: another server's runs, or a run from
-    /// elsewhere. The list then holds that run, and its picked step scrolls
-    /// into view.
+    /// elsewhere. The list then holds that run, its picked step comes into view
+    /// and takes the keys, and the app's right panel has what there is to say of
+    /// that step.
     pub fn arrive(&mut self, cx: &mut Context<Self>) {
         self.filter = None;
         self.reveal = true;
         self.flow.open();
+        self.inspector.open();
         self.arrived = true;
+        cx.notify();
+    }
+
+    /// What there is to know of what is open beside its flow, while the app's
+    /// right panel shows that. The app asks each time before it draws the page,
+    /// with what [`Host::workflows`] and [`Host::coordination`] have then: the
+    /// panel takes its room from the page.
+    pub fn render_inspector(
+        &mut self,
+        workflows: Option<&Workflows>,
+        coordination: Option<&Coordination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let open = workflows.and_then(|workflows| self.follow(workflows, coordination, cx));
+        self.panel.follow(open);
+        if !self.panel.shows() {
+            if self.beside.contains_focused(window, cx) {
+                self.focus.focus(window, cx);
+            }
+            return None;
+        }
+        let inspector = match self.section(workflows) {
+            Section::Library => self
+                .library
+                .update(cx, |library, cx| library.render_beside(cx)),
+            _ => self.render_beside(cx),
+        };
+        let panel = div()
+            .key_context(CONTEXT)
+            .track_focus(&self.beside)
+            .on_action(cx.listener(|page, _: &CloseWorkflows, window, cx| page.go_back(window, cx)))
+            .on_key_down(cx.listener(Self::scroll_beside))
+            .size_full()
+            .child(inspector);
+        Some(panel.into_any_element())
+    }
+
+    /// Whether there is anything for the app's right panel, as of the last
+    /// [`Self::render_inspector`].
+    pub fn has_inspector(&self) -> bool {
+        self.panel.has()
+    }
+
+    pub fn shows_inspector(&self) -> bool {
+        self.panel.shows()
+    }
+
+    /// Opens the inspector or puts it away, as the user asked.
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.panel.set(!self.panel.shows());
+        self.flow.show_picked();
+        self.library.read(cx).flow.show_picked();
+        cx.notify();
+    }
+
+    /// Takes in what is open of `workflows`, and says how the panel goes by it.
+    fn follow(
+        &mut self,
+        workflows: &Workflows,
+        coordination: Option<&Coordination>,
+        cx: &mut Context<Self>,
+    ) -> Option<inspector::Open> {
+        let entry = list::open_entry(workflows, coordination);
+        if std::mem::take(&mut self.arrived) && entry.is_some() {
+            // A run from elsewhere shows also where the library did.
+            self.section = Section::Runs;
+            let step = workflows.open_run().and_then(OpenRun::step);
+            if step.is_some() {
+                self.panel.set(true);
+            }
+        }
+        self.turn_to(entry.clone());
+        match self.section(Some(workflows)) {
+            Section::Runs => match workflows.open_run() {
+                Some(open) => Some(self.follow_run(workflows, open, entry?)),
+                None => Some(self.follow_graph(&coordination?.open_graph()?, entry?)),
+            },
+            Section::Library => self
+                .library
+                .update(cx, |library, _| library.follow(workflows)),
+            Section::Schedules => None,
+        }
+    }
+
+    /// The arrows, Home and End scroll the inspector while the focus is in it.
+    fn scroll_beside(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let to = Move::of(&keystroke.key).filter(|_| !keystroke.modifiers.modified());
+        let Some(to) = to else {
+            return;
+        };
+        match self.section(self.app.clone().workflows(cx)) {
+            Section::Library => to.scroll(self.library.read(cx).inspector.scroll()),
+            _ => to.scroll(self.inspector.scroll()),
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -350,8 +466,8 @@ impl WorkflowsPage {
 
     /// Up, down, Home and End move among the rows that have focus, those of
     /// the list otherwise. Left and right go through the list's filters, or
-    /// along the lines of the flow. With focus on what the open run asks, they
-    /// scroll the run instead.
+    /// along the lines of the flow. With focus on anything else of what is open,
+    /// they scroll what is beside the flow instead.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.modified() {
@@ -375,9 +491,10 @@ impl WorkflowsPage {
                     .update(cx, |schedules, cx| schedules.key_down(key, window, cx));
             }
         }
-        if self.stops.focused(window, cx).is_some() {
+        let held = |stops: &Stops| stops.focused(window, cx).is_some();
+        if held(&self.fixed) || held(&self.stops) {
             if let Some(to) = Move::of(key) {
-                to.scroll(&self.steps.scroll);
+                to.scroll(self.inspector.scroll());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -427,7 +544,7 @@ impl WorkflowsPage {
     /// shows, else leaves the page.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
-        if self.is_picking_agent(cx) {
+        if self.panel.shows() && self.is_picking_agent(cx) {
             cx.defer(move |cx| app.edit_agent(AgentEditing::Leave, cx));
             return;
         }
@@ -496,7 +613,7 @@ impl WorkflowsPage {
         });
         h_flex()
             .flex_none()
-            .h(px(48.))
+            .h(px(HEADER))
             .px_3()
             .gap_3()
             .justify_between()
@@ -606,7 +723,7 @@ impl WorkflowsPage {
             None => self.render_list(workflows, narrow, window, cx),
         });
         let run = open.map(|_| self.render_run(narrow, cx));
-        let open = run.or_else(|| graph.map(|_| self.render_graph(narrow, cx)));
+        let open = run.or_else(|| graph.map(|graph| self.render_graph(&graph, narrow, cx)));
         v_flex()
             .flex_1()
             .min_h_0()
@@ -720,23 +837,18 @@ impl Focusable for WorkflowsPage {
 impl Render for WorkflowsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = self.app.clone();
+        self.fixed.start_frame();
         self.stops.start_frame();
-        self.stops
-            .follow_focus(&self.steps.scroll, self.view, window, cx);
+        let scroll = self.inspector.scroll();
+        self.stops.follow_focus(scroll, scroll.bounds(), window, cx);
         if let Some(workflows) = app.workflows(cx) {
             let coordination = app.coordination(cx);
-            let open = list::open_entry(workflows, coordination);
-            // A run from elsewhere shows also where the library did.
-            if std::mem::take(&mut self.arrived) && open.is_some() {
-                self.section = Section::Runs;
-            }
             let came = !list::is_on_its_way(workflows, coordination)
                 && (workflows.has_runs()
                     || !entries::list(workflows, coordination, Filter::All).is_empty());
             if came && self.filter.is_none() {
                 self.filter = Some(entries::opening_filter(workflows, coordination));
             }
-            self.turn_to(open);
             self.keep_time(workflows.open_run(), coordination, cx);
         }
         let turns = self.follow_agent(app.workflows(cx));
