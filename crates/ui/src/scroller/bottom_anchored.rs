@@ -53,11 +53,12 @@ pub(super) fn bottom_anchored_list(
             // visible, put the bottom of its new predecessor in its place.
             // Only do this while the reader is still at that anchor.
             let mut previous = None;
+            let padding = window.rem_size() * 0.5;
             if let Some(mut top) = state.update(cx, |state, _| state.prepended.take())
                 && top == list_state.logical_scroll_top()
                 && !list_state.is_following_tail()
             {
-                top.offset_in_item -= window.rem_size() * 0.5;
+                top.offset_in_item -= padding;
                 if top.offset_in_item < px(0.) {
                     top.item_ix -= 1;
                     let mut row = render_row(top.item_ix, window, cx);
@@ -69,7 +70,12 @@ pub(super) fn bottom_anchored_list(
                 list_state.scroll_to(top);
             }
             let scrollbar = ScrollbarMoves::of(state.read(cx));
-            scrollbar.before_layout(bounds.size);
+            scrollbar.before_layout(bounds.size, padding, |index| {
+                let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                render_row(index, window, cx)
+                    .layout_as_root(space, window, cx)
+                    .height
+            });
             let mut list = list(list_state, move |index, window, cx| {
                 if let Some((_, row)) = previous.take_if(|(ix, _)| *ix == index) {
                     return row;

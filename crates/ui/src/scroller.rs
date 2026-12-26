@@ -13,6 +13,7 @@
 //! and the kit's scrollbar over the list.
 
 mod bottom_anchored;
+mod drag;
 mod scrollbar;
 
 use std::cell::Cell;
@@ -108,6 +109,7 @@ impl ScrollerState {
 
     /// Forgets the rows' extent, which the next layout measures again.
     fn rows_changed(&mut self) {
+        self.scrollbar.set(self.scrollbar.get().invalidate());
         self.overflowing_size = None;
         self.falls_short = false;
     }
@@ -147,8 +149,11 @@ impl ScrollerState {
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
         self.list_state.splice(old_range, count);
-        self.scrollbar
-            .set(self.scrollbar.get().rows_changed(new_page));
+        self.scrollbar.set(
+            self.scrollbar
+                .get()
+                .rows_changed(new_page, if prepend { count } else { 0 }),
+        );
         let top = self.list_state.logical_scroll_top();
         self.prepended =
             (prepend && top.item_ix == count && !self.is_following_tail()).then_some(top);
@@ -694,9 +699,69 @@ mod tests {
 
     #[gpui_kit::test]
     fn one_more_pixel_as_the_reply_enters_overdraw(cx: &mut TestAppContext) {
-        // With estimates for the unvisited rows, 5px now reaches the
-        // measurement that used to take a 55px drag.
         check_drag(5., cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_fast_drag_and_small_steps_reach_the_same_line_in_a_long_reply(cx: &mut TestAppContext) {
+        let mut arrivals = Vec::new();
+        for stride in [1, 11, 55] {
+            let (rows, cx) = list(100, cx);
+            let handle = state(&rows, cx).read_with(cx, |state, _| ScrollbarMoves::of(state));
+            let start = handle.offset().y;
+            let scale = thumb(&handle).1;
+            let mut previous = reading_pixel(&handle);
+            handle.start_drag();
+            for step in (stride..=110).step_by(stride) {
+                handle.set_offset(point(px(0.), start + scale * step as f32));
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let current = reading_pixel(&handle);
+                assert!(current < previous && previous - current < scale * (2 * stride) as f32);
+                if step == 55 {
+                    assert_eq!(handle.list.logical_scroll_top().item_ix, 90);
+                    arrivals.push(current);
+                }
+                previous = current;
+            }
+            assert!(handle.list.logical_scroll_top().item_ix < 90);
+            handle.end_drag();
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(previous, reading_pixel(&handle));
+        }
+        assert_eq!(arrivals, [arrivals[0]; 3]);
+    }
+
+    #[gpui_kit::test]
+    fn an_older_page_does_not_accelerate_the_rest_of_a_drag(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        let handle = scroller.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let scale = thumb(&handle).1;
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), -scale * 10.));
+        draw(cx);
+        let before = handle.list.bounds_for_item(2).unwrap().top();
+        scroller.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        let mut last = handle.list.bounds_for_item(22).unwrap().top();
+        assert_eq!(last, before);
+        for step in (0..10).rev() {
+            handle.set_offset(point(px(0.), -scale * step as f32));
+            draw(cx);
+            let top = handle.list.bounds_for_item(22).unwrap().top();
+            assert!(top > last && top - last < scale * 2.);
+            last = top;
+        }
+        handle.end_drag();
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert_eq!(handle.list.bounds_for_item(22).unwrap().top(), last);
     }
 
     #[gpui_kit::test]
