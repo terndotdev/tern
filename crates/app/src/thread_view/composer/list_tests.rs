@@ -7,10 +7,11 @@ use gpui_kit::{
     ClipboardItem, Entity, EntityInputHandler as _, KeyDownEvent, KeyUpEvent, Keystroke,
     TestAppContext, VisualTestContext, px,
 };
+use serde_json::json;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 
-use super::super::{ThreadView, ThreadViewEvent};
+use super::super::{CommandCatalog, ThreadView, ThreadViewEvent};
 use crate::prefs::Prefs;
 
 fn set_draft(
@@ -57,78 +58,198 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
     (view, cx, sent)
 }
 
+/// Marks `text` in the composer, as an input method composing it does.
+fn compose(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.update_in(cx, |field, window, cx| {
+        field.replace_and_mark_text_in_range(None, text, None, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Puts `text` in the place of the marked text, as an input method
+/// committing it does.
+fn commit(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.update_in(cx, |field, window, cx| {
+        field.replace_text_in_range(None, text, window, cx);
+    });
+}
+
+fn marked(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<Range<usize>> {
+    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    field.update_in(cx, |field, window, cx| field.marked_text_range(window, cx))
+}
+
+/// What the input method did with the last syllable before Enter arrived.
+#[derive(Clone, Copy, Debug)]
+enum Syllable {
+    /// Left it marked.
+    Marked,
+    /// Committed it in place of the marked one.
+    Committed,
+    /// Only took the mark off.
+    Unmarked,
+    /// Took the preedit away, then committed the syllable.
+    PreeditCleared,
+    /// Committed it without marking any, as with XIM's own preedit window.
+    NeverMarked,
+}
+
 #[gpui_kit::test]
-fn enter_commits_composition_before_the_next_press_sends(cx: &mut TestAppContext) {
+fn one_enter_commits_hangul_and_sends_it_once(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
     let field = view.read_with(cx, |view, _| view.held.field.clone());
-    for committed_first in [false, true] {
-        set_draft(&view, "한", 3..3, cx);
-        field.update_in(cx, |field, window, cx| {
-            field.replace_and_mark_text_in_range(None, "글", Some(1..1), window, cx);
-        });
-        cx.run_until_parked();
-        if committed_first {
-            field.update_in(cx, |field, window, cx| {
-                field.replace_text_in_range(None, "글", window, cx);
-            });
+    for syllable in [
+        Syllable::Marked,
+        Syllable::Committed,
+        Syllable::Unmarked,
+        Syllable::PreeditCleared,
+        Syllable::NeverMarked,
+    ] {
+        set_draft(&view, "사라", 6..6, cx);
+        if !matches!(syllable, Syllable::NeverMarked) {
+            for preedit in ["ㅈ", "지", "짐"] {
+                compose(&view, preedit, cx);
+            }
         }
+        match syllable {
+            Syllable::Marked => {}
+            Syllable::Committed | Syllable::NeverMarked => commit(&view, "짐", cx),
+            Syllable::Unmarked => {
+                field.update_in(cx, |field, window, cx| field.unmark_text(window, cx));
+            }
+            Syllable::PreeditCleared => {
+                compose(&view, "", cx);
+                commit(&view, "짐", cx);
+            }
+        }
+        assert_eq!(draft(&view, cx), "사라짐", "{syllable:?}");
+
+        // A held Enter repeats, and finds nothing more to send.
         let keystroke = Keystroke::parse("enter").unwrap();
-        for is_held in [false, true] {
+        for is_held in [false, true, true] {
             cx.simulate_event(KeyDownEvent {
                 keystroke: keystroke.clone(),
                 is_held,
                 prefer_character_input: false,
             });
-            assert!(sent.borrow().is_empty());
-            assert_eq!(draft(&view, cx), "한글");
+            assert_eq!(*sent.borrow(), ["사라짐"], "{syllable:?}");
+            assert_eq!(draft(&view, cx), "", "{syllable:?}");
+            assert_eq!(marked(&view, cx), None, "{syllable:?}");
         }
+        // The input method may say that its preedit is over only now.
+        compose(&view, "", cx);
+        commit(&view, "", cx);
+        field.update_in(cx, |field, window, cx| field.unmark_text(window, cx));
         cx.simulate_event(KeyUpEvent { keystroke });
-        field.update_in(cx, |field, window, cx| {
-            assert_eq!(field.marked_text_range(window, cx), None);
-        });
+        assert_eq!(draft(&view, cx), "", "{syllable:?}");
+
+        // The next message starts from an empty composer.
+        compose(&view, "네", cx);
         cx.update(|window, cx| window.press("enter", cx));
-        assert_eq!(sent.take(), ["한글"]);
-        assert_eq!(draft(&view, cx), "");
+        assert_eq!(sent.take(), ["사라짐", "네"], "{syllable:?}");
+        assert_eq!(draft(&view, cx), "", "{syllable:?}");
     }
 }
 
 #[gpui_kit::test]
-fn a_commit_without_inline_preedit_only_owns_its_own_key(cx: &mut TestAppContext) {
+fn one_enter_sends_any_marked_hangul(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
-    for released in [false, true] {
-        set_draft(&view, "한", 3..3, cx);
-        // XIM commits the syllable without ever marking it in the textarea.
-        field.update_in(cx, |field, window, cx| {
-            field.replace_text_in_range(None, "글", window, cx);
-        });
-        if released {
-            // A different key finished the syllable. Enter should send at once.
-            cx.simulate_event(KeyUpEvent {
-                keystroke: Keystroke::parse("f").unwrap(),
-            });
-        } else {
-            cx.update(|window, cx| window.press("enter", cx));
-            assert!(sent.borrow().is_empty());
-            assert_eq!(draft(&view, cx), "한글");
+    // A lone letter, a whole word, and a syllable of conjoining letters.
+    for text in ["ㅋ", "ㅏ", "사라짐", "\u{1112}\u{1161}\u{11ab}"] {
+        for key in ["enter", crate::keymap::primary_key!("enter")] {
+            set_draft(&view, "🐦 ", 5..5, cx);
+            compose(&view, text, cx);
+            cx.update(|window, cx| window.press(key, cx));
+            assert_eq!(sent.take(), [format!("🐦 {text}")]);
+            assert_eq!(draft(&view, cx), "");
+            assert_eq!(marked(&view, cx), None);
         }
-        cx.update(|window, cx| window.press("enter", cx));
-        assert_eq!(sent.take(), ["한글"]);
-    }
-
-    // Neither a regular edit nor a paste ending in Hangul is a commit.
-    for text in ["abc", "pasted 한글"] {
-        set_draft(&view, "", 0..0, cx);
-        field.update_in(cx, |field, window, cx| {
-            field.replace_text_in_range(None, text, window, cx);
-        });
-        cx.update(|window, cx| window.press("enter", cx));
-        assert_eq!(sent.take(), [text]);
     }
 }
 
 #[gpui_kit::test]
-fn pasting_a_single_syllable_does_not_consume_enter(cx: &mut TestAppContext) {
+fn enter_confirms_other_marked_text_before_the_next_press_sends(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    for text in ["へんかん", "変換", "カナ", "ni hao", "你好", "´", "漢字를"] {
+        for key in ["enter", crate::keymap::primary_key!("enter")] {
+            set_draft(&view, "한글 ", 7..7, cx);
+            compose(&view, text, cx);
+            cx.update(|window, cx| window.press(key, cx));
+            assert!(sent.borrow().is_empty(), "{text}");
+            assert_eq!(draft(&view, cx), format!("한글 {text}"));
+            assert_eq!(marked(&view, cx), None, "{text}");
+            cx.update(|window, cx| window.press(key, cx));
+            assert_eq!(sent.take(), [format!("한글 {text}")]);
+            assert_eq!(draft(&view, cx), "");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn enter_after_a_canceled_composition_sends_nothing(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    set_draft(&view, "", 0..0, cx);
+    compose(&view, "ㅎ", cx);
+    compose(&view, "", cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert!(sent.borrow().is_empty());
+    assert_eq!(draft(&view, cx), "");
+}
+
+#[gpui_kit::test]
+fn shift_enter_keeps_the_marked_text_and_adds_a_line_after_hangul(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    for (before, text, expected) in [
+        ("한", "글", "한글\n"),
+        ("- 한", "글", "- 한글\n- "),
+        ("```", "한", "```한\n\n```"),
+        ("", "へんかん", "へんかん"),
+    ] {
+        set_draft(&view, before, before.len()..before.len(), cx);
+        compose(&view, text, cx);
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(draft(&view, cx), expected);
+        assert_eq!(marked(&view, cx), None);
+        assert!(sent.borrow().is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn one_enter_picks_from_the_open_menu_with_marked_hangul(cx: &mut TestAppContext) {
+    let (view, cx, sent) = thread(cx);
+    view.update(cx, |view, _| {
+        view.set_command_catalog(Rc::new(|_| CommandCatalog {
+            skills: serde_json::from_value(json!([
+                { "name": "배포", "enabled": true },
+                { "name": "変換", "enabled": true }
+            ]))
+            .expect("skills read as the server's"),
+            ..CommandCatalog::default()
+        }));
+    });
+    set_draft(&view, "$", 1..1, cx);
+    compose(&view, "배", cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(draft(&view, cx), "$배포 ");
+    assert_eq!(marked(&view, cx), None);
+    assert!(sent.borrow().is_empty());
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(sent.take(), ["$배포 "]);
+
+    // Other marked text is confirmed first, and the menu stays open.
+    set_draft(&view, "$", 1..1, cx);
+    compose(&view, "変", cx);
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(draft(&view, cx), "$変");
+    cx.update(|window, cx| window.press("enter", cx));
+    assert_eq!(draft(&view, cx), "$変換 ");
+    assert!(sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn one_enter_sends_a_single_pasted_syllable(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
     for from_menu in [true, false] {
         set_draft(&view, "", 0..0, cx);
@@ -149,24 +270,19 @@ fn pasting_a_single_syllable_does_not_consume_enter(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn committing_over_a_selection_keeps_the_replacement_in_the_draft(cx: &mut TestAppContext) {
+fn one_enter_sends_hangul_composed_over_a_selection(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
-    for inline in [false, true] {
+    for (inline, committed) in [(false, true), (true, true), (true, false)] {
         set_draft(&view, "a word here", 2..6, cx);
         if inline {
-            field.update_in(cx, |field, window, cx| {
-                field.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
-            });
+            compose(&view, "한", cx);
         }
-        field.update_in(cx, |field, window, cx| {
-            field.replace_text_in_range(None, "한", window, cx);
-        });
-        cx.update(|window, cx| window.press("enter", cx));
-        assert!(sent.borrow().is_empty(), "inline preedit: {inline}");
-        assert_eq!(draft(&view, cx), "a 한 here");
+        if committed {
+            commit(&view, "한", cx);
+        }
         cx.update(|window, cx| window.press("enter", cx));
         assert_eq!(sent.take(), ["a 한 here"]);
+        assert_eq!(draft(&view, cx), "");
     }
 }
 
