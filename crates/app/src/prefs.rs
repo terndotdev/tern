@@ -61,6 +61,8 @@ pub struct Prefs {
     pub in_app_notifications: bool,
     /// How wide the conversation and the composer grow.
     pub chat_width: ChatWidth,
+    /// Show shortcuts to questions when the left margin has room.
+    pub show_message_rail: bool,
     /// Whether a newline in the composer continues a Markdown list.
     pub continue_markdown_lists: bool,
     /// Whether a ```mermaid code block in a message shows as its diagram
@@ -158,6 +160,7 @@ impl Default for Prefs {
             notification_mode: NotificationMode::default(),
             in_app_notifications: false,
             chat_width: ChatWidth::default(),
+            show_message_rail: true,
             continue_markdown_lists: true,
             chat_diagrams: true,
             text_size: TextSize::default(),
@@ -354,6 +357,7 @@ fn parse(text: &str) -> Prefs {
         chat_width: key("chatWidth")
             .and_then(ChatWidth::from_key)
             .unwrap_or_default(),
+        show_message_rail: value["showMessageRail"].as_bool().unwrap_or(true),
         continue_markdown_lists: value
             .get("continueMarkdownLists")
             .and_then(serde_json::Value::as_bool)
@@ -501,6 +505,7 @@ fn written(prefs: &Prefs) -> String {
             json!(prefs.in_app_notifications),
         ),
         ("chatWidth", json!(prefs.chat_width.key())),
+        ("showMessageRail", json!(prefs.show_message_rail)),
         (
             "continueMarkdownLists",
             json!(prefs.continue_markdown_lists),
@@ -821,6 +826,10 @@ pub fn set_chat_width(choice: ChatWidth, cx: &mut App) {
     update(cx, |prefs| prefs.chat_width = choice);
 }
 
+pub fn set_show_message_rail(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.show_message_rail = on);
+}
+
 pub fn set_continue_markdown_lists(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.continue_markdown_lists = on);
 }
@@ -1129,6 +1138,18 @@ mod tests {
             ..Prefs::default()
         };
         assert_eq!(parse(&written(&prefs)), prefs);
+    }
+
+    #[test]
+    fn message_rail_defaults_on_and_remembers_both_choices() {
+        assert!(Prefs::default().show_message_rail);
+        let mut prefs = parse(r#"{"chatWidth":"wide"}"#);
+        assert!(prefs.show_message_rail);
+        assert!(parse(r#"{"showMessageRail":"off"}"#).show_message_rail);
+        for show in [false, true] {
+            prefs.show_message_rail = show;
+            assert_eq!(parse(&written(&prefs)), prefs);
+        }
     }
 
     #[test]

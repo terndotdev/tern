@@ -15,6 +15,7 @@ use crate::text::t;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     ChatWidth,
+    MessageRail,
     ChatDiagrams,
     OpenFiles,
     /// Where the HTML files among them open.
@@ -26,11 +27,13 @@ pub enum Item {
 /// The settings as they are, and how to save a change to each.
 pub struct Settings {
     pub chat_width: ChatWidth,
+    pub show_message_rail: bool,
     pub chat_diagrams: bool,
     pub open_files_with: OpenWith,
     pub open_html_files_with: OpenHtmlWith,
     pub auto_save: bool,
     pub save_chat_width: fn(ChatWidth, &mut App),
+    pub save_message_rail: fn(bool, &mut App),
     pub save_chat_diagrams: fn(bool, &mut App),
     pub save_open_files_with: fn(OpenWith, &mut App),
     pub save_open_html_files_with: fn(OpenHtmlWith, &mut App),
@@ -46,6 +49,11 @@ impl Item {
                 t.setting_chat_width,
                 t.setting_chat_width_help,
                 t.setting_chat_width_keywords,
+            ],
+            Item::MessageRail => [
+                t.setting_message_rail,
+                t.setting_message_rail_help,
+                t.setting_message_rail_keywords,
             ],
             Item::ChatDiagrams => [
                 t.setting_chat_diagrams,
@@ -95,6 +103,11 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
             settings.chat_width,
             settings.save_chat_width,
             cx,
+        ),
+        Item::MessageRail => switch(
+            "show-message-rail",
+            settings.show_message_rail,
+            settings.save_message_rail,
         ),
         Item::ChatDiagrams => switch(
             "chat-mermaid-diagrams",
