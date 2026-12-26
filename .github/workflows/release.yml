@@ -633,8 +633,7 @@ jobs:
               return asset["state"] == "uploaded" and asset.get("digest") == digest and asset["size"] == size
 
           def stage(gh, tag, commit, files, latest):
-              """Uploads the files to a draft and publishes it. latest is False for a release without the macOS
-              image, which goes out as a prerelease so releases/latest/download/tern-macos-arm64.dmg keeps working."""
+              """Uploads the files to a draft and publishes it, as the latest release or as a prerelease."""
               releases = f"{gh.repo}/releases"
               gh.verify_tag(tag, commit)
               listed = gh.list(releases)
@@ -706,6 +705,11 @@ jobs:
                   raise ValueError(f"GitHub did not publish {tag}")
               print(f"Published {tag} as {'the latest release' if latest else 'a prerelease'}")
 
+          def can_be_latest(platforms):
+              """Whether the release holds every platform's files. The README links to each platform's installer at
+              releases/latest/download, so a release that lacks one goes out as a prerelease and the links keep working."""
+              return {"macos", "linux", "windows"} <= set(platforms)
+
           def main():
               tag = os.environ["RELEASE_TAG"]
               commit = os.environ["RELEASE_REF"]
@@ -716,7 +720,7 @@ jobs:
                   raise ValueError("Only a validated release tag can be published")
               platforms = json.loads(os.environ["RELEASE_PLATFORMS"])
               files = local_assets(Path(os.environ["ASSET_ROOT"]), platforms, json.loads(os.environ["RELEASE_ASSETS"]))
-              stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files, latest="macos" in platforms)
+              stage(GitHub(os.environ["GITHUB_REPOSITORY"]), tag, commit, files, latest=can_be_latest(platforms))
 
           if __name__ == "__main__":
               main()

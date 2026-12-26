@@ -539,7 +539,14 @@ class DraftRelease(unittest.TestCase):
         self.assertTrue(release["latest"])
         self.assertCountEqual(self.gh.uploads, [*MACOS_ASSETS, "tern-release.asc"])
 
-    def test_a_release_without_the_macos_image_stays_a_prerelease(self):
+    def test_only_a_release_with_every_platform_can_be_the_latest(self):
+        can_be_latest = self.code["can_be_latest"]
+        self.assertTrue(can_be_latest(READY_PLATFORMS.split()))
+        for missing in READY_PLATFORMS.split():
+            with self.subTest(missing=missing):
+                self.assertFalse(can_be_latest([p for p in READY_PLATFORMS.split() if p != missing]))
+
+    def test_a_release_that_cannot_be_the_latest_stays_a_prerelease(self):
         with patch("builtins.print"):
             self.stage(self.gh, TAG, COMMIT, self.local_assets(), False)
         release = self.gh.releases[0]
