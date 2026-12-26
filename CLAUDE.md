@@ -1,6 +1,6 @@
 # tern
 
-tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets the macOS, Linux and Windows desktops alike. Where each platform stands is in `README.md` ("지원 OS"). Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
+tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source code. It targets the macOS, Linux and Windows desktops alike. The systems it installs on are in `README.md` ("설치") and `docs/install.md`. Never use T3 Code's name, wordmark, logos or icons in the app or its assets (see the upstream TRADEMARK.md).
 
 ## Layout
 
@@ -64,7 +64,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - Releases go out on Saturdays (KST). Each has a milestone named for its version, which holds the issues planned for it (`CONTRIBUTING.md`, "Issues").
 - Releases are tagged on `main`, with no release branches. How a release is cut, and how the macOS app is signed before and after notarization ends in March 2027, are in `docs/release.md`.
 - Bump with **Cut release** in Actions, which runs `./scripts/bump-version.sh` and opens the release pull request (`docs/release.md`). The script updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
-- `.github/workflows/release.yml` smoke-tests the macOS bundle, Linux packages and Windows installer on manual runs from `main` without uploading. On a validated tag all three platforms must pass testing and checksum signing before the workflow publishes the latest release. Approval of the `release` environment is the last human step. A release without the macOS image goes out as a prerelease. Keep Linux installer links pinned to the tag ([release workflow](docs/ci.md#release-workflow)). `./scripts/bundle-macos.sh --install` builds and copies `tern.app` to `/Applications` locally.
+- `.github/workflows/release.yml` smoke-tests the macOS bundle, Linux packages and Windows installer on manual runs from `main` without uploading. On a validated tag all three platforms must pass testing and checksum signing before the workflow publishes the latest release. Approval of the `release` environment is the last human step. A release that lacks a platform goes out as a prerelease, since the README links to every platform's installer in the latest release. Keep what `install-linux.sh` downloads pinned to the tag ([release workflow](docs/ci.md#release-workflow)). `./scripts/bundle-macos.sh --install` builds and copies `tern.app` to `/Applications` locally.
 
 ## Git
 

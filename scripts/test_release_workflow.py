@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -200,6 +201,18 @@ class PlatformContract(unittest.TestCase):
         self.assertEqual(loaded["release-key"]["asset"], "tern-release.asc")
         for entry in loaded["platforms"]:
             self.assertTrue((ROOT / ".github/workflows" / entry["producer"]).is_file(), entry["producer"])
+
+    def test_the_latest_release_links_name_files_every_release_ships(self):
+        shipped = {name for entry in json.loads(TABLE.read_text())["platforms"] for name in entry["assets"]}
+        installers = {"tern-macos-arm64.dmg", "tern-windows-x86_64.exe", *LINUX_COPIES}
+        self.assertLessEqual(installers, shipped)
+        link = re.compile(r"\[([^\]]*)\]\(https://github\.com/terndotdev/tern/releases/latest/download/([^)]*)\)")
+        for page in ["README.md", "README.en.md", "docs/install.md", "docs/install.en.md"]:
+            with self.subTest(page=page):
+                links = link.findall((ROOT / page).read_text(encoding="utf-8"))
+                self.assertEqual({name for _, name in links}, installers)
+                for text, name in links:
+                    self.assertEqual(text, name)
 
     def test_the_curl_installer_pins_what_the_release_is_signed_with(self):
         loaded = json.loads(TABLE.read_text())
