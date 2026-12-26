@@ -50,7 +50,8 @@ You can install tern for your Windows account on Windows 11 x86_64 without admin
 	```
 
 3. Run the installer. It has no Authenticode signature, so SmartScreen may warn you. Choose **More info → Run anyway** only after checking the source and the file.
-4. Once installed, open tern from the Start menu.
+4. If the finish page shows **Download Node.js**, Setup could not confirm Node.js 18.14 or later. If you do not have it, follow the link to install it. If you do, open tern and choose its path in the `Local server` section of Settings.
+5. Open tern from the Start menu.
 
 [Windows installer](windows-installer.md#try-install-upgrade-and-uninstall) says where tern is installed and how to remove it.
 

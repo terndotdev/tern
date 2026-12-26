@@ -50,7 +50,8 @@ Windows 11 x86_64에서 관리자 권한 없이 현재 사용자 계정에 설�
 	```
 
 3. 설치 파일을 실행하세요. Authenticode 서명이 없어 SmartScreen이 경고할 수 있습니다. 출처와 파일을 확인한 경우에만 **추가 정보 → 실행**을 선택하세요.
-4. 설치가 끝나면 시작 메뉴에서 tern을 여세요.
+4. 설치 완료 화면에 **Download Node.js** 링크가 보이면 Setup이 Node.js 18.14 이상을 확인하지 못한 것입니다. Node.js가 없다면 링크를 눌러 설치하세요. 이미 설치했다면 tern을 연 뒤 설정의 `로컬 서버` 항목에서 Node.js 위치를 선택하세요.
+5. 시작 메뉴에서 tern을 여세요.
 
 설치 위치와 제거 방법은 [Windows 설치 프로그램 문서](windows-installer.md#try-install-upgrade-and-uninstall)(영문)에서 확인할 수 있습니다.
 
