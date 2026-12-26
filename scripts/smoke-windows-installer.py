@@ -61,6 +61,9 @@ def check_node_detection(compiler, scratch):
     # decision as an exit code. Copies also serve as versioned PE fixtures.
     source = (HERE / "windows-installer.iss").read_text(encoding="utf-8")
     detector = source[source.index("function DriveType("):source.index("procedure DownloadNode(")]
+    # Windows can restore ProgramFiles when starting an executable. Feed
+    # the probe private inputs so it never sees the runner's installed Node.
+    detector = detector.replace("GetEnv('", "GetEnv('TERN_PROBE_")
     script = scratch / "probe.iss"
     for version in ("18.13.9", "18.14.0"):
         folder = scratch / f"v{version}"
@@ -89,8 +92,10 @@ end;
     shim.mkdir()
     marker = shim / "executed"
     (shim / "node.cmd").write_text('@echo ran > "%~dp0executed"\n', encoding="ascii")
-    env = dict(os.environ, PROGRAMFILES=str(scratch), LOCALAPPDATA=str(scratch),
-               APPDATA=str(scratch), PATHEXT=".COM;.EXE;.BAT;.CMD", NVM_SYMLINK="")
+    # Put a compatible Node on the real PATH even in the missing case.
+    env = dict(os.environ, PATH=str(current), TERN_PROBE_PATHEXT=".COM;.EXE;.BAT;.CMD",
+               TERN_PROBE_PROGRAMFILES=str(scratch), TERN_PROBE_LOCALAPPDATA=str(scratch),
+               TERN_PROBE_APPDATA=str(scratch), TERN_PROBE_NVM_SYMLINK="")
     for path, manager, expected in (
         ("", "", 21),
         (f"{old};{current}", "", 21),
@@ -100,7 +105,7 @@ end;
     ):
         result = subprocess.run(
             [str(scratch / "probe.exe"), *SILENT, "/SP-"], cwd=scratch, timeout=TIMEOUT,
-            env=dict(env, PATH=path, NVM_HOME=manager),
+            env=dict(env, TERN_PROBE_PATH=path, TERN_PROBE_NVM_HOME=manager),
         )
         if result.returncode != expected or marker.exists():
             raise RuntimeError(f"Node detection failed for PATH={path}, NVM_HOME={manager}: "
