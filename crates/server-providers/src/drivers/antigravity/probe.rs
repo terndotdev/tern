@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tern_server_acp_antigravity::antigravity_serves_tern;
 use tern_server_acp_antigravity::support::OPEN_MODEL_ACCESS_RELEASE;
 use tern_server_paths::access::{Identity, identity_at};
+use tern_server_wire::encoding::sha256_hex;
 use tokio::io::AsyncReadExt;
 
 use super::installation::Installation;
@@ -52,14 +52,6 @@ fn non_empty(value: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The SHA-256 of `text`, in hex.
-fn hex_digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
 /// `parseStoredToken`: a sign-in agy stored, as the account it is; never its token.
 pub(crate) fn parse_stored_token(raw: &str) -> Option<LocalAuth> {
     let trimmed = raw.trim();
@@ -81,14 +73,16 @@ pub(crate) fn parse_stored_token(raw: &str) -> Option<LocalAuth> {
         non_empty(&token["refresh_token"]).or_else(|| non_empty(&token["access_token"]))?;
     let email = non_empty(&record["id_token_email"]);
     // The CLI can leave the email out; the login still needs an identity.
-    let account_key = email.clone().unwrap_or_else(|| hex_digest(&credential));
+    let account_key = email
+        .clone()
+        .unwrap_or_else(|| sha256_hex(credential.as_bytes()));
     Some(LocalAuth {
         authenticated: true,
         account_key: Some(account_key),
         email,
         label: non_empty(&record["tier_display_name"]).or_else(|| non_empty(&record["user_tier"])),
         token_path: None,
-        stored: Some(hex_digest(trimmed)),
+        stored: Some(sha256_hex(trimmed.as_bytes())),
     })
 }
 
@@ -106,7 +100,8 @@ pub(crate) async fn read_local_auth(
         environment.get("TERN_KEYCHAIN").map(String::as_str) == Some("off") || force_file;
     if !skip_keychain
         && let Some(read) = keychain
-        && let Some(parsed) = read().await.as_deref().and_then(parse_stored_token)
+        && let Ok(Some(raw)) = tokio::time::timeout(Duration::from_secs(5), read()).await
+        && let Some(parsed) = parse_stored_token(&raw)
     {
         return parsed;
     }

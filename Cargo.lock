@@ -10085,6 +10085,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "notify 9.0.0-rc.4",
+ "oo7",
  "regex",
  "rustix",
  "serde",
@@ -10111,6 +10112,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "zbus 5.19.0",
 ]
 
 [[package]]

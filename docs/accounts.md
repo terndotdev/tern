@@ -109,6 +109,8 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
 
 The default Google instance on the server the desktop app starts uses the user's own `agy` profile (`existing` mode, normally `~/.gemini`). A remote server defaults to `managed` mode. Both respect a previously saved mode.
 
+**My agy CLI on Linux.** To check the sign-in, tern looks for one unlocked agy entry in the desktop's Secret Service. If the keyring is locked, unlock it yourself and refresh the account. The check never asks to unlock it. If the lookup fails or takes more than five seconds, tern checks the CLI and ACP token files under `GEMINI_HOME`. With `TERN_KEYCHAIN=off` or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, the check goes straight to the files. A Unified or ACP file with a recognizable sign-in can identify the account, but tern does not copy it for a usage check.
+
 **Add Google account** creates a managed instance on the selected server. Sign in with `agy` from its card. Each managed instance has its own `GEMINI_HOME` under `<state>/providers/antigravity/<key>` on that server.
 
 **Managed sign-ins.** Use Antigravity CLI 1.5.30 or newer. tern rejects older, unrecognized and known incompatible versions. It asks agy to store the sign-in under the profile’s `antigravity-acp` directory. Usage checks use a temporary CLI home and skip ambiguous or unrecognized credentials.

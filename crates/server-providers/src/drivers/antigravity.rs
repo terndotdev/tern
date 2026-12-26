@@ -15,7 +15,7 @@
 //! - [`status`]: the status between checks, as sessions and checks change it.
 //! - [`probe`]: what a check reads without a session, and the versions this server refuses.
 //! - [`installation`]: the executable a managed instance runs, and [`installer`] installs.
-//! - [`keychain`]: the user's sign-in in the macOS login Keychain.
+//! - [`keychain`]: the user's sign-in in the OS credential store.
 //! - [`catalog`]: the model list a throwaway session reads.
 //! - [`sessions`]: the spawn and version check the ACP adapter asks for, under leases.
 //! - [`signin`]: a managed instance's sign-in and sign-out.
