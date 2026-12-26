@@ -47,6 +47,7 @@ pub mod support;
 pub mod swarm;
 pub mod text;
 pub mod tool_call;
+pub mod usage_environment;
 
 #[cfg(test)]
 mod tests;

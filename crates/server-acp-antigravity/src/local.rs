@@ -57,10 +57,7 @@ pub fn antigravity_instance(
     let environment = merge_instance_environment(&entry["environment"], host);
     let home_directory = PathBuf::from(programs::home(host).unwrap_or_default());
     let user_home = user_home(&environment, &home_directory);
-    let gemini_home = match environment.get("GEMINI_HOME").map(|home| home.trim()) {
-        Some(home) if !home.is_empty() => PathBuf::from(home),
-        _ => user_home.join(".gemini"),
-    };
+    let gemini_home = gemini_home(&environment, &user_home);
     let binary_path = expand_home_path(
         config["binaryPath"].as_str().unwrap_or_default().trim(),
         &home_directory,
@@ -73,9 +70,36 @@ pub fn antigravity_instance(
     })
 }
 
+fn variable<'a>(env: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
+    if cfg!(windows) {
+        env.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    } else {
+        env.get(name).map(String::as_str)
+    }
+}
+
+const FILE_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
+/// Whether the existing-mode check must skip the OS credential store.
+pub fn file_storage_forced(env: &HashMap<String, String>) -> bool {
+    variable(env, "TERN_KEYCHAIN") == Some("off")
+        || variable(env, FILE_STORAGE)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("true") || value.trim() == "1")
+}
+
+/// The CLI and the existing-mode sign-in check must use the same profile.
+pub fn gemini_home(environment: &HashMap<String, String>, user_home: &Path) -> PathBuf {
+    match variable(environment, "GEMINI_HOME").map(str::trim) {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => user_home.join(".gemini"),
+    }
+}
+
 /// `resolveAntigravityUserHome`.
 pub fn user_home(environment: &HashMap<String, String>, home: &Path) -> PathBuf {
-    let set = |key: &str| environment.get(key).filter(|value| !value.is_empty());
+    let set = |key: &str| variable(environment, key).filter(|value| !value.is_empty());
     if cfg!(windows) {
         if let Some(profile) = set("USERPROFILE") {
             return profile.into();
@@ -114,6 +138,13 @@ pub fn local_agy_environment(base: &HashMap<String, String>) -> HashMap<String, 
         .filter(|(key, _)| !STRIPPED_LOCAL_ENV_KEYS.contains(&key.to_uppercase().as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
-    environment.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
+    if variable(base, "TERN_KEYCHAIN") == Some("off") {
+        programs::set(&mut environment, FILE_STORAGE, "true".into());
+    }
+    programs::set(
+        &mut environment,
+        "AGY_CLI_DISABLE_AUTO_UPDATE",
+        "true".into(),
+    );
     environment
 }

@@ -6,11 +6,16 @@ use super::probe::KeychainReader;
 #[path = "keychain/linux.rs"]
 mod platform;
 
+#[cfg(any(windows, test))]
+mod windows;
+#[cfg(windows)]
+use windows as platform;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const OUTPUT_LIMIT: u64 = 256 * 1024;
 
 /// A provider environment cannot turn the server's keychain access back on.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn login_keychain() -> Option<KeychainReader> {
     if std::env::var("TERN_KEYCHAIN").as_deref() == Ok("off") {
         return None;
@@ -18,7 +23,7 @@ pub fn login_keychain() -> Option<KeychainReader> {
     Some(std::sync::Arc::new(|| Box::pin(platform::read())))
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn login_keychain() -> Option<KeychainReader> {
     None
 }

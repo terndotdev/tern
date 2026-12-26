@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tern_server_acp_antigravity::local::user_home;
+use tern_server_acp_antigravity::local::{gemini_home, user_home};
 use tern_server_acp_antigravity::profile::AuthConfig;
 use tern_server_paths::programs;
 use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
@@ -86,10 +85,7 @@ pub(crate) fn check(config: &Value) -> Result<(), String> {
 /// `key`: the instance id's SHA-256, so ids that differ only in case stay apart on a
 /// case-insensitive disk.
 pub(crate) fn instance_key(instance_id: &str) -> String {
-    Sha256::digest(instance_id.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    tern_server_wire::encoding::sha256_hex(instance_id.as_bytes())
 }
 
 /// `resolveAntigravityInstanceDirectories`: the profile, and the runtime temp folder beside it
@@ -155,10 +151,7 @@ impl Settings {
         let environment = merge_instance_environment(environment, host);
         let home = PathBuf::from(programs::home(host).unwrap_or_default());
         let user_home = user_home(&environment, &home);
-        let gemini_home = match environment.get("GEMINI_HOME").map(|home| home.trim()) {
-            Some(home) if !home.is_empty() => PathBuf::from(home),
-            _ => user_home.join(".gemini"),
-        };
+        let gemini_home = gemini_home(&environment, &user_home);
         let (profile, runtime_temp) = instance_directories(state_dir, instance_id);
         Self {
             mode: if config["setupMode"] == "existing" {
