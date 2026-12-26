@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::TokioIo;
 use jiff::{SignedDuration, Timestamp};
@@ -27,7 +27,7 @@ const SAVE: &str = "workflows.saveTrigger";
 const TOKEN: &str = "fixture-token";
 
 /// What the lock holds, also once a test failed with it.
-pub(super) fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn locked<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -68,21 +68,44 @@ impl Item {
 }
 
 /// What a GitHub of the test's own is asked.
-pub(super) struct Asked {
-    pub(super) method: Method,
+pub(crate) struct Asked {
+    pub(crate) method: Method,
     /// Such as `{REPOSITORY}/issues`, and `/api/graphql`.
-    pub(super) path: String,
-    pub(super) query: String,
-    pub(super) body: Value,
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
+}
+
+pub(crate) type Reply = Response<Full<Bytes>>;
+
+/// `body` as GitHub's API answers it.
+pub(crate) fn json_reply(body: &Value) -> Reply {
+    Response::new(Full::new(Bytes::from(body.to_string())))
 }
 
 /// The path of `acme/demo` in the REST API of a GitHub Enterprise.
-pub(super) const REPOSITORY: &str = "/api/v3/repos/acme/demo";
+pub(crate) const REPOSITORY: &str = "/api/v3/repos/acme/demo";
 
 /// Answers as a GitHub Enterprise on loopback what `about` has, and nothing it has none for.
 /// Returns its host with the client that reads it and nothing else.
 pub(super) async fn loopback(
     about: impl Fn(&Asked) -> Option<Value> + Send + Sync + 'static,
+) -> TestResult<(String, GitHub)> {
+    loopback_with(move |asked| {
+        let answer = about(asked);
+        let mut reply = json_reply(&answer.clone().unwrap_or_default());
+        if answer.is_none() {
+            *reply.status_mut() = StatusCode::NOT_FOUND;
+        }
+        reply
+    })
+    .await
+}
+
+/// [`loopback`] with the whole reply for `about` to choose, its status and headers too.
+pub(crate) async fn loopback_with(
+    about: impl Fn(&Asked) -> Reply + Send + Sync + 'static,
 ) -> TestResult<(String, GitHub)> {
     let (roots, acceptor) = tls::loopback()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -110,8 +133,8 @@ pub(super) async fn loopback(
 
 async fn answer(
     request: Request<Incoming>,
-    about: impl Fn(&Asked) -> Option<Value>,
-) -> Result<Response<Full<Bytes>>, hyper::Error> {
+    about: impl Fn(&Asked) -> Reply,
+) -> Result<Reply, hyper::Error> {
     let signed = request.headers()["authorization"] == format!("Bearer {TOKEN}").as_str();
     let (parts, body) = request.into_parts();
     let body = body.collect().await?.to_bytes();
@@ -119,16 +142,15 @@ async fn answer(
         method: parts.method,
         path: parts.uri.path().to_owned(),
         query: parts.uri.query().unwrap_or_default().to_owned(),
+        headers: parts.headers,
         body: serde_json::from_slice(&body).unwrap_or_default(),
     };
-    let answer = signed.then(|| about(&asked)).flatten();
-    let mut response = Response::new(Full::new(Bytes::from(
-        answer.clone().unwrap_or_default().to_string(),
-    )));
-    if answer.is_none() {
-        *response.status_mut() = StatusCode::NOT_FOUND;
+    if signed {
+        return Ok(about(&asked));
     }
-    Ok(response)
+    let mut refused = json_reply(&Value::Null);
+    *refused.status_mut() = StatusCode::NOT_FOUND;
+    Ok(refused)
 }
 
 /// The repository `acme/demo` on a GitHub Enterprise of the test's own, where `owner` can write.
