@@ -73,7 +73,12 @@ uuid.workspace = true
 # Clears the signal mask a parent hands over, so SIGTERM and SIGINT reach it.
 nix = { version = "0.32", default-features = false, features = ["signal", "user"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop Inhibit portal and UPower.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_Threading"] }
 # Whether the app that started the server still runs.
 tern-server-process.workspace = true
 # Which program opens folders.

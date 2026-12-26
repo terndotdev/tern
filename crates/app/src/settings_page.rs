@@ -10,6 +10,7 @@ mod custom_hooks;
 mod custom_skills;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
+mod power;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -66,6 +67,7 @@ enum Section {
     Files,
     Notifications,
     Devices,
+    Power,
     Integrations,
     Backup,
     SourceControl,
@@ -116,6 +118,7 @@ enum Item {
     Workflows,
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
+    PreventSleep,
     /// The Docker CLI path, which `tern-docker-view` draws.
     DockerCli,
     /// Exporting and importing a backup file, which the section draws itself.
@@ -147,13 +150,14 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 22] = [
+    const ALL: [Section; 23] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
         Section::Files,
         Section::Notifications,
         Section::Devices,
+        Section::Power,
         Section::Integrations,
         Section::Backup,
         Section::SourceControl,
@@ -181,6 +185,7 @@ impl Section {
             Section::Files => t.section_files,
             Section::Notifications => notifications_text(cx).section_notifications,
             Section::Devices => devices_text(cx).section_devices,
+            Section::Power => t.section_power,
             Section::Integrations => t.section_integrations,
             Section::Backup => backup_text(cx).title,
             Section::SourceControl => source_control::text(cx).title,
@@ -209,6 +214,7 @@ impl Section {
             Section::Files => Lucide::Folder,
             Section::Notifications => Lucide::Bell,
             Section::Devices => Lucide::Smartphone,
+            Section::Power => Lucide::Plug,
             Section::Integrations => Lucide::Container,
             Section::Backup => Lucide::ArchiveRestore,
             Section::SourceControl => Lucide::GitBranch,
@@ -237,6 +243,7 @@ impl Section {
             Section::Files => t.section_files_help,
             Section::Notifications => notifications_text(cx).section_notifications_help,
             Section::Devices => devices_text(cx).section_devices_help,
+            Section::Power => t.section_power_help,
             Section::Integrations => t.section_integrations_help,
             Section::Backup => backup_text(cx).help,
             Section::SourceControl => t.section_source_control_help,
@@ -289,6 +296,7 @@ impl Section {
                 .into_iter()
                 .map(Item::Devices)
                 .collect(),
+            Section::Power => vec![Item::PreventSleep],
             Section::Integrations => vec![Item::GitCli, Item::DockerCli],
             Section::Backup => vec![Item::Backup],
             // The app's own row over the server's settings, so it shows
@@ -341,6 +349,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::Files,
                 Section::Notifications,
                 Section::Devices,
+                Section::Power,
                 Section::Integrations,
                 Section::Backup,
             ],
@@ -418,6 +427,11 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Devices(item) => item.texts(cx),
         Item::Limits(item) => item.texts(cx),
         Item::Workflows => workflows_setting::texts(cx),
+        Item::PreventSleep => [
+            t.setting_sleep,
+            t.setting_sleep_help,
+            t.setting_sleep_keywords,
+        ],
         Item::GitCli => [
             git_text(cx).setting_git_cli,
             git_text(cx).setting_git_cli_help,
@@ -1048,6 +1062,7 @@ impl SettingsPage {
                 );
             }
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
+            Item::PreventSleep => return power::row(cx),
             Item::GitCli => return self.git_cli.clone().into_any_element(),
             Item::DockerCli => return self.docker_cli.clone().into_any_element(),
             Item::NodePath => return self.node.clone().into_any_element(),
@@ -1483,6 +1498,30 @@ mod tests {
                 );
                 assert!(found[0].1.contains(&Item::CustomThemes), "{query}");
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sleep_is_searchable_in_general_in_both_languages(cx: &mut TestAppContext) {
+        for (locale, query) in [
+            (tern_l10n::Locale::English, "battery"),
+            (tern_l10n::Locale::Korean, "절전"),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                assert!(super::groups(super::t(cx))[0].1.contains(&Section::Power));
+                let sections = searchable(
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                assert!(
+                    search::find(query, &sections)
+                        .iter()
+                        .any(|(section, items)| {
+                            *section == Section::Power && items.contains(&Item::PreventSleep)
+                        })
+                );
+            });
         }
     }
 
