@@ -22,6 +22,7 @@ jiff.workspace = true
 serde_json.workspace = true
 tern-backup.workspace = true
 tern-core.workspace = true
+tern-l10n.workspace = true
 tern-protocol.workspace = true
 tern-ui.workspace = true
 tokio.workspace = true

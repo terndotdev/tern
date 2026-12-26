@@ -97,11 +97,7 @@ fn account_switch_in_scratch(cx: &mut TestAppContext) {
         })
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
-        "ctrl-2"
-    } else {
-        "cmd-2"
-    });
+    cx.simulate_keystrokes(crate::keymap::primary_key!("2"));
     cx.run_until_parked();
     assert!(cx.update(|window, cx| window.has_active_dialog(cx)));
     cx.update(|_, cx| assert!(!workspace.read(cx).model_picker.read(cx).is_open()));

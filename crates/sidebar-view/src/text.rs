@@ -6,7 +6,7 @@
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
 use tern_core::timestamps::Elapsed;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform};
 use tern_sidebar::undo::Action;
 
 /// The sidebar's text in the language the window shows.
@@ -334,13 +334,11 @@ static EN: Text = Text {
     copy_thread_id: "Thread ID",
     copy_session_id: "Provider Session ID",
     copy_folder_path: "Folder Path",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Show in File Explorer"
-    } else {
-        "Show in File Manager"
-    },
+    reveal_in_finder: by_platform(
+        "Reveal in Finder",
+        "Show in File Explorer",
+        "Show in File Manager",
+    ),
     rename: "Rename…",
     archive: "Archive",
     restore: "Restore",
@@ -527,13 +525,11 @@ static KO: Text = Text {
     copy_thread_id: "스레드 ID",
     copy_session_id: "에이전트 세션 ID",
     copy_folder_path: "폴더 경로",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Finder에서 보기"
-    } else if cfg!(target_os = "windows") {
-        "파일 탐색기에서 보기"
-    } else {
-        "파일 관리자에서 보기"
-    },
+    reveal_in_finder: by_platform(
+        "Finder에서 보기",
+        "파일 탐색기에서 보기",
+        "파일 관리자에서 보기",
+    ),
     rename: "이름 변경…",
     archive: "보관",
     restore: "복원",

@@ -3,6 +3,7 @@
 
 use gpui_kit::App;
 use tern_backup::Part;
+use tern_l10n::by_platform;
 use tern_protocol::backup::{BackupAgent, BackupErrorReason, BackupLeftOutReason, BackupSection};
 
 /// The section's text in the language the window shows.
@@ -243,13 +244,11 @@ pub static EN: Text = Text {
     last_done: |at| format!("Imported ({at})"),
     last_failed: |at| format!("Import failed ({at}). Nothing changed."),
     show_backup: "Show Backup Folder",
-    reveal: if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Show in File Explorer"
-    } else {
-        "Show in File Manager"
-    },
+    reveal: by_platform(
+        "Reveal in Finder",
+        "Show in File Explorer",
+        "Show in File Manager",
+    ),
 
     done_title: "Import finished",
     done_body: "Sign in to your agents again in ‘Providers’ in the settings. What was here before is in the backup folder.",
@@ -358,13 +357,11 @@ pub static KO: Text = Text {
     last_done: |at| format!("{at}에 가져왔어요"),
     last_failed: |at| format!("{at} 가져오기에 실패했어요. 기존 데이터는 그대로예요."),
     show_backup: "백업 폴더 보기",
-    reveal: if cfg!(target_os = "macos") {
-        "Finder에서 보기"
-    } else if cfg!(target_os = "windows") {
-        "파일 탐색기에서 보기"
-    } else {
-        "파일 관리자에서 보기"
-    },
+    reveal: by_platform(
+        "Finder에서 보기",
+        "파일 탐색기에서 보기",
+        "파일 관리자에서 보기",
+    ),
 
     done_title: "백업을 가져왔어요",
     done_body: "설정의 ‘에이전트’에서 다시 로그인하세요. 기존 데이터는 백업 폴더에 보관되어 있어요.",

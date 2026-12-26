@@ -74,7 +74,7 @@ pub(super) fn account_row(state: &ProvidersState, cx: &App) -> AnyElement {
             div()
                 .text_xs()
                 .text_color(cx.theme().danger)
-                .child(look::with_code(pt.claude_code_not_found, cx))
+                .child(look::with_code((pt.claude_code_not_found)(state.shell), cx))
                 .into_any_element(),
             h_flex()
                 .gap_1p5()

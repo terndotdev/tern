@@ -22,6 +22,7 @@ use tern_protocol::server::{ModelFavorite, OptionDescriptor, OptionKind, ServerP
 use tern_protocol::shell::ModelSelection;
 use tern_providers::model_picker::{self, Row, Tab};
 use tern_providers::models::{self, ModelChoice, OptionValue};
+use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 use crate::text::{self, t};
 
@@ -53,10 +54,10 @@ actions!(
 );
 
 /// Binds the keys the open picker keeps for itself, as upstream's
-/// `modelPicker.jump.N`. Cmd-1 to Cmd-9 also jump between threads, which
-/// hand them to the picker while it is open.
+/// `modelPicker.jump.N`: Cmd-1 to Cmd-9, and Ctrl on Linux and Windows. They
+/// also jump between threads, which hand them to the picker while it is open.
 pub fn init(cx: &mut App) {
-    let keys: [&'static str; 9] = if cfg!(target_os = "linux") {
+    let keys: [&'static str; 9] = if PRIMARY_IS_CONTROL {
         [
             "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
             "ctrl-9",

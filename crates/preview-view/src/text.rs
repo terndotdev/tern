@@ -3,7 +3,7 @@
 //! upstream's preview panel's. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, mac_or};
 use tern_preview::address::AddressError;
 use tern_preview::discovery::StopFailure;
 use tern_preview::failure::Failure;
@@ -209,7 +209,10 @@ static EN: Text = Text {
     stop_signal_failed: "The server’s processes could not be signaled.",
     stop_failed: "The server could not be stopped.",
     address_unsupported: "A preview opens only web pages and files ({scheme}:).",
-    address_files_elsewhere: "Files open only when the server runs on this Mac.",
+    address_files_elsewhere: mac_or(
+        "Files open only when the server runs on this Mac.",
+        "Files open only when the server runs on this computer.",
+    ),
     address_local_drive: "Enter a file on a local Windows drive.",
     address_missing: "{path} doesn’t exist, or tern can’t read it.",
     address_folder: "{path} is a folder. Enter a file in it.",
@@ -278,7 +281,10 @@ static KO: Text = Text {
     stop_signal_failed: "서버 프로세스에 신호를 보내지 못했어요.",
     stop_failed: "서버를 중지하지 못했어요.",
     address_unsupported: "미리보기는 웹 페이지와 파일만 열 수 있어요 ({scheme}:).",
-    address_files_elsewhere: "파일은 서버가 이 Mac에서 실행될 때만 열 수 있어요.",
+    address_files_elsewhere: mac_or(
+        "파일은 서버가 이 Mac에서 실행될 때만 열 수 있어요.",
+        "파일은 서버가 이 컴퓨터에서 실행될 때만 열 수 있어요.",
+    ),
     address_local_drive: "Windows 로컬 드라이브의 파일 경로를 입력하세요.",
     address_missing: "{path} 파일이 없거나 tern이 읽을 수 없어요.",
     address_folder: "{path} 경로는 폴더예요. 폴더 안의 파일을 입력하세요.",
@@ -288,3 +294,18 @@ static KO: Text = Text {
     open_links_in_tern: "tern에서",
     open_links_in_default_browser: "기본 브라우저에서",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_elsewhere_is_told_from_this_computer() {
+        for (locale, computer) in [
+            (Locale::English, mac_or("this Mac", "this computer")),
+            (Locale::Korean, mac_or("이 Mac", "이 컴퓨터")),
+        ] {
+            assert!(text(locale).address_files_elsewhere.contains(computer));
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //! `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform};
 
 /// Files' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -79,13 +79,11 @@ static EN: Text = Text {
     collapse_folder: "Collapse Folder",
     open_with_default_app: "Open with Default App",
     open_in_browser: "Open in Browser",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Reveal in Finder"
-    } else if cfg!(target_os = "windows") {
-        "Show in File Explorer"
-    } else {
-        "Show in File Manager"
-    },
+    reveal_in_finder: by_platform(
+        "Reveal in Finder",
+        "Show in File Explorer",
+        "Show in File Manager",
+    ),
     copy_path: "Copy Path",
     copy_relative_path: "Copy Relative Path",
     copy_mention: "Copy Mention",
@@ -120,13 +118,11 @@ static KO: Text = Text {
     collapse_folder: "폴더 접기",
     open_with_default_app: "기본 앱으로 열기",
     open_in_browser: "브라우저 탭에서 열기",
-    reveal_in_finder: if cfg!(target_os = "macos") {
-        "Finder에서 보기"
-    } else if cfg!(target_os = "windows") {
-        "파일 탐색기에서 보기"
-    } else {
-        "파일 관리자에서 보기"
-    },
+    reveal_in_finder: by_platform(
+        "Finder에서 보기",
+        "파일 탐색기에서 보기",
+        "파일 관리자에서 보기",
+    ),
     copy_path: "경로 복사",
     copy_relative_path: "상대 경로 복사",
     copy_mention: "멘션 복사",

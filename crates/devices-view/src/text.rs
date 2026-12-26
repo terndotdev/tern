@@ -2,7 +2,7 @@
 //! how it reads.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, mac_or};
 
 /// The device views' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -494,9 +494,12 @@ static EN: Text = Text {
     choose_xcode: "Choose Xcode…",
     device_frame_missing: "Xcode's frame for this device was not found, so a plain frame is drawn",
     section_devices: "Mobile Emulators",
-    section_devices_help: "Simulators in the device panel",
+    section_devices_help: "Simulators and emulators in the device panel",
     setting_device_frame: "Device frame",
-    setting_device_frame_help: "Draw the device's frame around its screen: the frame Xcode installs for a simulator, or a plain one when there is none.",
+    setting_device_frame_help: mac_or(
+        "Draw the device's frame around its screen: the frame Xcode installs for a simulator, or a plain one when there is none.",
+        "Device frames come from Xcode, so they show only in tern on a Mac.",
+    ),
     setting_device_frame_keywords: "bezel chrome simulator",
     setting_auto_float: "Auto-show floating preview",
     setting_auto_float_help: "Float a device the thread opens over the conversation, and float a live device when its panel tab closes.",
@@ -552,7 +555,10 @@ static KO: Text = Text {
     section_devices: "모바일 에뮬레이터",
     section_devices_help: "에뮬레이터 화면 표시",
     setting_device_frame: "에뮬레이터 프레임",
-    setting_device_frame_help: "에뮬레이터 화면 둘레에 테두리를 그려요. 시뮬레이터는 Xcode에 설치된 테두리를 쓰고 없으면 기본 테두리를 써요.",
+    setting_device_frame_help: mac_or(
+        "에뮬레이터 화면 둘레에 테두리를 그려요. 시뮬레이터는 Xcode에 설치된 테두리를 쓰고 없으면 기본 테두리를 써요.",
+        "에뮬레이터 테두리는 Xcode에서 가져와서 Mac에서 실행한 tern에만 표시돼요.",
+    ),
     setting_device_frame_keywords: "베젤 테두리 기기 시뮬레이터 bezel chrome simulator device",
     setting_auto_float: "화면 자동으로 띄우기",
     setting_auto_float_help: "스레드가 에뮬레이터를 열면 대화 위에 띄워요. 실행 중인 에뮬레이터의 패널 탭을 닫아도 대화 위에 띄워요.",
@@ -1005,3 +1011,21 @@ static KO_MAC_APP: MacAppStrings = MacAppStrings {
     actual_size: "실제 크기",
     reset_view: "보기 초기화",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_frames_are_promised_only_on_a_mac() {
+        for (locale, elsewhere) in [
+            (Locale::English, "only in tern on a Mac"),
+            (Locale::Korean, "Mac에서 실행한 tern에만"),
+        ] {
+            assert_eq!(
+                text(locale).setting_device_frame_help.contains(elsewhere),
+                !cfg!(target_os = "macos")
+            );
+        }
+    }
+}

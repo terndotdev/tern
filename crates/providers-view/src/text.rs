@@ -4,7 +4,8 @@
 
 use gpui_kit::App;
 use tern_core::usage_pace::Standing;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform, mac_or};
+use tern_providers::shell::Shell;
 use tern_providers_interface::provider_status::NoticeKind;
 
 /// The providers' text in the language the window shows.
@@ -196,7 +197,9 @@ pub struct ProviderStrings {
     pub copy_install_command: &'static str,
     pub claude_code_installing: &'static str,
     pub claude_code_looking: &'static str,
-    pub claude_code_not_found: &'static str,
+    /// The installer left no `claude`, and how to install it by hand on a
+    /// server whose commands this shell runs.
+    pub claude_code_not_found: fn(Shell) -> &'static str,
     pub check_again: &'static str,
     pub claude_cli_fix_path: &'static str,
     pub claude_sdk: &'static str,
@@ -393,7 +396,7 @@ static EN: Text = Text {
         sign_out_body: "Running threads that use this sign-in stop. Thread history is kept.",
         run_login: "Sign In in Terminal",
         open_guide: "Open Guide",
-        terminal_placeholder: "Type here and press Return",
+        terminal_placeholder: mac_or("Type here and press Return", "Type here and press Enter"),
         setup_failed: "Setup failed. Try again.",
         runtime: "Runtime",
         runtime_help: "The copy the server installs and runs.",
@@ -444,7 +447,14 @@ static EN: Text = Text {
         copy_install_command: "Copy Command",
         claude_code_installing: "Installing Claude Code in the terminal below. When it finishes, tern looks for it again.",
         claude_code_looking: "Looking for Claude Code…",
-        claude_code_not_found: "The installer ended, but Claude Code was still not found. Check the terminal for what went wrong, then try again. Or install it yourself: with Homebrew, run `brew install --cask claude-code`.",
+        claude_code_not_found: |shell| match shell {
+            Shell::Posix => {
+                "The installer ended, but Claude Code was still not found. Check the terminal for what went wrong, then try again. Or install it yourself: with Homebrew, run `brew install --cask claude-code`."
+            }
+            Shell::PowerShell => {
+                "The installer ended, but Claude Code was still not found. Check the terminal for what went wrong, then try again. Or install it yourself: with WinGet, run `winget install Anthropic.ClaudeCode`."
+            }
+        },
         check_again: "Check Again",
         claude_cli_fix_path: "Claude Code signs in, so correct its path first.",
         claude_sdk: "Claude Agent SDK",
@@ -469,7 +479,10 @@ static EN: Text = Text {
                         "Installing downloads {sdk} from the npm registry onto {server}'s computer."
                     )
                 }
-                None => format!("Installing downloads {sdk} from the npm registry onto this Mac."),
+                None => {
+                    let computer = mac_or("this Mac", "this computer");
+                    format!("Installing downloads {sdk} from the npm registry onto {computer}.")
+                }
             }
         },
         claude_sdk_terms: "Anthropic's Commercial Terms govern its use.",
@@ -518,7 +531,11 @@ static EN: Text = Text {
             Some(version) => format!("Runs {path}. {version}"),
             None => format!("Found {path}."),
         },
-        path_not_absolute: "Use a full path, such as /opt/homebrew/bin/codex.",
+        path_not_absolute: by_platform(
+            "Use a full path, such as /opt/homebrew/bin/codex.",
+            r"Use a full path, such as C:\Tools\codex.exe.",
+            "Use a full path, such as /usr/local/bin/codex.",
+        ),
         path_missing: |path| format!("Nothing at {path}."),
         path_folder: |path| format!("{path} is a folder."),
         path_not_executable: |path| format!("{path} cannot run."),
@@ -700,7 +717,7 @@ static KO: Text = Text {
         sign_out_body: "이 로그인을 쓰는 실행 중인 스레드는 멈춰요. 스레드 기록은 남아요.",
         run_login: "터미널에서 로그인",
         open_guide: "안내 열기",
-        terminal_placeholder: "입력하고 Return을 누르세요",
+        terminal_placeholder: mac_or("입력하고 Return을 누르세요", "입력하고 Enter를 누르세요"),
         setup_failed: "설정하지 못했어요. 다시 시도하세요.",
         runtime: "런타임",
         runtime_help: "서버가 설치하고 실행하는 사본이에요.",
@@ -751,7 +768,14 @@ static KO: Text = Text {
         copy_install_command: "명령어 복사",
         claude_code_installing: "아래 터미널에서 Claude Code를 설치하는 중이에요. 끝나면 tern이 다시 찾아요.",
         claude_code_looking: "Claude Code를 찾는 중…",
-        claude_code_not_found: "설치 프로그램은 끝났지만 Claude Code를 아직 찾지 못했어요. 터미널에서 무엇이 잘못됐는지 확인한 뒤 다시 시도하세요. 직접 설치해도 돼요. Homebrew에서는 `brew install --cask claude-code`를 실행하세요.",
+        claude_code_not_found: |shell| match shell {
+            Shell::Posix => {
+                "설치 프로그램은 끝났지만 Claude Code를 아직 찾지 못했어요. 터미널에서 무엇이 잘못됐는지 확인한 뒤 다시 시도하세요. 직접 설치해도 돼요. Homebrew에서는 `brew install --cask claude-code`를 실행하세요."
+            }
+            Shell::PowerShell => {
+                "설치 프로그램은 끝났지만 Claude Code를 아직 찾지 못했어요. 터미널에서 무엇이 잘못됐는지 확인한 뒤 다시 시도하세요. 직접 설치해도 돼요. WinGet에서는 `winget install Anthropic.ClaudeCode`를 실행하세요."
+            }
+        },
         check_again: "다시 확인",
         claude_cli_fix_path: "로그인하려면 먼저 Claude Code 경로를 고치세요.",
         claude_sdk: "Claude Agent SDK",
@@ -778,7 +802,10 @@ static KO: Text = Text {
                         "설치하면 {sdk} npm 레지스트리에서 {server} 서버의 컴퓨터로 다운받아요."
                     )
                 }
-                None => format!("설치하면 {sdk} npm 레지스트리에서 이 Mac으로 다운받아요."),
+                None => {
+                    let onto = mac_or("이 Mac으로", "이 컴퓨터로");
+                    format!("설치하면 {sdk} npm 레지스트리에서 {onto} 다운받아요.")
+                }
             }
         },
         claude_sdk_terms: "사용에는 Anthropic의 상용 약관(Commercial Terms)이 적용돼요.",
@@ -819,7 +846,11 @@ static KO: Text = Text {
             Some(version) => format!("{path}를 실행해요. {version}"),
             None => format!("{path}를 찾았어요."),
         },
-        path_not_absolute: "/opt/homebrew/bin/codex처럼 전체 경로를 쓰세요.",
+        path_not_absolute: by_platform(
+            "/opt/homebrew/bin/codex처럼 전체 경로를 쓰세요.",
+            r"C:\Tools\codex.exe처럼 전체 경로를 쓰세요.",
+            "/usr/local/bin/codex처럼 전체 경로를 쓰세요.",
+        ),
         path_missing: |path| format!("{path}에 파일이 없어요."),
         path_folder: |path| format!("{path}는 폴더예요."),
         path_not_executable: |path| format!("{path}는 실행할 수 없어요."),
@@ -996,7 +1027,10 @@ pub struct AccountStrings {
 static EN_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude accounts",
     row: "Accounts",
-    section_help: "Keep several Claude accounts, each signed in with Claude Code in a folder of its own, and switch Claude on this Mac between them. Sessions carry on in the account you switch to.",
+    section_help: mac_or(
+        "Keep several Claude accounts, each signed in with Claude Code in a folder of its own, and switch Claude on this Mac between them. Sessions carry on in the account you switch to.",
+        "Keep several Claude accounts, each signed in with Claude Code in a folder of its own, and switch Claude on this computer between them. Sessions carry on in the account you switch to.",
+    ),
     keywords: "claude account accounts switch sign in login limit usage",
     auto_switch: "Switch accounts automatically",
     auto_switch_help: "When Claude hits a usage limit, switch to another account at once and resume the stopped turns. ‘Smart’, below, moves on sooner.",
@@ -1060,7 +1094,10 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     check_rate_limited: "Anthropic asked to wait. These limits are old. Refresh again in a few minutes.",
     check_unavailable: "Claude Code didn’t return limits for it. These limits are old. Refresh again in a few minutes.",
     check_turn_running: "Couldn’t check while a turn runs on this account. These limits are old. Refresh again when it ends.",
-    remote: "Accounts switch only for a server on this Mac. The accounts' folders are on the computer the server runs on.",
+    remote: mac_or(
+        "Accounts switch only for a server on this Mac. The accounts' folders are on the computer the server runs on.",
+        "Accounts switch only for a server on this computer. The accounts' folders are on the computer the server runs on.",
+    ),
     sign_in_again_notice: "tern now keeps each Claude account in a folder of its own and no longer keeps copies of sign-ins, so it deleted the old copies. Sign in once more to the accounts marked 'Needs sign-in' under Claude Code in Settings.",
     switched: |name| format!("Switched Claude to {name}."),
     switched_resuming: |name| {
@@ -1092,7 +1129,10 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     error_still_running: "A Claude turn is still finishing on this account. Remove the account once it ends.",
     error_default: "This account is in Claude Code's own folder. Sign out of it with Claude Code instead.",
     error_save_interrupted: "Could not save Claude accounts. Restart tern to reload the saved list, then try again.",
-    error_no_server: "No server on this Mac is connected to switch. Try again once it connects.",
+    error_no_server: mac_or(
+        "No server on this Mac is connected to switch. Try again once it connects.",
+        "No server on this computer is connected to switch. Try again once it connects.",
+    ),
     error_logout: |error| {
         format!("Claude Code couldn't sign the account's folder out, so tern kept it. {error}")
     },
@@ -1102,7 +1142,10 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
 static KO_ACCOUNTS: AccountStrings = AccountStrings {
     section: "Claude 계정",
     row: "계정",
-    section_help: "Claude 계정마다 Claude Code로 로그인한 폴더를 따로 두고 이 Mac의 Claude가 쓸 계정을 바꿔요. 세션은 바꾼 계정에서 이어져요.",
+    section_help: mac_or(
+        "Claude 계정마다 Claude Code로 로그인한 폴더를 따로 두고 이 Mac의 Claude가 쓸 계정을 바꿔요. 세션은 바꾼 계정에서 이어져요.",
+        "Claude 계정마다 Claude Code로 로그인한 폴더를 따로 두고 이 컴퓨터의 Claude가 쓸 계정을 바꿔요. 세션은 바꾼 계정에서 이어져요.",
+    ),
     keywords: "계정 전환 로그인 한도 사용량 claude account switch",
     auto_switch: "계정 자동 전환",
     auto_switch_help: "Claude가 사용량 한도에 도달하면 바로 다른 계정으로 바꾸고 멈춘 실행을 이어서 해요. 아래 ‘스마트’를 고르면 더 일찍 바꿔요.",
@@ -1166,7 +1209,10 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     check_rate_limited: "요청이 많아 잠시 기다려야 해요. 지난 기록이에요. 몇 분 뒤에 다시 새로고침하세요.",
     check_unavailable: "Claude Code가 한도를 알려 주지 않았어요. 지난 기록이에요. 몇 분 뒤에 다시 새로고침하세요.",
     check_turn_running: "이 계정으로 작업하는 중이라 확인하지 못했어요. 지난 기록이에요. 작업이 끝나면 다시 새로고침하세요.",
-    remote: "계정 전환은 이 Mac에서 실행 중인 서버에서만 할 수 있어요. 계정 폴더는 서버가 실행되는 컴퓨터에 있어요.",
+    remote: mac_or(
+        "계정 전환은 이 Mac에서 실행 중인 서버에서만 할 수 있어요. 계정 폴더는 서버가 실행되는 컴퓨터에 있어요.",
+        "계정 전환은 이 컴퓨터에서 실행 중인 서버에서만 할 수 있어요. 계정 폴더는 서버가 실행되는 컴퓨터에 있어요.",
+    ),
     sign_in_again_notice: "이제 Claude 계정마다 폴더를 따로 쓰고 로그인 정보를 tern에 저장하지 않아요. 그래서 저장해 둔 로그인 정보를 지웠어요. 설정의 Claude Code에서 '로그인 필요'로 표시된 계정에 한 번만 다시 로그인하세요.",
     switched: |name| format!("{name} 계정으로 바꿨어요."),
     switched_resuming: |name| {
@@ -1198,7 +1244,10 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     error_still_running: "이 계정으로 시작한 Claude 실행이 아직 끝나지 않았어요. 끝난 뒤 다시 제거하세요.",
     error_default: "Claude Code 기본 폴더의 계정이에요. Claude Code에서 로그아웃하세요.",
     error_save_interrupted: "Claude 계정을 저장하지 못했어요. tern을 다시 열어 저장된 목록을 불러온 뒤 다시 시도하세요.",
-    error_no_server: "전환할 이 Mac의 서버가 연결되어 있지 않아요. 연결된 뒤 다시 시도하세요.",
+    error_no_server: mac_or(
+        "전환할 이 Mac의 서버가 연결되어 있지 않아요. 연결된 뒤 다시 시도하세요.",
+        "전환할 이 컴퓨터의 서버가 연결되어 있지 않아요. 연결된 뒤 다시 시도하세요.",
+    ),
     error_logout: |error| {
         format!("Claude Code가 계정 폴더에서 로그아웃하지 못해서 계정을 남겨 두었어요. {error}")
     },
@@ -1469,3 +1518,49 @@ static KO_LIMITS: LimitsStrings = LimitsStrings {
     },
     runs_out_early: "이 속도면 재설정 전에 바닥나요.",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_text_names_only_the_system_tern_runs_on() {
+        for (locale, computer, enter) in [
+            (
+                Locale::English,
+                mac_or("this Mac", "this computer"),
+                mac_or("press Return", "press Enter"),
+            ),
+            (
+                Locale::Korean,
+                mac_or("이 Mac", "이 컴퓨터"),
+                mac_or("Return을", "Enter를"),
+            ),
+        ] {
+            let t = text(locale);
+            for line in [
+                t.accounts.section_help.to_owned(),
+                t.accounts.remote.to_owned(),
+                t.accounts.error_no_server.to_owned(),
+                (t.providers.claude_sdk_consent)(None, None),
+            ] {
+                assert!(line.contains(computer), "{line}");
+            }
+            assert!(t.providers.terminal_placeholder.contains(enter));
+            assert!(t.providers.path_not_absolute.contains(by_platform(
+                "/opt/homebrew/bin/codex",
+                r"C:\Tools\codex.exe",
+                "/usr/local/bin/codex"
+            )));
+        }
+    }
+
+    #[test]
+    fn installing_claude_by_hand_follows_the_servers_system() {
+        for locale in [Locale::English, Locale::Korean] {
+            let not_found = text(locale).providers.claude_code_not_found;
+            assert!(not_found(Shell::Posix).contains("`brew install --cask claude-code`"));
+            assert!(not_found(Shell::PowerShell).contains("`winget install Anthropic.ClaudeCode`"));
+        }
+    }
+}

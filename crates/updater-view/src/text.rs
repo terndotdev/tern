@@ -2,7 +2,7 @@
 //! reads.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, mac_or};
 
 /// The updater's text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -129,7 +129,10 @@ pub static EN: Text = Text {
     timed_out: "The installer took too long. Check whether it’s still running before trying again.",
     unsaved: "Save your changes before restarting.",
     unavailable_platform: "Update tern through the same source you installed it from.",
-    unavailable_not_bundled: "Only tern.app updates itself. This copy runs outside the app.",
+    unavailable_not_bundled: mac_or(
+        "Only tern.app updates itself. This copy runs outside the app.",
+        "Update tern through the same source you installed it from.",
+    ),
     unavailable_not_released: "This build is not a release, so it does not update itself.",
     unavailable_unchecked: "tern could not check its own signature. Quit tern and open it again.",
     unavailable_read_only: |folder| {
@@ -214,7 +217,10 @@ pub static KO: Text = Text {
     timed_out: "설치가 오래 걸려요. 설치 프로그램이 종료됐는지 확인한 뒤 다시 시도하세요.",
     unsaved: "변경 내용을 저장한 뒤 다시 시작하세요.",
     unavailable_platform: "처음 설치한 곳에서 tern을 업데이트하세요.",
-    unavailable_not_bundled: "tern.app으로 실행할 때만 업데이트할 수 있어요.",
+    unavailable_not_bundled: mac_or(
+        "tern.app으로 실행할 때만 업데이트할 수 있어요.",
+        "처음 설치한 곳에서 tern을 업데이트하세요.",
+    ),
     unavailable_not_released: "릴리스 빌드가 아니라서 자동으로 업데이트하지 않아요.",
     unavailable_unchecked: "tern의 서명을 확인하지 못했어요. tern을 종료하고 다시 열어 주세요.",
     unavailable_read_only: |folder| {
@@ -267,3 +273,18 @@ pub static KO: Text = Text {
     confirm_ok: "다시 시작",
     later: "나중에",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_mac_is_told_about_the_app_bundle() {
+        for locale in [Locale::English, Locale::Korean] {
+            assert_eq!(
+                text(locale).unavailable_not_bundled.contains("tern.app"),
+                cfg!(target_os = "macos")
+            );
+        }
+    }
+}

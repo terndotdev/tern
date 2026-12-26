@@ -3,6 +3,7 @@
 //! governs how it reads.
 
 use gpui_kit::App;
+use tern_l10n::mac_or;
 
 /// The scheduled tasks' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -142,7 +143,10 @@ static EN: Text = Text {
     hours: "hours",
     next_runs: "Next runs",
     server_zone: |zone| format!("In {zone}, the server's time zone."),
-    local_zone: |zone| format!("In {zone}, this Mac's time zone."),
+    local_zone: |zone| {
+        let computer = mac_or("this Mac", "this computer");
+        format!("In {zone}, {computer}'s time zone.")
+    },
     enabled: "Enabled",
     enabled_help: "A task that is off stays saved but does not run.",
     create: "Create",
@@ -215,7 +219,10 @@ static KO: Text = Text {
     hours: "시간",
     next_runs: "다음 실행",
     server_zone: |zone| format!("서버 시간대인 {zone} 기준이에요."),
-    local_zone: |zone| format!("이 Mac의 시간대인 {zone} 기준이에요."),
+    local_zone: |zone| {
+        let computer = mac_or("이 Mac", "이 컴퓨터");
+        format!("{computer}의 시간대인 {zone} 기준이에요.")
+    },
     enabled: "사용",
     enabled_help: "끄면 작업은 남지만 실행하지 않아요.",
     create: "만들기",
@@ -229,3 +236,18 @@ static KO: Text = Text {
     save: "저장",
     delete_button: "삭제",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_local_time_zone_is_this_computers() {
+        for (t, computer) in [
+            (&EN, mac_or("this Mac", "this computer")),
+            (&KO, mac_or("이 Mac", "이 컴퓨터")),
+        ] {
+            assert!((t.local_zone)("Asia/Seoul").contains(computer));
+        }
+    }
+}
