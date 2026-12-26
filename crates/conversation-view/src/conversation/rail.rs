@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, StyledExt as _, v_flex};
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_ui::look::{self, Lucide};
@@ -18,6 +18,8 @@ use crate::text::t;
 use super::{Conversation, Host, Row};
 
 const STRIP: Pixels = px(28.);
+const MARK_INSET: Pixels = px(2.);
+const REST_LENGTH: f32 = 8.;
 const GAP: Pixels = px(10.);
 const BUTTON: Pixels = px(24.);
 const CARD_WIDTH: Pixels = px(320.);
@@ -198,13 +200,13 @@ impl Motion {
             Some(0) => 24.,
             Some(1) => 16.,
             Some(2) => 10.,
-            _ => 8.,
+            _ => REST_LENGTH,
         };
         let Some((start, lengths)) = &self.start else {
             return target;
         };
         let remaining = (1. - now.duration_since(*start).as_secs_f32() / 0.15).max(0.);
-        let from = lengths.get(mark).copied().unwrap_or(8.);
+        let from = lengths.get(mark).copied().unwrap_or(REST_LENGTH);
         target + (from - target) * remaining * remaining
     }
 
@@ -240,7 +242,7 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
                 };
                 let y = bounds.top() + layout.step * (mark as f32 + 0.5) - px(1.);
                 let dash = Bounds::new(
-                    point(bounds.left() + px(2.), y.round()),
+                    point(bounds.left() + MARK_INSET, y.round()),
                     size(px(motion.length(mark, now)), px(2.)),
                 );
                 window.paint_quad(fill(dash, color).corner_radii(px(1.)));
@@ -279,7 +281,7 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
             }
             let center = rail.hover.as_ref().map(|h| layout.mark(h.y));
             rail.motion.follow(center, layout.marks, Instant::now());
-            let buttons = controls(conversation, area, layout, lit, cx);
+            let buttons = controls(conversation, area, layout, lit, window.rem_size(), cx);
             let mut body = div().size_full().child(buttons);
             if let Some(h) = &conversation.rail.hover {
                 let card = layout.card(h.y, area.size.height);
@@ -290,11 +292,18 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
     )))
 }
 
+// The row button is 1.25rem wide. Move just its glyph so the hit area
+// stays put and the mark can grow to the right without moving the arrow.
+fn arrow_offset(rem: Pixels) -> Pixels {
+    MARK_INSET + px(REST_LENGTH / 2.) - rems(0.625).to_pixels(rem)
+}
+
 fn controls<V: Host>(
     conversation: &Conversation,
     area: Bounds<Pixels>,
     layout: Layout,
     lit: Range<usize>,
+    rem: Pixels,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let rail = &conversation.rail;
@@ -311,13 +320,17 @@ fn controls<V: Host>(
             .invisible()
             .group_hover(GROUP, |s| s.visible())
             .child(
-                look::row_icon_button(name, icon, label)
-                    .disabled(id.is_none())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(id) = &id {
-                            jump(view, id, cx);
-                        }
-                    })),
+                look::row_icon_button(
+                    name,
+                    Icon::new(icon).relative().left(arrow_offset(rem)),
+                    label,
+                )
+                .disabled(id.is_none())
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(id) = &id {
+                        jump(view, id, cx);
+                    }
+                })),
             )
     };
     let strip = div()
@@ -503,7 +516,7 @@ fn preview<V: Host>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, Motion, visible};
+    use super::{Layout, MARK_INSET, Motion, arrow_offset, visible};
     use gpui_kit::{Bounds, Pixels, point, px, size};
     use std::time::{Duration, Instant};
 
@@ -569,6 +582,15 @@ mod tests {
             }
             let all = (0..layout.marks).flat_map(|mark| layout.group(mark, n));
             assert!(all.eq(0..n));
+        }
+    }
+
+    #[test]
+    fn arrows_stay_centered_on_the_resting_mark_at_each_zoom() {
+        let rest = Motion::default().length(0, Instant::now());
+        let axis = MARK_INSET + px(rest / 2.);
+        for (rem, button_width) in [(12., 15.), (16., 20.), (20., 25.)] {
+            assert_eq!(px(button_width / 2.) + arrow_offset(px(rem)), axis);
         }
     }
 
