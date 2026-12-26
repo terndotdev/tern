@@ -3,6 +3,9 @@
 //! use the session portal. Neither request prevents blanking or locking.
 
 use std::collections::HashMap;
+use std::env;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use futures_util::{FutureExt, StreamExt};
 use tokio::time::timeout;
@@ -11,6 +14,7 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{Connection, Proxy};
 
 const POWERDEVIL: &str = "org.kde.Solid.PowerManagement";
+const APP_ID: &str = "io.github.terndotdev.tern";
 const INTERRUPT_SESSION: u32 = 1;
 const DESKTOP: &str = "org.freedesktop.portal.Desktop";
 const SUSPEND: u32 = 4;
@@ -32,6 +36,37 @@ fn plasma(desktop: &str) -> bool {
         .any(|name| name.eq_ignore_ascii_case("KDE"))
 }
 
+fn data_roots<'a>(
+    home: Option<&Path>,
+    data_home: Option<&Path>,
+    data_dirs: Option<&'a OsStr>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let user = data_home
+        .filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .or_else(|| {
+            home.filter(|path| path.is_absolute())
+                .map(|path| path.join(".local/share"))
+        });
+    let system = data_dirs
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| OsStr::new("/usr/local/share:/usr/share"));
+    user.into_iter()
+        .chain(env::split_paths(system).filter(|path| path.is_absolute()))
+}
+
+// Plasma appends ".desktop" to look up the display name and icon. Without
+// that entry it displays the supplied string verbatim, including on servers
+// installed without the desktop app.
+fn plasma_name(mut roots: impl Iterator<Item = PathBuf>) -> &'static str {
+    let entry = format!("applications/{APP_ID}.desktop");
+    if roots.any(|root| root.join(&entry).is_file()) {
+        APP_ID
+    } else {
+        "tern"
+    }
+}
+
 async fn inhibit_plasma() -> zbus::Result<Request> {
     // A dedicated connection also releases the inhibition on cancellation,
     // including a timeout after PowerDevil accepted it but before it replied.
@@ -50,10 +85,19 @@ async fn inhibit_plasma() -> zbus::Result<Request> {
         "org.kde.Solid.PowerManagement.PolicyAgent",
     )
     .await?;
+    let name = tokio::task::spawn_blocking(|| {
+        plasma_name(data_roots(
+            env::var_os("HOME").as_deref().map(Path::new),
+            env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+            env::var_os("XDG_DATA_DIRS").as_deref(),
+        ))
+    })
+    .await
+    .unwrap_or("tern");
     let cookie = agent
         .call(
             "AddInhibition",
-            &(INTERRUPT_SESSION, "tern", "Agents are working"),
+            &(INTERRUPT_SESSION, name, "Agents are working"),
         )
         .await?;
     Ok(Request::Plasma {
@@ -158,5 +202,45 @@ mod tests {
         assert!(!plasma("GNOME"));
         assert!(!plasma("NotKDE"));
         assert!(!plasma(""));
+    }
+
+    #[test]
+    fn plasma_uses_the_desktop_id_only_when_the_entry_is_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let custom = home.join("data");
+        let system = home.join("system");
+        let dirs = env::join_paths([home.join("empty"), system.clone()]).unwrap();
+        let name = |data_home| plasma_name(data_roots(Some(home), data_home, Some(&dirs)));
+        let install = |root: &Path| {
+            let apps = root.join("applications");
+            std::fs::create_dir_all(&apps).unwrap();
+            std::fs::write(
+                apps.join("io.github.terndotdev.tern.desktop"),
+                "[Desktop Entry]\nName=tern\n",
+            )
+            .unwrap();
+        };
+        assert_eq!(name(None), "tern");
+        install(&home.join(".local/share"));
+        assert_eq!(name(None), APP_ID);
+        assert_eq!(name(Some(&custom)), "tern");
+        install(&custom);
+        assert_eq!(name(Some(&custom)), APP_ID);
+        install(&system);
+        assert_eq!(name(Some(&home.join("elsewhere"))), APP_ID);
+    }
+
+    #[test]
+    fn xdg_defaults_and_relative_entries_never_search_the_working_directory() {
+        let defaults = ["/usr/local/share", "/usr/share"].map(PathBuf::from);
+        assert!(data_roots(None, None, None).eq(defaults.clone()));
+        assert!(data_roots(None, None, Some(OsStr::new(""))).eq(defaults));
+        let roots = data_roots(
+            Some(Path::new("/home/test")),
+            Some(Path::new("relative")),
+            Some(OsStr::new("relative::/opt/share")),
+        );
+        assert!(roots.eq(["/home/test/.local/share", "/opt/share"].map(PathBuf::from)));
     }
 }
