@@ -57,6 +57,17 @@ class PackageWindows(unittest.TestCase):
     def test_accepts_the_zip_layout(self):
         validate_bundle(self.bundle)
 
+    def test_setup_uses_the_local_servers_node_minimum(self):
+        scripts = Path(__file__).parent
+        setup = (scripts / "windows-installer.iss").read_text(encoding="utf-8")
+        node = (scripts.parent / "crates/connections/src/node.rs").read_text(encoding="utf-8")
+        floor = re.search(r"const BRIDGE_FLOOR: Version = \((\d+), (\d+), (\d+)\);", node)
+        self.assertIsNotNone(floor)
+        major, minor, patch = floor.groups()
+        self.assertIn(f"PackVersionComponents({major}, {minor}, {patch}, 0)", setup)
+        version = f"{major}.{minor}" + (f".{patch}" if patch != "0" else "")
+        self.assertIn(f"Node.js {version} or later", setup)
+
     def test_start_menu_shortcut_uses_the_shared_windows_app_id(self):
         scripts = Path(__file__).parent
         definition = (scripts / "windows-installer.iss").read_text(encoding="utf-8")

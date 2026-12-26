@@ -6,6 +6,18 @@ Claude adapter and licenses. Setup and removal work without Node. Install
 Node 18.14 or later separately for the desktop app to start the local server.
 Setup does not download Node or start tern.
 
+On the interactive finish page, Setup offers **Download Node.js** if it
+cannot confirm a compatible Node. The link opens the official download page
+only when selected. You can finish without following it and select an
+existing installation in **Settings → Local server**. Silent installs and
+updates skip the check. A shortcut error takes precedence over the offer.
+
+Setup follows the local server's automatic search order on fixed local drives,
+including PATH, nvm-windows, Program Files, mise and Volta. It checks the first
+candidate's Windows file version without running it or reading saved settings.
+A wrapper or a build without version metadata can therefore prompt the offer
+even if it works in tern.
+
 Inno Setup provides a non-elevated install mode, a Start menu shortcut, an
 Installed apps entry, an uninstall log and silent operation. Using these
 features keeps Windows registration and removal in the installer tool and adds
@@ -103,6 +115,8 @@ With `--iscc`, the check compiles throwaway installers that fail the
 recovery or ownership write. It checks refusal before upgrade, exit code
 `10` after a failed ownership write, removal with and without a retry,
 fresh installation and preservation of a shortcut replaced between attempts.
+It also checks Node detection with versioned fixtures, including an older
+Node first on PATH, the minimum supported version, a script shim and nvm.
 The shortcut uses `dev.tern.tern` as its AppUserModelID, matching Windows notifications.
 It leaves the fake data and logs for inspection. Also try the interactive
 installer from a standard-user account on Windows 11, confirm the UAC and

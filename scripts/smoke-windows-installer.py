@@ -56,6 +56,57 @@ def install(exe, log, *options, succeeds=True):
     return result.returncode
 
 
+def check_node_detection(compiler, scratch):
+    # Compile Setup's detector into an empty installer that returns its
+    # decision as an exit code. Copies also serve as versioned PE fixtures.
+    source = (HERE / "windows-installer.iss").read_text(encoding="utf-8")
+    detector = source[source.index("function DriveType("):source.index("procedure DownloadNode(")]
+    script = scratch / "probe.iss"
+    for version in ("18.13.9", "18.14.0"):
+        folder = scratch / f"v{version}"
+        folder.mkdir()
+        script.write_text(f"""[Setup]
+AppName=Node detection test
+AppVersion={version}
+VersionInfoVersion={version}
+SetupArchitecture=x64
+PrivilegesRequired=lowest
+CreateAppDir=no
+Uninstallable=no
+OutputBaseFilename=probe
+[Code]
+{detector}
+function GetCustomSetupExitCode: Integer;
+begin
+  if HasCompatibleNode then Result := 20 else Result := 21;
+end;
+""", encoding="utf-8")
+        subprocess.run([str(compiler), f"/O{scratch}", str(script)], timeout=TIMEOUT, check=True)
+        shutil.copyfile(scratch / "probe.exe", folder / "node.exe")
+
+    old, current = scratch / "v18.13.9", scratch / "v18.14.0"
+    shim = scratch / "shim"
+    shim.mkdir()
+    marker = shim / "executed"
+    (shim / "node.cmd").write_text('@echo ran > "%~dp0executed"\n', encoding="ascii")
+    env = dict(os.environ, PROGRAMFILES=str(scratch), LOCALAPPDATA=str(scratch),
+               APPDATA=str(scratch), PATHEXT=".COM;.EXE;.BAT;.CMD", NVM_SYMLINK="")
+    for path, manager, expected in (
+        ("", "", 21),
+        (f"{old};{current}", "", 21),
+        (f'relative;"{current}"', "", 20),
+        (f"{shim};{current}", "", 21),
+        ("", str(scratch), 20),
+    ):
+        result = subprocess.run(
+            [str(scratch / "probe.exe"), *SILENT, "/SP-"], cwd=scratch, timeout=TIMEOUT,
+            env=dict(env, PATH=path, NVM_HOME=manager),
+        )
+        if result.returncode != expected or marker.exists():
+            raise RuntimeError(f"Node detection failed for PATH={path}, NVM_HOME={manager}: "
+                               f"exit {result.returncode}, shim executed={marker.exists()}")
+
+
 def failure_installer(compiler, bundle, scratch, key, name):
     # Compile a throwaway copy with an overlong registry key component for
     # this write alone. Exercise the real error path without changing ACLs.
@@ -272,6 +323,7 @@ def run(args):
         saved = {path: path.read_bytes() for path in (settings, state)}
 
         if args.iscc:
+            check_node_detection(args.iscc, scratch)
             failure = failure_installer(args.iscc, args.bundle, scratch / "ownership",
                                         "UninstallKey", "ShortcutHash")
             backup_failure = failure_installer(args.iscc, args.bundle, scratch / "backup",
@@ -341,7 +393,7 @@ def main():
     for name in ("old-installer", "old-bundle", "installer", "bundle", "logs"):
         parser.add_argument(f"--{name}", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--disposable-profile", action="store_true", required=True)
-    parser.add_argument("--iscc", type=Path, help="also compile and test a failed shortcut registry write")
+    parser.add_argument("--iscc", type=Path, help="also test Node detection and shortcut registry failures")
     parser.add_argument("--check-script", action="store_true",
                         help="also test install-windows.ps1 beside the old installer using pwsh")
     args = parser.parse_args()
