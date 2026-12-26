@@ -11,6 +11,7 @@ use tern_protocol::thread::ApprovalDecision;
 use crate::{SendAlternate, keymap};
 
 use super::*;
+use composition::Marked;
 
 #[cfg(test)]
 mod carried_tests;
@@ -302,15 +303,18 @@ impl ThreadView {
     /// The alternate send shortcut: during a run, sends the other way from
     /// the setting. Otherwise the key does what it does in the text.
     fn send_alternate(&mut self, _: &SendAlternate, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.conversation.thread.run_under_way()
-            || self.held.field.update(cx, |composer, cx| {
-                composer.marked_text_range(window, cx).is_some()
-            })
-        {
+        let marked = self.marked(window, cx);
+        if !self.conversation.thread.run_under_way() || marked == Some(Marked::Candidate) {
             cx.propagate();
             return;
         }
-        self.send_with(true, window, cx);
+        if marked.is_some() {
+            self.keep_marked(window, cx);
+        }
+        // The field tells of the text it keeps once this returns. Sending
+        // waits for that, as a plain Enter does, so the attachments and a
+        // waiting question's answer match what is sent.
+        cx.defer_in(window, |this, window, cx| this.send_with(true, window, cx));
     }
 
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) {

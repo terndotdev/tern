@@ -113,31 +113,83 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn alternate_send_waits_for_ime_composition(cx: &mut TestAppContext) {
+fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use tern_composer::attachments;
+    use tern_composer::dispatch::FollowUp;
+    use tern_protocol::command::{Command, DispatchMode};
+
     let (view, cx) = thread(cx, Vec::new(), 1);
-    view.update_in(cx, |view, window, cx| {
+    cx.update(|_, cx| {
+        cx.set_global(crate::prefs::Prefs {
+            follow_up: FollowUp::Steer,
+            ..Default::default()
+        });
+        crate::keymap::apply(cx);
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    view.update(cx, |view, cx| {
         view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
         assert!(view.conversation.thread.run_under_way());
-        view.focus_composer(window, cx);
-        view.held.field.update(cx, |composer, cx| {
-            composer.replace_and_mark_text_in_range(None, "한", Some(1..1), window, cx);
+        let sent = sent.clone();
+        cx.subscribe_self(move |_, event: &super::super::ThreadViewEvent, _| {
+            if let super::super::ThreadViewEvent::Send(
+                Command::MessageDispatch {
+                    text,
+                    dispatch_mode,
+                    ..
+                },
+                attached,
+                _,
+            ) = event
+            {
+                sent.borrow_mut()
+                    .push((text.clone(), *dispatch_mode, attached.len()));
+            }
+        })
+        .detach();
+    });
+    let compose = |text: &str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| {
+            view.focus_composer(window, cx);
+            view.held.field.update(cx, |composer, cx| {
+                composer.replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
         });
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
-    view.read_with(cx, |view, cx| {
-        assert_eq!(view.held.field.read(cx).value().to_string(), "한");
-    });
+        cx.run_until_parked();
+    };
+    let press = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(crate::keymap::primary_key!("enter"));
+        view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
+    };
+    let queued = |text: &str| [(text.to_owned(), DispatchMode::QueueAfterActive, 0)];
 
+    compose("한", cx);
+    assert_eq!(press(cx), "");
+    assert_eq!(sent.take(), queued("한"));
+
+    compose("変換", cx);
+    assert_eq!(press(cx), "変換");
+    assert!(sent.borrow().is_empty());
+    assert_eq!(press(cx), "");
+    assert_eq!(sent.take(), queued("変換"));
+
+    // Composed over the chip of a file, it leaves the file behind.
     view.update_in(cx, |view, window, cx| {
+        let attached = &mut view.held.attachments;
+        let id = attached.begin("notes.md", true).id.clone();
+        attached.finish(&id, attachments::attach("notes.md", b"# hi".to_vec()), None);
+        let chip = attached.items()[0].chip();
         view.held.field.update(cx, |composer, cx| {
-            composer.unmark_text(window, cx);
+            composer.set_value(chip.clone(), window, cx);
+            composer.set_selected_range(0..chip.len(), cx);
         });
     });
-    cx.update(|window, cx| window.dispatch_action(Box::new(crate::SendAlternate), cx));
-    view.read_with(cx, |view, cx| {
-        assert!(view.held.field.read(cx).value().to_string().is_empty());
-    });
+    compose("한", cx);
+    assert_eq!(press(cx), "");
+    assert_eq!(sent.take(), queued("한"));
 }
 
 #[gpui_kit::test]
