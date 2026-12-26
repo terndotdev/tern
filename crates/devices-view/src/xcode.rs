@@ -14,12 +14,24 @@ use tern_devices::xcode::{chrome_dirs, pick_developer_dir, xcode_app};
 use crate::prefs;
 use crate::text::t;
 
+/// Settings checks for Xcode on startup even on Windows.
+fn probe(tool: &str) -> Command {
+    let mut command = Command::new(tool);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.stdin(std::process::Stdio::null());
+    command
+}
+
 /// The developer folder of the Xcode to use: the one the user chose, else
 /// `DEVELOPER_DIR`, else the one `xcode-select` chose.
 pub fn developer_dir(chosen: Option<&str>) -> Option<PathBuf> {
     let environment = std::env::var("DEVELOPER_DIR").ok();
     pick_developer_dir(chosen, environment.as_deref(), || {
-        let output = Command::new("xcode-select").arg("-p").output().ok()?;
+        let output = probe("xcode-select").arg("-p").output().ok()?;
         output
             .status
             .success()
@@ -91,7 +103,7 @@ pub fn check(developer_dir: Option<&Path>) -> XcodeCheck {
 /// The version an Xcode app gives, such as `26.2`.
 fn version(app: &Path) -> Option<String> {
     let plist = app.join("Contents/Info.plist");
-    let output = Command::new("plutil")
+    let output = probe("plutil")
         .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
         .arg(&plist)
         .output()
