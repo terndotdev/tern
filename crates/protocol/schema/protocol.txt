@@ -2627,6 +2627,11 @@ type server::OptionKind (read) = one of tagged by "type" {
   "boolean"
   "unknown" and any other
 }
+type server::PreventSleep (read and written) = one of {
+  "off"
+  "pluggedIn"
+  "always"
+}
 type server::ProviderAuth (read) = {
   status: server::AuthStatus
   type?: string | null
@@ -2717,6 +2722,7 @@ type server::ServerProvider (read) = {
   workspaceSnapshots?: array<server::ProviderWorkspaceSnapshot> | null
 }
 type server::ServerSettings (read) = {
+  preventSleep?: server::PreventSleep | null (read by `setting`)
   promptSuggestionsEnabled?: bool
   autoResumeLimitedThreads?: bool
   snoozeLimitedThreads?: bool
@@ -2737,6 +2743,7 @@ type server::ServerSettings (read) = {
   ...: usage::UsageModelPrices
 }
 type server::SettingsPatch (written) = {
+  preventSleep?: server::PreventSleep
   promptSuggestionsEnabled?: bool
   autoResumeLimitedThreads?: bool
   snoozeLimitedThreads?: bool
