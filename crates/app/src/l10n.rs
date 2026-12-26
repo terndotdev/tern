@@ -7,7 +7,7 @@
 //! Text from the server or the agent is shown as it came.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform, mac_or};
 
 use tern_ui::text::locale;
 
@@ -144,13 +144,7 @@ pub static EN: Strings = Strings {
     menu_open_files: "Open Files",
     open_in_tern: "In tern",
     open_with_their_app: "With Their App",
-    open_in_finder: if cfg!(target_os = "macos") {
-        "In Finder"
-    } else if cfg!(target_os = "windows") {
-        "In File Explorer"
-    } else {
-        "In File Manager"
-    },
+    open_in_finder: by_platform("In Finder", "In File Explorer", "In File Manager"),
     open_in_browser: "In Browser",
     menu_open_html_files: "Open HTML Files",
     menu_open_links: "Open Links",
@@ -201,13 +195,16 @@ pub static EN: Strings = Strings {
     section_files: "Files and links",
     section_files_help: "Where files and web links open",
     section_ai: "AI",
-    section_ai_help: "Prompt suggestions, skills, follow-ups and the Mac app tab for agents",
+    section_ai_help: mac_or(
+        "Prompt suggestions, skills, follow-ups and the Mac app tab for agents",
+        "Prompt suggestions, skills and follow-ups",
+    ),
     section_labs: "Labs",
     section_labs_help: "Features that are still taking shape",
     section_shortcuts: "Keyboard shortcuts",
     section_shortcuts_help: "Click a shortcut, then press the new keys",
     setting_theme: "Theme",
-    setting_theme_help: "Light or dark, or as macOS is set.",
+    setting_theme_help: "Light or dark, or as your system is set.",
     setting_theme_keywords: "appearance mode color dark light",
     setting_language: "Language",
     setting_language_help: "The language of tern's own text.",
@@ -231,7 +228,10 @@ pub static EN: Strings = Strings {
     section_integrations_help: "Tools tern runs, such as Git and Docker",
     section_source_control_help: "Choose how the Pull Requests and Issues pages open. Manage GitHub credentials and how tern writes commits and pull requests on this server.",
     section_local_server: "Local server",
-    section_local_server_help: "The server tern runs on this Mac",
+    section_local_server_help: mac_or(
+        "The server tern runs on this Mac",
+        "The server tern runs on this computer",
+    ),
 };
 
 pub static KO: Strings = Strings {
@@ -253,13 +253,7 @@ pub static KO: Strings = Strings {
     menu_open_files: "파일 열기",
     open_in_tern: "tern에서",
     open_with_their_app: "기본 앱으로",
-    open_in_finder: if cfg!(target_os = "macos") {
-        "Finder에서"
-    } else if cfg!(target_os = "windows") {
-        "파일 탐색기에서"
-    } else {
-        "파일 관리자에서"
-    },
+    open_in_finder: by_platform("Finder에서", "파일 탐색기에서", "파일 관리자에서"),
     open_in_browser: "브라우저에서",
     menu_open_html_files: "HTML 파일 열기",
     menu_open_links: "링크 열기",
@@ -308,13 +302,16 @@ pub static KO: Strings = Strings {
     section_files: "파일과 링크",
     section_files_help: "파일과 웹 링크를 여는 곳",
     section_ai: "AI",
-    section_ai_help: "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지, 에이전트의 Mac 앱 조작",
+    section_ai_help: mac_or(
+        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지, 에이전트의 Mac 앱 조작",
+        "다음 프롬프트 제안, 스킬, 실행 중에 보낸 메시지",
+    ),
     section_labs: "실험실",
     section_labs_help: "아직 다듬고 있는 기능이에요",
     section_shortcuts: "키보드 단축키",
     section_shortcuts_help: "단축키를 클릭하고 새 키를 누르세요",
     setting_theme: "테마",
-    setting_theme_help: "라이트나 다크를 고르거나 macOS 설정을 따라요.",
+    setting_theme_help: "라이트나 다크를 고르거나 시스템 설정을 따라요.",
     setting_theme_keywords: "모양 모드 색 다크 라이트 theme",
     setting_language: "언어",
     setting_language_help: "메뉴와 화면에 표시할 언어를 정해요.",
@@ -338,5 +335,26 @@ pub static KO: Strings = Strings {
     section_integrations_help: "Git, Docker 같은 외부 도구",
     section_source_control_help: "풀 리퀘스트와 이슈 페이지를 여는 방식을 정해요. 이 서버에서 GitHub에 연결하고 커밋 메시지와 풀 리퀘스트의 작성 방식을 설정해요.",
     section_local_server: "로컬 서버",
-    section_local_server_help: "tern이 이 Mac에서 실행하는 서버",
+    section_local_server_help: mac_or(
+        "tern이 이 Mac에서 실행하는 서버",
+        "tern이 이 컴퓨터에서 실행하는 서버",
+    ),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_name_only_the_system_tern_runs_on() {
+        for (t, computer) in [
+            (&EN, mac_or("this Mac", "this computer")),
+            (&KO, mac_or("이 Mac", "이 컴퓨터")),
+        ] {
+            assert!(t.section_local_server_help.contains(computer));
+            // Only macOS has the Mac app tab.
+            assert_eq!(t.section_ai_help.contains("Mac"), cfg!(target_os = "macos"));
+            assert!(!t.setting_theme_help.contains("macOS"));
+        }
+    }
+}

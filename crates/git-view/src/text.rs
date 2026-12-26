@@ -6,7 +6,7 @@
 use gpui_kit::App;
 use tern_core::timestamps::Ago;
 use tern_git::git_actions::Summary;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform, mac_or};
 use tern_protocol::git::ActionPhase;
 
 /// The Git views' text in the language the window shows.
@@ -391,7 +391,10 @@ static EN: Text = Text {
         1 => "1 stash".to_owned(),
         count => format!("{count} stashes"),
     },
-    stash_remote: "Stashes need the server on this Mac",
+    stash_remote: mac_or(
+        "Stashes need the server on this Mac",
+        "Stashes need the server on this computer",
+    ),
     stash_remote_hint: "tern runs git in the thread's folder, which it can reach only when the server runs here.",
     stash_not_repo: "This folder isn't a Git repository.",
     stash_no_thread: "Open a thread to see the stashes of its folder.",
@@ -425,14 +428,18 @@ static EN: Text = Text {
     drop_stash_title: "Drop this stash?",
     drop_stash_body: |title| format!("“{title}” will be deleted. This can't be undone."),
     setting_git_cli: "Git CLI path",
-    setting_git_cli_help: if cfg!(windows) {
-        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH and where Git for Windows installs it."
-    } else {
-        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in Homebrew and in /usr/bin."
-    },
+    setting_git_cli_help: by_platform(
+        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in Homebrew and in /usr/bin.",
+        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH and where Git for Windows installs it.",
+        "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in /usr/local/bin and in /usr/bin.",
+    ),
     setting_git_cli_keywords: "git cli path binary stash source control",
     git_cli_found: |version, path| format!("Git {version} at {path}."),
-    git_cli_none: "No git command found. Install the Xcode Command Line Tools, or choose where git is.",
+    git_cli_none: by_platform(
+        "No git command found. Install the Xcode Command Line Tools, or choose where git is.",
+        "No git command found. Install Git for Windows, or choose where git is.",
+        "No git command found. Install git with your package manager, or choose where it is.",
+    ),
     git_choose_prompt: "Choose the git command line tool",
     toggle_changes: "Toggle Changes",
     toggle_pull_request: "Toggle Pull Request",
@@ -464,9 +471,15 @@ static EN: Text = Text {
     github_star_help: "A star helps more people find tern.",
     github_star_star: "Star tern",
     github_star_checking: "Checking whether you starred tern…",
-    github_star_no_server: "This Mac's server isn't connected, so tern can't check your star.",
+    github_star_no_server: mac_or(
+        "This Mac's server isn't connected, so tern can't check your star.",
+        "This computer's server isn't connected, so tern can't check your star.",
+    ),
     github_star_signed_out: "GitHub isn't connected. Connect it in Source Control.",
-    github_star_signed_out_elsewhere: "GitHub isn't connected on this Mac's server. Switch to that server, then connect it in Source Control.",
+    github_star_signed_out_elsewhere: mac_or(
+        "GitHub isn't connected on this Mac's server. Switch to that server, then connect it in Source Control.",
+        "GitHub isn't connected on this computer's server. Switch to that server, then connect it in Source Control.",
+    ),
     github_star_open_source_control: "Open Source Control",
     github_star_starred_title: "Thanks for the star",
     github_star_starred_help: "You starred tern on GitHub.",
@@ -644,7 +657,10 @@ static KO: Text = Text {
     stash_include_untracked: "추적하지 않는 파일 포함",
     stash_confirm: "스태시",
     stash_count: |count| format!("스태시 {count}개"),
-    stash_remote: "서버가 이 Mac에 있을 때만 스태시를 쓸 수 있어요",
+    stash_remote: mac_or(
+        "서버가 이 Mac에 있을 때만 스태시를 쓸 수 있어요",
+        "서버가 이 컴퓨터에 있을 때만 스태시를 쓸 수 있어요",
+    ),
     stash_remote_hint: "tern은 스레드 폴더에서 git을 직접 실행해요. 서버가 다른 컴퓨터에 있으면 그 폴더에 닿지 않아요.",
     stash_not_repo: "이 폴더는 Git 저장소가 아니에요.",
     stash_no_thread: "스레드를 열면 그 폴더의 스태시가 보여요.",
@@ -682,14 +698,18 @@ static KO: Text = Text {
     drop_stash_title: "이 스태시를 삭제할까요?",
     drop_stash_body: |title| format!("“{title}” 스태시가 삭제돼요. 되돌릴 수 없어요."),
     setting_git_cli: "Git CLI 경로",
-    setting_git_cli_help: if cfg!(windows) {
-        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Git for Windows 설치 위치에서 찾아요."
-    } else {
-        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Homebrew, /usr/bin에서 찾아요."
-    },
+    setting_git_cli_help: by_platform(
+        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Homebrew, /usr/bin에서 찾아요.",
+        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Git for Windows 설치 위치에서 찾아요.",
+        "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 /usr/local/bin, /usr/bin에서 찾아요.",
+    ),
     setting_git_cli_keywords: "git cli 경로 명령 실행 파일 stash 스태시 소스 제어",
     git_cli_found: |version, path| format!("{path}에서 Git {version}을 찾았어요."),
-    git_cli_none: "git 명령을 찾지 못했어요. Xcode Command Line Tools를 설치하거나 git 위치를 직접 선택하세요.",
+    git_cli_none: by_platform(
+        "git 명령을 찾지 못했어요. Xcode Command Line Tools를 설치하거나 git 위치를 직접 선택하세요.",
+        "git 명령을 찾지 못했어요. Git for Windows를 설치하거나 git 위치를 직접 선택하세요.",
+        "git 명령을 찾지 못했어요. 패키지 관리자로 git을 설치하거나 git 위치를 직접 선택하세요.",
+    ),
     git_choose_prompt: "git 명령줄 도구를 선택하세요",
     toggle_changes: "변경 사항 보기/숨기기",
     toggle_pull_request: "풀 리퀘스트 보기/숨기기",
@@ -718,9 +738,15 @@ static KO: Text = Text {
     github_star_help: "Star를 누르면 더 많은 사람에게 tern을 알릴 수 있어요.",
     github_star_star: "Star",
     github_star_checking: "Star 상태를 확인하고 있어요…",
-    github_star_no_server: "이 Mac의 서버가 연결되어 있지 않아 Star 상태를 확인할 수 없어요.",
+    github_star_no_server: mac_or(
+        "이 Mac의 서버가 연결되어 있지 않아 Star 상태를 확인할 수 없어요.",
+        "이 컴퓨터의 서버가 연결되어 있지 않아 Star 상태를 확인할 수 없어요.",
+    ),
     github_star_signed_out: "GitHub에 연결되어 있지 않아요. 소스 관리에서 연결하세요.",
-    github_star_signed_out_elsewhere: "이 Mac의 서버가 GitHub에 연결되어 있지 않아요. 그 서버로 전환한 뒤 소스 관리에서 연결하세요.",
+    github_star_signed_out_elsewhere: mac_or(
+        "이 Mac의 서버가 GitHub에 연결되어 있지 않아요. 그 서버로 전환한 뒤 소스 관리에서 연결하세요.",
+        "이 컴퓨터의 서버가 GitHub에 연결되어 있지 않아요. 그 서버로 전환한 뒤 소스 관리에서 연결하세요.",
+    ),
     github_star_open_source_control: "소스 관리 열기",
     github_star_starred_title: "Star를 눌러 주셔서 고마워요",
     github_star_starred_help: "GitHub에서 tern에 Star를 눌렀어요.",
@@ -731,3 +757,44 @@ static KO: Text = Text {
     github_star_star_failed: "Star를 누르지 못했어요. 다시 시도하세요.",
     github_star_retry: "다시 시도",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_text_names_only_the_system_tern_runs_on() {
+        for (locale, computer, package_manager) in [
+            (
+                Locale::English,
+                mac_or("this mac", "this computer"),
+                "package manager",
+            ),
+            (
+                Locale::Korean,
+                mac_or("이 mac", "이 컴퓨터"),
+                "패키지 관리자",
+            ),
+        ] {
+            let t = text(locale);
+            for line in [
+                t.stash_remote,
+                t.github_star_no_server,
+                t.github_star_signed_out_elsewhere,
+            ] {
+                // It starts a sentence in one of them.
+                assert!(line.to_lowercase().contains(computer), "{line}");
+            }
+            assert!(t.git_cli_none.contains(by_platform(
+                "Xcode",
+                "Git for Windows",
+                package_manager
+            )));
+            assert!(t.setting_git_cli_help.contains(by_platform(
+                "Homebrew",
+                "Git for Windows",
+                "/usr/local/bin"
+            )));
+        }
+    }
+}

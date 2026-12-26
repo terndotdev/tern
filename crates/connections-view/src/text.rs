@@ -5,7 +5,7 @@
 use gpui_kit::App;
 use tern_connections::pairing::PairingError;
 use tern_core::transport::ReachError;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform, mac_or};
 
 /// The servers' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -15,14 +15,6 @@ pub fn t(cx: &App) -> &'static Text {
 /// The servers' text in `locale`.
 pub fn text(locale: Locale) -> &'static Text {
     tern_l10n::pick(locale, &EN, &KO)
-}
-
-const fn local_copy(macos: &'static str, other: &'static str) -> &'static str {
-    if cfg!(target_os = "macos") {
-        macos
-    } else {
-        other
-    }
 }
 
 pub struct Text {
@@ -115,36 +107,36 @@ static EN: Text = Text {
         )
     },
     remove: "Remove",
-    local_offer: local_copy(
+    local_offer: mac_or(
         "tern runs a server on this Mac for you.",
         "tern runs a local server.",
     ),
-    local_add: local_copy("Use this Mac", "Use this computer"),
-    local_pair_refused: local_copy(
+    local_add: mac_or("Use this Mac", "Use this computer"),
+    local_pair_refused: mac_or(
         "tern runs the server on this Mac itself, so there's nothing to pair with here. Choose ‘Use this Mac’, or pair with a server on another machine.",
         "You don't need to pair with the server on this computer. Choose ‘Use this computer’ to connect, or pair with a server on another machine.",
     ),
     own_not_started: |reason| {
-        let computer = local_copy("this Mac", "this computer");
+        let computer = mac_or("this Mac", "this computer");
         format!("tern's server on {computer} didn't start: {reason}")
     },
     own_stopped: |status, log| {
-        let computer = local_copy("this Mac", "this computer");
+        let computer = mac_or("this Mac", "this computer");
         format!("tern's server on {computer} keeps stopping ({status}). Its log is in {log}.")
     },
     own_no_node: "Node isn't installed or is too old. Install Node 18.14 or later, or choose it under ‘Local server’ in Settings",
     add_project: "Add project",
     add_project_prompt: "Add",
     folder_up: "Enclosing folder",
-    folder_path_hint: "Type a path that starts with / or ~/.",
+    folder_path_hint: "Type a full path, or one that starts with ~/.",
     no_folders: "No folders here.",
     loading_folders: "Loading folders…",
     setting_node: "Node path",
-    setting_node_help: if cfg!(windows) {
-        "The node command tern's server runs the agents with. Leave it empty to look on PATH, where Node.js installs itself and in mise, nvm and Volta."
-    } else {
-        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta."
-    },
+    setting_node_help: by_platform(
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in Homebrew and in mise, nvm and Volta.",
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, where Node.js installs itself and in mise, nvm and Volta.",
+        "The node command tern's server runs the agents with. Leave it empty to look on PATH, in /usr/local/bin and in mise, nvm and Volta.",
+    ),
     setting_node_keywords: "node nodejs path binary command local server tern-server bridge agents",
     node_found: |version, path| format!("Found Node {version} at {path}."),
     node_too_old: |version, path| {
@@ -220,36 +212,36 @@ static KO: Text = Text {
         )
     },
     remove: "제거",
-    local_offer: local_copy(
+    local_offer: mac_or(
         "tern이 이 Mac에서 서버를 실행해요.",
         "tern이 이 컴퓨터에서 서버를 실행해요.",
     ),
-    local_add: local_copy("이 Mac 사용", "이 컴퓨터 사용"),
-    local_pair_refused: local_copy(
+    local_add: mac_or("이 Mac 사용", "이 컴퓨터 사용"),
+    local_pair_refused: mac_or(
         "이 Mac의 서버는 tern이 직접 실행해서 페어링할 필요가 없어요. ‘이 Mac 사용’을 누르거나 다른 컴퓨터의 서버와 페어링하세요.",
         "이 컴퓨터의 서버는 페어링할 필요가 없어요. ‘이 컴퓨터 사용’을 누르거나 다른 컴퓨터의 서버와 페어링하세요.",
     ),
     own_not_started: |reason| {
-        let computer = local_copy("이 Mac", "이 컴퓨터");
+        let computer = mac_or("이 Mac", "이 컴퓨터");
         format!("{computer}에서 tern 서버를 시작하지 못했어요: {reason}")
     },
     own_stopped: |status, log| {
-        let computer = local_copy("이 Mac", "이 컴퓨터");
+        let computer = mac_or("이 Mac", "이 컴퓨터");
         format!("{computer}의 tern 서버가 계속 멈춰요({status}). 로그는 {log}에 있어요.")
     },
     own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 18.14 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
     add_project: "프로젝트 추가",
     add_project_prompt: "추가",
     folder_up: "상위 폴더",
-    folder_path_hint: "/ 또는 ~/로 시작하는 경로를 입력하세요.",
+    folder_path_hint: "전체 경로나 ~/로 시작하는 경로를 입력하세요.",
     no_folders: "폴더가 없어요.",
     loading_folders: "폴더를 불러오는 중…",
     setting_node: "Node 경로",
-    setting_node_help: if cfg!(windows) {
-        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Node.js 기본 설치 위치, mise, nvm, Volta에서 찾아요."
-    } else {
-        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요."
-    },
+    setting_node_help: by_platform(
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Homebrew, mise, nvm, Volta에서 찾아요.",
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 Node.js 기본 설치 위치, mise, nvm, Volta에서 찾아요.",
+        "tern 서버가 에이전트를 실행할 때 쓰는 node 명령의 위치예요. 비워 두면 PATH와 /usr/local/bin, mise, nvm, Volta에서 찾아요.",
+    ),
     setting_node_keywords: "node nodejs 경로 명령 실행 파일 로컬 서버 tern-server 에이전트",
     node_found: |version, path| format!("{path}에서 Node {version} 버전을 찾았어요."),
     node_too_old: |version, path| {
@@ -269,3 +261,32 @@ static KO: Text = Text {
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_local_server_is_on_this_computer_as_its_system_calls_it() {
+        for (locale, computer) in [
+            (Locale::English, mac_or("this Mac", "this computer")),
+            (Locale::Korean, mac_or("이 Mac", "이 컴퓨터")),
+        ] {
+            let t = text(locale);
+            for line in [
+                t.local_add.to_owned(),
+                t.local_pair_refused.to_owned(),
+                (t.own_not_started)("no port"),
+                (t.own_stopped)("1", "server.log"),
+            ] {
+                assert!(line.contains(computer), "{line}");
+            }
+            // Where tern looks for Node besides `PATH` on each system.
+            assert!(t.setting_node_help.contains(by_platform(
+                "Homebrew",
+                "Node.js",
+                "/usr/local/bin"
+            )));
+        }
+    }
+}

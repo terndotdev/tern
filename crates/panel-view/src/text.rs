@@ -2,7 +2,7 @@
 //! reads.
 
 use gpui_kit::App;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, mac_or};
 
 /// The panel's text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -64,7 +64,10 @@ static EN: Text = Text {
     surface_needs_project: "Available when a project is open.",
     surface_needs_git: "Available for Git repositories.",
     surface_needs_pull_request: "No pull request on this branch yet.",
-    surface_needs_this_mac: "Available for a server on this Mac.",
+    surface_needs_this_mac: mac_or(
+        "Available for a server on this Mac.",
+        "Available for a server on this computer.",
+    ),
     surface_not_in_side_chat: "Not available in a side chat.",
     close: "Close",
     close_tab: "Close Tab",
@@ -91,7 +94,10 @@ static KO: Text = Text {
     surface_needs_project: "프로젝트를 열면 쓸 수 있어요.",
     surface_needs_git: "Git 저장소에서 쓸 수 있어요.",
     surface_needs_pull_request: "이 브랜치에는 아직 풀 리퀘스트가 없어요.",
-    surface_needs_this_mac: "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
+    surface_needs_this_mac: mac_or(
+        "이 Mac에서 실행 중인 서버에서 쓸 수 있어요.",
+        "이 컴퓨터에서 실행 중인 서버에서 쓸 수 있어요.",
+    ),
     surface_not_in_side_chat: "사이드 채팅에서는 쓸 수 없어요.",
     close: "닫기",
     close_tab: "탭 닫기",
@@ -106,3 +112,18 @@ static KO: Text = Text {
     maximize_drawer: "터미널 창 최대화",
     restore_drawer: "터미널 창 크기 복원",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_elsewhere_is_told_from_this_computer() {
+        for (locale, computer) in [
+            (Locale::English, mac_or("this Mac", "this computer")),
+            (Locale::Korean, mac_or("이 Mac", "이 컴퓨터")),
+        ] {
+            assert!(text(locale).surface_needs_this_mac.contains(computer));
+        }
+    }
+}

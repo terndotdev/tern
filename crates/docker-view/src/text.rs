@@ -4,7 +4,7 @@
 
 use gpui_kit::App;
 use tern_docker::Elapsed as Uptime;
-use tern_l10n::Locale;
+use tern_l10n::{Locale, by_platform};
 
 /// The Docker tab's text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -91,18 +91,22 @@ static EN: Text = Text {
     docker: "Docker",
     toggle_docker: "Toggle Docker",
     docker_not_found: "Docker CLI not found",
-    docker_not_found_body: if cfg!(windows) {
-        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop and Rancher Desktop install it. Install Docker Desktop, or choose where docker is."
-    } else {
-        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it. Install Docker Desktop, or choose where docker is."
-    },
+    docker_not_found_body: by_platform(
+        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it. Install Docker Desktop, or choose where docker is.",
+        "tern runs the docker command line tool, and looks for it on PATH and where Docker Desktop and Rancher Desktop install it. Install Docker Desktop, or choose where docker is.",
+        "tern runs the docker command line tool, and looks for it on PATH, in /usr/local/bin and where Rancher Desktop installs it. Install Docker Desktop, or choose where docker is.",
+    ),
     docker_choose_path: "Choose Path…",
     docker_choose_prompt: "Choose the docker command line tool",
     docker_get: "Get Docker Desktop",
     docker_start_failed: "Couldn’t start the Docker tab",
     docker_start_failed_body: "Close other apps to free up resources, then retry.",
     docker_not_running: "Docker is not running",
-    docker_not_running_body: "Start Docker Desktop, Colima or OrbStack, then retry.",
+    docker_not_running_body: by_platform(
+        "Start Docker Desktop, Colima or OrbStack, then retry.",
+        "Start Docker Desktop or Rancher Desktop, then retry.",
+        "Start Docker Desktop or the Docker service, then retry.",
+    ),
     docker_retry: "Retry",
     docker_loading_containers: "Loading containers…",
     docker_no_containers: "No containers",
@@ -154,11 +158,11 @@ static EN: Text = Text {
     },
     docker_take_down: "Take Down",
     setting_docker_cli: "Docker CLI path",
-    setting_docker_cli_help: if cfg!(windows) {
-        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop and Rancher Desktop install it."
-    } else {
-        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it."
-    },
+    setting_docker_cli_help: by_platform(
+        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop, Homebrew, OrbStack and Rancher Desktop install it.",
+        "The docker command the Docker tab runs. Leave it empty to look on PATH and where Docker Desktop and Rancher Desktop install it.",
+        "The docker command the Docker tab runs. Leave it empty to look on PATH, in /usr/local/bin and where Rancher Desktop installs it.",
+    ),
     setting_docker_cli_keywords: "docker cli path binary compose container",
     docker_cli_found: |version, path, running| {
         let engine = if running {
@@ -187,18 +191,22 @@ static KO: Text = Text {
     docker: "Docker",
     toggle_docker: "Docker 보기/숨기기",
     docker_not_found: "Docker CLI를 찾을 수 없어요",
-    docker_not_found_body: if cfg!(windows) {
-        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요."
-    } else {
-        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요."
-    },
+    docker_not_found_body: by_platform(
+        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요.",
+        "tern은 docker 명령줄 도구를 PATH와 Docker Desktop, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요.",
+        "tern은 docker 명령줄 도구를 PATH와 /usr/local/bin, Rancher Desktop의 설치 위치에서 찾아요. Docker Desktop을 설치하거나 docker 위치를 직접 선택하세요.",
+    ),
     docker_choose_path: "경로 선택…",
     docker_choose_prompt: "docker 명령줄 도구를 선택하세요",
     docker_get: "Docker Desktop 받기",
     docker_start_failed: "Docker 탭을 열지 못했어요",
     docker_start_failed_body: "다른 앱을 닫아 여유 메모리를 확보한 뒤 다시 시도하세요.",
     docker_not_running: "Docker가 실행 중이 아니에요",
-    docker_not_running_body: "Docker Desktop, Colima 또는 OrbStack을 실행한 뒤 다시 시도하세요.",
+    docker_not_running_body: by_platform(
+        "Docker Desktop, Colima 또는 OrbStack을 실행한 뒤 다시 시도하세요.",
+        "Docker Desktop이나 Rancher Desktop을 실행한 뒤 다시 시도하세요.",
+        "Docker Desktop이나 Docker 서비스를 실행한 뒤 다시 시도하세요.",
+    ),
     docker_retry: "다시 시도",
     docker_loading_containers: "컨테이너 불러오는 중…",
     docker_no_containers: "컨테이너가 없어요",
@@ -250,11 +258,11 @@ static KO: Text = Text {
     },
     docker_take_down: "제거",
     setting_docker_cli: "Docker CLI 경로",
-    setting_docker_cli_help: if cfg!(windows) {
-        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Rancher Desktop 설치 위치에서 찾아요."
-    } else {
-        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop 설치 위치에서 찾아요."
-    },
+    setting_docker_cli_help: by_platform(
+        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Homebrew, OrbStack, Rancher Desktop 설치 위치에서 찾아요.",
+        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 Docker Desktop, Rancher Desktop 설치 위치에서 찾아요.",
+        "Docker 탭에서 실행할 docker 명령의 위치예요. 비워 두면 PATH와 /usr/local/bin, Rancher Desktop 설치 위치에서 찾아요.",
+    ),
     setting_docker_cli_keywords: "도커 docker cli 경로 compose 컨테이너",
     docker_cli_found: |version, path, running| {
         let engine = if running {
@@ -278,3 +286,27 @@ static KO: Text = Text {
     choose_ellipsis: "선택…",
     reset_to_automatic: "자동으로 되돌리기",
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_help_names_only_what_runs_on_this_system() {
+        for locale in [Locale::English, Locale::Korean] {
+            let t = text(locale);
+            for line in [
+                t.docker_not_found_body,
+                t.docker_not_running_body,
+                t.setting_docker_cli_help,
+            ] {
+                // OrbStack runs only on a Mac.
+                assert_eq!(
+                    line.contains("OrbStack"),
+                    cfg!(target_os = "macos"),
+                    "{line}"
+                );
+            }
+        }
+    }
+}

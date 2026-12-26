@@ -365,7 +365,7 @@ impl AutoSwitching {
         if !seen.automatic {
             Some("automatic switching is off")
         } else if !seen.local {
-            Some("the server is not on this Mac")
+            Some("the server is not on this computer")
         } else if seen.busy {
             Some("another account step is under way")
         } else if !seen.read {
@@ -844,7 +844,7 @@ mod tests {
                     local: false,
                     ..SEEN
                 },
-                "the server is not on this Mac",
+                "the server is not on this computer",
             ),
             (Seen { busy: true, ..SEEN }, "another account step"),
             (

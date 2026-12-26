@@ -23,14 +23,19 @@ use tern_docker::{
 
 use tern_core::tone::Tone;
 use tern_docker::cli::{Docker, Event, Events, Status as CliStatus, Target};
+use tern_l10n::by_platform;
 
 use crate::prefs;
 use crate::text::{Text, t};
 use tern_ui::banner::{self, Banner, Tone as BannerTone};
 use tern_ui::look::{self, Spinner};
 
-/// Where Docker's own page says how to install Docker Desktop on a Mac.
-const INSTALL_URL: &str = "https://docs.docker.com/desktop/setup/install/mac-install/";
+/// Where Docker's own page says how to install Docker Desktop on this system.
+const INSTALL_URL: &str = by_platform(
+    "https://docs.docker.com/desktop/setup/install/mac-install/",
+    "https://docs.docker.com/desktop/setup/install/windows-install/",
+    "https://docs.docker.com/desktop/setup/install/linux/",
+);
 /// How often uptimes are drawn again.
 const CLOCK: Duration = Duration::from_secs(30);
 
