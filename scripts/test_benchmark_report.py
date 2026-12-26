@@ -1,6 +1,6 @@
 """Tests for scripts/benchmark_report.py: when a change counts, and what it refuses
-to compare. And for benchmarks.yml: which two commits a run compares. The results
-are written here, and GitHub's answers are stand-ins.
+to compare. And for ci-benchmarks.yml: which two commits a run compares. The
+results are written here, and GitHub's answers are stand-ins.
 
 usage: python3 scripts/test_benchmark_report.py
 """
@@ -24,7 +24,7 @@ spec = importlib.util.spec_from_file_location("benchmark_report", SCRIPT)
 benchmark_report = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(benchmark_report)
 
-WORKFLOW = SCRIPT.parents[1] / ".github" / "workflows" / "benchmarks.yml"
+WORKFLOW = SCRIPT.parents[1] / ".github" / "workflows" / "ci-benchmarks.yml"
 NAME = "tern-protocol/decode"
 WORKLOAD = "shell-stream/envelope"
 # Samples of ten passes each, so one pass takes 1,000 ns. Their middle half is
@@ -282,7 +282,7 @@ class Refusals(Report):
 
 
 class Revisions(unittest.TestCase):
-    """The step of benchmarks.yml that finds the two commits, against a fake `gh`."""
+    """The step of ci-benchmarks.yml that finds the two commits, against a fake `gh`."""
 
     TEXT = WORKFLOW.read_text(encoding="utf-8")
     STEP = TEXT.split("- name: Find the two commits\n", 1)[1]

@@ -38,8 +38,8 @@ merge commit against its first parent, and a merge queue entry's commit against
 the one it is built on, the entry ahead's or `main`'s head. So an entry selects
 what its own pull request needs, and the queue has to require every entry to pass
 (`diff_range`). Any other event, such as a push to `main`, selects everything. A
-pull request or queue entry that changes nothing but the release version, as Cut
-release's pull request does, needs no job: the release workflow builds and tests
+pull request or queue entry that changes nothing but the release version, as the
+one Release: Cut opens does, needs no job: the release workflow builds and tests
 that commit on its tag. Without `--event`, it reads the changed paths, one per
 line, on standard input. `--all` selects everything. The crates come from
 `cargo metadata`, which it runs only when a crate is selected.
@@ -177,11 +177,12 @@ RULES = [
         ),
         (BRIDGE,),
     ),
-    # The Windows zip and its check run in windows-zip.yml, not in ci.yml.
+    # The Windows package and its check run in ci-windows-package.yml, not in ci.yml.
     # common-lint runs the check's own tests.
     (("scripts/bundle-windows.sh", "scripts/smoke-windows.py"), (LINT,)),
     # The release contract: common-lint runs test_release_workflow.py on the
-    # platform table, the signing scripts and the version bump the Cut release workflow runs.
+    # platform table, the signing scripts and the version bump the Release: Cut
+    # workflow runs.
     (
         (
             ".github/release-platforms.json",
@@ -198,7 +199,7 @@ RULES = [
             ".cargo/*",
             "clippy.toml",
             ".github/workflows/ci.yml",
-            ".github/workflows/macos.yml",
+            ".github/workflows/ci-macos.yml",
             "scripts/ci-changes.py",
             "scripts/ci-rust.sh",
             "scripts/macos_code.py",
@@ -373,7 +374,7 @@ def job_names(selection):
     return [job for job, runs in jobs if runs]
 
 
-# A line Cut release's version bump changes in Cargo.toml or Cargo.lock.
+# A line the version bump of Release: Cut changes in Cargo.toml or Cargo.lock.
 VERSION_LINE = re.compile(r'([+-])version = "(1\.[0-9]{8}\.(?:0|[1-9][0-9]*))"')
 
 

@@ -1,4 +1,4 @@
-name: Windows installer
+name: "Release: Windows"
 
 on:
   workflow_call:

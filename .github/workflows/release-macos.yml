@@ -1,4 +1,4 @@
-name: macOS release
+name: "Release: macOS"
 
 # The macOS producer of the release contract (docs/release.md, "Platform
 # contract"). `build` builds tern.app as scripts/bundle-macos.sh ships it, in

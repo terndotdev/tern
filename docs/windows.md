@@ -4,10 +4,10 @@ Use this page to test a branch on a Windows 11 x86_64 PC without developer tools
 
 ## Get the build
 
-The **Windows zip** workflow (`.github/workflows/windows-zip.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
+The **CI: Windows package** workflow (`.github/workflows/ci-windows-package.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
 
 - It runs by itself on a pull request that changes how the folder or installer is made.
-- For any other branch, run it by hand: `gh workflow run windows-zip.yml --ref <branch>`, or **Run workflow** in Actions.
+- For any other branch, run it by hand: `gh workflow run ci-windows-package.yml --ref <branch>`, or **Run workflow** in Actions.
 
 Both programs carry the C runtime, which the script links in, so the PC needs no Visual C++ Redistributable.
 

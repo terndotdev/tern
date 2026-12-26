@@ -12,7 +12,7 @@
 # person would get: tern.app alone, the same files as the app it was packed
 # from, the given version, arm64 code, a valid signature and nothing of the
 # Claude Agent SDK, which tern does not redistribute (#763).
-# The macOS release workflow runs it after the app's smoke test passes, and
+# The Release: macOS workflow runs it after the app's smoke test passes, and
 # again on the signed app (.github/workflows/release-macos.yml,
 # scripts/sign-macos-release.sh).
 #

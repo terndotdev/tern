@@ -1,7 +1,7 @@
-name: Benchmarks
+name: "CI: Benchmarks"
 
-# Says whether a change made tern faster or slower (docs/ci.md, "Benchmarks
-# workflow"): it builds the revision before the change (the reference, A) and
+# Says whether a change made tern faster or slower (docs/ci.md, "CI:
+# Benchmarks"): it builds the revision before the change (the reference, A) and
 # the one after it (the candidate, B) on the same runner, runs the benchmarks of
 # both by turns and reports the difference, on macOS, Linux and Windows alike.
 # Each system compares its own two builds, and no two systems are compared.

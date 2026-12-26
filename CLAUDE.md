@@ -63,7 +63,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - Versions are `1.YYYYMMDD.N`: the release date in Korea (KST), then the release count for that day starting at 0, so a same-day fix after `1.20261212.0` is `1.20261212.1`. Tags add a `v` prefix (`v1.20261212.0`).
 - Releases go out on Saturdays (KST). Each has a milestone named for its version, which holds the issues planned for it (`CONTRIBUTING.md`, "Issues").
 - Releases are tagged on `main`, with no release branches. How a release is cut, and how the macOS app is signed before and after notarization ends in March 2027, are in `docs/release.md`.
-- Bump with **Cut release** in Actions, which runs `./scripts/bump-version.sh` and opens the release pull request (`docs/release.md`). The script updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
+- Bump with **Release: Cut** in Actions, which runs `./scripts/bump-version.sh` and opens the release pull request (`docs/release.md`). The script updates `Cargo.toml` and `Cargo.lock`. Do not edit the version by hand.
 - `.github/workflows/release.yml` smoke-tests the macOS bundle, Linux packages and Windows installer on manual runs from `main` without uploading. On a validated tag all three platforms must pass testing and checksum signing before the workflow publishes the latest release. Approval of the `release` environment is the last human step. A release that lacks a platform goes out as a prerelease, since the README links to every platform's installer in the latest release. Keep what `install-linux.sh` downloads pinned to the tag ([release workflow](docs/ci.md#release-workflow)). `./scripts/bundle-macos.sh --install` builds and copies `tern.app` to `/Applications` locally.
 
 ## Git

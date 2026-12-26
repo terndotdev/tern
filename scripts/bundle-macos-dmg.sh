@@ -9,7 +9,7 @@
 #   version, arm64 code and a valid signature;
 # - nothing of the Claude Agent SDK is in it, which tern does not
 #   redistribute (#763).
-# The macOS release workflow runs it after the app's smoke test passes, and
+# The Release: macOS workflow runs it after the app's smoke test passes, and
 # again on the signed app (.github/workflows/release-macos.yml,
 # scripts/sign-macos-release.sh, docs/ci.md).
 #

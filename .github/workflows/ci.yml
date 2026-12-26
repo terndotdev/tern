@@ -16,8 +16,8 @@ on:
 
 # A new push to a pull request or to `main` cancels its older run. Each queue
 # entry has a ref of its own, named by its pull request and base, so entries
-# never cancel each other. merge-queue-cleanup.yml cancels the run of an entry
-# the queue destroyed.
+# never cancel each other. repo-merge-queue-cleanup.yml cancels the run of an
+# entry the queue destroyed.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -193,7 +193,7 @@ jobs:
       - if: env.DOC_CRATES != ''
         run: ./scripts/ci-rust.sh doc "$DOC_CRATES"
 
-  # The affected crates of both sides on macOS, in one job (macos.yml), with
+  # The affected crates of both sides on macOS, in one job (ci-macos.yml), with
   # the same checks as on Linux, which compile every cfg(target_os = "macos")
   # block. GitHub's macOS runners are scarce, so it takes one runner instead
   # of three, a pull request runs it only when it changes code only macOS
@@ -203,7 +203,7 @@ jobs:
   macos:
     needs: changes
     if: needs.changes.outputs.macos == 'true' && github.event_name != 'merge_group'
-    uses: ./.github/workflows/macos.yml
+    uses: ./.github/workflows/ci-macos.yml
     with:
       client: ${{ needs.changes.outputs.client }}
       client-doc: ${{ needs.changes.outputs.client-doc }}
@@ -437,7 +437,7 @@ jobs:
     if: >-
       !cancelled() && needs.macos-recovery.result == 'success' &&
       needs.macos-recovery.outputs.job-id != ''
-    uses: ./.github/workflows/macos.yml
+    uses: ./.github/workflows/ci-macos.yml
     with:
       client: ${{ needs.changes.outputs.client }}
       client-doc: ${{ needs.changes.outputs.client-doc }}

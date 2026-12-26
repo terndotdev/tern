@@ -1,4 +1,4 @@
-"""Tests for merge-queue-cleanup.yml: which CI runs it cancels once their queue
+"""Tests for repo-merge-queue-cleanup.yml: which CI runs it cancels once their queue
 entries are gone, and what it says when GitHub refuses, without GitHub.
 
 usage: python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/merge-queue-cleanup.yml"
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/repo-merge-queue-cleanup.yml"
 # The last step's code, which runs to the end of the file.
 CODE = compile(textwrap.dedent(WORKFLOW.read_text().rsplit("        run: |\n", 1)[1]), str(WORKFLOW), "exec")
 RUNS = "repos/example/tern/actions/workflows/ci.yml/runs?event=merge_group&per_page=100"

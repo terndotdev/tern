@@ -2,7 +2,7 @@
 
 tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
 
-The [Benchmarks workflow](ci.md#benchmarks-workflow) compares two builds on macOS, Linux and Windows, by hand. No pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
+The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand. No pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
 
 ## Running a benchmark
 
@@ -28,7 +28,7 @@ scripts/cargo-slot cargo bench --locked -p tern-protocol --bench decode
 
 ## Comparing two builds
 
-To see what a change did on all three systems, start the [Benchmarks workflow](ci.md#benchmarks-workflow) with the change's branch. It runs the same two scripts as this does on one computer, given a checkout of the build before the change (A, the reference) and one of the build after it (B, the candidate):
+To see what a change did on all three systems, start the [CI: Benchmarks workflow](ci.md#ci-benchmarks) with the change's branch. It runs the same two scripts as this does on one computer, given a checkout of the build before the change (A, the reference) and one of the build after it (B, the candidate):
 
 ```sh
 git worktree add --detach ../tern-before "$(git merge-base origin/main HEAD)"

@@ -11,7 +11,7 @@ It reads the layer tags check-layers.py reads, and stamps the commit it drew.
     scripts/crate-map.py <out.svg>
 
 CI draws it on each push to main and keeps it on the `crate-map` branch, where
-the README shows it (.github/workflows/crate-map.yml).
+the README shows it (.github/workflows/repo-crate-map.yml).
 """
 
 import html

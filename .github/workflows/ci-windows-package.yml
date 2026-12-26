@@ -1,17 +1,17 @@
-name: Windows zip
+name: "CI: Windows package"
 
 # Builds tern for Windows as a folder that runs where it is unpacked, checks
 # it, and keeps it as an artifact for a try on a Windows PC (docs/windows.md).
 # The two test installers use this same build. A release build takes longer
 # than CI's jobs, so it runs by hand on the branch to try (`gh workflow run
-# windows-zip.yml --ref <branch>`), and by itself only for a pull request that
-# changes how the zip or installer is made.
+# ci-windows-package.yml --ref <branch>`), and by itself only for a pull request
+# that changes how the package or installer is made.
 on:
   workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
-      - ".github/workflows/windows-zip.yml"
+      - ".github/workflows/ci-windows-package.yml"
       - "crates/app/build.rs"
       - "crates/app/windows/**"
       - "scripts/bundle-windows.sh"
@@ -24,14 +24,14 @@ on:
       - ".github/workflows/release-windows.yml"
 
 concurrency:
-  group: windows-zip-${{ github.ref }}
+  group: ci-windows-package-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  zip:
+  package:
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-zip
+          shared-key: windows-package
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v7
         with:
