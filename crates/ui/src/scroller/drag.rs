@@ -1,111 +1,109 @@
-//! A single pointer event can cross an unmeasured reply. Resolve nearby
-//! destinations by row and offset before painting, even when motion events
-//! arrived together. Far seeks still use the list's index of height hints.
+//! Keep one map from the thumb to logical rows for the whole drag. A
+//! layout on the way to a destination must not change which row it is.
+//! Only the fraction within the target row needs its actual height.
 
 use gpui_kit::*;
 
+use super::RowEstimate;
 use super::scrollbar::Range;
 
-// Bound the extra layout work independently of the history length. Reuse
-// this run for subsequent inputs until the reader leaves it.
-const RUN: usize = 16;
-
-#[derive(Clone, Copy)]
 pub(super) struct Drag {
     thumb: Range,
     list: Range,
-    start: usize,
-    prefix: Pixels,
-    heights: [Pixels; RUN],
-    count: usize,
-}
-
-fn row(index: usize) -> ListOffset {
-    ListOffset {
-        item_ix: index,
-        offset_in_item: px(0.),
-    }
+    // The leading edge of each row, then the end of the last row.
+    edges: Vec<Pixels>,
 }
 
 impl Drag {
-    pub(super) fn measure(
+    pub(super) fn new(
         list: &ListState,
         thumb: Range,
-        up: bool,
         first: usize,
-        padding: Pixels,
-        mut height: impl FnMut(usize) -> Pixels,
+        estimate: Option<&RowEstimate>,
+        height: &mut impl FnMut(usize) -> Pixels,
     ) -> Self {
         let anchor = list.logical_scroll_top();
-        let current = -list.scroll_px_offset_for_scrollbar().y;
-        let start = if up {
-            anchor.item_ix.saturating_sub(RUN - 1)
-        } else {
-            anchor.item_ix
-        }
-        .max(first);
-        let end = (start + RUN).min(list.item_count());
-        // Query the index at the boundaries, before replacing the hints
-        // inside the run. Only the final destination is painted.
-        let offset = |index| {
-            list.scroll_to(row(index));
-            -list.scroll_px_offset_for_scrollbar().y
-        };
-        // On prepend the old first row loses its padding. The bottom
-        // of its new predecessor now occupies those pixels.
-        let origin = if first == 0 {
-            px(0.)
-        } else {
-            offset(first) - padding
-        };
-        let suffix = list.max_offset_for_scrollbar().y - offset(end);
-        let prefix = offset(start) - origin;
-        let mut heights = [px(0.); RUN];
-        let mut total = prefix;
-        let mut top = current - origin;
-        for index in start..end {
-            if index == anchor.item_ix {
+        let viewport = list.viewport_bounds().size;
+        let mut edges = Vec::with_capacity(list.item_count() - first + 1);
+        let mut total = px(0.);
+        // Lists without text hints get a bounded sample around the reader.
+        let start = anchor.item_ix.saturating_sub(15);
+        let mut top = px(0.);
+        for index in first..list.item_count() {
+            edges.push(total);
+            let h = if index == anchor.item_ix {
                 top = total + anchor.offset_in_item;
-            }
-            let h = list
-                .bounds_for_item(index)
-                .map_or_else(|| height(index), |b| b.size.height);
-            heights[index - start] = h;
-            total += h;
+                height(index)
+            } else if let Some(estimate) = estimate {
+                estimate(index, viewport.width)
+            } else if (start..start + 16).contains(&index) {
+                height(index)
+            } else {
+                px(100.)
+            };
+            total += h.max(px(1.));
         }
-        let max = (total + suffix).max(px(0.));
+        edges.push(total);
+        // At the tail we already know the last possible top. Otherwise
+        // walk just the last viewport to find it in the same coordinates.
+        let max = if list.is_following_tail() {
+            top
+        } else {
+            let mut left = viewport.height;
+            let mut bottom = px(0.);
+            for i in (0..edges.len() - 1).rev() {
+                let h = height(first + i);
+                if h >= left && h > px(0.) {
+                    bottom = edges[i] + (edges[i + 1] - edges[i]) * (1. - left / h);
+                    break;
+                }
+                left -= h;
+            }
+            bottom.max(top)
+        };
         Self {
             thumb,
-            list: Range {
-                top: top.clamp(px(0.), max),
-                max,
-            },
-            start,
-            prefix,
-            heights,
-            count: end - start,
+            list: Range { top, max },
+            edges,
         }
     }
 
-    pub(super) fn seek(self, list: &ListState, thumb: Pixels) -> bool {
-        let mut offset = self.thumb.map(thumb, self.list) - self.prefix;
+    pub(super) fn seek(
+        &self,
+        list: &ListState,
+        thumb: Pixels,
+        first: usize,
+        padding: Pixels,
+        height: &mut impl FnMut(usize) -> Pixels,
+    ) {
+        let target = self.thumb.map(thumb, self.list);
+        let index = self
+            .edges
+            .partition_point(|edge| *edge <= target)
+            .saturating_sub(1)
+            .min(self.edges.len() - 2);
+        let row = first + index;
+        let fraction = (target - self.edges[index]) / (self.edges[index + 1] - self.edges[index]);
+        let h = height(row);
+        // When a page lands the former first row loses its top padding.
+        // Those pixels now belong to the end of its new predecessor.
+        let inset = if first > 0 && index == 0 {
+            padding
+        } else {
+            px(0.)
+        };
+        let mut offset = (h + inset) * fraction - inset;
+        let mut item_ix = row;
         if offset < px(0.) {
-            list.scroll_to(row(self.start));
-            list.scroll_by(offset);
-            return false;
+            // scroll_by would use an estimate for this newly loaded row.
+            item_ix -= 1;
+            offset += height(item_ix);
         }
-        for (index, height) in self.heights[..self.count].iter().enumerate() {
-            if offset < *height {
-                list.scroll_to(ListOffset {
-                    item_ix: self.start + index,
-                    offset_in_item: offset,
-                });
-                return true;
-            }
-            offset -= *height;
-        }
-        list.scroll_to(row(self.start + self.count));
-        list.scroll_by(offset);
-        false
+        // Ignore rounding noise around a half-pixel when converting from
+        // the kit's content extent through the estimated extent to a row.
+        list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: (offset.max(px(0.)) * 64.).round() / 64.,
+        });
     }
 }

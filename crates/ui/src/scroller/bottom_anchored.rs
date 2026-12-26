@@ -6,10 +6,14 @@ use super::{ScrollbarMoves, ScrollerState};
 /// The list stays top-aligned so its scroll anchors and row bounds agree.
 pub(super) fn bottom_anchored_list(
     state: Entity<ScrollerState>,
+    estimate: Option<Box<super::RowEstimate>>,
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
+            state.update(cx, |state, _| {
+                state.row_width = (bounds.size.width - window.rem_size() * 1.5).max(px(0.));
+            });
             let scroller = state.read(cx);
             let list_state = scroller.list_state.clone();
             let count = list_state.item_count();
@@ -70,13 +74,19 @@ pub(super) fn bottom_anchored_list(
                 list_state.scroll_to(top);
             }
             let scrollbar = ScrollbarMoves::of(state.read(cx));
-            scrollbar.before_layout(bounds.size, padding, |index| {
+            let mut target = None;
+            scrollbar.before_layout(bounds.size, padding, estimate.as_deref(), |index| {
                 let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
-                render_row(index, window, cx)
-                    .layout_as_root(space, window, cx)
-                    .height
+                let mut row = render_row(index, window, cx);
+                let height = row.layout_as_root(space, window, cx).height;
+                // The last row sought is also the first one the list draws.
+                target = Some((index, row));
+                height
             });
             let mut list = list(list_state, move |index, window, cx| {
+                if let Some((_, row)) = target.take_if(|(ix, _)| *ix == index) {
+                    return row;
+                }
                 if let Some((_, row)) = previous.take_if(|(ix, _)| *ix == index) {
                     return row;
                 }

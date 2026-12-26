@@ -501,6 +501,28 @@ pub fn fold_source<V: Host>(
     }
 }
 
+// Determine the fold before placing the row. Otherwise the first frame
+// uses the full height and the next one moves the reader when it folds.
+pub(super) fn body_height<V: Host>(
+    text: &SharedString,
+    lane: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let width = (lane * 0.8 - window.rem_size() * 1.5).max(px(1.));
+    let mut body = div()
+        .w(width)
+        .text_sm()
+        .line_height(relative(1.625))
+        .whitespace_normal()
+        .child(user_text::<V>(text, &[], cx))
+        .into_any_element();
+    f32::from(
+        body.layout_as_root(size(width.into(), AvailableSpace::MinContent), window, cx)
+            .height,
+    )
+}
+
 /// The user's words as typed, with each file mention shown by its file's
 /// name on a chip-like fill, as upstream draws it.
 /// A message of the user's as typed, its mentions named, with `found`, the
