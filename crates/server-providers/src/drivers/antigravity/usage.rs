@@ -13,6 +13,10 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Value, json};
+use tern_server_acp_antigravity::usage_environment;
+pub(super) use tern_server_acp_antigravity::usage_environment::{
+    local_environment, managed_environment,
+};
 use tern_server_paths::access::make_private_all;
 use tokio::io::AsyncReadExt;
 
@@ -26,19 +30,6 @@ const MONTH_MINS: u64 = 30 * 24 * 60;
 const USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_STDOUT: u64 = 512 * 1024;
 const MAX_STDERR: u64 = 16 * 1024;
-
-/// `STRIPPED_MANAGED_USAGE_ENV_KEYS`, compared in upper case.
-const STRIPPED_MANAGED_KEYS: [&str; 9] = [
-    "ELECTRON_RUN_AS_NODE",
-    "CHROME_CRASHPAD_PIPE_NAME",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GEMINI_HOME",
-    "AGY_ACP_FORCE_FILE_STORAGE",
-    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
-    "AGY_CLI_DISABLE_AUTO_UPDATE",
-];
 
 fn pattern(source: &'static str) -> Regex {
     #[expect(
@@ -344,14 +335,7 @@ pub(crate) async fn probe_usage(
         let Some(home) = temporary_home(profile.directory.as_deref(), &token) else {
             return failed();
         };
-        let path = home.path().display().to_string();
-        env.insert("HOME".into(), path.clone());
-        env.insert("USERPROFILE".into(), path);
-        env.insert(
-            "GEMINI_HOME".into(),
-            home.path().join(".gemini").display().to_string(),
-        );
-        env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
+        usage_environment::use_token_profile(&mut env, home.path());
         _home = Some(home);
     }
     let run = async {
@@ -408,39 +392,6 @@ fn temporary_home(directory: Option<&Path>, token: &[u8]) -> Option<tempfile::Te
     make_private_all(&cli).ok()?;
     write_new(&cli.join("antigravity-oauth-token"), token, 0o600).ok()?;
     Some(home)
-}
-
-/// `localUsageEnvironment`: the user's agy reads its own sign-in; with tern's Keychain use off,
-/// from its file.
-pub(crate) fn local_environment(
-    base: &HashMap<String, String>,
-    home: &Path,
-) -> HashMap<String, String> {
-    let mut env = tern_server_acp_antigravity::local::local_agy_environment(base);
-    if base.get("TERN_KEYCHAIN").map(String::as_str) == Some("off") {
-        env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
-    }
-    env.insert("HOME".into(), home.display().to_string());
-    env
-}
-
-/// `managedUsageEnvironment`: the managed profile's sign-in, read from its file.
-pub(crate) fn managed_environment(base: &HashMap<String, String>) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = base
-        .iter()
-        .filter(|(key, _)| !STRIPPED_MANAGED_KEYS.contains(&key.to_uppercase().as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    let ssh = base
-        .get("SSH_CONNECTION")
-        .filter(|value| !value.is_empty())
-        .cloned()
-        .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".into());
-    env.insert("SSH_CONNECTION".into(), ssh);
-    env.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into());
-    env.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into());
-    env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
-    env
 }
 
 #[cfg(test)]

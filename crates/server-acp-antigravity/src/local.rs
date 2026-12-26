@@ -57,10 +57,7 @@ pub fn antigravity_instance(
     let environment = merge_instance_environment(&entry["environment"], host);
     let home_directory = PathBuf::from(programs::home(host).unwrap_or_default());
     let user_home = user_home(&environment, &home_directory);
-    let gemini_home = match environment.get("GEMINI_HOME").map(|home| home.trim()) {
-        Some(home) if !home.is_empty() => PathBuf::from(home),
-        _ => user_home.join(".gemini"),
-    };
+    let gemini_home = gemini_home(&environment, &user_home);
     let binary_path = expand_home_path(
         config["binaryPath"].as_str().unwrap_or_default().trim(),
         &home_directory,
@@ -71,6 +68,14 @@ pub fn antigravity_instance(
         binary_path,
         gemini_home,
     })
+}
+
+/// The CLI and the existing-mode sign-in check must use the same profile.
+pub fn gemini_home(environment: &HashMap<String, String>, user_home: &Path) -> PathBuf {
+    match environment.get("GEMINI_HOME").map(|home| home.trim()) {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => user_home.join(".gemini"),
+    }
 }
 
 /// `resolveAntigravityUserHome`.
