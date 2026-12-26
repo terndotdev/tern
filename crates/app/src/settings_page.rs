@@ -10,6 +10,7 @@ mod custom_hooks;
 mod custom_skills;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
+mod power;
 mod search;
 mod shortcuts;
 mod source_control;
@@ -20,7 +21,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_connections::servers::ServerProject;
-use tern_protocol::server::{PreventSleep, ServerSettings, SettingsPatch};
+use tern_protocol::server::{ServerSettings, SettingsPatch};
 
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
@@ -1061,35 +1062,7 @@ impl SettingsPage {
                 );
             }
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
-            Item::PreventSleep => match server_settings(cx).and_then(|s| s.prevent_sleep) {
-                Some(mode) => look::picker(
-                    "prevent-sleep",
-                    vec![
-                        (PreventSleep::Off, t.sleep_off.into()),
-                        (PreventSleep::PluggedIn, t.sleep_plugged_in.into()),
-                        (PreventSleep::Always, t.sleep_always.into()),
-                    ],
-                    mode,
-                    |mode, cx| {
-                        workspace::update_server_settings(
-                            SettingsPatch {
-                                prevent_sleep: Some(mode),
-                                ..Default::default()
-                            },
-                            cx,
-                        )
-                    },
-                ),
-                None => div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if server_settings(cx).is_some() {
-                        t.sleep_unsupported
-                    } else {
-                        t.not_connected
-                    })
-                    .into_any_element(),
-            },
+            Item::PreventSleep => return power::row(cx),
             Item::GitCli => return self.git_cli.clone().into_any_element(),
             Item::DockerCli => return self.docker_cli.clone().into_any_element(),
             Item::NodePath => return self.node.clone().into_any_element(),
