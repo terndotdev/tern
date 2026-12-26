@@ -2,10 +2,10 @@
 //! server: `cargo run -p tern-conversation-view --example images`. A click
 //! on an image opens the viewer among the others, and a right click opens
 //! the image's menu, as in a thread. The answer shows images on a line of
-//! their own, in a table's cells and inside a sentence, read from files the
-//! example writes to a folder of its own under the temporary folder, and one
-//! whose file is missing. The second file is an SVG, drawn with its code a
-//! toggle away.
+//! their own, right under a label, after a caption, in a table's cells and
+//! inside a sentence, read from files the example writes to a folder of its
+//! own under the temporary folder, and one whose file is missing. The second
+//! file is an SVG, drawn with its code a toggle away.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -27,7 +27,11 @@ const ANSWER: &str = "The loop reads each line and prints it:\n\n\
 | | Light | Dark |\n| --- | --- | --- |\n\
 | First thread | ![](<light (1).png>) | ![Dark](dark.png) |\n\
 | Missing | ![gone.png](gone.png) | ![](gone.png) |\n\n\
-See ![](<light (1).png>) here, inside a sentence.\n\n![Dark](dark.png)\n";
+See ![](<light (1).png>) here, inside a sentence.\n\n![Dark](dark.png)\n\n\
+Before\n![Light](<light (1).png>)\n\n\
+After the change, both themes\n![Light](<light (1).png>)\n![Dark](dark.png)\n\n\
+A caption, then its screenshot ![Dark](dark.png)\n\n\
+![Light](<light (1).png>)\nText on the line after the image.\n";
 
 /// The folder the answer's images are written to and read from.
 fn answer_folder() -> std::path::PathBuf {
@@ -221,6 +225,7 @@ impl Render for Example {
             .markdown_block_renderer(code_block::NAME, move |node, window, cx| {
                 code_block::render(&message, node, Extras::default(), window, cx)
             })
+            .markdown_image_lines(true)
             .plugin(images::InlineMedia::new(media.clone()))
             .markdown_block_parser(images::parse_media)
             .markdown_block_renderer(images::MEDIA, move |node, window, cx| {

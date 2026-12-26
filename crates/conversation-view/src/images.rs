@@ -631,9 +631,9 @@ fn open_externally(item: &ViewerItem, image: Arc<Image>, window: AnyWindowHandle
 /// Where the viewer's image frame was last drawn, in window coordinates.
 pub type FrameBounds = Rc<Cell<Bounds<Pixels>>>;
 
-/// The name images on lines of their own parse under, which the
-/// conversation draws as media rather than as text. Images among text and
-/// in a table's cells are [`InlineMedia`]'s.
+/// The name a paragraph of images alone parses under, which the
+/// conversation draws as media rather than as text. Images in a paragraph
+/// with text and in a table's cells are [`InlineMedia`]'s.
 pub const MEDIA: &str = "tern-media";
 
 /// An image of an answer, as written.
@@ -844,16 +844,17 @@ fn unavailable(id: SharedString, alt: &SharedString, muted: Hsla) -> Stateful<Di
         .when(!alt.is_empty(), |this| this.child(alt.clone()))
 }
 
-/// The name images among text or in a table's cell parse under, which the
-/// conversation draws as it draws media.
+/// The name images in a paragraph with text or in a table's cell parse
+/// under, which the conversation draws as it draws media.
 pub const INLINE_MEDIA: &str = "tern-inline-media";
 
-/// Draws an answer's images that stand among text or in a table's cell as
-/// [`render_media`] draws those on lines of their own, as upstream draws
-/// every Markdown image with one `MarkdownImage`: read by tern, a spinner
-/// while it is read, the image-off mark when it cannot be shown, and a click
-/// that opens the viewer. Each is at most 30rem a side and narrows to the
-/// room its line or its table's column leaves it.
+/// Draws an answer's images in a paragraph with text or in a table's cell as
+/// [`render_media`] draws those of a paragraph of images alone, as upstream
+/// draws every Markdown image with one `MarkdownImage`: read by tern, a
+/// spinner while it is read, the image-off mark when it cannot be shown, and
+/// a click that opens the viewer. The text view decides which of them start
+/// a line. Each is at most 30rem a side and narrows to the room its line or
+/// its table's column leaves it.
 pub struct InlineMedia<V> {
     context: MediaContext<V>,
 }

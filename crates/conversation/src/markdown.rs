@@ -258,10 +258,10 @@ pub fn only_images(children: &[Node]) -> bool {
         })
 }
 
-/// Whether the conversation draws an image at `src` in a line of text or a
-/// table's cell itself, as it draws one on a line of its own. A `data:` URL
-/// is left to the text view, which draws its bytes, and a context link to
-/// the chip it shows as.
+/// Whether the conversation draws an image at `src` in a paragraph with text
+/// or a table's cell itself, as it draws one of a paragraph of images alone.
+/// A `data:` URL is left to the text view, which draws its bytes, and a
+/// context link to the chip it shows as.
 pub fn drawn_inline(src: &str) -> bool {
     let src = src.trim_start();
     let starts = |prefix: &str| {
