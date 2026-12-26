@@ -137,7 +137,7 @@ static KO: Text = Text {
     edit_schedule: "일정 편집",
     schedules: |title| {
         format!(
-            "정한 때마다 ‘{title}’ 워크플로우를 시작해요. 앞 실행이 아직 끝나지 않았으면 그 차례는 건너뛰어요."
+            "정한 때마다 ‘{title}’ 워크플로우를 시작해요. 먼저 시작한 워크플로우가 아직 끝나지 않았으면 그 차례는 건너뛰어요."
         )
     },
     newer: |now, newer| {

@@ -248,12 +248,12 @@ fn notification_text(summary: &str, locale: Locale) -> String {
 /// run's title (`crates/server-scheduled/src/workflows/coordinators.rs`).
 fn workflow_notice(happened: &str) -> Option<&'static str> {
     Some(match happened {
-        "Workflow run completed" => "워크플로우 실행 완료",
-        "Workflow run stopped" => "워크플로우 실행 중지됨",
-        "Workflow run skipped" => "워크플로우 실행 건너뜀",
-        "Workflow run cancelled" => "워크플로우 실행 취소됨",
-        "Workflow run needs a decision" => "워크플로우 실행에 결정이 필요해요",
-        "Workflow run paused" => "워크플로우 실행 일시 중지",
+        "Workflow run completed" => "워크플로우 완료",
+        "Workflow run stopped" => "워크플로우 중지됨",
+        "Workflow run skipped" => "워크플로우 건너뜀",
+        "Workflow run cancelled" => "워크플로우 취소됨",
+        "Workflow run needs a decision" => "워크플로우 결정 필요",
+        "Workflow run paused" => "워크플로우 일시 중지",
         _ => return None,
     })
 }
@@ -1851,7 +1851,7 @@ mod tests {
         let ended = "Workflow run completed: Fix: the login page";
         assert_eq!(
             notification_text(ended, Locale::Korean),
-            "워크플로우 실행 완료: Fix: the login page"
+            "워크플로우 완료: Fix: the login page"
         );
         assert_eq!(notification_text(ended, Locale::English), ended);
         assert_eq!(

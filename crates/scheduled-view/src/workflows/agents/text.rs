@@ -126,9 +126,9 @@ static KO: Text = Text {
             WorkflowAgentLock::Completed => "완료한 단계라 에이전트를 바꿀 수 없어요.",
             WorkflowAgentLock::Retrying => "다시 시도하는 중이라 에이전트를 바꿀 수 없어요.",
             WorkflowAgentLock::Failed => {
-                "끝내지 못한 단계예요. 실행이 일시 중지되면 다른 에이전트로 다시 시도할 수 있어요."
+                "끝내지 못한 단계예요. 워크플로우가 일시 중지되면 다른 에이전트로 다시 시도할 수 있어요."
             }
-            WorkflowAgentLock::Ended => "끝난 실행이라 에이전트를 바꿀 수 없어요.",
+            WorkflowAgentLock::Ended => "끝난 워크플로우라 에이전트를 바꿀 수 없어요.",
             WorkflowAgentLock::Unknown => "지금은 에이전트를 바꿀 수 없어요.",
         },
     },
@@ -145,7 +145,7 @@ static KO: Text = Text {
     retry_with: "이 에이전트로 다시 시도",
     retry_means: |step| {
         format!(
-            "실행을 다시 진행하고 {step} 단계는 이 에이전트로 다시 실행해요. 이후 단계의 에이전트는 그대로예요."
+            "워크플로우를 다시 진행하고 {step} 단계는 이 에이전트로 다시 실행해요. 이후 단계의 에이전트는 그대로예요."
         )
     },
     offline: "서버와 연결이 끊겼어요. 다시 연결되면 에이전트를 바꿀 수 있어요.",
@@ -155,7 +155,7 @@ static KO: Text = Text {
         Missed::OneStarted => {
             "고른 단계 중 하나가 먼저 시작돼서 아무것도 바꾸지 않았어요. 남은 단계만 다시 골라 주세요."
         }
-        Missed::GoesOn => "실행을 이미 다시 진행하고 있어서 에이전트를 바꾸지 않았어요.",
+        Missed::GoesOn => "워크플로우를 이미 다시 진행하고 있어서 에이전트를 바꾸지 않았어요.",
         Missed::Divided => {
             "작업이 먼저 나뉘어서 바꾸지 않았어요. 이제 워커마다 에이전트를 정해요. 시작 전인 워커에서 다시 골라 주세요."
         }

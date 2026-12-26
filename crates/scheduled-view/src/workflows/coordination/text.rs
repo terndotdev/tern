@@ -156,7 +156,7 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     no_runs_hint: "워크플로우는 일을 단계별로 진행하고 결정이 필요할 때 물어봐요. 에이전트가 시작한 스레드도 여기에 보여요.",
-    pick: "실행이나 코디네이터를 고르면 단계나 스레드가 보여요",
+    pick: "워크플로우나 코디네이터를 고르면 단계나 스레드가 보여요",
     unread: "에이전트가 시작한 스레드를 불러오지 못했어요",
     stale_unread: |reason| format!("에이전트가 시작한 스레드를 새로 불러오지 못했어요. {reason}"),
     coordinator: "코디네이터",
