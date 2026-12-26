@@ -14,7 +14,7 @@ use super::sessions::Failure;
 use super::settings::GOOGLE_TOKEN_FILES;
 use super::{Core, lock};
 
-const MAX_STORE_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_STORE_BYTES: u64 = 1024 * 1024;
 
 /// A file as it was when it was read.
 #[derive(Clone, PartialEq, Eq)]
