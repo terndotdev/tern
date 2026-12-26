@@ -1107,6 +1107,17 @@ fn asks_for_one_older_page_at_a_time() {
 }
 
 #[test]
+fn older_pages_stop_on_a_repeated_cursor() {
+    let (mut thread, mut older) = bounded(2, "c1");
+    for (cursor, next) in [("c1", "c2"), ("c2", "c1")] {
+        assert_eq!(thread.request_older().as_deref(), Some(cursor));
+        assert!(thread.apply_older(cursor, page(vec![older.pop().unwrap()], Some(next))));
+    }
+    assert!(!thread.has_older());
+    assert_eq!(thread.request_older(), None);
+}
+
+#[test]
 fn a_page_repeats_no_row_it_shares_with_the_loaded_ones() {
     let whole = recorded_thread();
     let (mut thread, mut older) = bounded(2, "c1");

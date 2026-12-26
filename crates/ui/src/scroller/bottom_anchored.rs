@@ -58,20 +58,28 @@ pub(super) fn bottom_anchored_list(
             // Only do this while the reader is still at that anchor.
             let mut previous = None;
             let padding = window.rem_size() * 0.5;
-            if let Some(mut top) = state.update(cx, |state, _| state.prepended.take())
-                && top == list_state.logical_scroll_top()
+            if let Some(mut anchor) = state.update(cx, |state, _| state.prepended.take())
+                && anchor.top == list_state.logical_scroll_top()
                 && !list_state.is_following_tail()
             {
-                top.offset_in_item -= padding;
-                if top.offset_in_item < px(0.) {
-                    top.item_ix -= 1;
-                    let mut row = render_row(top.item_ix, window, cx);
-                    let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
-                    top.offset_in_item += row.layout_as_root(space, window, cx).height;
-                    top.offset_in_item = top.offset_in_item.max(px(0.));
-                    previous = Some((top.item_ix, row));
+                if anchor.visible.is_none() {
+                    anchor.top.offset_in_item -= padding;
+                    if anchor.top.offset_in_item < px(0.) {
+                        anchor.top.item_ix -= 1;
+                        anchor.visible = Some(-anchor.top.offset_in_item);
+                    }
                 }
-                list_state.scroll_to(top);
+                if let Some(visible) = anchor.visible {
+                    let mut row = render_row(anchor.top.item_ix, window, cx);
+                    let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                    anchor.top.offset_in_item =
+                        (row.layout_as_root(space, window, cx).height - visible).max(px(0.));
+                    previous = Some((anchor.top.item_ix, row));
+                }
+                list_state.scroll_to(anchor.top);
+                if anchor.visible.is_some() {
+                    state.update(cx, |state, _| state.prepended = Some(anchor));
+                }
             }
             let scrollbar = ScrollbarMoves::of(state.read(cx));
             let mut target = None;

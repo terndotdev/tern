@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::*;
@@ -59,6 +60,9 @@ pub(super) struct Position {
     thumb: Range,
     viewport: Size<Pixels>,
     dragging: bool,
+    cancelled: bool,
+    cancellation: Option<(Subscription, Subscription)>,
+    pub(super) paging: super::paging::Paging,
     pending: Option<Range>,
     drag: Option<Drag>,
     first: usize,
@@ -67,6 +71,16 @@ pub(super) struct Position {
 }
 
 impl Position {
+    pub(super) fn cancel(&mut self) {
+        self.cancelled |= self.dragging;
+        self.cancellation = None;
+        self.dragging = false;
+        self.pending = None;
+        self.drag = None;
+        self.first = 0;
+        self.paging = Default::default();
+    }
+
     pub(super) fn rows_changed(&mut self, new_page: bool, prepend: usize) {
         if self.dragging && prepend > 0 {
             self.first += prepend;
@@ -94,6 +108,43 @@ impl ScrollbarMoves {
             list: state.list_state.clone(),
             position: state.scrollbar.clone(),
             moved: state.scrollbar_moved.clone(),
+        }
+    }
+
+    pub(super) fn advance(&self, state: &Entity<ScrollerState>, window: &mut Window, cx: &mut App) {
+        let mut p = self.position.borrow_mut();
+        if p.dragging && p.cancellation.is_none() {
+            let source = window.window_handle();
+            let weak = state.downgrade();
+            let escape = cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle() == source && event.keystroke.key == "escape" {
+                    let _ = weak.update(cx, |state, cx| {
+                        state.cancel_drag();
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            });
+            let activation = state.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |state, window, cx| {
+                    if !window.is_window_active() {
+                        state.cancel_drag();
+                        cx.notify();
+                    }
+                })
+            });
+            p.cancellation = Some((escape, activation));
+        }
+        if p.dragging && p.first > 0 && p.paging.advance(window, cx) {
+            // Rebase the next move at the newly loaded top. Ordinary
+            // prepends keep the original drag map and the line in place.
+            p.first = 0;
+            p.drag = None;
+            self.list.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            });
+            self.moved.set(true);
         }
     }
 
@@ -182,6 +233,9 @@ impl ScrollbarHandle for ScrollbarMoves {
 
     fn set_offset(&self, offset: Point<Pixels>) {
         let mut p = self.position.borrow_mut();
+        if p.cancelled {
+            return;
+        }
         let top = (-offset.y).clamp(px(0.), p.thumb.max);
         // The kit sends the last pointer position again on mouse up.
         if (top - p.thumb.top).abs() <= p.thumb.max * f32::EPSILON {
@@ -189,6 +243,9 @@ impl ScrollbarHandle for ScrollbarMoves {
         }
         // Resolve the latest motion in layout, where row sizes are available.
         let from = p.thumb;
+        if p.dragging {
+            p.paging.moved(from.top, top, from.max, Instant::now());
+        }
         p.pending.get_or_insert(from);
         p.thumb.top = top;
         self.moved.set(true);
@@ -203,6 +260,8 @@ impl ScrollbarHandle for ScrollbarMoves {
     fn start_drag(&self) {
         let mut p = self.position.borrow_mut();
         p.dragging = true;
+        p.cancelled = false;
+        p.paging.start();
         p.first = 0;
         p.drag = None;
     }
@@ -210,5 +269,8 @@ impl ScrollbarHandle for ScrollbarMoves {
     fn end_drag(&self) {
         let mut p = self.position.borrow_mut();
         p.dragging = false;
+        p.cancelled = false;
+        p.cancellation = None;
+        p.paging = Default::default();
     }
 }

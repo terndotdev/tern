@@ -495,21 +495,14 @@ pub fn toggle_step<V: Host>(
     cx.notify();
 }
 
-/// Asks for the page before the loaded rows once the user has scrolled
-/// within a few rows of the top, or while the rows do not fill the view and
-/// so cannot be scrolled. Each page that lands is laid out before the next
-/// is asked for, so pages come one at a time until the view is full or there
-/// is nothing older.
+/// Keep a short view filled and load earlier rows as the reader
+/// approaches them. Only one request can be outstanding.
 pub fn load_older_near_top<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    const NEAR_TOP: usize = 3;
     let conversation = view.conversation();
-    let scroller = conversation.scroller.read(cx);
-    let near_top =
-        !scroller.is_following_tail() && scroller.logical_scroll_top().item_ix < NEAR_TOP;
-    if !near_top && !scroller.falls_short() {
-        return;
-    }
-    if conversation.older_to_come() {
+    if conversation.older_to_come()
+        && !conversation.thread.loading_older()
+        && conversation.scroller.read(cx).take_older_request()
+    {
         load_older(view, cx);
     }
 }
@@ -557,6 +550,9 @@ pub fn older_page<V: Host>(
         }
         Err(error) => {
             view.conversation_mut().thread.older_failed(cursor, error);
+            if view.conversation().thread.older_error().is_some() {
+                view.conversation().scroller.read(cx).cancel_drag();
+            }
             finding::refresh(view, cx);
         }
     }

@@ -14,6 +14,7 @@
 
 mod bottom_anchored;
 mod drag;
+mod paging;
 mod scrollbar;
 
 use std::cell::{Cell, RefCell};
@@ -54,7 +55,14 @@ pub struct ScrollerState {
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
     /// The former first row whose top padding went away on prepend.
-    prepended: Option<ListOffset>,
+    prepended: Option<Prepend>,
+}
+
+struct Prepend {
+    top: ListOffset,
+    // How much of the new predecessor is in view. Its height can change
+    // again when its Markdown finishes parsing.
+    visible: Option<Pixels>,
 }
 
 impl ScrollerState {
@@ -73,7 +81,10 @@ impl ScrollerState {
         list_state.set_scroll_handler(move |_, _, cx| {
             let weak_state = weak_state.clone();
             cx.defer(move |cx| {
-                let _ = weak_state.update(cx, |_, cx| cx.notify());
+                let _ = weak_state.update(cx, |state, cx| {
+                    state.scrollbar.borrow_mut().paging.wheel();
+                    cx.notify();
+                });
             });
         });
         Self {
@@ -107,6 +118,22 @@ impl ScrollerState {
     /// there is nothing to scroll. Observers hear when it turns true.
     pub fn falls_short(&self) -> bool {
         self.falls_short
+    }
+
+    /// Whether a scroll calls for one more page. Ask only when no page
+    /// is in flight, so a burst of wheel events consumes one request.
+    pub fn take_older_request(&self) -> bool {
+        if self.falls_short {
+            return true;
+        }
+        let distance = -self.list_state.scroll_px_offset_for_scrollbar().y;
+        let near = !self.is_following_tail() && distance <= self.viewport().size.height * 2.;
+        self.scrollbar.borrow_mut().paging.take_request(near)
+    }
+
+    /// Stop an outstanding gesture when its conversation goes away.
+    pub fn cancel_drag(&self) {
+        self.scrollbar.borrow_mut().cancel();
     }
 
     /// Forgets the rows' extent, which the next layout measures again.
@@ -154,8 +181,8 @@ impl ScrollerState {
             .borrow_mut()
             .rows_changed(new_page, if prepend { count } else { 0 });
         let top = self.list_state.logical_scroll_top();
-        self.prepended =
-            (prepend && top.item_ix == count && !self.is_following_tail()).then_some(top);
+        self.prepended = (prepend && top.item_ix == count && !self.is_following_tail())
+            .then_some(Prepend { top, visible: None });
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
         if let Some(last) = self.list_state.item_count().checked_sub(1) {
@@ -201,6 +228,9 @@ impl ScrollerState {
         let left = self.list_state.max_offset_for_scrollbar().y
             + self.list_state.scroll_px_offset_for_scrollbar().y;
         self.list_state.scroll_by(distance.min(left.max(px(0.))));
+        if distance < px(0.) {
+            self.scrollbar.borrow_mut().paging.wheel();
+        }
         cx.notify();
     }
 
@@ -437,6 +467,7 @@ impl RenderOnce for Scroller {
         // observers hear of it once the frame is drawn, as they hear of a
         // wheel scroll.
         let scrollbar = ScrollbarMoves::of(self.state.read(cx));
+        scrollbar.advance(&self.state, window, cx);
         if scrollbar.moved.take() {
             let state = self.state.downgrade();
             cx.defer(move |cx| {
@@ -887,6 +918,80 @@ mod tests {
         scroller.update(cx, |state, cx| state.splice(70..70, 1, cx));
         draw(cx);
         assert_eq!(handle.list.bounds_for_item(70).unwrap().bottom(), px(400.));
+    }
+
+    #[gpui_kit::test]
+    fn the_wheel_looks_ahead_by_viewport_height(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        state.update(cx, |s, cx| {
+            s.scroll_to_item(12, cx);
+            s.scroll_by(px(-60.), cx);
+            assert!(!s.take_older_request());
+            s.scroll_by(px(-500.), cx);
+            assert!(s.logical_scroll_top().item_ix > 3);
+            assert!(s.take_older_request());
+            assert!(!s.take_older_request());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn holding_the_top_advances_but_releasing_pins_a_late_page(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
+        cx.executor().advance_clock(Duration::from_millis(450));
+        draw(cx);
+        assert_eq!(handle.list.logical_scroll_top().item_ix, 0);
+        assert!(state.read_with(cx, |state, _| state.take_older_request()));
+        handle.end_drag();
+        draw(cx);
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        // The predecessor at index 19 grows once its Markdown is ready.
+        rows.update(cx, |rows, _| rows.height = px(500.));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_a_hold_ignores_the_kits_final_pointer_event(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        let draw = |cx: &mut VisualTestContext| {
+            rows.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        handle.start_drag();
+        handle.set_offset(point(px(0.), px(0.)));
+        draw(cx);
+        state.update(cx, |state, cx| state.splice(0..0, 20, cx));
+        draw(cx);
+        state.read_with(cx, |state, _| state.cancel_drag());
+        draw(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        handle.set_offset(point(px(0.), px(0.)));
+        handle.end_drag();
+        draw(cx);
+        assert_eq!(handle.list.bounds_for_item(20).unwrap().top(), px(8.));
+        assert!(!state.read_with(cx, |state, _| state.take_older_request()));
     }
 
     #[gpui_kit::test]

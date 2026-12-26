@@ -20,6 +20,8 @@ use super::{Thread, is_shown, renumber};
 pub(super) struct History {
     /// Where the next older page starts.
     cursor: Option<String>,
+    // A malformed continuation must not cycle while the thumb is held.
+    seen: HashSet<String>,
     /// Whether the server holds rows older than those loaded.
     has_more: bool,
     /// The cursor of the page on its way, if one is.
@@ -33,6 +35,7 @@ impl History {
         Self {
             has_more: has_more && cursor.is_some(),
             cursor,
+            seen: HashSet::new(),
             loading: None,
             error: None,
         }
@@ -73,10 +76,17 @@ impl Thread {
     /// whether the conversation changed. A page asked for before the latest
     /// snapshot is stale and dropped.
     pub fn apply_older(&mut self, cursor: &str, page: ThreadHistoryPage) -> bool {
-        if self.history.loading.as_deref() != Some(cursor) {
+        let history = &mut self.history;
+        let Some(loaded) = history.loading.take_if(|loading| loading == cursor) else {
             return false;
-        }
-        self.history = History::new(page.next_cursor, page.has_more_history);
+        };
+        history.seen.insert(loaded);
+        history.cursor = page.next_cursor;
+        history.has_more = page.has_more_history
+            && history
+                .cursor
+                .as_ref()
+                .is_some_and(|next| !history.seen.contains(next));
         match &mut self.projection {
             Some(projection) => merge_older(projection, page.items),
             None => false,
