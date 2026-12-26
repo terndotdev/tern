@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tern_protocol::server::PreventSleep;
 use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
@@ -40,6 +41,7 @@ const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
 /// Patch keys decoded as JSON. Usage price maps are decoded separately to preserve duplicate
 /// rows for validation. Unknown keys are refused before any settings are written.
 const APPLIED: &[&str] = &[
+    "preventSleep",
     "promptSuggestionsEnabled",
     "setModelFavorites",
     "setModelOptions",
@@ -164,6 +166,7 @@ impl Settings {
         // tern install with no saved mode should still inherit a recent
         // thread's permissions, so only an explicit setting fixes the mode.
         defaults.remove("defaultRuntimeMode");
+        defaults.insert("preventSleep".to_owned(), json!(PreventSleep::default()));
         // tern's own setting, so the recorded defaults lack it. Clients tell by it that this
         // server takes `setModelOptions`.
         defaults.insert(model_options::SETTING.to_owned(), json!({}));
@@ -277,6 +280,10 @@ impl Settings {
             for instance in instances.values_mut() {
                 fold_enabled(instance);
             }
+        }
+        // A hand-edited or newer value must not silently enable inhibition.
+        if serde_json::from_value::<PreventSleep>(settings["preventSleep"].clone()).is_err() {
+            settings["preventSleep"] = json!(PreventSleep::Off);
         }
         idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
@@ -450,6 +457,11 @@ impl Settings {
             }
         }
 
+        if let Some(value) = patch.get("preventSleep") {
+            let mode: PreventSleep = serde_json::from_value(value.clone())
+                .map_err(|_| invalid("preventSleep must be off, pluggedIn or always"))?;
+            self.set(&mut file, "preventSleep", json!(mode));
+        }
         if let Some(enabled) = patch.get("promptSuggestionsEnabled") {
             self.set(&mut file, "promptSuggestionsEnabled", enabled.clone());
         }
@@ -1367,6 +1379,33 @@ mod tests {
             })
         );
         assert!(after["sourceControlWriterModelSelection"].is_null());
+    }
+
+    #[tokio::test]
+    async fn sleep_policy_is_per_server_and_only_overrides_are_saved() {
+        let (_dir, first) = settings();
+        let (_other, second) = settings();
+        for mode in ["always", "off", "pluggedIn"] {
+            first
+                .update(&json!({"patch": {"preventSleep": mode}}))
+                .await
+                .unwrap();
+            assert_eq!(Settings::open(first.path()).current()["preventSleep"], mode);
+            assert_eq!(second.current()["preventSleep"], "pluggedIn");
+        }
+        assert_eq!(file(&first), json!({}));
+        for invalid in [json!("bad"), json!(true), Value::Null] {
+            assert!(
+                first
+                    .update(&json!({"patch": {"preventSleep": invalid}}))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(file(&first), json!({}));
+        }
+        std::fs::write(first.path(), r#"{"preventSleep": "bad"}"#).unwrap();
+        first.reload();
+        assert_eq!(first.current()["preventSleep"], "off");
     }
 
     #[tokio::test]
