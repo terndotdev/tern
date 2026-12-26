@@ -18,7 +18,7 @@ use crate::text::t;
 
 mod layout;
 
-pub use layout::{DockResize, Layout};
+pub use layout::{DockResize, LISTING_WIDTH, Layout, MAIN_WIDTH};
 use layout::{DraggedExtent, Split};
 
 /// What the workspace gives the docks.
@@ -46,9 +46,9 @@ pub struct Docks {
 pub struct Shown {
     pub tools: bool,
     pub terminal: bool,
-    /// Whether a list such as the pull requests shows in place of the
-    /// conversation.
-    pub listing: bool,
+    /// The least that a page keeps which shows in place of the conversation,
+    /// such as the pull requests: [`LISTING_WIDTH`] or [`MAIN_WIDTH`].
+    pub page: Option<f32>,
 }
 
 impl Docks {
@@ -71,7 +71,7 @@ impl Docks {
             panels,
             shown.tools,
             shown.terminal,
-            shown.listing,
+            shown.page,
             self.dragged,
         );
         self.layout = Some(layout);

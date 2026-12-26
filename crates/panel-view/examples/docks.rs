@@ -85,7 +85,7 @@ impl Render for Example {
         let shown = Shown {
             tools: true,
             terminal: true,
-            listing: false,
+            page: None,
         };
         let layout = self.docks.arrange(shown, 0., self.layouts, window, cx);
         let tools = self.pane("Tool panel", Surface::Tools, cx);
