@@ -18,6 +18,7 @@ use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
 use tern_core::RpcError;
 use tern_core::label_text::composed;
 use tern_core::paths;
+use tern_l10n::by_platform;
 use tern_ui::code_block;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
@@ -728,13 +729,7 @@ pub fn editor_label(editor: &open_in::Editor, cx: &App) -> &'static str {
         return editor.label;
     }
     let t = crate::text::t(cx);
-    if cfg!(target_os = "macos") {
-        "Finder"
-    } else if cfg!(target_os = "windows") {
-        t.file_explorer
-    } else {
-        t.files_app
-    }
+    by_platform("Finder", t.file_explorer, t.files_app)
 }
 
 /// Why the server could not open the file `name` in `editor`, in words the

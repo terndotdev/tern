@@ -1,6 +1,7 @@
 //! The keyboard shortcuts section's text, in English and Korean.
 
 use gpui_kit::App;
+use tern_l10n::by_platform;
 use tern_ui::text::pick;
 
 pub struct Text {
@@ -41,13 +42,11 @@ static EN: Text = Text {
     none: "None",
     press_keys: "Press keys…",
     recording_help: "Press the new shortcut. Esc cancels.",
-    needs_modifier: if cfg!(windows) {
-        "Hold Ctrl, Alt, or Win with the key."
-    } else if cfg!(target_os = "linux") {
-        "Hold Ctrl, Alt, or Super with the key."
-    } else {
-        "Hold ⌘, ⌃ or ⌥ with the key."
-    },
+    needs_modifier: by_platform(
+        "Hold ⌘, ⌃ or ⌥ with the key.",
+        "Hold Ctrl, Alt, or Win with the key.",
+        "Hold Ctrl, Alt, or Super with the key.",
+    ),
     unknown_key: "That key can't be a shortcut.",
     taken: |keys, commands| format!("{keys} is already used for {commands}."),
     also_used: |commands| format!("Also used for {commands}"),
@@ -64,13 +63,11 @@ static KO: Text = Text {
     none: "없음",
     press_keys: "키를 누르세요…",
     recording_help: "새 단축키를 누르세요. Esc를 누르면 취소돼요.",
-    needs_modifier: if cfg!(windows) {
-        "Ctrl, Alt, Win 중 하나와 함께 누르세요."
-    } else if cfg!(target_os = "linux") {
-        "Ctrl, Alt, Super 중 하나와 함께 누르세요."
-    } else {
-        "⌘, ⌃, ⌥ 중 하나와 함께 누르세요."
-    },
+    needs_modifier: by_platform(
+        "⌘, ⌃, ⌥ 중 하나와 함께 누르세요.",
+        "Ctrl, Alt, Win 중 하나와 함께 누르세요.",
+        "Ctrl, Alt, Super 중 하나와 함께 누르세요.",
+    ),
     unknown_key: "이 키는 단축키로 쓸 수 없어요.",
     taken: |keys, commands| format!("{keys} 키는 이미 “{commands}”에 지정돼 있어요."),
     also_used: |commands| format!("“{commands}”에도 지정돼 있어요"),

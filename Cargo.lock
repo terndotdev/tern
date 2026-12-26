@@ -9042,6 +9042,7 @@ dependencies = [
  "tern-backup",
  "tern-backup-view",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "tern-ui",
  "tokio",
