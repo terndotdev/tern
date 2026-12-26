@@ -113,6 +113,14 @@ The default Google instance on the server the desktop app starts uses the user's
 
 **Add Google account** creates a managed instance on the selected server. Sign in with `agy` from its card. Each managed instance has its own `GEMINI_HOME` under `<state>/providers/antigravity/<key>` on that server.
 
+**Signing in to your own CLI.** The card of an `existing` instance signs in too. tern runs `agy acp --login` with the user's own `agy` and environment, shows the Google link and passes the pasted code on. The sign-in goes where agy itself keeps it, so a terminal has it as well, and a sign-in made in a terminal shows in tern. Instances that use the user's CLI share that one sign-in, so only one of them can change it at a time.
+
+- tern never starts this by itself. It has no sign-out for the user's CLI, and `/logout` in a thread is an ordinary message there. Sign out in agy.
+- Cancelling it, or letting it expire after five minutes, ends agy before it has a code, so the previous sign-in stays. A wrong code fails the sign-in, and the card offers to start again.
+- agy also opens the link in a browser on the server's computer. On macOS and Linux, tern puts an `open` and an `xdg-open` that do nothing first on that process's `PATH`, since the person may be using tern from another computer or a phone. On Windows, agy opens the page through a system program that tern does not replace, so the page opens on the server's computer as well. Either page works.
+- tern does not set `SSH_CONNECTION` for this, as it does for a managed profile. Older agy versions then keep the sign-in out of the macOS Keychain, where the user's CLI looks for it.
+- If agy signs in but tern cannot find the stored sign-in, the card says so and suggests the managed runtime. That is so on Windows, whose Credential Manager tern does not read yet (#1538).
+
 **Managed sign-ins.** Use Antigravity CLI 1.5.30 or newer. tern rejects older, unrecognized and known incompatible versions. It asks agy to store the sign-in under the profile’s `antigravity-acp` directory. Usage checks use a temporary CLI home and skip ambiguous or unrecognized credentials.
 
 The version check assumes agy honors the file storage option. If a CLI reports a supported version but ignores the option, it could use or sign out the system account. If you suspect that happened, stop using that instance and check the CLI installation before signing in or out. For a missing sign-in, update agy and sign in again from the same instance’s card. Keep the profile and thread history. tern does not import credentials from the system keyring.

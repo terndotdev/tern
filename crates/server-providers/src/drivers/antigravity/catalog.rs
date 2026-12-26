@@ -1,12 +1,12 @@
 //! Reading the models (`refreshModels` and `publishCatalog`): a throwaway agy session in a
 //! temporary folder proves the sign-in and lists the models, and selecting each model once tells
-//! its thinking levels. A managed refresh runs under the sign-in gate; the existing mode's first
-//! load runs once per sign-in (`makeInitialCatalogLatch`).
+//! its thinking levels. It runs under the sign-in gate, and the existing mode's first load once per
+//! sign-in (`makeInitialCatalogLatch`).
 
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
+use futures_util::future::{Abortable, BoxFuture, Shared};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -21,14 +21,14 @@ use tern_server_acp_core::rpc::AcpError;
 use tern_server_acp_core::runtime::{AcpRuntime, ClientHandler, RuntimeEvent, StartResult};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::sessions::{Failure, Prepared};
-use super::{Core, LOCAL_SIGN_IN, lock};
-use crate::auth::flow::Stop;
+use super::sessions::{Failure, GATE_REFUSED, Gate, Prepared};
+use super::{Core, Refusal, lock};
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
 const TIMED_OUT: &str = "Antigravity model refresh timed out. Try again or check Google sign-in.";
 const REFRESH_FAILED: &str =
     "Could not refresh Antigravity models. The previous model list is unchanged.";
+const SIGN_IN_FIRST: &str = "Sign in to Antigravity in provider settings before refreshing models.";
 const PYTHON_SOCKS_REQUIRED: &str = "python-socks is required to use a SOCKS proxy";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -234,7 +234,8 @@ pub(crate) async fn disposable_with(
             env: local_agy_environment(&settings.environment),
             cwd: cwd.path().to_path_buf(),
             // The user's own sign-in: tern never sends `authenticate` to it, which would open a
-            // Google sign-in in the browser from a background check.
+            // Google sign-in in the browser from a background check. The user signs in with
+            // `agy acp --login` instead.
             auth_method: None,
             client_version: core.shared.options.client_version.clone(),
         };
@@ -371,19 +372,8 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
     if !core.managed() {
         return retry_local(core).await;
     }
-    // Registered before the work starts, so a sign-in that begins meanwhile stops it.
-    let running: Arc<std::sync::OnceLock<tokio::task::AbortHandle>> = Arc::default();
-    let stop: Stop = {
-        let running = running.clone();
-        Arc::new(move || {
-            if let Some(work) = running.get() {
-                work.abort();
-            }
-            Box::pin(async {})
-        })
-    };
-    let _admitted = core.admit(stop)?;
-    let mut work = tokio::spawn({
+    let (stopped, _admitted) = core.admit_abortable()?;
+    let load = {
         let core = core.clone();
         async move {
             let mut disposable = disposable(&core, None).await?;
@@ -398,21 +388,21 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
             disposable.close().await;
             result
         }
-    });
-    let _ = running.set(work.abort_handle());
+    };
+    let mut work = tokio::spawn(Abortable::new(load, stopped));
     let result = match tokio::time::timeout(REFRESH_TIMEOUT, &mut work).await {
         Err(_) => {
             // The work stops where it waits, and its runtime is closed as it drops.
             work.abort();
             return Err(TIMED_OUT.into());
         }
-        Ok(Err(_)) => return Err(REFRESH_FAILED.into()),
-        Ok(Ok(result)) => result,
+        Ok(Ok(Ok(result))) => result,
+        Ok(_) => return Err(REFRESH_FAILED.into()),
     };
     result.map_err(|failure| match failure {
         Failure::Acp(error) if is_antigravity_sign_in_required_error(&error) => {
             core.clear_account();
-            "Sign in to Antigravity in provider settings before refreshing models.".into()
+            SIGN_IN_FIRST.into()
         }
         Failure::Setup { detail, .. } | Failure::Refused(detail) => detail,
         Failure::Acp(error) => refresh_failure_detail(&error),
@@ -444,11 +434,12 @@ async fn retry_local(core: &Arc<Core>) -> Result<(), String> {
         match slot.as_ref() {
             Some(running) => running.clone(),
             None => {
+                let gate = core.admit_abortable()?;
                 core.start_retrying_refused_sign_in();
                 let task = tokio::spawn({
                     let core = core.clone();
                     async move {
-                        let result = refresh_local(&core, None).await;
+                        let result = refresh_local(&core, None, gate).await;
                         core.stop_retrying_refused_sign_in();
                         *lock(&core.local_retry) = None;
                         result
@@ -467,49 +458,17 @@ async fn retry_local(core: &Arc<Core>) -> Result<(), String> {
 }
 
 /// The existing mode's `runRefreshModels`: the first load for `epoch`, or the user's retry for
-/// the current one.
-async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<(), String> {
-    let retry = epoch.is_none();
-    let run = async {
-        let epoch = epoch.unwrap_or_else(|| lock(&core.latch).epoch);
-        let auth = core.read_local_auth_as(retry).await;
-        if !auth.authenticated {
-            *lock(&core.local_auth) = auth;
-            lock(&core.latch).reset();
-            core.clear_account();
-            return Ok(());
-        }
-        if lock(&core.latch).epoch != epoch {
-            return Ok(());
-        }
-        *lock(&core.local_auth) = auth;
-        let mut disposable = disposable(core, None).await?;
-        let started = disposable.start().await;
-        if let Err(Failure::Acp(error)) = &started
-            && is_antigravity_sign_in_required_error(error)
-        {
-            core.local_signed_out();
-        }
-        let result = match started {
-            Ok(started) if lock(&core.latch).epoch == epoch => {
-                publish(core, &mut disposable, &started, Some(epoch)).await;
-                let mut latch = lock(&core.latch);
-                if latch.epoch == epoch {
-                    latch.phase = Phase::Loaded;
-                }
-                Ok(())
-            }
-            Ok(_) => Ok(()),
-            Err(failure) => Err(failure),
-        };
-        disposable.close().await;
-        result
-    };
-    match tokio::time::timeout(REFRESH_TIMEOUT, run).await {
+/// the current one. A sign-in that begins meanwhile stops it, so it neither shows the old
+/// sign-in's models nor takes the new sign-in for the one agy refused.
+async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>, gate: Gate) -> Result<(), String> {
+    let (stopped, _admitted) = gate;
+    let load = Abortable::new(load_local(core, epoch), stopped);
+    match tokio::time::timeout(REFRESH_TIMEOUT, load).await {
         Err(_) => Err(TIMED_OUT.into()),
-        Ok(result) => result.map_err(|failure| match failure {
+        Ok(Err(_)) => Err(GATE_REFUSED.into()),
+        Ok(Ok(result)) => result.map(drop).map_err(|failure| match failure {
             Failure::Acp(error) if is_antigravity_sign_in_required_error(&error) => {
-                LOCAL_SIGN_IN.into()
+                SIGN_IN_FIRST.into()
             }
             Failure::Setup { detail, .. } => detail,
             _ => REFRESH_FAILED.into(),
@@ -517,9 +476,63 @@ async fn refresh_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<(), Strin
     }
 }
 
+/// Reads the existing mode's sign-in, proves it in a throwaway session and lists its models.
+/// Answers whether there was a sign-in to read.
+async fn load_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<bool, Failure> {
+    let retry = epoch.is_none();
+    let epoch = epoch.unwrap_or_else(|| lock(&core.latch).epoch);
+    let auth = core.read_local_auth_as(retry).await;
+    if !auth.authenticated {
+        *lock(&core.local_auth) = auth;
+        lock(&core.latch).reset();
+        core.clear_account();
+        return Ok(false);
+    }
+    if lock(&core.latch).epoch != epoch {
+        return Ok(true);
+    }
+    *lock(&core.local_auth) = auth;
+    let mut disposable = disposable(core, None).await?;
+    let started = disposable.start().await;
+    if let Err(Failure::Acp(error)) = &started
+        && is_antigravity_sign_in_required_error(error)
+    {
+        core.local_signed_out();
+    }
+    let result = match started {
+        Ok(started) if lock(&core.latch).epoch == epoch => {
+            publish(core, &mut disposable, &started, Some(epoch)).await;
+            let mut latch = lock(&core.latch);
+            if latch.epoch == epoch {
+                latch.phase = Phase::Loaded;
+            }
+            Ok(true)
+        }
+        Ok(_) => Ok(true),
+        Err(failure) => Err(failure),
+    };
+    disposable.close().await;
+    result
+}
+
+/// [`load_local`] for the sign-in the user just made in the existing mode, whatever sign-in agy
+/// refused or listed the models of before.
+pub(crate) async fn load_new_sign_in(core: &Arc<Core>) -> Result<bool, Failure> {
+    *lock(&core.refused_sign_in) = Refusal::default();
+    lock(&core.latch).reset();
+    let loaded = load_local(core, None).await;
+    // The account shows even when it is all that changed, or its models could not be read.
+    core.publish();
+    loaded
+}
+
 /// `trigger`: starts the existing mode's first load, unless one runs or already loaded.
 pub(crate) fn trigger_initial(core: &Core) {
     let Some(core) = core.me.upgrade() else {
+        return;
+    };
+    // A sign-in under way loads them itself.
+    let Ok(gate) = core.admit_abortable() else {
         return;
     };
     let (epoch, attempt) = {
@@ -534,7 +547,7 @@ pub(crate) fn trigger_initial(core: &Core) {
     let task = tokio::spawn({
         let core = core.clone();
         async move {
-            if let Err(error) = refresh_local(&core, Some(epoch)).await {
+            if let Err(error) = refresh_local(&core, Some(epoch), gate).await {
                 tracing::warn!(instance_id = %core.id, %error, "could not load the Antigravity models");
             }
             let mut latch = lock(&core.latch);

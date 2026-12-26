@@ -19,6 +19,7 @@
 //! - [`client_files`]: the files the agent reads through tern (`AntigravityClientFiles.ts`).
 //! - [`native`]: what agy keeps on disk: session steps, children's transcripts and inboxes.
 //! - [`auth`]: the sign-in link agy prints, which fails a session's start as "sign in first".
+//! - [`login`]: `agy acp --login`, which signs a profile in with a code a person pastes back.
 //! - [`local`]: the instance's settings, and the existing mode's `agy acp`.
 //! - [`profile`]: a managed instance's private profile, environment and browser helper.
 //! - [`setup`]: the runtimes the provider registry starts for itself.
@@ -33,6 +34,7 @@ pub mod edit_location;
 mod flavor;
 pub mod host;
 pub mod local;
+pub mod login;
 pub mod native;
 pub mod payload;
 pub mod profile;

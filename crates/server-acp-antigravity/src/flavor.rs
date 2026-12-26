@@ -212,8 +212,8 @@ struct Launch {
     command: String,
     args: Vec<String>,
     env: HashMap<String, String>,
-    /// The managed profile's sign-in method; none for the user's own agy, which tern never signs
-    /// in ([`AntigravitySignIn::Existing`]).
+    /// The managed profile's sign-in method; none for the user's own agy, whose sessions never
+    /// sign in ([`AntigravitySignIn::Existing`]).
     auth_method: Option<String>,
 }
 

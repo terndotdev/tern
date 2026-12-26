@@ -1,14 +1,15 @@
-//! A managed instance's sign-in and sign-out (upstream's `AntigravityAuth.ts`, with the code
-//! sign-in of `AntigravityDriver.ts`), as the registry's [`Authenticator`].
+//! An instance's sign-in and a managed one's sign-out (upstream's `AntigravityAuth.ts`, with the
+//! code sign-in of `AntigravityDriver.ts`), as the registry's [`Authenticator`].
 //!
 //! A Google account signs in through `agy acp --login`: agy prints a Google link, the person
 //! pastes back the code the Antigravity page shows, and agy stores the sign-in in the profile.
-//! Then a throwaway session proves it and lists the models. Other methods go straight to that
-//! session, which authenticates with the configured credentials; a link it prints instead goes
-//! to the person as a browser step.
+//! Then a throwaway session proves it and lists the models. The existing mode does the same with
+//! the user's own agy, which keeps the sign-in where it does for a terminal. Other methods go
+//! straight to that session, which authenticates with the configured credentials; a link it
+//! prints instead goes to the person as a browser step.
 
 use std::io::ErrorKind;
-use std::process::Stdio;
+use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -16,13 +17,14 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tern_server_acp_antigravity::auth::{
     AuthorizationUrl, AuthorizationUrlSink, RedirectKind, antigravity_callback_url,
-    antigravity_login_response, parse_authorization_url,
+    antigravity_login_response, deliver_antigravity_callback, parse_authorization_url,
 };
+use tern_server_acp_antigravity::local::local_agy_environment;
+use tern_server_acp_antigravity::login::{LoginLaunch, login};
 use tern_server_acp_core::rpc::AcpError;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
-use super::catalog::{disposable, publish};
+use super::catalog::{disposable, load_new_sign_in, publish};
 use super::identity::{self, Account, EmptyProfile};
 use super::sessions::Failure;
 use super::settings::GOOGLE_TOKEN_FILES;
@@ -42,11 +44,12 @@ const EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
 const LOGOUT_FAILED: &str = "Antigravity sign-out failed. Try again.";
 const GOOGLE_LOGOUT_UNVERIFIED: &str =
     "Antigravity could not confirm Google sign-out. Try again or update the provider.";
-const CODE_LINK_PREFIX: &str = "https://accounts.google.com/";
-const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
+const LOCAL_LOGOUT: &str = "tern leaves your own agy CLI signed in. Sign out in agy itself.";
+/// For a store this server does not read, such as Windows' Credential Manager.
+const LOCAL_NOT_FOUND: &str = "agy signed in, but tern could not find where it keeps the sign-in. Run this instance with the managed runtime and sign in there.";
 const FORWARDING_FAILED: &str = "Could not deliver the sign-in response. Start sign-in again.";
 
-/// The registry's side of a managed instance's sign-in.
+/// The registry's side of an instance's sign-in.
 pub(crate) struct SignIn {
     pub core: Weak<Core>,
     pub method: String,
@@ -142,6 +145,9 @@ impl Authenticator for SignIn {
         let core = self.core("logout");
         Box::pin(async move {
             let core = core?;
+            if !core.managed() {
+                return Err(SetupError::new(&core.id, "logout", LOCAL_LOGOUT));
+            }
             match tokio::time::timeout(LOGOUT_TIMEOUT, async {
                 let _complete = core.shared.google_logins.complete.lock().await;
                 logout(&core, None).await
@@ -163,7 +169,9 @@ impl Authenticator for SignIn {
     }
 
     fn is_logout_prompt(&self, text: &str, has_attachments: bool) -> bool {
-        !has_attachments && text.trim() == "/logout"
+        // The user's own agy is not tern's to sign out, so there it is a message like any other.
+        let managed = self.core.upgrade().is_some_and(|core| core.managed());
+        managed && !has_attachments && text.trim() == "/logout"
     }
 }
 
@@ -254,6 +262,18 @@ impl Run {
         Ok(())
     }
 
+    /// Runs `agy acp --login`: the link it prints shows as the step to take, and the code the
+    /// person pastes goes to it.
+    async fn login(self: &Arc<Self>, launch: LoginLaunch<'_>) -> Result<(), Failure> {
+        let (submit, answer) = oneshot::channel();
+        lock(&self.state).submit = Some(submit);
+        login(launch, answer, |link| {
+            self.receive(link, RedirectKind::Code).is_ok()
+        })
+        .await
+        .map_err(|detail| Failure::setup("start", detail))
+    }
+
     /// `respond`: the code the person pasted, sent once to `agy acp --login`.
     fn code_answer(self: &Arc<Self>) -> Respond {
         let run = Arc::downgrade(self);
@@ -322,7 +342,7 @@ impl Run {
                 };
                 run.flow
                     .verifying_with("Waiting for Google to finish sign-in.");
-                if deliver(&callback).await {
+                if deliver_antigravity_callback(&callback).await {
                     return Ok(());
                 }
                 if let Some(undelivered) = lock(&run.state).undelivered.take() {
@@ -358,35 +378,6 @@ impl Run {
     }
 }
 
-/// `forwardAntigravityCallback`: the pasted redirect, sent to agy's callback on this computer as
-/// the browser would have; whether agy took it.
-async fn deliver(callback: &url::Url) -> bool {
-    let request = async {
-        let port = callback.port()?;
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .ok()?;
-        let target = match callback.query() {
-            Some(query) => format!("{}?{query}", callback.path()),
-            None => callback.path().to_owned(),
-        };
-        let request =
-            format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-        stream.write_all(request.as_bytes()).await.ok()?;
-        let mut response = BufReader::new(stream);
-        let mut status = String::new();
-        response.read_line(&mut status).await.ok()?;
-        let code: u16 = status.split_whitespace().nth(1)?.parse().ok()?;
-        // As upstream, the answer counts once it has ended.
-        let _ = response.read_to_end(&mut Vec::new()).await;
-        Some((200..300).contains(&code))
-    };
-    matches!(
-        tokio::time::timeout(FORWARD_TIMEOUT, request).await,
-        Ok(Some(true))
-    )
-}
-
 struct AbortOnDrop(tokio::task::AbortHandle);
 
 impl Drop for AbortOnDrop {
@@ -415,6 +406,9 @@ fn ensure_current(core: &Arc<Core>, operation: &str) -> Result<(), Failure> {
 /// `runSignIn`, after the sessions stopped: the code sign-in when it applies, then a throwaway
 /// session that proves the sign-in and lists the models.
 async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
+    if !core.managed() {
+        return sign_in_local(core, run).await;
+    }
     let google = core.settings.managed_google();
     let pending = if google {
         let _complete = core.shared.google_logins.complete.lock().await;
@@ -508,94 +502,62 @@ async fn sign_in(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `codeLogin`: `agy acp --login` on the profile, without a display so it prints the link
-/// instead of opening a browser here; it reads the code the person pastes and stores the
-/// sign-in where `agy acp` reads it.
+/// Signs the user's own agy in, as the user would in a terminal: the same program with the same
+/// environment, so the sign-in goes where the user's agy and this instance's sessions read it.
+async fn sign_in_local(core: &Arc<Core>, run: &Arc<Run>) -> Result<(), Failure> {
+    let unusable = |detail| Failure::setup("resolve", detail);
+    let executable = core.local_executable().map_err(unusable)?;
+    if let (_, Some(refused)) = core.local_version(&executable).await {
+        return Err(unusable(refused));
+    }
+    let cwd = login_folder()?;
+    run.login(LoginLaunch {
+        command: &executable,
+        args: &["acp".to_owned()],
+        env: local_agy_environment(&core.settings.environment),
+        cwd: cwd.path(),
+    })
+    .await?;
+    run.flow
+        .verifying_with("Checking Antigravity access and models.");
+    if load_new_sign_in(core).await? {
+        Ok(())
+    } else {
+        Err(Failure::setup("start", LOCAL_NOT_FOUND))
+    }
+}
+
+/// `codeLogin`: `agy acp --login` on the profile, which stores the sign-in where `agy acp` reads
+/// it.
 async fn code_login(core: &Arc<Core>, run: &Arc<Run>) -> Result<Option<Account>, Failure> {
-    let failed = |detail: &str| Failure::setup("start", detail);
-    let cwd = tempfile::Builder::new()
-        .prefix("tern-antigravity-login-")
-        .tempdir()
-        .map_err(|_| failed("Could not create an Antigravity setup workspace."))?;
+    let cwd = login_folder()?;
     let prepared = core
         .prepare_profile_spawn(&core.settings.environment)
         .await?;
     ensure_current(core, "start")?;
     let empty = EmptyProfile::read(core);
-    let mut env = prepared.env.clone();
-    env.remove("DISPLAY");
-    env.remove("WAYLAND_DISPLAY");
-    let mut command = tokio::process::Command::new(&prepared.command);
-    command
-        .args(&prepared.args)
-        .arg("--login")
-        .current_dir(cwd.path())
-        .env_clear()
-        .envs(&env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = tern_server_process::spawn(&mut command)
-        .map_err(|_| failed("Could not start Antigravity sign-in."))?;
-    let (submit, answer) = oneshot::channel::<String>();
-    lock(&run.state).submit = Some(submit);
-    let stdin = child.stdin.take();
-    let _writer = AbortOnDrop(
-        tokio::spawn(async move {
-            if let (Ok(answer), Some(mut stdin)) = (answer.await, stdin) {
-                let _ = stdin.write_all(format!("{answer}\n").as_bytes()).await;
-                let _ = stdin.flush().await;
-            }
-        })
-        .abort_handle(),
-    );
-    let stderr = child.stderr.take();
-    let _drain = AbortOnDrop(
-        tokio::spawn(async move {
-            if let Some(mut stderr) = stderr {
-                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-            }
-        })
-        .abort_handle(),
-    );
-    // Stdout closes when agy exits, or a link that is not this sign-in's fails it first.
-    if let Some(stdout) = child.stdout.take() {
-        let mut lines = BufReader::new(stdout).lines();
-        loop {
-            let line = match lines.next_line().await {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(_) => {
-                    // Undecodable output carries no link; the rest is drained unread.
-                    let _ = lines.into_inner().read_to_end(&mut Vec::new()).await;
-                    break;
-                }
-            };
-            let line = line.trim();
-            if line.starts_with(CODE_LINK_PREFIX) && run.receive(line, RedirectKind::Code).is_err()
-            {
-                return Err(failed(
-                    "Antigravity returned an invalid Google sign-in link.",
-                ));
-            }
-        }
-    }
-    let status = child
-        .wait()
-        .await
-        .map_err(|_| failed("Antigravity sign-in stopped unexpectedly."))?;
+    run.login(LoginLaunch {
+        command: Path::new(&prepared.command),
+        args: &prepared.args,
+        env: prepared.env.clone(),
+        cwd: cwd.path(),
+    })
+    .await?;
     drop(prepared);
-    if !status.success() {
-        return Err(failed(
-            "Antigravity could not finish Google sign-in. Start sign-in again.",
-        ));
-    }
     ensure_current(core, "start")?;
     let fresh = empty.and_then(|profile| {
         let account = identity::account(core)?;
         (lock(&run.state).sent && profile.contains(&account)).then_some(account)
     });
     Ok(fresh)
+}
+
+/// The temporary folder a sign-in runs in.
+fn login_folder() -> Result<tempfile::TempDir, Failure> {
+    tempfile::Builder::new()
+        .prefix("tern-antigravity-login-")
+        .tempdir()
+        .map_err(|_| Failure::setup("start", "Could not create an Antigravity setup workspace."))
 }
 
 struct Duplicate<'a> {

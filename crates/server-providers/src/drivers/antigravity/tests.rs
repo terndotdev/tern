@@ -4,11 +4,13 @@ use futures_util::FutureExt as _;
 use serde_json::json;
 use tern_server_acp_antigravity::profile::BrowserHelper;
 
+use super::status::SIGN_IN_MESSAGE;
 use super::*;
 use crate::auth::flow::StopSessions;
 use crate::driver::UsageAccess;
 
 mod accounts;
+mod existing;
 mod storage;
 
 /// A stand-in for `agy`: its version, its usage, the code sign-in of `acp --login`, and an ACP
@@ -288,9 +290,16 @@ async fn existing_mode_distinguishes_old_unknown_and_absent_version_reports() {
         let checked = snapshot.refresh().await;
         if let Some(rejection) = rejection {
             assert!(checked["message"].as_str().unwrap().contains(rejection));
+            // A sign-in would only end on a runtime this server refuses.
+            let flow = instance.auth().unwrap();
+            let no_sessions: StopSessions = Box::pin(async { Ok(()) });
+            flow.start("me", no_sessions, None).await.unwrap();
+            let failed = until_phase(&flow, "failed").await;
+            assert!(failed["message"].as_str().unwrap().contains(rejection));
+            assert_eq!(fixture.count("acp --login"), 0);
         } else {
             assert_eq!(checked["auth"]["status"], "unauthenticated");
-            assert_eq!(checked["message"], LOCAL_SIGN_IN);
+            assert_eq!(checked["message"], SIGN_IN_MESSAGE);
         }
         assert_eq!(fixture.count("acp:authenticate"), 0);
         instance.close();
@@ -311,7 +320,6 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     )
     .unwrap();
     let instance = fixture.instance(json!({ "setupMode": "existing" })).await;
-    assert!(instance.auth().is_none(), "the user signs in in a terminal");
     let snapshot = instance.snapshot().clone();
     snapshot.start();
     let loaded = until(&snapshot, |current| {
@@ -322,7 +330,10 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     assert_eq!(loaded["version"], "1.5.30");
     assert_eq!(loaded["auth"]["status"], "authenticated");
     assert_eq!(loaded["auth"]["email"], "me@example.com");
-    assert_eq!(loaded["setup"]["canAuthenticate"], false);
+    assert_eq!(
+        loaded["setup"],
+        json!({ "canAuthenticate": true, "canInstall": false })
+    );
     assert_eq!(model_slugs(&loaded), ["flash", "pro"]);
     assert_eq!(loaded["usageLimits"]["windows"][0]["usedPercent"], 50);
     // Signing out in a terminal shows at the next check.
@@ -330,10 +341,7 @@ async fn an_instance_without_settings_runs_the_users_agy_and_lists_its_models_an
     let signed_out = snapshot.refresh().await;
     assert_eq!(signed_out["auth"]["status"], "unauthenticated");
     assert!(signed_out.get("usageLimits").is_none());
-    assert_eq!(
-        signed_out["message"],
-        "Run `agy acp --login` in a terminal, then refresh."
-    );
+    assert_eq!(signed_out["message"], SIGN_IN_MESSAGE);
     // The models go with the next refresh, which finds no sign-in.
     instance.refresh_models().unwrap().await.unwrap();
     assert_eq!(snapshot.get()["models"], json!([]));
@@ -620,7 +628,7 @@ async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again(
     .expect("the checks go on");
     let refused = snapshot.get();
     assert_eq!(refused["auth"]["status"], "unauthenticated");
-    assert_eq!(refused["message"], LOCAL_SIGN_IN);
+    assert_eq!(refused["message"], SIGN_IN_MESSAGE);
     assert_eq!(
         fixture.count("acp:session/new"),
         1,
@@ -633,8 +641,9 @@ async fn a_sign_in_agy_refuses_is_not_tried_again_until_the_user_signs_in_again(
         instance.refresh_models().unwrap(),
         instance.refresh_models().unwrap()
     );
-    assert_eq!(first.unwrap_err(), LOCAL_SIGN_IN);
-    assert_eq!(second.unwrap_err(), LOCAL_SIGN_IN);
+    let sign_in_first = "Sign in to Antigravity in provider settings before refreshing models.";
+    assert_eq!(first.unwrap_err(), sign_in_first);
+    assert_eq!(second.unwrap_err(), sign_in_first);
     assert_eq!(
         fixture.count("acp:session/new"),
         2,

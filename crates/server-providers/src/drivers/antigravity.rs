@@ -3,9 +3,9 @@
 //! registry's side of its sessions.
 //!
 //! - **Existing mode** (`setupMode: "existing"`, the default on the desktop-owned server):
-//!   the user's own `agy` on `PATH` or at `binaryPath`, signed in as the
-//!   user is in a terminal, with the user's `~/.gemini`. Each check reads `agy --version` and
-//!   the user's sign-in.
+//!   the user's own `agy` on `PATH` or at `binaryPath`, with the sign-in and the `~/.gemini`
+//!   the user has in a terminal. Each check reads `agy --version` and the user's sign-in, which
+//!   only the user changes: from here, or in a terminal.
 //! - **Managed mode**: tern's profile under `<base>/userdata/providers/antigravity/<key>`, its
 //!   own sign-in, and the executable the installation resolves. A check never starts agy, a
 //!   one-file bundle that unpacks about 1 GB a launch: only a session, a sign-in or a model
@@ -18,7 +18,7 @@
 //! - [`keychain`]: the user's sign-in in the OS credential store.
 //! - [`catalog`]: the model list a throwaway session reads.
 //! - [`sessions`]: the spawn and version check the ACP adapter asks for, under leases.
-//! - [`signin`]: a managed instance's sign-in and sign-out.
+//! - [`signin`]: an instance's sign-in, and a managed one's sign-out.
 //! - [`usage`], [`limits`]: usage limits through `agy usage --json`.
 //! - `text`: text generation in a throwaway session that may only answer.
 
@@ -66,8 +66,6 @@ pub use probe::KeychainReader;
 pub const DRIVER: &str = "antigravity";
 const HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(90);
 const PROBE_TIMEOUT_VARIABLE: &str = "TERN_ANTIGRAVITY_PROBE_TIMEOUT_MS";
-/// What the existing mode asks of a user whose agy has no sign-in, or one agy refused.
-pub(crate) const LOCAL_SIGN_IN: &str = "Run `agy acp --login` in a terminal, then refresh.";
 
 /// The existing mode's stored sign-ins agy refused, by digest.
 #[derive(Debug, Default)]
@@ -234,24 +232,23 @@ impl Driver for AntigravityDriver {
                 input.host.clone(),
             );
             let _ = core.snapshot.set(Arc::downgrade(&snapshot));
-            // Only a managed profile signs in here; the user's own agy signs in in a terminal.
-            let auth = managed.then(|| {
-                let auth = &core.settings.auth;
-                let sign_in = signin::SignIn {
-                    core: Arc::downgrade(&core),
-                    method: auth.method.clone(),
-                    label: auth.label(),
-                    uses_browser: auth.uses_browser(),
-                };
-                let binding = Binding {
-                    owner: "provider".into(),
-                    key: format!("{DRIVER}:instance:{}", input.instance_id),
-                };
-                AuthFlow::new(&input.instance_id, binding, Arc::new(sign_in))
-            });
-            if let Some(auth) = &auth {
-                let _ = core.auth.set(Arc::downgrade(auth));
-            }
+            let sign_in = signin::SignIn {
+                core: Arc::downgrade(&core),
+                method: auth_type,
+                label: auth_label,
+                uses_browser: !managed || core.settings.auth.uses_browser(),
+            };
+            let binding = Binding {
+                owner: "provider".into(),
+                // Every instance on the user's own agy has the one sign-in of the user's.
+                key: if managed {
+                    format!("{DRIVER}:instance:{}", input.instance_id)
+                } else {
+                    format!("{DRIVER}:existing")
+                },
+            };
+            let auth = AuthFlow::new(&input.instance_id, binding, Arc::new(sign_in));
+            let _ = core.auth.set(Arc::downgrade(&auth));
             lock(&shared.cores).insert(input.instance_id.clone(), Arc::downgrade(&core));
             limits::follow(&core, &snapshot);
             Ok(Arc::new(AntigravityInstance {
@@ -288,7 +285,7 @@ pub(crate) struct Core {
     pub rejections: Mutex<Rejections>,
     pub usage: Mutex<limits::State>,
     pub tasks: Mutex<Vec<tokio::task::AbortHandle>>,
-    /// A managed instance's sign-in, which gates what runs on it.
+    /// The instance's sign-in, which gates what the registry runs on it.
     pub auth: OnceLock<Weak<AuthFlow>>,
     pub me: Weak<Core>,
 }
@@ -383,10 +380,11 @@ impl Core {
         self.stamp_local(draft)
     }
 
-    /// `stampLocalSnapshot`: the user signs in in a terminal, so tern offers no sign-in or
-    /// installation, and the status follows the sign-in the last check read.
+    /// `stampLocalSnapshot`: the user installed agy, so tern offers no installation, and the
+    /// status follows the sign-in the last check read. Signing out stays with agy, since it is
+    /// the user's sign-in outside tern too.
     fn stamp_local(&self, mut base: Value) -> Value {
-        let setup = json!({ "canAuthenticate": false, "canInstall": false });
+        let setup = json!({ "canAuthenticate": true, "canInstall": false });
         base["setup"] = setup;
         base["setupMode"] = json!("existing");
         if base["enabled"] != true || base["installed"] != true {
@@ -411,7 +409,7 @@ impl Core {
             return base;
         }
         if !(error && base["message"].is_string()) {
-            base["message"] = json!(LOCAL_SIGN_IN);
+            base["message"] = json!(status::SIGN_IN_MESSAGE);
         }
         base["status"] = json!(if error { "error" } else { "warning" });
         base["auth"] = json!({ "status": "unauthenticated", "type": "oauth-personal", "label": "Google account" });
@@ -507,8 +505,8 @@ impl Core {
         }
     }
 
-    /// agy refused the existing mode's sign-in: it reads as gone until the user signs in again
-    /// with `agy acp --login`, which loads the models again. Without this, the next check would
+    /// agy refused the existing mode's sign-in: it reads as gone until the user signs in again,
+    /// here or in a terminal, which loads the models again. Without this, the next check would
     /// find the same stored sign-in and start agy on it again, and fail again, on every check.
     pub(crate) fn local_signed_out(&self) {
         let refused = std::mem::take(&mut *lock(&self.local_auth)).stored;
@@ -531,9 +529,11 @@ impl Core {
         lock(&self.refused_sign_in).retrying = None;
     }
 
-    /// Whether the user's retry of a refused sign-in runs; it alone decides that sign-in.
-    fn retrying_refused_sign_in(&self) -> bool {
+    /// Whether the user signs in or retries a refused sign-in, which alone decides the existing
+    /// mode's sign-in until it ends.
+    fn sign_in_decided_by_user(&self) -> bool {
         lock(&self.refused_sign_in).retrying.is_some()
+            || self.auth_flow().is_some_and(|flow| flow.is_changing())
     }
 
     /// `auth`, or no sign-in when it is the one agy refused, or the one the user's retry is
@@ -615,6 +615,16 @@ impl Core {
             })
     }
 
+    /// The version the user's agy at `executable` tells, and why this server refuses it, if so.
+    async fn local_version(&self, executable: &Path) -> (Option<String>, Option<String>) {
+        let version = probe::read_local_version(executable, &self.settings.environment).await;
+        let refused = version.as_deref().and_then(|version| {
+            let update = Update::Cli(executable);
+            probe::runtime_incompatibility(&self.shared.installation, version, update)
+        });
+        (version, refused)
+    }
+
     /// Reads the user's sign-in again. A sign-in the last read found counts as gone only when it
     /// stays missing for a moment, so a Keychain lookup that misses once or a token file read
     /// while agy rewrites it does not sign the user out and drop the limits shown.
@@ -660,24 +670,18 @@ impl Core {
                 };
             }
         };
-        let version = probe::read_local_version(&executable, &self.settings.environment).await;
-        if let Some(version) = &version
-            && let Some(detail) = probe::runtime_incompatibility(
-                &self.shared.installation,
-                version,
-                Update::Cli(&executable),
-            )
-        {
+        let (version, refused) = self.local_version(&executable).await;
+        if let (Some(version), Some(detail)) = (&version, refused) {
             return Probe::Incompatible {
                 version: version.clone(),
                 detail,
             };
         }
         let auth = self.read_local_auth().await;
-        // While the user's retry tries a refused sign-in, it alone decides it: a check that
-        // started agy too would try the sign-in twice, and one that reset the load would make
-        // the retry drop the models it loads.
-        if !self.retrying_refused_sign_in() {
+        // While the user signs in or retries a refused sign-in, that alone decides it: a check
+        // that started agy too would try the sign-in twice, and one that reset the load would
+        // make it drop the models it loads.
+        if !self.sign_in_decided_by_user() {
             let signed_in = auth.authenticated;
             *lock(&self.local_auth) = auth;
             if signed_in {
@@ -829,7 +833,7 @@ pub fn antigravity_instance(instance: &Arc<dyn Instance>) -> Option<&Antigravity
 pub struct AntigravityInstance {
     core: Arc<Core>,
     snapshot: Arc<ManagedSnapshot>,
-    auth: Option<Arc<AuthFlow>>,
+    auth: Arc<AuthFlow>,
 }
 
 impl AntigravityInstance {
@@ -863,7 +867,7 @@ impl Instance for AntigravityInstance {
     }
 
     fn auth(&self) -> Option<Arc<AuthFlow>> {
-        self.auth.clone()
+        Some(self.auth.clone())
     }
 
     fn skill_folders(&self) -> Vec<PathBuf> {
@@ -871,9 +875,7 @@ impl Instance for AntigravityInstance {
     }
 
     fn close(&self) {
-        if let Some(auth) = &self.auth {
-            auth.close();
-        }
+        self.auth.close();
         for task in lock(&self.core.tasks).drain(..) {
             task.abort();
         }

@@ -15,7 +15,7 @@ use tern_server_acp_core::session_config::acp_provider_option_descriptors;
 use tern_server_provider::js::js_trim;
 
 const MAX_WORKSPACE_SNAPSHOTS: usize = 32;
-const SIGN_IN_MESSAGE: &str = "Sign in with Google to use Antigravity.";
+pub(super) const SIGN_IN_MESSAGE: &str = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE: &str =
     "Antigravity is installed. Google account access is not checked yet.";
 /// The modes everywhere agy has no Auto of its own; there it runs Supervised.

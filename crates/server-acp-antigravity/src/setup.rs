@@ -29,7 +29,7 @@ pub struct SetupLaunch {
     pub env: HashMap<String, String>,
     pub cwd: PathBuf,
     /// A managed instance's sign-in method, which `authenticate` names; none for the user's own
-    /// agy, which tern never signs in ([`AntigravitySignIn::Existing`]).
+    /// agy, which never gets one ([`AntigravitySignIn::Existing`]).
     pub auth_method: Option<String>,
     /// `clientInfo.version`.
     pub client_version: String,
