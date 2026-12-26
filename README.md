@@ -46,7 +46,7 @@ Codex, Claude Code, Antigravity를 지원합니다.
 | macOS | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) 다운로드 |
 | Ubuntu 24.04, 26.04 | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 `.deb` 패키지 설치 |
 | Arch Linux, CachyOS | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 `.pkg.tar.zst` 패키지 설치 |
-| Windows 11 x86_64 | [사용자별 설치 파일(.exe)](#windows에-설치하기) |
+| Windows 11 x86_64 | [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 `tern-windows-x86_64.exe` 다운로드 ([설치 안내](#windows에-설치하기)) |
 
 macOS는 Apple Silicon Mac을 지원합니다. Apple 공증을 거쳐 다운받은 뒤 바로 실행할 수 있습니다. Linux 패키지는 x86_64용이며 자세한 설치 방법은 [Linux 설치 안내](docs/linux-release.md)에서 확인할 수 있습니다.
 
@@ -58,7 +58,7 @@ macOS는 Apple Silicon Mac을 지원합니다. Apple 공증을 거쳐 다운받�
 
 Windows 11 x86_64에서 관리자 권한 없이 현재 사용자 계정에 설치할 수 있습니다. 로컬 서버를 실행하려면 [Node.js](https://nodejs.org) 18.14 이상을 별도로 설치하세요.
 
-1. [릴리스 목록](https://github.com/terndotdev/tern/releases)에서 `tern-windows-x86_64.exe`가 포함된 버전을 찾아 설치 파일과 같은 버전의 `SHA256SUMS-windows`, `SHA256SUMS-windows.sig`, `tern-release.asc`를 받으세요. 첫 Windows 릴리스 전에는 [테스트 빌드](docs/windows.md)를 사용하세요.
+1. [최신 릴리스](https://github.com/terndotdev/tern/releases/latest)에서 설치 파일 `tern-windows-x86_64.exe`를 받으세요. 같은 릴리스에서 `SHA256SUMS-windows`, `SHA256SUMS-windows.sig`, `tern-release.asc`도 받으세요.
 2. [체크섬의 OpenPGP 서명을 확인](docs/windows-installer.md#verify-a-release)한 뒤 PowerShell에서 `Get-FileHash .\tern-windows-x86_64.exe -Algorithm SHA256`을 실행하세요. 결과가 `SHA256SUMS-windows`의 설치 파일 항목과 일치해야 합니다.
 3. 설치 파일을 실행하세요. Authenticode 서명이 없어 SmartScreen이 경고할 수 있습니다. 출처와 파일을 확인한 경우에만 **추가 정보 → 실행**을 선택하세요. 설치가 끝나면 시작 메뉴에서 tern을 여세요.
 
