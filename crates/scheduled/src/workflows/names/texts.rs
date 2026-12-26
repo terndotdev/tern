@@ -115,7 +115,7 @@ pub(super) static TEXTS: [Texts; 3] = [
                     said: "None of them. The run ends here.",
                     words: [
                         "The run ends here.",
-                        "어떤 답변도 고르지 않고 실행을 끝내요.",
+                        "어떤 답변도 고르지 않고 워크플로우를 끝내요.",
                     ],
                 },
             },
@@ -193,7 +193,7 @@ pub(super) static TEXTS: [Texts; 3] = [
             ),
             as_said(
                 "This was the run's last round. To go on after it, end the run and work in its worktree.",
-                "이 실행의 마지막 차수예요. 더 고치려면 실행을 끝내고 워크트리에서 이어서 작업해 주세요.",
+                "이 워크플로우에서는 더 고칠 수 없어요. 계속 고치려면 워크플로우를 끝내고 워크트리에서 이어서 작업해 주세요.",
             ),
             as_said("The review:", "리뷰 내용:"),
             as_said("On the changes:", "구현한 에이전트의 설명:"),
@@ -220,22 +220,22 @@ pub(super) static TEXTS: [Texts; 3] = [
                 name: ["Stop", "여기서 끝내기"],
                 means: as_said(
                     "End the run. The changes stay in their worktree as is.",
-                    "실행을 끝내요. 변경 사항은 워크트리에 그대로 남아요.",
+                    "워크플로우를 끝내요. 변경 사항은 워크트리에 그대로 남아요.",
                 ),
             },
         ],
         endings: &[
             as_said(
                 "The changes were accepted. They are in the run's worktree.",
-                "변경 사항을 받아들였어요. 이 실행의 워크트리에 있어요.",
+                "변경 사항을 받아들였어요. 이 워크플로우의 워크트리에 있어요.",
             ),
             as_said(
                 "The changes were not accepted. They are still in the run's worktree.",
-                "변경 사항을 받아들이지 않았어요. 이 실행의 워크트리에 그대로 있어요.",
+                "변경 사항을 받아들이지 않았어요. 이 워크플로우의 워크트리에 그대로 있어요.",
             ),
             as_said(
                 "The question ended without a decision. The changes are still in the run's worktree.",
-                "결정하지 않은 채 질문이 닫혔어요. 변경 사항은 이 실행의 워크트리에 그대로 있어요.",
+                "결정하지 않은 채 질문이 닫혔어요. 변경 사항은 이 워크플로우의 워크트리에 그대로 있어요.",
             ),
         ],
     },
@@ -315,11 +315,11 @@ pub(super) static TEXTS: [Texts; 3] = [
         endings: &[
             as_said(
                 "A was kept. B is still in its worktree, until you remove it from the run.",
-                "구현 A를 골랐어요. 구현 B는 이 실행에서 지울 때까지 워크트리에 남아요.",
+                "구현 A를 골랐어요. 구현 B는 이 워크플로우에서 지울 때까지 워크트리에 남아요.",
             ),
             as_said(
                 "B was kept. A is still in its worktree, until you remove it from the run.",
-                "구현 B를 골랐어요. 구현 A는 이 실행에서 지울 때까지 워크트리에 남아요.",
+                "구현 B를 골랐어요. 구현 A는 이 워크플로우에서 지울 때까지 워크트리에 남아요.",
             ),
             as_said(
                 "Both were kept, each in its own worktree.",
@@ -524,7 +524,7 @@ pub(super) static HELD: &[Sentence] = &[
         said: "Step {step} failed: {reason} Resume the run to try it again, or cancel it.",
         words: [
             "{step} failed: {reason} Resume the run to try it again, or cancel it.",
-            "{step} 단계가 실패했어요. {reason} 다시 진행하거나 실행을 끝내 주세요.",
+            "{step} 단계가 실패했어요. {reason} 다시 진행하거나 워크플로우를 끝내 주세요.",
         ],
     },
     Sentence {
@@ -538,14 +538,14 @@ pub(super) static HELD: &[Sentence] = &[
         said: "Step {step} failed {times} times in a row: {reason} Resume the run to try it again, or cancel it.",
         words: [
             "{step} failed {times} times in a row: {reason} Resume the run to try it again, or cancel it.",
-            "{step} 단계가 {times}번 연속 실패했어요. {reason} 다시 진행하거나 실행을 끝내 주세요.",
+            "{step} 단계가 {times}번 연속 실패했어요. {reason} 다시 진행하거나 워크플로우를 끝내 주세요.",
         ],
     },
     Sentence {
         said: "Step {step} was interrupted: {reason} Check what it did, then resume the run to run it again, or cancel it.",
         words: [
             "{step} was interrupted: {reason} Check what it did, then resume the run to run it again, or cancel it.",
-            "{step} 단계가 중단됐어요. {reason} 어디까지 했는지 확인한 뒤 다시 진행하거나 실행을 끝내 주세요.",
+            "{step} 단계가 중단됐어요. {reason} 어디까지 했는지 확인한 뒤 다시 진행하거나 워크플로우를 끝내 주세요.",
         ],
     },
     as_said(
@@ -556,13 +556,13 @@ pub(super) static HELD: &[Sentence] = &[
         "Paused by you. Resume the run to go on.",
         "직접 일시 중지했어요. 다시 진행하면 이어서 해요.",
     ),
-    as_said("Cancelled by you.", "직접 끝낸 실행이에요."),
+    as_said("Cancelled by you.", "직접 끝낸 워크플로우예요."),
     as_said(
         "Paused by the thread that started it. Resume the run to go on.",
-        "이 실행을 시작한 스레드가 일시 중지했어요. 다시 진행하면 이어서 해요.",
+        "이 워크플로우를 시작한 스레드가 일시 중지했어요. 다시 진행하면 이어서 해요.",
     ),
     as_said(
         "Cancelled by the thread that started it.",
-        "이 실행을 시작한 스레드가 끝냈어요.",
+        "이 워크플로우를 시작한 스레드가 끝냈어요.",
     ),
 ];

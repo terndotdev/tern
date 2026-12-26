@@ -391,7 +391,7 @@ fn a_run_that_waits_says_why_with_the_name_of_its_step() {
                  or cancel it.";
     assert_eq!(
         names.detail(times),
-        "답변 비교 단계가 3번 연속 실패했어요. Busy. 다시 진행하거나 실행을 끝내 주세요."
+        "답변 비교 단계가 3번 연속 실패했어요. Busy. 다시 진행하거나 워크플로우를 끝내 주세요."
     );
     // The same of a workflow tern has no names for.
     let other = Names::of("release-notes", KO);
@@ -401,7 +401,7 @@ fn a_run_that_waits_says_why_with_the_name_of_its_step() {
                       the run to run it again, or cancel it."
         ),
         "ship 단계가 중단됐어요. The server stopped. 어디까지 했는지 확인한 뒤 다시 진행하거나 \
-         실행을 끝내 주세요."
+         워크플로우를 끝내 주세요."
     );
     for unknown in ["Step compare failed", "It took too long.", ""] {
         assert_eq!(names.detail(unknown), unknown);
