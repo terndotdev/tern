@@ -538,6 +538,18 @@ async fn stream_log(
     let _ = child.wait().await;
 }
 
+/// Both the settings probe and the Docker tab run without a console window.
+fn docker_command(binary: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command.stdin(Stdio::null());
+    command
+}
+
 /// A `docker` command that finds the tools beside it, such as the
 /// credential helpers and plugins Docker Desktop puts there, and is killed
 /// when dropped.
@@ -546,10 +558,9 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let mut command = Command::new(binary);
+    let mut command = Command::from(docker_command(binary));
     command
         .args(args)
-        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -635,9 +646,8 @@ pub fn check(path: &Path) -> Result<Version, CheckError> {
 }
 
 fn check_version(path: &Path) -> Result<Version, String> {
-    let mut child = std::process::Command::new(path)
+    let mut child = docker_command(path)
         .args(["version", "--format", "json"])
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

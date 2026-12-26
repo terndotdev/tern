@@ -176,6 +176,11 @@ pub fn logout(folder: &Path, binary: &str) -> Result<(), AccountError> {
     } else {
         logout_by_name(binary)
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     command
         .env("CLAUDE_CONFIG_DIR", folder)
         .stdin(Stdio::null())
