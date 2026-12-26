@@ -768,9 +768,7 @@ impl ProvidersView {
 
         let google_mode = settings::google_mode(saved, provider);
         let show_via_acp = instance.via.is_some()
-            && !(service == Service::Google
-                && google_mode == GoogleMode::Existing
-                && !provider.is_some_and(settings::signs_in_through_server));
+            && !(service == Service::Google && settings::runs_own_agy(saved, provider));
         // With the Claude Agent SDK's row out of the card, its removal sits by
         // the refresh, as Google's does.
         let sdk_removal = provider
@@ -1633,6 +1631,15 @@ impl ProvidersView {
                 help_text(pt.paste_code, cx)
             }
             AccountLine::EnterCredentials => help_text(pt.enter_credentials, cx),
+            AccountLine::SignIn
+                if service == Service::Google
+                    && settings::runs_own_agy(
+                        state.as_ref().and_then(|state| state.saved.get(instance)),
+                        Some(provider),
+                    ) =>
+            {
+                help_text(pt.sign_in_own_agy, cx)
+            }
             AccountLine::SignIn => help_text(pt.sign_in_here, cx),
             AccountLine::SignInWithCli
                 if service == Service::Claude
@@ -1802,14 +1809,20 @@ impl ProvidersView {
             inputs.push((field.clone(), input));
         }
         let theme = cx.theme();
+        let google_code = pt(cx).google_code;
         let fields_shown = inputs.iter().map(|(field, input)| {
+            let label = if service == Service::Google && field.name == "code" {
+                google_code.to_owned()
+            } else {
+                field.label.clone()
+            };
             v_flex()
                 .gap_1()
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(field.label.clone()),
+                        .child(label),
                 )
                 .child(Input::new(input).small().when(field.secret, |input| {
                     input.content_type(InputContentType::Password)
@@ -2257,6 +2270,7 @@ pub fn server_text(message: &str, cx: &App) -> String {
         Some(KnownMessage::GoogleProfileMissing) => pt.google_profile_missing.to_owned(),
         Some(KnownMessage::GoogleSignInExpired) => pt.google_sign_in_expired.to_owned(),
         Some(KnownMessage::GoogleSignInFailed) => pt.google_sign_in_failed.to_owned(),
+        Some(KnownMessage::GoogleSignInNotFound) => pt.google_sign_in_not_found.to_owned(),
         Some(KnownMessage::GoogleSignInCancelled) => pt.google_sign_in_cancelled.to_owned(),
         Some(KnownMessage::ClaudeCliMissing) => pt.claude_cli_missing.to_owned(),
         Some(KnownMessage::ClaudeSdkMissing) => pt.claude_sdk_missing.to_owned(),

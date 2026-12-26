@@ -223,8 +223,7 @@ pub enum CodexMode {
     Managed,
 }
 
-/// How Google runs: with the user's own `agy` CLI and its macOS Keychain
-/// sign-in, or with the server-managed ACP runtime and isolated profile.
+/// How Google runs: with the user's own `agy` CLI and its sign-in, or with the server-managed ACP runtime and isolated profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GoogleMode {
     Existing,
@@ -243,6 +242,16 @@ pub fn google_mode(saved: Option<&Value>, provider: Option<&ServerProvider>) -> 
         Some("existing") => GoogleMode::Existing,
         _ => GoogleMode::Managed,
     }
+}
+
+/// Whether `provider` runs the user's own `agy`, as its mode asks, so a
+/// sign-in there is the one the user's terminal has. A server that ignores
+/// the mode, as upstream's does, runs its own ACP runtime and signs in to it.
+pub fn runs_own_agy(saved: Option<&Value>, provider: Option<&ServerProvider>) -> bool {
+    google_mode(saved, provider) == GoogleMode::Existing
+        && provider.is_none_or(|provider| {
+            provider.setup_mode.as_deref() == Some("existing") || !signs_in_through_server(provider)
+        })
 }
 
 /// The enabled Google instances of a server that run with the user's own
@@ -1254,6 +1263,9 @@ pub enum KnownMessage {
     GoogleVersionRequired,
     /// The Google sign-in failed, or the user did not approve it.
     GoogleSignInFailed,
+    /// The user's own `agy` signed in, and the server cannot read where it
+    /// keeps the sign-in.
+    GoogleSignInNotFound,
     GoogleSignInCancelled,
 }
 
@@ -1302,8 +1314,12 @@ pub fn known_message(message: &str) -> Option<KnownMessage> {
         "Google sign-in failed. Start sign-in again."
             | "Google sign-in was not approved. Start sign-in again."
             | "Could not start Google sign-in. Try again."
+            | "Antigravity could not finish Google sign-in. Start sign-in again."
+            | "Antigravity sign-in stopped unexpectedly."
     ) {
         Some(KnownMessage::GoogleSignInFailed)
+    } else if message.starts_with("agy signed in, but tern could not find where it keeps") {
+        Some(KnownMessage::GoogleSignInNotFound)
     } else if message.starts_with("Google sign-in was cancelled") {
         Some(KnownMessage::GoogleSignInCancelled)
     } else {
@@ -2465,6 +2481,17 @@ mod tests {
             known_message("Google sign-in was not approved. Start sign-in again."),
             Some(KnownMessage::GoogleSignInFailed)
         );
+        // What `agy acp --login` ends with after a wrong code.
+        assert_eq!(
+            known_message("Antigravity could not finish Google sign-in. Start sign-in again."),
+            Some(KnownMessage::GoogleSignInFailed)
+        );
+        assert_eq!(
+            known_message(
+                "agy signed in, but tern could not find where it keeps the sign-in. Run this instance with the managed runtime and sign in there."
+            ),
+            Some(KnownMessage::GoogleSignInNotFound)
+        );
         assert_eq!(
             known_message("Google sign-in was cancelled by sign-out."),
             Some(KnownMessage::GoogleSignInCancelled)
@@ -2604,6 +2631,33 @@ mod tests {
             GoogleMode::Existing,
             &remote_provider,
         ));
+    }
+
+    #[test]
+    fn a_server_that_runs_the_users_agy_is_told_from_one_that_ignores_the_mode() {
+        let google = |extra: Value| provider("antigravity", "antigravity", extra);
+        let (_, existing) = google_to_add_in(GoogleMode::Existing);
+        let own = json!({ "canAuthenticate": true, "canInstall": false });
+        let signs_in = google(json!({ "setupMode": "existing", "setup": own }));
+        // The server's default, with nothing saved, and the mode the user chose.
+        assert!(runs_own_agy(None, Some(&signs_in)));
+        assert!(runs_own_agy(Some(&existing), Some(&signs_in)));
+        // An older server, which leaves the sign-in to a terminal.
+        let terminal = json!({ "canAuthenticate": false, "canInstall": false });
+        let older = google(json!({ "setup": terminal }));
+        assert!(runs_own_agy(Some(&existing), Some(&older)));
+        let ignores = google(json!({ "setup": server_setup() }));
+        assert!(!runs_own_agy(Some(&existing), Some(&ignores)));
+        assert!(!runs_own_agy(None, Some(&ignores)));
+        // The user's own CLI signs in here, and signs out in agy itself.
+        let mut signed_in = signs_in.clone();
+        signed_in.auth = serde_json::from_value(
+            json!({ "status": "authenticated", "email": "me@example.com", "canLogout": false }),
+        )
+        .unwrap();
+        let idle = auth(json!({}));
+        let row = account(Service::Google, &signed_in, Some(&idle), true, true);
+        assert_eq!(actions(&row), vec![AccountAction::ChangeAccount]);
     }
 
     #[test]
