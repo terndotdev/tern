@@ -5,10 +5,10 @@
 //! session's files are removed after, and a folder agy wrote more than its empty skill folders
 //! into fails it too.
 
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{Abortable, BoxFuture};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use tern_server_acp_antigravity::auth::{
@@ -27,7 +27,6 @@ use tokio::sync::watch;
 use super::catalog::{Purpose, disposable_with};
 use super::sessions::Failure;
 use super::{AntigravityInstance, Core, LOCAL_SIGN_IN, text_generation_available};
-use crate::auth::flow::Stop;
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -98,28 +97,19 @@ async fn run(
     selection: Value,
     prompt: String,
 ) -> Result<String, TextGenerationError> {
-    // Registered before the work starts, so a sign-in that begins meanwhile stops it.
-    let running: Arc<OnceLock<tokio::task::AbortHandle>> = Arc::default();
-    let stop: Stop = {
-        let running = running.clone();
-        Arc::new(move || {
-            if let Some(work) = running.get() {
-                work.abort();
-            }
-            Box::pin(async {})
-        })
-    };
-    let _admitted = core.admit(stop).map_err(|detail| operation.error(detail))?;
-    let mut work = tokio::spawn(helper(core.clone(), operation, selection, prompt));
-    let _ = running.set(work.abort_handle());
+    let (stopped, _admitted) = core
+        .admit_abortable()
+        .map_err(|detail| operation.error(detail))?;
+    let work = helper(core.clone(), operation, selection, prompt);
+    let mut work = tokio::spawn(Abortable::new(work, stopped));
     match tokio::time::timeout(TIMEOUT, &mut work).await {
         Err(_) => {
             // The work stops where it waits, and its runtime is closed as it drops.
             work.abort();
             Err(operation.error("Antigravity text generation timed out."))
         }
-        Ok(Err(_)) => Err(operation.error(FAILED)),
-        Ok(Ok(result)) => result,
+        Ok(Ok(Ok(result))) => result,
+        Ok(_) => Err(operation.error(FAILED)),
     }
 }
 

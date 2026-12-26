@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use futures_util::FutureExt;
-use futures_util::future::{BoxFuture, Shared};
+use futures_util::future::{Abortable, BoxFuture, Shared};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -23,7 +23,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::sessions::{Failure, Prepared};
 use super::{Core, LOCAL_SIGN_IN, lock};
-use crate::auth::flow::Stop;
 
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(90);
 const TIMED_OUT: &str = "Antigravity model refresh timed out. Try again or check Google sign-in.";
@@ -371,19 +370,8 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
     if !core.managed() {
         return retry_local(core).await;
     }
-    // Registered before the work starts, so a sign-in that begins meanwhile stops it.
-    let running: Arc<std::sync::OnceLock<tokio::task::AbortHandle>> = Arc::default();
-    let stop: Stop = {
-        let running = running.clone();
-        Arc::new(move || {
-            if let Some(work) = running.get() {
-                work.abort();
-            }
-            Box::pin(async {})
-        })
-    };
-    let _admitted = core.admit(stop)?;
-    let mut work = tokio::spawn({
+    let (stopped, _admitted) = core.admit_abortable()?;
+    let load = {
         let core = core.clone();
         async move {
             let mut disposable = disposable(&core, None).await?;
@@ -398,16 +386,16 @@ pub(crate) async fn refresh_models(core: &Arc<Core>) -> Result<(), String> {
             disposable.close().await;
             result
         }
-    });
-    let _ = running.set(work.abort_handle());
+    };
+    let mut work = tokio::spawn(Abortable::new(load, stopped));
     let result = match tokio::time::timeout(REFRESH_TIMEOUT, &mut work).await {
         Err(_) => {
             // The work stops where it waits, and its runtime is closed as it drops.
             work.abort();
             return Err(TIMED_OUT.into());
         }
-        Ok(Err(_)) => return Err(REFRESH_FAILED.into()),
-        Ok(Ok(result)) => result,
+        Ok(Ok(Ok(result))) => result,
+        Ok(_) => return Err(REFRESH_FAILED.into()),
     };
     result.map_err(|failure| match failure {
         Failure::Acp(error) if is_antigravity_sign_in_required_error(&error) => {

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{AbortHandle, AbortRegistration, BoxFuture};
 use serde_json::Value;
 use tern_server_acp_antigravity::host::{AntigravityHost, PreparedSpawn};
 use tern_server_acp_antigravity::profile::{ProfileInput, prepare_profile};
@@ -80,6 +80,9 @@ pub(crate) struct Prepared {
     pub run_temp: RunTemp,
 }
 
+/// What [`Core::admit_abortable`] admits: what to run the work under, and its admission.
+pub(crate) type Gate = (AbortRegistration, Admission);
+
 /// Something admitted under the sign-in gate (`withProcess`), until dropped.
 pub(crate) struct Admission(#[allow(dead_code, reason = "held for its drop")] Option<Access>);
 
@@ -94,6 +97,17 @@ impl Core {
                 .map_err(|_| GATE_REFUSED.to_owned()),
             None => Ok(Admission(None)),
         }
+    }
+
+    /// [`Core::admit`] for work with nothing to end but itself: a sign-in that begins meanwhile
+    /// stops it where it waits.
+    pub(crate) fn admit_abortable(&self) -> Result<Gate, String> {
+        let (stop, stopped) = AbortHandle::new_pair();
+        let admission = self.admit(Arc::new(move || {
+            stop.abort();
+            Box::pin(async {})
+        }))?;
+        Ok((stopped, admission))
     }
 
     /// `prepareSpawn`: the installation, the profile and a temp folder of the run's own, for an
