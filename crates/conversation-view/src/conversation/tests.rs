@@ -354,7 +354,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn the_wheel_picks_one_question_at_a_time_without_scrolling_the_thread(cx: &mut TestAppContext) {
+fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppContext) {
     // The 80px viewport has room for only four marks.
     let items = (0..20)
         .map(|i| asked(i, &format!("q{i}"), "Question"))
@@ -375,12 +375,22 @@ fn the_wheel_picks_one_question_at_a_time_without_scrolling_the_thread(cx: &mut 
                 .item_ix
         })
     };
-    let before = top(cx);
-    for (delta, expected) in [
-        (ScrollDelta::Lines(point(0., -3.)), "preview-q11"),
-        (ScrollDelta::Pixels(point(px(0.), px(-12.))), "preview-q11"),
-        (ScrollDelta::Pixels(point(px(0.), px(-12.))), "preview-q12"),
-        (ScrollDelta::Lines(point(0., 3.)), "preview-q11"),
+    for (delta, expected, preview) in [
+        (ScrollDelta::Lines(point(0., -3.)), 11, "preview-q11"),
+        (
+            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            11,
+            "preview-q11",
+        ),
+        (
+            ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            12,
+            "preview-q12",
+        ),
+        (ScrollDelta::Lines(point(0., 3.)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., 0.5)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., 0.5)), 10, "preview-q10"),
+        (ScrollDelta::Lines(point(0., 3.)), 9, "preview-q9"),
     ] {
         cx.simulate_event(ScrollEvent {
             position,
@@ -388,10 +398,57 @@ fn the_wheel_picks_one_question_at_a_time_without_scrolling_the_thread(cx: &mut 
             ..Default::default()
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds(expected).is_some(), "{expected}");
-        assert_eq!(top(cx), before);
+        assert!(cx.debug_bounds(preview).is_some());
+        assert_eq!(top(cx), expected);
     }
     cx.simulate_click(position, Default::default());
     cx.run_until_parked();
-    assert_eq!(top(cx), 11);
+    assert_eq!(top(cx), 9);
+}
+
+#[gpui_kit::test]
+fn the_rail_requests_one_page_and_keeps_its_place_until_the_next_step(cx: &mut TestAppContext) {
+    let (view, cx) = view(
+        vec![asked(2, "q2", "Two"), asked(3, "q3", "Three")],
+        Some("page"),
+        cx,
+    );
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    let position = point(px(76.), px(204.));
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    let up = |cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    for _ in 0..3 {
+        up(cx);
+    }
+    assert!(cx.debug_bounds("preview-q2").is_some());
+    assert_eq!(asked_for(&view, cx), ["page"]);
+    older(
+        &view,
+        "page",
+        Ok((
+            vec![asked(0, "q0", "Zero"), asked(1, "q1", "One")],
+            Some("more"),
+        )),
+        cx,
+    );
+    assert!(cx.debug_bounds("preview-q2").is_some());
+    up(cx);
+    assert!(cx.debug_bounds("preview-q1").is_some());
+    up(cx);
+    assert!(cx.debug_bounds("preview-q0").is_some());
+    assert_eq!(asked_for(&view, cx), ["page", "more"]);
+    // A response after changing threads must not move the new thread.
+    view.update(cx, |v, _| v.conversation.reset());
+    older(&view, "more", Ok((vec![asked(0, "old", "Old")], None)), cx);
+    assert!(cx.debug_bounds("preview-q0").is_none());
+    assert!(cx.debug_bounds("preview-old").is_none());
 }

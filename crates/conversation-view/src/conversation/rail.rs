@@ -37,7 +37,8 @@ pub(super) struct Rail {
 struct Hover {
     id: SharedString,
     y: Pixels,
-    remainder: Pixels,
+    remainder: f32,
+    stepped: bool,
 }
 
 impl Rail {
@@ -79,33 +80,32 @@ impl Rail {
         self.hover = Some(Hover {
             id: rows[self.questions[index]].id().clone(),
             y,
-            remainder: px(0.),
+            remainder: 0.,
+            stepped: false,
         });
         true
     }
 
-    fn step(&mut self, delta: ScrollDelta, rows: &[Row]) -> bool {
-        let Some(h) = &mut self.hover else {
-            return false;
+    fn step(&mut self, delta: ScrollDelta, rows: &[Row]) -> Option<usize> {
+        let h = self.hover.as_mut()?;
+        // One notch can report several lines. Accumulate fractional lines
+        // and precision trackpad pixels in units of one question.
+        h.remainder = match delta {
+            ScrollDelta::Lines(lines) if lines.y.abs() >= 1. => -lines.y.signum(),
+            ScrollDelta::Lines(lines) => h.remainder - lines.y,
+            ScrollDelta::Pixels(pixels) => h.remainder - pixels.y / px(24.),
         };
-        let index = self.by_id[&h.id];
-        // A mouse wheel can report several lines per notch. Precision
-        // trackpads send many sub-pixel events for the same movement.
-        let steps = match delta {
-            ScrollDelta::Lines(lines) if lines.y == 0. => return false,
-            ScrollDelta::Lines(lines) => -lines.y.signum() as isize,
-            ScrollDelta::Pixels(pixels) => {
-                h.remainder -= pixels.y;
-                let steps = (h.remainder / px(24.)) as isize;
-                h.remainder -= px(24.) * steps as f32;
-                steps
-            }
-        };
-        let next = index
+        let steps = h.remainder as isize;
+        if steps == 0 {
+            return None;
+        }
+        h.remainder -= steps as f32;
+        let next = self.by_id[&h.id]
             .saturating_add_signed(steps)
             .min(self.questions.len() - 1);
         h.id = rows[self.questions[next]].id().clone();
-        next != index
+        h.stepped = true;
+        Some(next)
     }
 }
 
@@ -138,6 +138,11 @@ impl Layout {
 
     fn group(self, mark: usize, count: usize) -> Range<usize> {
         mark * count / self.marks..(mark + 1) * count / self.marks
+    }
+
+    // Inverse of group, including when groups differ in size.
+    fn question_mark(self, index: usize, count: usize) -> usize {
+        ((index + 1) * self.marks - 1) / count
     }
 
     fn mark(self, y: Pixels) -> usize {
@@ -279,8 +284,20 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
             {
                 rail.hover = None;
             }
-            let center = rail.hover.as_ref().map(|h| layout.mark(h.y));
-            rail.motion.follow(center, layout.marks, Instant::now());
+            // The card stays under the pointer. The mark follows its question,
+            // even after a prepend changes the groups under that pointer.
+            let center = rail
+                .hover
+                .as_ref()
+                .map(|h| layout.question_mark(rail.by_id[&h.id], count));
+            if rail.hover.as_ref().is_some_and(|h| h.stepped) {
+                rail.motion = Motion {
+                    center,
+                    start: None,
+                };
+            } else {
+                rail.motion.follow(center, layout.marks, Instant::now());
+            }
             let buttons = controls(conversation, area, layout, lit, window.rem_size(), cx);
             let mut body = div().size_full().child(buttons);
             if let Some(h) = &conversation.rail.hover {
@@ -355,7 +372,15 @@ fn controls<V: Host>(
                 cx.notify()
             }
         }))
-        .on_scroll(cx.listener(scroll))
+        .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+            // A click dismisses the preview without moving the pointer.
+            let c = view.conversation_mut();
+            if c.rail.hover.is_none() && c.rail.questions.len() == count {
+                c.rail
+                    .point_at(layout, event.position.y - area.top(), &c.rows);
+            }
+            scroll(view, event, window, cx);
+        }))
         .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
             let c = view.conversation();
             let id = if let Some(h) = &c.rail.hover {
@@ -394,9 +419,18 @@ fn controls<V: Host>(
 fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut Context<V>) {
     cx.stop_propagation();
     let c = view.conversation_mut();
-    if c.rail.step(event.delta, &c.rows) {
-        cx.notify();
+    let Some(index) = c.rail.step(event.delta, &c.rows) else {
+        return;
+    };
+    let row = c.rail.questions[index];
+    c.scroller
+        .update(cx, |state, cx| state.scroll_to_item(row, cx));
+    // The rail consumes the wheel before it reaches the list. Fetch at
+    // the boundary, keeping the same question until the next wheel step.
+    if index == 0 && c.older_to_come() {
+        super::load_older(view, cx);
     }
+    cx.notify();
 }
 
 fn jump<V: Host>(view: &mut V, id: &SharedString, cx: &mut Context<V>) {
@@ -575,6 +609,9 @@ mod tests {
                 assert_eq!(layout.marks, n);
             }
             for mark in 0..layout.marks {
+                for index in layout.group(mark, n) {
+                    assert_eq!(layout.question_mark(index, n), mark);
+                }
                 let y = layout.top + layout.step * (mark as f32 + 0.5);
                 assert!(layout.group(mark, n).contains(&layout.index(y, n)));
                 let card = layout.card(y, area.height);
