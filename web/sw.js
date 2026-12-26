@@ -55,6 +55,27 @@ function offlinePage() {
 	);
 }
 
+async function loadEntry(request) {
+	// Mobile data can leave a LAN request pending. Match browserFetch's deadline.
+	const deadline = new AbortController();
+	const timer = setTimeout(() => deadline.abort(), 6_000);
+	try {
+		const response = await fetch(request, {
+			signal: AbortSignal.any([request.signal, deadline.signal]),
+		});
+		// The connection can stall after headers. Finish the small HTML body
+		// before committing to the original response.
+		if (response.headers.get("Content-Type")?.startsWith("text/html")) {
+			await response.clone().arrayBuffer();
+		}
+		return response;
+	} catch {
+		return offlinePage();
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 worker.addEventListener("fetch", (event) => {
 	const request = event.request;
 	const url = new URL(request.url);
@@ -62,7 +83,7 @@ worker.addEventListener("fetch", (event) => {
 
 	if (request.mode === "navigate" && appNavigation(url.pathname)) {
 		// Always use the server's current entry. A new deployment never uses old HTML.
-		event.respondWith(fetch(request).catch(offlinePage));
+		event.respondWith(loadEntry(request));
 	} else if (!url.search && assets.includes(url.pathname)) {
 		event.respondWith(
 			caches
