@@ -203,10 +203,23 @@ pub struct EnvironmentCapabilities {
     pub coordination: bool,
 }
 
+/// When the server may prevent idle sleep during active agent work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PreventSleep {
+    Off,
+    #[default]
+    PluggedIn,
+    Always,
+}
+
 /// The server's settings. Only the ones tern shows are here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSettings {
+    /// Absent on servers that cannot apply this policy.
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub prevent_sleep: Option<PreventSleep>,
     /// Whether providers that can predict the user's next prompt do so after
     /// each turn.
     #[serde(default)]
@@ -389,6 +402,8 @@ impl UpdateSettingsInput {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prevent_sleep: Option<PreventSleep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_suggestions_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -738,6 +753,36 @@ mod tests {
         ] {
             serde_json::from_value::<LegacyMutation>(input.provider_instance_mutation.unwrap())
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn sleep_policy_is_optional_and_round_trips_as_a_single_patch() {
+        for value in [json!({}), json!({"preventSleep": "future"})] {
+            assert_eq!(
+                serde_json::from_value::<ServerSettings>(value)
+                    .unwrap()
+                    .prevent_sleep,
+                None
+            );
+        }
+        for (choice, key) in [
+            (PreventSleep::Off, "off"),
+            (PreventSleep::PluggedIn, "pluggedIn"),
+            (PreventSleep::Always, "always"),
+        ] {
+            let patch = SettingsPatch {
+                prevent_sleep: Some(choice),
+                ..Default::default()
+            };
+            let value = serde_json::to_value(patch).unwrap();
+            assert_eq!(value, json!({"preventSleep": key}));
+            assert_eq!(
+                serde_json::from_value::<ServerSettings>(value)
+                    .unwrap()
+                    .prevent_sleep,
+                Some(choice)
+            );
         }
     }
 

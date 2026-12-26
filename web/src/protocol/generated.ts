@@ -1573,6 +1573,7 @@ export type server$OptionKind = ({ "type": "select"; } & ({
   "options": Array<server$OptionChoice>;
   "promptInjectedValues"?: Array<string>;
 })) | { "type": "boolean"; } | { "type": "unknown" | string; };
+export type server$PreventSleep = "off" | "pluggedIn" | "always";
 export type server$ProviderAuth = {
   "status": server$AuthStatus;
   "type"?: string | null;
@@ -1653,6 +1654,7 @@ export type server$ServerProvider = {
   "workspaceSnapshots"?: Array<server$ProviderWorkspaceSnapshot> | null;
 };
 export type server$ServerSettings = {
+  "preventSleep"?: server$PreventSleep | null;
   "promptSuggestionsEnabled"?: boolean;
   "autoResumeLimitedThreads"?: boolean;
   "snoozeLimitedThreads"?: boolean;
@@ -1671,6 +1673,7 @@ export type server$ServerSettings = {
   "customHooks"?: Record<string, hooks$CustomHook>;
 } & (server$NewThreadDefaults) & (usage$UsageModelPrices);
 export type server$SettingsPatch = {
+  "preventSleep"?: server$PreventSleep;
   "promptSuggestionsEnabled"?: boolean;
   "autoResumeLimitedThreads"?: boolean;
   "snoozeLimitedThreads"?: boolean;
