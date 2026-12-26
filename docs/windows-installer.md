@@ -1,5 +1,8 @@
 # Windows installer development
 
+To install tern, start from [Installing tern](install.en.md#windows). This page
+covers verifying a release, building the setup program and testing it.
+
 The unsigned setup program targets Windows 11 x86_64. It packages the folder
 from [the Windows ZIP build](windows.md), including the two executables, the
 Claude adapter and licenses. Setup and removal work without Node. Install

@@ -16,6 +16,8 @@ VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
 DEB = f"tern-desktop_{VERSION}_amd64.deb"
 ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
+# The names each release keeps, and the package each is a copy of.
+COPIES = {"tern-linux-amd64.deb": DEB, "tern-linux-x86_64.pkg.tar.zst": ARCH}
 
 
 @unittest.skipUnless(
@@ -212,17 +214,19 @@ class LinuxInstallerTest(unittest.TestCase):
         (self.assets / DEB).write_text("tampered package\n")
         self.assert_rejected("failed SHA-256 verification")
 
-    def test_signed_manifest_covers_the_installer(self):
+    def test_signed_manifest_covers_the_installer_and_the_copies(self):
         self.assertEqual(
             {path.name for path in self.assets.iterdir()},
-            {DEB, ARCH, "install-linux.sh", "SHA256SUMS-linux", "SHA256SUMS-linux.sig", "tern-release.asc"},
+            {DEB, ARCH, *COPIES, "install-linux.sh", "SHA256SUMS-linux", "SHA256SUMS-linux.sig", "tern-release.asc"},
         )
         checksums = dict(
             reversed(line.split()) for line in (self.assets / "SHA256SUMS-linux").read_text().splitlines()
         )
-        self.assertEqual(set(checksums), {DEB, ARCH, "install-linux.sh", "tern-release.asc"})
+        self.assertEqual(set(checksums), {DEB, ARCH, *COPIES, "install-linux.sh", "tern-release.asc"})
         for name, digest in checksums.items():
             self.assertEqual(hashlib.sha256((self.assets / name).read_bytes()).hexdigest(), digest)
+        for name, package in COPIES.items():
+            self.assertEqual(checksums[name], checksums[package])
 
     def test_signed_duplicate_package_checksum_fails_closed(self):
         manifest = self.assets / "SHA256SUMS-linux"

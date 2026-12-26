@@ -17,5 +17,10 @@ deb="tern-desktop_${version}_amd64.deb"
 arch="tern-desktop-${version}-1-x86_64.pkg.tar.zst"
 mkdir -- "$stage"
 install -m 644 -- "$packages/deb/$deb" "$packages/arch/$arch" "$stage/"
+# The README links to releases/latest/download, which needs names that stay the
+# same in every release. These are copies of the packages above: the in-app
+# updater and install-linux.sh ask for the versioned names.
+install -m 644 -- "$packages/deb/$deb" "$stage/tern-linux-amd64.deb"
+install -m 644 -- "$packages/arch/$arch" "$stage/tern-linux-x86_64.pkg.tar.zst"
 install -m 755 -- "$root/scripts/install-linux.sh" "$stage/install-linux.sh"
 exec "$root/scripts/sign-release-checksums.sh" "$stage" linux

@@ -2,11 +2,45 @@
 
 `tern-desktop` is available for x86_64 Ubuntu 24.04 and 26.04, Arch Linux, and
 CachyOS when the requested version has Linux assets on [GitHub Releases][releases].
+[Installing tern](install.en.md#linux) has the short steps. This page covers
+verification, updates, removal and how the packages are built.
 APT or pacman owns the launcher, icon, binaries and runtime dependencies. Start
 tern from the application menu or with `tern-desktop`. The built-in browser
 preview uses WebKitGTK 6.0.
 
-## Verify the download
+Each package ships under two names:
+
+| System | Versioned name | Name that stays the same |
+| --- | --- | --- |
+| Ubuntu | `tern-desktop_<version>_amd64.deb` | `tern-linux-amd64.deb` |
+| Arch Linux, CachyOS | `tern-desktop-<version>-1-x86_64.pkg.tar.zst` | `tern-linux-x86_64.pkg.tar.zst` |
+
+Both hold the same bytes and are in the signed `SHA256SUMS-linux`. The README
+links to the second through `releases/latest/download`. Releases up to
+1.20261226.0 have only the first. The in-app updater and `install-linux.sh` use
+the versioned one, since its name ties the signed digest to a version.
+
+## Verify a package you downloaded
+
+Get `SHA256SUMS-linux`, `SHA256SUMS-linux.sig` and `tern-release.asc` from the
+release the package came from, and put them beside it. In that folder, run each
+command separately and stop on any error.
+
+```bash
+keys="$(mktemp -d)"
+gpg --homedir "$keys" --import tern-release.asc
+gpg --homedir "$keys" --no-auto-key-retrieve --verify SHA256SUMS-linux.sig SHA256SUMS-linux
+sha256sum --check --ignore-missing SHA256SUMS-linux
+```
+
+Require a good signature and compare the signer's full primary fingerprint with
+the [release key pin](release.md#platform-contract) from a trusted checkout. The
+last command must report `OK` for the package. The name that stays the same does
+not say which version it holds. To see it, run
+`dpkg-deb -f tern-linux-amd64.deb Version` or
+`pacman -Qp tern-linux-x86_64.pkg.tar.zst`.
+
+## Verify and install with the script
 
 Before you install, confirm that the chosen tag includes both Linux packages,
 `install-linux.sh`, `SHA256SUMS-linux`, `SHA256SUMS-linux.sig` and the shared
@@ -170,14 +204,16 @@ they reach no registry.
 Manual runs stop after testing. On a validated release tag, the build job
 records both package digests and hands the tested files to a fresh signing
 runner by artifact ID. The `release-linux` job in `release.yml` checks the
-commit, file list and digests
-before staging the packages and installer. Only this job reads
-`RELEASE_SIGNING_PRIVATE_KEY` from the `release` environment.
+commit, file list and digests before staging the packages and installer.
+`scripts/sign-linux-release.sh` makes the copies there, from the checked
+packages, so a copy cannot differ from the package that was tested. Only this
+job reads `RELEASE_SIGNING_PRIVATE_KEY` from the `release` environment.
 
 The shared signer checks the key against the pinned primary fingerprint and
 exports `tern-release.asc`. It writes `SHA256SUMS-linux` over both packages,
-the installer and the public key, then signs it as `SHA256SUMS-linux.sig`.
-It verifies the signature and checksums before uploading `linux-release`.
+their copies, the installer and the public key, then signs it as
+`SHA256SUMS-linux.sig`. It verifies the signature and checksums before
+uploading `linux-release`.
 The publish job checks both platforms and uploads one copy of the shared key.
 Use disposable test keys and synthetic packages for local rehearsals.
 

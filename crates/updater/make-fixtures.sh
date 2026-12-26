@@ -34,5 +34,26 @@ write() {
 }
 write $R/good "$digest"
 write $R/disagree "$(printf '0%.0s' $(seq 64))"
+# The lists the Linux and Windows releases sign, with a key of their own. Every
+# installer in them is the archive above, which the tests serve for each.
+P=crates/updater/src/fetch/fixtures
+rm -rf $P; mkdir -p $P
+run --quick-generate-key 'Package Test <test@example.invalid>' ed25519 sign never
+PACKAGES=$(run --with-colons --list-keys Package | awk -F: '$1=="fpr"{print $10; exit}')
+run --armor --export "$PACKAGES" > $P/fixture.asc
+sums() {
+	list=$1 script=$2 stage=$d/$1
+	shift 2
+	mkdir "$stage"
+	cp $P/fixture.asc "$stage"/tern-release.asc
+	printf 'synthetic installer script\n' > "$stage/$script"
+	for name in "$@"; do cp $R/archive.bin "$stage/$name"; done
+	(cd "$stage" && printf '%s\n' * | LC_ALL=C sort | xargs shasum -a 256) > "$P/$list"
+	run --local-user "$PACKAGES" --digest-algo SHA256 --detach-sign --output "$P/$list.sig" "$P/$list"
+}
+sums SHA256SUMS-linux install-linux.sh \
+	tern-desktop_1.20261226.0_amd64.deb tern-desktop-1.20261226.0-1-x86_64.pkg.tar.zst \
+	tern-linux-amd64.deb tern-linux-x86_64.pkg.tar.zst
+sums SHA256SUMS-windows install-windows.ps1 tern-windows-x86_64.exe
 gpgconf --homedir "$d" --kill all; rm -rf "$d"
 date +%s  # the new SIGNED_AT in openpgp/tests.rs

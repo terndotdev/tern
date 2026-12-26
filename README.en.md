@@ -10,7 +10,7 @@
 <p align="center">A native desktop app that runs several coding agents side by side.</p>
 
 <p align="center">
-  <a href="https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg"><strong>Download</strong></a> |
+  <a href="#install"><strong>Download</strong></a> |
   <a href="https://github.com/terndotdev/tern/releases">Releases</a> |
   <a href="https://github.com/terndotdev/tern/issues">Issues</a>
 </p>
@@ -41,26 +41,14 @@ It works with Codex, Claude Code and Antigravity. If an agent is installed and s
 
 ## Install
 
-| OS | How |
+| OS | Download |
 | --- | --- |
-| macOS | Download [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) |
-| Ubuntu 24.04, 26.04 | Install the `.deb` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
-| Arch Linux, CachyOS | Install the `.pkg.tar.zst` package from the [latest release](https://github.com/terndotdev/tern/releases/latest) |
-| Windows 11 x86_64 | Download `tern-windows-x86_64.exe` from the [latest release](https://github.com/terndotdev/tern/releases/latest) ([installation guide](#install-on-windows)) |
+| macOS | [tern-macos-arm64.dmg](https://github.com/terndotdev/tern/releases/latest/download/tern-macos-arm64.dmg) |
+| Ubuntu 24.04, 26.04 | [tern-linux-amd64.deb](https://github.com/terndotdev/tern/releases/latest/download/tern-linux-amd64.deb) |
+| Arch Linux, CachyOS | [tern-linux-x86_64.pkg.tar.zst](https://github.com/terndotdev/tern/releases/latest/download/tern-linux-x86_64.pkg.tar.zst) |
+| Windows 11 x86_64 | [tern-windows-x86_64.exe](https://github.com/terndotdev/tern/releases/latest/download/tern-windows-x86_64.exe) |
 
-On macOS, tern runs on Apple silicon Macs. The app is notarized by Apple, so it opens right after you download it. The Linux packages are for x86_64. [Installing on Linux](docs/linux-release.md) has the details.
-
-When a new version comes out, install it the same way. Your saved connections and threads stay.
-
-tern runs the Codex, Claude Code and Antigravity installed on your computer, with the accounts you signed in to. The first time you open it, the `Providers` section of Settings can install each agent and sign you in.
-
-### Install on Windows
-
-You can install tern for your Windows account without administrator privileges. Install [Node.js](https://nodejs.org) 18.14 or later separately to run the local server.
-
-1. Download `tern-windows-x86_64.exe` from the [latest release](https://github.com/terndotdev/tern/releases/latest). Get `SHA256SUMS-windows`, `SHA256SUMS-windows.sig` and `tern-release.asc` from the same release.
-2. [Verify the OpenPGP signature](docs/windows-installer.md#verify-a-release) on `SHA256SUMS-windows`. In PowerShell, run `Get-FileHash .\tern-windows-x86_64.exe -Algorithm SHA256` and check that the hash matches the installer's entry in `SHA256SUMS-windows`.
-3. Run the installer. It has no Authenticode signature. If SmartScreen warns you, choose **More info → Run anyway** only after checking the source and the file. Once installed, open tern from the Start menu.
+The [installation guide](docs/install.en.md) covers each system, updates and setting up your agents.
 
 ## Code map
 

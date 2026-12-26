@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -36,7 +37,9 @@ MACOS_FILES = {
 }
 DEB = f"tern-desktop_{VERSION}_amd64.deb"
 ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
-LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB]
+# The names each release keeps, for the README's links to the latest one, and the package each is a copy of.
+LINUX_COPIES = {"tern-linux-amd64.deb": DEB, "tern-linux-x86_64.pkg.tar.zst": ARCH}
+LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB, *LINUX_COPIES]
 WINDOWS_ASSETS = ["SHA256SUMS-windows", "SHA256SUMS-windows.sig", "install-windows.ps1", "tern-windows-x86_64.exe"]
 READY_PLATFORMS = "macos linux windows"
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
@@ -198,6 +201,18 @@ class PlatformContract(unittest.TestCase):
         self.assertEqual(loaded["release-key"]["asset"], "tern-release.asc")
         for entry in loaded["platforms"]:
             self.assertTrue((ROOT / ".github/workflows" / entry["producer"]).is_file(), entry["producer"])
+
+    def test_the_latest_release_links_name_files_every_release_ships(self):
+        shipped = {name for entry in json.loads(TABLE.read_text())["platforms"] for name in entry["assets"]}
+        installers = {"tern-macos-arm64.dmg", "tern-windows-x86_64.exe", *LINUX_COPIES}
+        self.assertLessEqual(installers, shipped)
+        link = re.compile(r"\[([^\]]*)\]\(https://github\.com/terndotdev/tern/releases/latest/download/([^)]*)\)")
+        for page in ["README.md", "README.en.md", "docs/install.md", "docs/install.en.md"]:
+            with self.subTest(page=page):
+                links = link.findall((ROOT / page).read_text(encoding="utf-8"))
+                self.assertEqual({name for _, name in links}, installers)
+                for text, name in links:
+                    self.assertEqual(text, name)
 
     def test_the_curl_installer_pins_what_the_release_is_signed_with(self):
         loaded = json.loads(TABLE.read_text())
@@ -537,7 +552,14 @@ class DraftRelease(unittest.TestCase):
         self.assertTrue(release["latest"])
         self.assertCountEqual(self.gh.uploads, [*MACOS_ASSETS, "tern-release.asc"])
 
-    def test_a_release_without_the_macos_image_stays_a_prerelease(self):
+    def test_only_a_release_with_every_platform_can_be_the_latest(self):
+        can_be_latest = self.code["can_be_latest"]
+        self.assertTrue(can_be_latest(READY_PLATFORMS.split()))
+        for missing in READY_PLATFORMS.split():
+            with self.subTest(missing=missing):
+                self.assertFalse(can_be_latest([p for p in READY_PLATFORMS.split() if p != missing]))
+
+    def test_a_release_that_cannot_be_the_latest_stays_a_prerelease(self):
         with patch("builtins.print"):
             self.stage(self.gh, TAG, COMMIT, self.local_assets(), False)
         release = self.gh.releases[0]
@@ -579,7 +601,8 @@ class DraftRelease(unittest.TestCase):
         self.release["assets"]["linux"] = LINUX_ASSETS
         write_platform(self.root / "macos-release", "macos", MACOS_FILES)
         linux = self.root / "linux-release"
-        write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer"})
+        copies = {name: b"copy" for name in LINUX_COPIES}
+        write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer", **copies})
         with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
             self.local_assets(["macos", "linux"])
         (linux / DEB).write_bytes(b"deb")
@@ -855,6 +878,8 @@ class SignedChecksums(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(f"tested {kind}".encode())
             tested[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        for copy_name, name in LINUX_COPIES.items():
+            tested[copy_name] = tested[name]
         key = self.run_gpg("--armor", "--export-secret-subkeys", self.fingerprint)
         result = subprocess.run(
             [ROOT / "scripts/sign-linux-release.sh", packages, root / "linux-release", VERSION],

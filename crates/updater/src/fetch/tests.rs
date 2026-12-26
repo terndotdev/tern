@@ -283,6 +283,57 @@ fn package_assets_come_from_one_tag_and_use_its_signed_digest() {
     }
 }
 
+/// A Linux release also ships each package under a name without the version,
+/// which the README links to. tern keeps taking the versioned one, whose name
+/// ties the signed digest to the version.
+#[test]
+fn copies_without_a_version_do_not_change_the_linux_package_taken() {
+    let copies = ["tern-linux-amd64.deb", "tern-linux-x86_64.pkg.tar.zst"];
+    for asset in [Asset::Deb, Asset::Arch] {
+        let mut fake = package(asset);
+        let sums = String::from_utf8(fake.files[&format!("{TAG}/SHA256SUMS-linux")].clone());
+        let sums = sums.unwrap();
+        let mut latest: serde_json::Value = serde_json::from_slice(&fake.files[LATEST]).unwrap();
+        let assets = latest["assets"].as_array_mut().unwrap();
+        for name in copies {
+            assert_eq!(
+                release::listed_digest(&sums, name),
+                Ok(release::sha256_hex(ARCHIVE_BYTES))
+            );
+            // A size of its own shows which entry tern read.
+            assets.insert(0, serde_json::json!({"name": name, "size": 1}));
+        }
+        fake.files
+            .insert(LATEST.into(), latest.to_string().into_bytes());
+        let Check::Available(release) = check_package(&fake, asset, "1.20261219.0").unwrap() else {
+            panic!("expected a newer package");
+        };
+        assert_eq!(release.size, ARCHIVE_BYTES.len() as u64);
+        let folder = tempfile::tempdir().unwrap();
+        let path = download(&fake, &release, folder.path(), &mut |_| {}).unwrap();
+        let name = asset.name(release.version);
+        assert_eq!(path, folder.path().join(&name));
+        assert_eq!(
+            fake.asked(),
+            [
+                LATEST.to_owned(),
+                format!("{TAG}/SHA256SUMS-linux"),
+                format!("{TAG}/SHA256SUMS-linux.sig"),
+                format!("{TAG}/{name}"),
+            ]
+        );
+
+        // The copies do not stand in for a versioned package that is missing.
+        latest["assets"].as_array_mut().unwrap().pop();
+        fake.files
+            .insert(LATEST.into(), latest.to_string().into_bytes());
+        assert!(matches!(
+            check_package(&fake, asset, "1.20261219.0"),
+            Err(CheckError::Fetch(FetchError::Status { status: 404, .. }))
+        ));
+    }
+}
+
 #[test]
 fn missing_or_replayed_packages_are_not_offered() {
     let mut fake = package(Asset::Deb);
