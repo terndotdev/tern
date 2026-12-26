@@ -30,7 +30,9 @@
         "SHA256SUMS-linux",
         "SHA256SUMS-linux.sig",
         "tern-desktop_{version}_amd64.deb",
-        "tern-desktop-{version}-1-x86_64.pkg.tar.zst"
+        "tern-desktop-{version}-1-x86_64.pkg.tar.zst",
+        "tern-linux-amd64.deb",
+        "tern-linux-x86_64.pkg.tar.zst"
       ],
       "signer": {}
     },

@@ -36,7 +36,9 @@ MACOS_FILES = {
 }
 DEB = f"tern-desktop_{VERSION}_amd64.deb"
 ARCH = f"tern-desktop-{VERSION}-1-x86_64.pkg.tar.zst"
-LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB]
+# The names each release keeps, for the README's links to the latest one, and the package each is a copy of.
+LINUX_COPIES = {"tern-linux-amd64.deb": DEB, "tern-linux-x86_64.pkg.tar.zst": ARCH}
+LINUX_ASSETS = ["SHA256SUMS-linux", "SHA256SUMS-linux.sig", "install-linux.sh", ARCH, DEB, *LINUX_COPIES]
 WINDOWS_ASSETS = ["SHA256SUMS-windows", "SHA256SUMS-windows.sig", "install-windows.ps1", "tern-windows-x86_64.exe"]
 READY_PLATFORMS = "macos linux windows"
 HAS_GPG = all(shutil.which(tool) for tool in ("gpg", "gpgconf"))
@@ -579,7 +581,8 @@ class DraftRelease(unittest.TestCase):
         self.release["assets"]["linux"] = LINUX_ASSETS
         write_platform(self.root / "macos-release", "macos", MACOS_FILES)
         linux = self.root / "linux-release"
-        write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer"})
+        copies = {name: b"copy" for name in LINUX_COPIES}
+        write_platform(linux, "linux", {ARCH: b"arch", "install-linux.sh": b"installer", **copies})
         with self.assertRaisesRegex(ValueError, "Unexpected release asset list"):
             self.local_assets(["macos", "linux"])
         (linux / DEB).write_bytes(b"deb")
@@ -855,6 +858,8 @@ class SignedChecksums(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(f"tested {kind}".encode())
             tested[name] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        for copy_name, name in LINUX_COPIES.items():
+            tested[copy_name] = tested[name]
         key = self.run_gpg("--armor", "--export-secret-subkeys", self.fingerprint)
         result = subprocess.run(
             [ROOT / "scripts/sign-linux-release.sh", packages, root / "linux-release", VERSION],
