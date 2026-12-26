@@ -33,7 +33,7 @@ trait Power {
     async fn release(&self, request: Self::Request) {
         drop(request);
     }
-    fn valid(&self, _request: &Self::Request) -> bool {
+    fn valid(&self, _request: &mut Self::Request) -> bool {
         true
     }
 }
@@ -56,7 +56,7 @@ impl<P: Power> Policy<P> {
         let mut warning = eligible.err();
         if self
             .request
-            .as_ref()
+            .as_mut()
             .is_some_and(|request| eligible != Ok(true) || !self.power.valid(request))
             && let Some(request) = self.request.take()
             && timeout(OS_TIMEOUT, self.power.release(request))

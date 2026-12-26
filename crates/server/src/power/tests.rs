@@ -6,6 +6,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 struct Fake {
     ac: Result<bool, &'static str>,
     supported: bool,
+    service_restarted: bool,
     held: Arc<AtomicBool>,
     events: UnboundedSender<bool>,
 }
@@ -34,15 +35,39 @@ impl Power for Fake {
         let _ = self.events.send(true);
         Ok(Request(self.held.clone(), self.events.clone()))
     }
+
+    fn valid(&self, _request: &mut Request) -> bool {
+        !self.service_restarted
+    }
 }
 
 fn fake(events: UnboundedSender<bool>) -> Fake {
     Fake {
         ac: Ok(true),
         supported: true,
+        service_restarted: false,
         held: Arc::default(),
         events,
     }
+}
+
+#[tokio::test]
+async fn a_power_service_restart_replaces_the_request_while_work_continues() {
+    let (tx, mut events) = unbounded_channel();
+    let mut policy = Policy {
+        power: fake(tx),
+        request: None,
+        warning: None,
+    };
+    policy.update(PreventSleep::Always, true).await;
+    assert!(events.try_recv().unwrap());
+    policy.power.service_restarted = true;
+    policy.update(PreventSleep::Always, true).await;
+    assert!(!events.try_recv().unwrap());
+    assert!(events.try_recv().unwrap());
+    policy.power.service_restarted = false;
+    policy.update(PreventSleep::Always, true).await;
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]
