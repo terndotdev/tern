@@ -20,6 +20,9 @@ use crate::images::{self, ImageHost};
 use crate::text::t;
 use crate::{mermaid, message_actions};
 
+#[cfg(test)]
+mod tests;
+
 /// The view the answers show in: it keeps each row's parsed text and the
 /// thread's folder, runs a code block's shell command, starts a fork and
 /// opens a link. An answer's images open in its viewer, as [`ImageHost`]
@@ -49,11 +52,12 @@ pub trait Host: ImageHost {
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
 /// (`index.css`): selectable, code blocks drawn by [`code_block`] and
-/// Mermaid fences by [`mermaid::render_in_chat`], images
-/// on lines of their own drawn by [`images::render_media`] and the others by
+/// Mermaid fences by [`mermaid::render_in_chat`], paragraphs of images alone
+/// drawn by [`images::render_media`] and the other images by
 /// [`images::InlineMedia`], in the style
 /// [`chat_style`](tern_ui::markdown_style::chat_style) gives
-/// it. The body text is `foreground`.
+/// it. An image written on a line of its own, or after the text of its
+/// paragraph, starts a line at the left edge. The body text is `foreground`.
 pub fn markdown<V: Host>(
     id: SharedString,
     text: SharedString,
@@ -129,6 +133,10 @@ pub fn markdown<V: Host>(
     })
     // A `data:` URL is all the text view draws itself. It names no file.
     .image_source(|uri| images::markdown_image(uri, None, false))
+    // An image keeps the line it is written on, as upstream's `breakLines`
+    // does. Every state a row is drawn from takes this as it is drawn, so
+    // the row does not move when find marks it.
+    .markdown_image_lines(true)
     .plugin(images::InlineMedia::new(media.clone()))
     .markdown_block_parser(images::parse_media)
     .markdown_block_renderer(images::MEDIA, move |node, window, cx| {
