@@ -362,10 +362,18 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     let (view, cx) = view(items, None, cx);
     cx.simulate_resize(size(px(800.), px(80.)));
     cx.run_until_parked();
-    let position = point(px(76.), px(40.));
+    // Read question 10 while previewing the first group.
+    view.update(cx, |v, cx| {
+        v.conversation
+            .scroller
+            .update(cx, |s, cx| s.scroll_to_item(10, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let position = point(px(76.), px(29.));
     cx.simulate_mouse_move(position, None, Default::default());
     cx.run_until_parked();
-    assert!(cx.debug_bounds("preview-q10").is_some());
+    assert!(cx.debug_bounds("preview-q0").is_some());
     let top = |cx: &mut VisualTestContext| {
         view.read_with(cx, |v, cx| {
             v.conversation
@@ -404,6 +412,59 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     cx.simulate_click(position, Default::default());
     cx.run_until_parked();
     assert_eq!(top(cx), 9);
+}
+
+#[gpui_kit::test]
+fn the_wheel_follows_the_answer_and_clicks_but_not_the_pointer(cx: &mut TestAppContext) {
+    let items = (0..10)
+        .flat_map(|i| {
+            [
+                asked(2 * i, &format!("q{i}"), "Question"),
+                answered(2 * i + 1, &format!("a{i}"), "Answer"),
+            ]
+        })
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(400.)));
+    let read_answer = |i, cx: &mut VisualTestContext| {
+        view.update(cx, |v, cx| {
+            let c = &v.conversation;
+            let row = c
+                .rows
+                .iter()
+                .position(|r| r.id().as_ref() == format!("a{i}"))
+                .unwrap();
+            c.scroller.update(cx, |s, cx| s.scroll_to_item(row, cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    let wheel = |position, y, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., y)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let first = point(px(76.), px(164.));
+    let last = point(px(76.), px(236.));
+    read_answer(7, cx);
+    wheel(first, 3., cx);
+    assert!(cx.debug_bounds("preview-q6").is_some());
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    read_answer(2, cx);
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q3").is_some());
+    cx.simulate_mouse_move(first, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_click(first, Default::default());
+    cx.run_until_parked();
+    wheel(last, -3., cx);
+    assert!(cx.debug_bounds("preview-q1").is_some());
 }
 
 #[gpui_kit::test]

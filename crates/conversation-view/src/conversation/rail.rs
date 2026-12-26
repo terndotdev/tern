@@ -12,6 +12,7 @@ use gpui_kit::*;
 use tern_conversation::Author;
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
+use tern_ui::scroller::ScrollerState;
 
 use crate::text::t;
 
@@ -31,7 +32,15 @@ pub(super) struct Rail {
     questions: Vec<usize>,
     by_id: HashMap<SharedString, usize>,
     hover: Option<Hover>,
+    selection: Option<Selection>,
     motion: Motion,
+}
+
+// A jump near the end can leave several earlier questions above its target.
+// Keep stepping from that target until the body moves independently.
+struct Selection {
+    id: SharedString,
+    top: Option<ListOffset>,
 }
 
 struct Hover {
@@ -44,6 +53,7 @@ struct Hover {
 impl Rail {
     pub(super) fn dismiss(&mut self) {
         self.hover = None;
+        self.selection = None;
         self.motion = Motion::default();
     }
 
@@ -80,13 +90,52 @@ impl Rail {
         self.hover = Some(Hover {
             id: rows[self.questions[index]].id().clone(),
             y,
-            remainder: 0.,
+            remainder: self.hover.as_ref().map_or(0., |h| h.remainder),
             stepped: false,
         });
         true
     }
 
-    fn step(&mut self, delta: ScrollDelta, rows: &[Row]) -> Option<usize> {
+    fn select(&mut self, id: SharedString) {
+        self.selection = Some(Selection { id, top: None });
+    }
+
+    fn moved(&mut self, top: ListOffset) {
+        if let Some(selection) = &self.selection
+            && selection.top.is_some_and(|previous| previous != top)
+        {
+            self.selection = None;
+        }
+    }
+
+    fn current(&self, first: usize) -> usize {
+        self.selection
+            .as_ref()
+            .and_then(|s| self.by_id.get(&s.id).copied())
+            .unwrap_or(first)
+    }
+
+    fn step(
+        &mut self,
+        delta: ScrollDelta,
+        rows: &[Row],
+        state: &ScrollerState,
+    ) -> Option<(usize, usize)> {
+        // Ignore the sliver of the preceding row left by a prepend. At
+        // the bottom reading_row reports the last row, but we want the
+        // question at the top even when several fit on the last screen.
+        let top = state.logical_scroll_top();
+        self.moved(top);
+        let reading = if state.is_scrolled_up() {
+            state.reading_row().unwrap_or(top.item_ix)
+        } else {
+            top.item_ix
+        };
+        let first = self
+            .questions
+            .partition_point(|&row| row <= reading)
+            .saturating_sub(1);
+        let current = self.current(first);
         let h = self.hover.as_mut()?;
         // One notch can report several lines. Accumulate fractional lines
         // and precision trackpad pixels in units of one question.
@@ -100,12 +149,16 @@ impl Rail {
             return None;
         }
         h.remainder -= steps as f32;
-        let next = self.by_id[&h.id]
+        let next = current
             .saturating_add_signed(steps)
             .min(self.questions.len() - 1);
-        h.id = rows[self.questions[next]].id().clone();
+        let id = rows[self.questions[next]].id().clone();
+        h.id = id.clone();
         h.stepped = true;
-        Some(next)
+        if next != current {
+            self.select(id);
+        }
+        Some((current, next))
     }
 }
 
@@ -271,9 +324,14 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
                 return div();
             };
             let state = conversation.scroller.read(cx);
+            let top = state.logical_scroll_top();
+            rail.moved(top);
+            if let Some(selection) = &mut rail.selection {
+                selection.top = Some(top);
+            }
             let lit = visible(
                 &rail.questions,
-                state.logical_scroll_top().item_ix..state.item_count(),
+                top.item_ix..state.item_count(),
                 state.viewport(),
                 |i| state.item_bounds(i),
             );
@@ -325,7 +383,7 @@ fn controls<V: Host>(
 ) -> impl IntoElement {
     let rail = &conversation.rail;
     let count = rail.questions.len();
-    let first = lit.start;
+    let first = rail.current(lit.start);
     let t = t(cx);
     let arrow = |name: &'static str, icon, label: &'static str, index: Option<usize>| {
         let id = index
@@ -419,12 +477,15 @@ fn controls<V: Host>(
 fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut Context<V>) {
     cx.stop_propagation();
     let c = view.conversation_mut();
-    let Some(index) = c.rail.step(event.delta, &c.rows) else {
+    let Some((current, index)) = c.rail.step(event.delta, &c.rows, c.scroller.read(cx)) else {
         return;
     };
-    let row = c.rail.questions[index];
-    c.scroller
-        .update(cx, |state, cx| state.scroll_to_item(row, cx));
+    // At either boundary leave the reader's place in a long answer intact.
+    if current != index {
+        let row = c.rail.questions[index];
+        c.scroller
+            .update(cx, |state, cx| state.scroll_to_item(row, cx));
+    }
     // The rail consumes the wheel before it reaches the list. Fetch at
     // the boundary, keeping the same question until the next wheel step.
     if index == 0 && c.older_to_come() {
@@ -437,6 +498,7 @@ fn jump<V: Host>(view: &mut V, id: &SharedString, cx: &mut Context<V>) {
     let c = view.conversation_mut();
     c.rail.hover = None;
     if let Some(&index) = c.rail.by_id.get(id) {
+        c.rail.select(id.clone());
         let row = c.rail.questions[index];
         c.scroller
             .update(cx, |state, cx| state.scroll_to_item(row, cx));
