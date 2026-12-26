@@ -6,7 +6,8 @@
 //! pass (`settle_report`), how long a watch lived (`Lives`), which review thread tails a read
 //! reuses and when a tail is complete, which merge and close commands are the agent's own, which
 //! new watches read at once, which links a pass reads and how it groups them, what a watch with
-//! changes records, and how a pass's wakes go out by thread.
+//! changes records, and how a pass's wakes go out by thread. When a group is asked for at all is
+//! in `pull_request_cadence`.
 //!
 //! What reads or writes stays there: the rows, the host's reads, what a read evaluates
 //! (`tern_server_vcs::pull_requests::watch`) and the commands it dispatches.
@@ -16,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 use tern_server_projection_model::pull_requests::Key;
 
+use super::pull_request_cadence::{SLOW_SWEEPS, sweeps_passed};
 use super::pull_request_snapshot::date_parse;
 use super::pull_request_sync::{LinkedThread, visible};
 
@@ -208,10 +210,15 @@ pub fn finish_reason(detail: &Value) -> &'static str {
 /// What a read last saw of a group.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LastRead {
+    /// When its remarks were read.
     pub at: f64,
+    /// When its detail was read.
+    pub detail_at: f64,
     pub fingerprint: String,
     pub in_flight: bool,
     pub remarks_complete: bool,
+    /// Whether the host's fingerprint says there are remarks it has not read.
+    pub remarks_waiting: bool,
     pub watches: HashSet<String>,
     pub status: Option<String>,
     pub remarks: Option<String>,
@@ -260,9 +267,24 @@ pub struct ReadPlan {
     pub activity: bool,
 }
 
+/// Whether a watch owes a read that nothing on the host prompts: the no-checks deadline passed, or
+/// a push to another branch cleared its answer.
+pub fn checks_due(watches: &[ReadWatch<'_>], now: f64, no_checks_ms: f64) -> bool {
+    watches.iter().any(|watch| {
+        watch.checks_pending.is_none()
+            || watch
+                .checks_awaited_since
+                .is_some_and(|since| now - date_parse(since) >= no_checks_ms)
+    })
+}
+
 /// `planRead`: everything for a watch the last read did not see, otherwise only what the host's
 /// fingerprint or the snapshots say changed, a check deadline that passed, or a quiet group's
 /// periodic reread. `no_checks_ms` is how long a head may go without a check.
+///
+/// Sweeps come more often than upstream's, so what a fingerprint does not cover is read again only
+/// every `SLOW_SWEEPS`, as upstream reads it. So are comments right after comments: a burst of
+/// them stays one wake, which the limit on comment-only wakes counts on.
 pub fn plan_read(
     watches: &[ReadWatch<'_>],
     last: Option<&LastRead>,
@@ -271,42 +293,34 @@ pub fn plan_read(
     now: f64,
     no_checks_ms: f64,
 ) -> ReadPlan {
-    let Some(last) = last.filter(|last| {
-        watches
-            .iter()
-            .all(|watch| last.watches.contains(&watch.key))
-    }) else {
+    let Some(last) = last.filter(|last| last.saw(watches)) else {
         return ReadPlan {
             detail: true,
             activity: true,
         };
     };
-    // Nothing on the host changes when the no-checks deadline passes, or when a push to another
-    // branch clears a watch's answer, so either alone prompts a read.
-    let checks_due = watches.iter().any(|watch| {
-        watch.checks_pending.is_none()
-            || watch
-                .checks_awaited_since
-                .is_some_and(|since| now - date_parse(since) >= no_checks_ms)
-    });
+    let checks_due = checks_due(watches, now, no_checks_ms);
+    let detail_due = sweeps_passed(SLOW_SWEEPS, last.detail_at, now);
     let Some(fingerprint) = fingerprint else {
-        let read = last.in_flight
-            || !last.remarks_complete
-            || last.fingerprint != group_fingerprint
-            || now - last.at >= QUIET_REREAD_MS;
+        let read = detail_due
+            && (last.in_flight
+                || !last.remarks_complete
+                || last.fingerprint != group_fingerprint
+                || now - last.at >= QUIET_REREAD_MS);
         return ReadPlan {
             detail: read || checks_due,
             activity: read,
         };
     };
-    let activity = last.remarks != fingerprint.remarks
-        || !last.remarks_complete
-        || now - last.at >= FINGERPRINT_REREAD_MS;
+    let activity = sweeps_passed(SLOW_SWEEPS, last.at, now)
+        && (last.remarks != fingerprint.remarks
+            || !last.remarks_complete
+            || now - last.at >= FINGERPRINT_REREAD_MS);
     ReadPlan {
         detail: activity
             || checks_due
             || last.status != fingerprint.status
-            || (last.in_flight && !fingerprint.covers_detail),
+            || (detail_due && last.in_flight && !fingerprint.covers_detail),
         activity,
     }
 }
@@ -318,12 +332,7 @@ pub fn fresh_tails(
     last: Option<&LastRead>,
     fingerprint: Option<&Fingerprint>,
 ) -> bool {
-    let new_watch = last.is_none_or(|last| {
-        watches
-            .iter()
-            .any(|watch| !last.watches.contains(&watch.key))
-    });
-    new_watch
+    last.is_none_or(|last| !last.saw(watches))
         || fingerprint
             .is_some_and(|fingerprint| last.is_some_and(|last| last.remarks != fingerprint.remarks))
 }
@@ -354,6 +363,20 @@ pub struct Landed<'a> {
 }
 
 impl LastRead {
+    /// Whether it saw every one of `watches`.
+    pub fn saw(&self, watches: &[ReadWatch<'_>]) -> bool {
+        watches
+            .iter()
+            .all(|watch| self.watches.contains(&watch.key))
+    }
+
+    /// The host's `fingerprint` left nothing to read, so what the group's snapshots say now
+    /// (`group_fingerprint`) is no news either. Remarks can still wait for their turn.
+    pub fn unchanged(&mut self, fingerprint: &Fingerprint, group_fingerprint: &str) {
+        self.fingerprint = group_fingerprint.to_owned();
+        self.remarks_waiting = self.remarks != fingerprint.remarks;
+    }
+
     /// What a landed read leaves of a group: when its remarks were read, which stays the last
     /// read's when it read no activity, and whether the host was still working on it.
     pub fn after(last: Option<&LastRead>, read: Landed<'_>) -> Self {
@@ -361,11 +384,18 @@ impl LastRead {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let says = read.fingerprint.and_then(|f| f.remarks.clone());
+        // Without an activity read, the remarks are still those of the last one.
+        let remarks = match last {
+            Some(last) if !read.plan.activity => last.remarks.clone(),
+            _ => says.clone(),
+        };
         Self {
             at: match last {
                 Some(last) if !read.plan.activity => last.at,
                 _ => read.tails_fetched_at.unwrap_or(read.now),
             },
+            detail_at: read.now,
             fingerprint: read.group_fingerprint.to_owned(),
             in_flight: read.detail["mergeability"] == "unknown"
                 || checks.iter().any(|check| check["status"] == "pending"),
@@ -374,9 +404,10 @@ impl LastRead {
             } else {
                 last.is_some_and(|last| last.remarks_complete)
             },
+            remarks_waiting: read.fingerprint.is_some() && remarks != says,
             watches: read.watches,
             status: read.fingerprint.and_then(|f| f.status.clone()),
-            remarks: read.fingerprint.and_then(|f| f.remarks.clone()),
+            remarks,
         }
     }
 }
