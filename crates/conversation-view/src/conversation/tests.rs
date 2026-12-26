@@ -3,8 +3,9 @@ use std::ops::Range;
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    App, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
+    App, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
+    px, size,
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
@@ -350,4 +351,47 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
         assert_eq!(top, 3);
         assert_eq!(c.rows[top].id().as_ref(), "q7");
     });
+}
+
+#[gpui_kit::test]
+fn the_wheel_picks_one_question_at_a_time_without_scrolling_the_thread(cx: &mut TestAppContext) {
+    // The 80px viewport has room for only four marks.
+    let items = (0..20)
+        .map(|i| asked(i, &format!("q{i}"), "Question"))
+        .collect();
+    let (view, cx) = view(items, None, cx);
+    cx.simulate_resize(size(px(800.), px(80.)));
+    cx.run_until_parked();
+    let position = point(px(76.), px(40.));
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q10").is_some());
+    let top = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            v.conversation
+                .scroller
+                .read(cx)
+                .logical_scroll_top()
+                .item_ix
+        })
+    };
+    let before = top(cx);
+    for (delta, expected) in [
+        (ScrollDelta::Lines(point(0., -3.)), "preview-q11"),
+        (ScrollDelta::Pixels(point(px(0.), px(-12.))), "preview-q11"),
+        (ScrollDelta::Pixels(point(px(0.), px(-12.))), "preview-q12"),
+        (ScrollDelta::Lines(point(0., 3.)), "preview-q11"),
+    ] {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(expected).is_some(), "{expected}");
+        assert_eq!(top(cx), before);
+    }
+    cx.simulate_click(position, Default::default());
+    cx.run_until_parked();
+    assert_eq!(top(cx), 11);
 }
