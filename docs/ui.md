@@ -36,6 +36,18 @@ T3 Code shows some screens as overlays and others beside the sidebar, with no ru
 - **Popover or menu:** a small choice anchored to the control that opened it, such as a model, a mode, a snooze or a context menu.
 - **Floating card:** a live screen kept in view over the conversation, such as a device floated out of the panel. See below.
 
+### Start screen without Node
+
+Without Node, tern has no server to work on unless it follows one on another computer, so it holds itself to this screen ([server](server.md#without-node)). It is the same on every OS.
+
+- **What it says:** that tern needs Node.js, and what is wrong with the one it found, over "Node.js 다운받기", "로컬 서버 설정" and "다시 확인". The form that connects to a server on another computer is under them, since that opens tern too.
+- **What closes as it starts:** the page or the settings on screen, dialogs, palettes, menus, hover cards, toasts and a device in a window of its own. The settings stay open on Local server and on Appearance, as they are. A message that waits for the Claude Agent SDK goes back to its composer.
+- **What stays, out of sight:** the thread on screen with what its composer holds, its panel and the edits not saved. They show again once there is a Node.
+- **What works:** the screen, the footer's gear, the update button and the notes in the footer, quitting, Settings, Local server and Settings, Appearance, which takes no server (`Section::WITHOUT_NODE`), the menu bar's Appearance and Language, the window's own controls, and typing, copying and pasting in the fields that show.
+- **Everything else is off, and looks it:** the sidebar's tabs, search and list, the footer's other buttons, and the top bar's buttons are dimmed as disabled, and the menu bar's other items are gray. In the settings, so are the search and the other sections, and the open one says why. They open on Local server. In Appearance, the card that stars tern on GitHub needs the server and says that it is not connected, as it does whenever it is not.
+
+Nothing else may work here, so the window draws this screen, or the settings, in place of the workspace (`Workspace::render_locked`), and a new shortcut, page or drop needs nothing of its own to stay off. What is heard outside the window, such as an action of `main` or a clicked notification, asks `workspace::is_locked`.
+
 ## Floating windows
 
 A screen from the panel, such as a device, can float as a card over the conversation, as T3 Code's preview mini player does (`upstream/apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx`). The card and the separate window are `tern-devices-view`'s `mini_player`.

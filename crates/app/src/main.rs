@@ -40,6 +40,8 @@ gpui_kit::actions!(
         OpenSettings,
         /// Leaves the settings for the workspace.
         CloseSettings,
+        /// Stands for a menu item that cannot be used now. Nothing hears it.
+        Unavailable,
         /// Shows the scheduled tasks in the settings.
         OpenScheduledTasks,
         /// Opens the form for a new scheduled task.
@@ -238,7 +240,7 @@ pub(crate) fn set_menus(cx: &mut App) {
             checked: open_links_with == choice,
             disabled: choice == OpenLinksWith::Tern && !tern_preview_view::host::SUPPORTED,
         };
-    cx.set_menus([
+    let mut menus = [
         Menu::new("tern").items([
             MenuItem::action(t.menu_settings, OpenSettings),
             MenuItem::separator(),
@@ -393,7 +395,97 @@ pub(crate) fn set_menus(cx: &mut App) {
                 disabled: suggestions.is_none(),
             },
         ]),
-    ]);
+    ];
+    if workspace::is_locked(cx) {
+        for menu in &mut menus {
+            turn_off(menu);
+        }
+    }
+    cx.set_menus(menus);
+}
+
+/// Whether `action` still works from the menus while tern is held to its start
+/// screen: the settings, which show how to let it go, how tern looks and the
+/// language it speaks, which take no server, and quitting.
+fn works_without_node(action: &dyn Action) -> bool {
+    let works: [&dyn Action; 8] = [
+        &OpenSettings,
+        &AppearanceSystem,
+        &AppearanceLight,
+        &AppearanceDark,
+        &LanguageSystem,
+        &LanguageEnglish,
+        &LanguageKorean,
+        &Quit,
+    ];
+    works.into_iter().any(|works| works.partial_eq(action))
+}
+
+/// Grays out `menu` while tern is held to its start screen, but for what
+/// [`works_without_node`], and says whether anything in it is left to use.
+fn turn_off(menu: &mut Menu) -> bool {
+    let mut works = false;
+    for item in &mut menu.items {
+        works |= match item {
+            MenuItem::Action {
+                action, disabled, ..
+            } => {
+                if !works_without_node(action.as_ref()) {
+                    // macOS goes by whether anything hears the item's action,
+                    // not by `disabled`, and `main` always hears some.
+                    *action = Box::new(Unavailable);
+                    *disabled = true;
+                }
+                !*disabled
+            }
+            MenuItem::Submenu(submenu) => {
+                submenu.disabled = !turn_off(submenu);
+                !submenu.disabled
+            }
+            MenuItem::Separator | MenuItem::SystemMenu(_) => false,
+        };
+    }
+    works
+}
+
+/// Hears `A` wherever the focus is, unless tern is held to its start screen,
+/// where a shortcut does no more than the menu item it stands for.
+fn unless_locked<A: Action>(cx: &mut App, listener: impl Fn(&A, &mut App) + 'static) {
+    cx.on_action(move |action: &A, cx| {
+        if !workspace::is_locked(cx) {
+            listener(action, cx);
+        }
+    });
+}
+
+/// Hears the menu's choices of how tern looks and the language it speaks, also
+/// while tern is held to its start screen.
+fn hear_appearance_and_language(cx: &mut App) {
+    let look = |choice: Appearance| {
+        move |cx: &mut App| {
+            prefs::set_appearance(choice, cx);
+            set_menus(cx);
+        }
+    };
+    let system = look(Appearance::System);
+    cx.on_action(move |_: &AppearanceSystem, cx| system(cx));
+    let light = look(Appearance::Light);
+    cx.on_action(move |_: &AppearanceLight, cx| light(cx));
+    let dark = look(Appearance::Dark);
+    cx.on_action(move |_: &AppearanceDark, cx| dark(cx));
+    // The windows redraw in the new language as they see the setting change.
+    let speak = |choice: Language| {
+        move |cx: &mut App| {
+            prefs::set_language(choice, cx);
+            set_menus(cx);
+        }
+    };
+    let system_language = speak(Language::System);
+    cx.on_action(move |_: &LanguageSystem, cx| system_language(cx));
+    let english = speak(Language::English);
+    cx.on_action(move |_: &LanguageEnglish, cx| english(cx));
+    let korean = speak(Language::Korean);
+    cx.on_action(move |_: &LanguageKorean, cx| korean(cx));
 }
 
 /// The window with the workspace in it, where the settings open.
@@ -517,14 +609,16 @@ fn main() -> std::process::ExitCode {
             // Heard wherever focus is. Deferred, because a shortcut runs while
             // its window is borrowed, and the settings open in that window.
             cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
-            cx.on_action(|_: &FindInThread, cx| {
+            unless_locked(cx, |_: &FindInThread, cx| {
                 cx.propagate();
                 cx.defer(find_without_workspace_focus);
             });
-            cx.on_action(|_: &OpenScheduledTasks, cx| {
+            unless_locked(cx, |_: &OpenScheduledTasks, cx| {
                 cx.defer(|cx| open_scheduled_tasks(false, cx))
             });
-            cx.on_action(|_: &NewScheduledTask, cx| cx.defer(|cx| open_scheduled_tasks(true, cx)));
+            unless_locked(cx, |_: &NewScheduledTask, cx| {
+                cx.defer(|cx| open_scheduled_tasks(true, cx))
+            });
             prefs::install(prefs::load(), cx);
             tern_terminal_view::terminal_view::init(cx);
             tern_preview_view::panel::init(cx);
@@ -544,13 +638,13 @@ fn main() -> std::process::ExitCode {
                 }
             };
             let tern = choose(OpenWith::Tern);
-            cx.on_action(move |_: &OpenFilesInTern, cx| tern(cx));
+            unless_locked(cx, move |_: &OpenFilesInTern, cx| tern(cx));
             let default_app = choose(OpenWith::DefaultApp);
-            cx.on_action(move |_: &OpenFilesWithDefaultApp, cx| default_app(cx));
+            unless_locked(cx, move |_: &OpenFilesWithDefaultApp, cx| default_app(cx));
             let finder = choose(OpenWith::Finder);
-            cx.on_action(move |_: &OpenFilesInFinder, cx| finder(cx));
+            unless_locked(cx, move |_: &OpenFilesInFinder, cx| finder(cx));
             let browser = choose(OpenWith::Browser);
-            cx.on_action(move |_: &OpenFilesInBrowser, cx| browser(cx));
+            unless_locked(cx, move |_: &OpenFilesInBrowser, cx| browser(cx));
             let open_html = |choice: OpenHtmlWith| {
                 move |cx: &mut App| {
                     prefs::set_open_html_files_with(choice, cx);
@@ -558,9 +652,11 @@ fn main() -> std::process::ExitCode {
                 }
             };
             let html_in_tern = open_html(OpenHtmlWith::Tern);
-            cx.on_action(move |_: &OpenHtmlFilesInTern, cx| html_in_tern(cx));
+            unless_locked(cx, move |_: &OpenHtmlFilesInTern, cx| html_in_tern(cx));
             let html_in_browser = open_html(OpenHtmlWith::Browser);
-            cx.on_action(move |_: &OpenHtmlFilesInBrowser, cx| html_in_browser(cx));
+            unless_locked(cx, move |_: &OpenHtmlFilesInBrowser, cx| {
+                html_in_browser(cx)
+            });
             let open_links = |choice: OpenLinksWith| {
                 move |cx: &mut App| {
                     prefs::set_open_links_with(choice, cx);
@@ -568,35 +664,11 @@ fn main() -> std::process::ExitCode {
                 }
             };
             let links_in_tern = open_links(OpenLinksWith::Tern);
-            cx.on_action(move |_: &OpenLinksInTern, cx| links_in_tern(cx));
+            unless_locked(cx, move |_: &OpenLinksInTern, cx| links_in_tern(cx));
             let links_in_browser = open_links(OpenLinksWith::Browser);
-            cx.on_action(move |_: &OpenLinksInBrowser, cx| links_in_browser(cx));
-            let look = |choice: Appearance| {
-                move |cx: &mut App| {
-                    prefs::set_appearance(choice, cx);
-                    set_menus(cx);
-                }
-            };
-            let system = look(Appearance::System);
-            cx.on_action(move |_: &AppearanceSystem, cx| system(cx));
-            let light = look(Appearance::Light);
-            cx.on_action(move |_: &AppearanceLight, cx| light(cx));
-            let dark = look(Appearance::Dark);
-            cx.on_action(move |_: &AppearanceDark, cx| dark(cx));
-            // The windows redraw in the new language as they see the setting change.
-            let speak = |choice: Language| {
-                move |cx: &mut App| {
-                    prefs::set_language(choice, cx);
-                    set_menus(cx);
-                }
-            };
-            let system_language = speak(Language::System);
-            cx.on_action(move |_: &LanguageSystem, cx| system_language(cx));
-            let english = speak(Language::English);
-            cx.on_action(move |_: &LanguageEnglish, cx| english(cx));
-            let korean = speak(Language::Korean);
-            cx.on_action(move |_: &LanguageKorean, cx| korean(cx));
-            cx.on_action(|_: &ToggleNotifications, cx| {
+            unless_locked(cx, move |_: &OpenLinksInBrowser, cx| links_in_browser(cx));
+            hear_appearance_and_language(cx);
+            unless_locked(cx, |_: &ToggleNotifications, cx| {
                 let mode = prefs::get(cx).notification_mode;
                 let mode = mode.with_notifications(!mode.has_notifications());
                 prefs::set_notification_mode(mode, cx);
@@ -694,4 +766,71 @@ fn main() -> std::process::ExitCode {
             cx.activate(true);
         });
     status.get()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not all of `super`, whose `gpui_kit::*` has a `test` of its own.
+    use super::{
+        AppearanceDark, LanguageKorean, Menu, MenuItem, NewThread, OpenFilesInTern, OpenSettings,
+        Quit, Unavailable, turn_off,
+    };
+
+    /// The names of the items in `menu` that can be used, and of the submenus
+    /// that open.
+    fn working(menu: &Menu) -> Vec<&str> {
+        let mut names = Vec::new();
+        for item in &menu.items {
+            match item {
+                MenuItem::Action {
+                    name,
+                    action,
+                    disabled: false,
+                    ..
+                } if !action.partial_eq(&Unavailable) => names.push(name.as_ref()),
+                MenuItem::Submenu(submenu) => {
+                    names.extend((!submenu.disabled).then_some(submenu.name.as_ref()));
+                    names.extend(working(submenu));
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn the_menus_keep_the_settings_the_appearance_and_the_language_without_node() {
+        let submenu = |name: &'static str, item| MenuItem::submenu(Menu::new(name).items([item]));
+        let mut dark = MenuItem::action("Dark", AppearanceDark);
+        if let MenuItem::Action { checked, .. } = &mut dark {
+            *checked = true;
+        }
+        let mut menu = Menu::new("Menu").items([
+            MenuItem::action("Settings", OpenSettings),
+            MenuItem::action("New thread", NewThread),
+            submenu("Appearance", dark),
+            submenu("Language", MenuItem::action("Korean", LanguageKorean)),
+            submenu("Open files", MenuItem::action("In tern", OpenFilesInTern)),
+            MenuItem::action("Quit", Quit),
+        ]);
+        assert_eq!(working(&menu).len(), 9);
+        turn_off(&mut menu);
+        assert_eq!(
+            working(&menu),
+            [
+                "Settings",
+                "Appearance",
+                "Dark",
+                "Language",
+                "Korean",
+                "Quit"
+            ]
+        );
+        // The choice in use keeps its mark.
+        assert!(menu.items.iter().any(|item| matches!(
+            item,
+            MenuItem::Submenu(submenu)
+                if matches!(submenu.items[0], MenuItem::Action { checked: true, .. })
+        )));
+    }
 }

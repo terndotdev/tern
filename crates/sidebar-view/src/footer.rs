@@ -70,6 +70,10 @@ pub struct Footer<S> {
     pub shown: Shown,
     /// Whether there is a server to read the pages from.
     pub connected: bool,
+    /// Whether nothing works but the way to the settings, as while the window
+    /// is held to its start screen. The notes can still be put away, and tern
+    /// updated.
+    pub locked: bool,
     /// How many workflow runs go on, on a server that runs workflows. It has
     /// their page among the others.
     pub workflows: Option<Live>,
@@ -125,11 +129,12 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
         Some(BottomRow::Icons) => {
             let pages = pages(footer.workflows.is_some());
             let live = footer.workflows.unwrap_or_default();
+            let connected = footer.connected && !footer.locked;
             let (button, callout) = match footer.update {
                 Some(Update { button, callout }) => (Some(button), callout),
                 None => (None, None),
             };
-            (icons(pages, live, footer.connected, button, cx), callout)
+            (icons(pages, live, connected, button, cx), callout)
         }
         None => (div(), None),
     };
@@ -138,7 +143,7 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
     let servers = div()
         .relative()
         .w_full()
-        .child(servers_line(footer.servers, cx))
+        .child(servers_line(footer.servers, footer.locked, cx))
         .children(callout.map(|content| callout::over_the_button(content, !news, cx)));
     let t = t(cx);
     let theme = cx.theme();
@@ -166,6 +171,7 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
                             .ghost()
                             .xsmall()
                             .label((t.undo_with_shortcut)(footer.undo_shortcut.as_deref()))
+                            .disabled(footer.locked)
                             .on_click(cx.listener(|host, _, _, cx| host.undo(cx))),
                     ),
             )
@@ -199,7 +205,7 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
 /// The connection, followed by a dot in its color, and the server buttons on
 /// one line. With more servers, each server's row says how it is, so the
 /// line keeps only the buttons.
-fn servers_line<H: Host>(servers: Servers<H::Server>, cx: &mut Context<H>) -> Div {
+fn servers_line<H: Host>(servers: Servers<H::Server>, locked: bool, cx: &mut Context<H>) -> Div {
     let t = t(cx);
     h_flex()
         .w_full()
@@ -213,6 +219,7 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, cx: &mut Context<H>) -> Di
         .when(servers.any, |this| {
             this.child(
                 look::icon_button("add-server", IconName::Plus, t.add_server)
+                    .disabled(locked)
                     .on_click(cx.listener(|host, _, window, cx| host.add_server(window, cx))),
             )
             .children(servers.active.map(|(server, name)| {
@@ -221,6 +228,7 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, cx: &mut Context<H>) -> Di
                     Icon::empty().path("icons/server-off.svg"),
                     t.remove_server,
                 )
+                .disabled(locked)
                 .on_click(cx.listener(move |host, _, window, cx| {
                     host.ask_remove_server(&server, name.clone(), window, cx)
                 }))

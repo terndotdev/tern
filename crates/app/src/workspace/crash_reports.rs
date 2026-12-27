@@ -12,7 +12,9 @@ impl Workspace {
     pub(crate) fn screen(&self) -> Screen {
         let page = match self.shown() {
             _ if self.usage.is_some() => Page::Usage,
-            Shown::Thread if self.selected.is_some() => Page::Conversation,
+            Shown::Thread if self.selected.is_some() && self.node_lock.is_none() => {
+                Page::Conversation
+            }
             Shown::Thread => Page::NoThread,
             Shown::Archive => Page::Archive,
             Shown::PullRequests => Page::PullRequests,
@@ -30,8 +32,12 @@ impl Workspace {
         }
     }
 
-    /// The notices above the sidebar's footer.
+    /// The notices above the sidebar's footer. They open pages and dialogs, so
+    /// they wait while tern is held to its start screen.
     pub(super) fn sidebar_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.node_lock.is_some() {
+            return None;
+        }
         let notices = [
             tern_crash_reports_view::notice(cx),
             self.pressure_banner(cx).map(IntoElement::into_any_element),

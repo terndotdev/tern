@@ -180,6 +180,26 @@ impl Section {
         Section::About,
     ];
 
+    /// The sections that open while tern is held to its start screen for want
+    /// of Node: where the Node path is, which shows first, and how tern looks
+    /// and the language it speaks, which take no server.
+    const WITHOUT_NODE: [Section; 2] = [Section::LocalServer, Section::Appearance];
+
+    /// Whether the section opens, `locked` saying whether tern is held to its
+    /// start screen. The list, what shows and whether the settings stay open
+    /// as tern locks all go by this.
+    fn opens(self, locked: bool) -> bool {
+        !locked || Self::WITHOUT_NODE.contains(&self)
+    }
+
+    /// The section, or the first one that opens in its place.
+    fn or_open(self, locked: bool) -> Section {
+        match self.opens(locked) {
+            true => self,
+            false => Self::WITHOUT_NODE[0],
+        }
+    }
+
     /// The sections there are, in the list and for the search. How workflows
     /// go shows only once the server runs them, which Labs turns on.
     fn offered(workflows: bool) -> impl Iterator<Item = Section> {
@@ -538,6 +558,8 @@ pub struct SettingsPage {
     xcode: Entity<XcodeSetting>,
     /// The section the user chose, shown while the search finds it.
     chosen: Section,
+    /// The section drawn last.
+    shown: Option<Section>,
     docker_cli: Entity<DockerCliSetting>,
     node: Entity<NodeSetting>,
     /// The keyboard shortcuts section.
@@ -561,7 +583,7 @@ pub struct SettingsPage {
     /// The card under Appearance that stars tern on GitHub.
     star: Entity<StarCard>,
     performance: Entity<PerformanceView>,
-    _changes: [Subscription; 10],
+    _changes: [Subscription; 11],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -592,6 +614,16 @@ impl SettingsPage {
         });
         let server = cx.observe_global_in::<ServerSettingsShown>(window, |this, window, cx| {
             this.leave_hidden_section(window, cx);
+            cx.notify();
+        });
+        let lock = cx.observe_global_in::<workspace::NodeLock>(window, |this, window, cx| {
+            if workspace::is_locked(cx) {
+                // The section on screen stays as it is, without the search
+                // that may have found it, which is off now.
+                this.chosen = this.shown.unwrap_or(this.chosen).or_open(true);
+                this.search
+                    .update(cx, |search, cx| search.set_value("", window, cx));
+            }
             cx.notify();
         });
         let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
@@ -630,11 +662,16 @@ impl SettingsPage {
                 .set_offset(point(px(0.), px(0.)));
             cx.notify();
         });
+        let chosen = match workspace::is_locked(cx) {
+            true => Section::WITHOUT_NODE[0],
+            false => Section::Appearance,
+        };
         Self {
             focus_handle,
             search,
             xcode,
-            chosen: Section::Appearance,
+            chosen,
+            shown: Some(chosen),
             docker_cli,
             node,
             shortcuts,
@@ -663,6 +700,7 @@ impl SettingsPage {
                 account_page,
                 accounts,
                 connecting,
+                lock,
             ],
         }
     }
@@ -809,10 +847,34 @@ impl SettingsPage {
         self.focus_handle.focus(window, cx);
     }
 
+    /// Takes focus, unless something of the page that is still drawn has it.
+    pub fn keep_focus(&self, window: &mut Window, cx: &mut App) {
+        let searching = self.search.focus_handle(cx).is_focused(window);
+        let gone = searching && workspace::is_locked(cx);
+        if gone || !self.focus_handle.contains_focused(window, cx) {
+            self.focus(window, cx);
+        }
+    }
+
+    /// Whether the section on screen stays there while tern is held to its
+    /// start screen.
+    pub fn stays_without_node(&self) -> bool {
+        self.shown.is_some_and(|section| section.opens(true))
+    }
+
+    /// Ends what the page would leave behind, as it closes without the user.
+    pub fn leave(&self, cx: &mut App) {
+        self.dismiss_theme_editor(cx);
+        self.cancel_recording(cx);
+    }
+
     /// Puts the cursor in the settings search with its text selected, as
     /// Cmd-F does on the page. The shortcuts' own search keeps it while it
     /// has it.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if workspace::is_locked(cx) {
+            return;
+        }
         let shortcut_search = self.shortcuts.read(cx).search().clone();
         let search = if shortcut_search.focus_handle(cx).is_focused(window) {
             &shortcut_search
@@ -888,6 +950,7 @@ impl SettingsPage {
     ) -> AnyElement {
         let t = t(cx);
         let theme = cx.theme();
+        let locked = workspace::is_locked(cx);
         // As Orca's settings list: a muted heading over each group, and a
         // row per section with its icon, filled while it shows.
         let headings = groups(t).into_iter().filter_map(|(heading, sections)| {
@@ -909,6 +972,7 @@ impl SettingsPage {
                     )
                     .child(v_flex().gap_1().children(listed.into_iter().map(|section| {
                         let current = shown == Some(section);
+                        let works = section.opens(locked);
                         h_flex()
                             .id(section.title(cx))
                             .debug_selector(|| format!("settings-section-{section:?}"))
@@ -917,7 +981,6 @@ impl SettingsPage {
                             .px_3()
                             .py_1p5()
                             .text_sm()
-                            .cursor_pointer()
                             .map(|this| {
                                 if current {
                                     this.font_medium()
@@ -925,8 +988,15 @@ impl SettingsPage {
                                     this.text_color(theme.sidebar_foreground.opacity(0.6))
                                 }
                             })
-                            // The thread sidebar's row.
                             .map(|this| {
+                                if !works {
+                                    // The room of the others' border.
+                                    return this
+                                        .border_1()
+                                        .border_color(transparent_black())
+                                        .opacity(0.5);
+                                }
+                                // The thread sidebar's row.
                                 let hover = theme.sidebar_foreground;
                                 look::picked_with_hover(
                                     this,
@@ -934,18 +1004,21 @@ impl SettingsPage {
                                     move |style| style.text_color(hover),
                                     cx,
                                 )
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if section != Section::Appearance {
+                                            this.dismiss_theme_editor(cx);
+                                        }
+                                        this.reset_provider_detail(cx);
+                                        this.chosen = section;
+                                        this.new_threads
+                                            .update(cx, |view, cx| view.set_project(None, cx));
+                                        this.cancel_recording(cx);
+                                        cx.notify();
+                                    },
+                                ))
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if section != Section::Appearance {
-                                    this.dismiss_theme_editor(cx);
-                                }
-                                this.reset_provider_detail(cx);
-                                this.chosen = section;
-                                this.new_threads
-                                    .update(cx, |view, cx| view.set_project(None, cx));
-                                this.cancel_recording(cx);
-                                cx.notify();
-                            }))
                             .child(Icon::new(section.icon()).size_4().flex_none())
                             .child(div().min_w_0().truncate().child(section.title(cx)))
                     })))
@@ -1000,7 +1073,7 @@ impl SettingsPage {
                     .py_2()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
-                    .child(look::search_input(&self.search, cx)),
+                    .child(look::search_input(&self.search, cx).disabled(locked)),
             )
             .child(
                 v_flex()
@@ -1237,7 +1310,9 @@ impl Render for SettingsPage {
             },
         );
         let found = search::find(&query, &searchable);
-        let shown = search::shown(self.chosen, &found);
+        let locked = workspace::is_locked(cx);
+        let shown = search::shown(self.chosen.or_open(locked), &found);
+        self.shown = shown;
         self.performance.update(cx, |view, cx| {
             view.follow(shown == Some(Section::Performance), cx)
         });
@@ -1313,6 +1388,7 @@ impl Render for SettingsPage {
                 (
                     Some(title),
                     v_flex()
+                        .debug_selector(|| format!("settings-shown-{section:?}"))
                         .w_full()
                         .max_w(px(CONTENT_WIDTH))
                         .px_8()
@@ -1331,7 +1407,12 @@ impl Render for SettingsPage {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .child(help),
-                                    ),
+                                    )
+                                    // Why the other sections are off.
+                                    .children(locked.then(|| {
+                                        let t = tern_connections_view::text::t(cx);
+                                        div().text_xs().child(t.lock_other_settings)
+                                    })),
                             )
                         })
                         .children(body)

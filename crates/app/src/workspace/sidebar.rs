@@ -177,7 +177,11 @@ impl Workspace {
             banner: self.sidebar_notices(cx),
             footer: footer::footer(self.sidebar_footer(live, cx), cx).into_any_element(),
         };
-        list::sidebar(self, frame, cx)
+        let sidebar = list::sidebar(self, frame, cx);
+        if self.node_lock.is_some() {
+            return sidebar;
+        }
+        sidebar
             .on_action(
                 cx.listener(|this, _: &RenameThread, window, cx| this.press_rename(window, cx)),
             )
@@ -223,13 +227,19 @@ impl Workspace {
     fn sidebar_footer(&self, live: Option<Live>, cx: &App) -> Footer<ServerKey> {
         let lone = self.servers.len() < 2;
         let color = self.servers.active().map(|server| status_color(server, cx));
+        // The server that cannot start is not connecting either.
+        let connection = match self.node_lock {
+            Some(_) => (t(cx).not_connected.into(), Some(cx.theme().danger)),
+            None => (self.status_text(cx), color),
+        };
         let undo = self.undos.notice();
         Footer {
             shown: self.shown(),
             connected: self.backend().is_some(),
+            locked: self.node_lock.is_some(),
             workflows: live,
             servers: footer::Servers {
-                connection: lone.then(|| (self.status_text(cx), color)),
+                connection: lone.then_some(connection),
                 any: !self.servers.is_empty(),
                 active: self
                     .server_names()
@@ -303,6 +313,10 @@ impl list::Host for Workspace {
         server.origin()
     }
 
+    fn is_locked(&self) -> bool {
+        self.node_lock.is_some()
+    }
+
     fn sidebar_list(&self) -> &SidebarList<ServerKey> {
         &self.sidebar
     }
@@ -349,7 +363,10 @@ impl list::Host for Workspace {
     }
 
     fn is_selected(&self, thread: &ThreadId) -> bool {
-        if self.picked.is_empty() {
+        if self.node_lock.is_some() {
+            // The start screen shows in its place.
+            false
+        } else if self.picked.is_empty() {
             self.selected.as_ref() == Some(thread)
         } else {
             self.picked.contains(thread)

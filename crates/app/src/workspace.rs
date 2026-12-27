@@ -8,6 +8,7 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_composer::new_thread;
 use tern_composer::relocate;
+use tern_connections::node::NoNode;
 use tern_connections::servers::{self, ServerKey, ServerProject, ServerRun, ServerThread, Servers};
 use tern_connections::{folders, local_server, project, saved};
 use tern_connections_view::connect::{ConnectForm, add_server, render_connect};
@@ -121,6 +122,7 @@ mod model_options;
 mod model_picker;
 mod new_subagent;
 mod no_project;
+mod node_lock;
 mod open_files;
 mod open_in_editor;
 mod own_panel;
@@ -165,6 +167,7 @@ pub(crate) use find::SIDEBAR_CONTEXT;
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
+pub(crate) use node_lock::{NodeLock, is_locked};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
 pub use tern_connections_view::front::finish_fronts;
@@ -463,6 +466,8 @@ pub struct Workspace {
     claude_sdk_asking: std::rc::Weak<()>,
     /// The connect form, shown while no server is connected.
     connect_form: ConnectForm,
+    /// Why tern is held to its start screen, while it is.
+    node_lock: Option<NoNode>,
     _thread_view_events: Subscription,
     /// The conversation of the side chat open beside the thread, in the
     /// panel.
@@ -621,6 +626,8 @@ impl Workspace {
                 // keyboard, while the user is composing.
                 if !was_active {
                     composition::keep_left_behind(window, cx);
+                    // The user may have installed Node meanwhile.
+                    tern_connections_view::front::look_again(this, cx);
                 }
                 // Back in tern, the user sees for themselves, and may have
                 // changed in System Settings whether tern may notify.
@@ -648,6 +655,7 @@ impl Workspace {
         });
         let mut this = Self {
             connect_form,
+            node_lock: None,
             servers: Servers::default(),
             selected: None,
             opened_subagent_title: None,
@@ -1173,6 +1181,7 @@ impl Workspace {
                 _follow: follow,
             },
         );
+        self.sync_node_lock(cx);
         cx.notify();
         Some(key)
     }
@@ -1324,6 +1333,7 @@ impl Workspace {
             }
             self.enter_server(cx);
         }
+        self.sync_node_lock(cx);
         cx.notify();
     }
 
@@ -1392,6 +1402,11 @@ impl Workspace {
     /// its server, if that still has it. Old macOS notifications named only
     /// the thread.
     pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
+        if self.node_lock.is_some() {
+            // The start screen, which says why it cannot open, is what there
+            // is to see.
+            return true;
+        }
         if let Some(run) = ServerRun::from_key(identifier) {
             return self.open_notified_run(run, cx);
         }
@@ -1755,6 +1770,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(no_node) = self.node_lock.clone() {
+            return self.render_locked(&no_node, window, cx);
+        }
         let show_workspace = self.settings.is_none() && !self.page_shows();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
@@ -2098,6 +2116,7 @@ impl Render for Workspace {
                     .map(|page| tern_usage_view::page::overlay(page, window, cx)),
             )
             .children(crate::perf::frame_probe())
+            .into_any_element()
     }
 }
 

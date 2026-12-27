@@ -41,6 +41,14 @@ impl Host for Example {
         self.form.error = Some(notice);
     }
 
+    fn withdraw_notice(&mut self, _: &SharedString) {}
+
+    fn sync_node_lock(&mut self, _: &mut Context<Self>) -> bool {
+        false
+    }
+
+    fn open_node_setting(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
     fn connect(&mut self, _: Endpoint, _: &mut Context<Self>) {}
 
     fn follow(&mut self, _: Endpoint, _: &mut Context<Self>) {}

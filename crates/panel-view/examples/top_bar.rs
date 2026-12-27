@@ -137,6 +137,7 @@ impl Example {
                 },
                 changes: "Changes",
             }),
+            locked: false,
         };
         top_bar::top_bar(self, shown, window, cx)
     }

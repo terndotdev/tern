@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::Root;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, div, px, size,
@@ -28,6 +29,7 @@ const CHARACTER: f32 = 0.6;
 struct Tabs {
     sidebar: f32,
     live: Live,
+    locked: bool,
     pressed: Rc<Cell<Option<Tab>>>,
 }
 
@@ -40,7 +42,7 @@ impl Render for Tabs {
             .px_2()
             // The sidebar's own, which its width counts.
             .border_r_1()
-            .child(tabs(Tab::Threads, self.live, show, cx))
+            .child(tabs(Tab::Threads, self.live, self.locked, show, cx))
     }
 }
 
@@ -57,6 +59,16 @@ fn draw(
     locale: Locale,
     cx: &mut TestAppContext,
 ) -> (Rc<Cell<Option<Tab>>>, &mut VisualTestContext) {
+    draw_locked(false, sidebar, live, locale, cx)
+}
+
+fn draw_locked(
+    locked: bool,
+    sidebar: f32,
+    live: Live,
+    locale: Locale,
+    cx: &mut TestAppContext,
+) -> (Rc<Cell<Option<Tab>>>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::component::init(cx);
         cx.set_global(ChosenLocale(Some(locale)));
@@ -68,6 +80,7 @@ fn draw(
         let tabs = cx.new(|_| Tabs {
             sidebar,
             live,
+            locked,
             pressed,
         });
         Root::new(tabs, window, cx)
@@ -168,4 +181,20 @@ fn a_press_on_a_tab_shows_it(cx: &mut TestAppContext) {
     let tab = bounds(WORKFLOWS, cx);
     cx.simulate_click(tab.center(), Default::default());
     assert_eq!(pressed.get(), Some(Tab::Workflows));
+}
+
+#[gpui_kit::test]
+fn a_locked_tab_takes_neither_a_press_nor_the_keyboard(cx: &mut TestAppContext) {
+    let none = live(0, 0);
+    for (locked, expected) in [(false, Some(Tab::Threads)), (true, None)] {
+        let (pressed, cx) = draw_locked(locked, width::MIN, none, Locale::English, cx);
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(pressed.take(), expected);
+        let tab = bounds(WORKFLOWS, cx);
+        cx.simulate_click(tab.center(), Default::default());
+        assert_eq!(pressed.get().is_some(), !locked);
+    }
 }

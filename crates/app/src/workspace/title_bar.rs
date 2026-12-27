@@ -29,12 +29,13 @@ impl Workspace {
             },
             place: self.title_bar_place(cx),
             panel: self.title_bar_panel(tabs_width, cx),
+            locked: self.node_lock.is_some(),
             // The workflows have none of the thread's tools.
             tools: (self.listing.is_none() && self.workflows.is_none()).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),
                 terminal: Terminal {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
-                    open: self.drawer_is_open(),
+                    open: self.node_lock.is_none() && self.drawer_is_open(),
                     disabled: self.draft.is_some() || self.thread_folder().is_none(),
                 },
                 changes: git_text(cx).changes,
@@ -46,6 +47,9 @@ impl Workspace {
     /// The new thread or thread on screen, or the subagent opened without its
     /// thread in the list.
     fn title_bar_place(&self, cx: &mut Context<Self>) -> Place {
+        if self.node_lock.is_some() {
+            return Place::default();
+        }
         let project = |id: &ProjectId, cx: &App| {
             let projects = &self.shell().projects;
             let project = projects.iter().find(|project| &project.id == id)?;
@@ -87,7 +91,9 @@ impl Workspace {
     fn title_bar_panel(&self, tabs_width: Option<Pixels>, cx: &App) -> Panel {
         let page = self.workflows.as_ref().map(|page| page.read(cx));
         let listing = self.listing.is_some();
-        let (dock, open) = if listing {
+        let (dock, open) = if self.node_lock.is_some() {
+            (prefs::get(cx).panels.tools.dock, false)
+        } else if listing {
             (Dock::Right, self.listing_panel_shown())
         } else if let Some(page) = page {
             (Dock::Right, page.shows_inspector())

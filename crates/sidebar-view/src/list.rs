@@ -102,6 +102,10 @@ pub trait Host: menus::Host {
     /// The server's address, which tells its rows' ids from other servers'.
     fn origin(server: &Self::Server) -> &str;
 
+    /// Whether nothing in the sidebar works but the way to the settings, as
+    /// while the window is held to its start screen.
+    fn is_locked(&self) -> bool;
+
     fn sidebar_list(&self) -> &SidebarList<Self::Server>;
     fn search_input(&self) -> &Entity<InputState>;
     /// The shelves the user opened.
@@ -189,6 +193,7 @@ pub struct Frame {
 /// The sidebar, with the rows its list has now or the runs that take their
 /// place.
 pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
+    let locked = host.is_locked();
     let (tabs, runs) = match frame.workflows {
         Some(Workflows { live, runs }) => {
             let tab = match runs.is_some() {
@@ -200,7 +205,7 @@ pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
                 // A press comes from the sidebar the host draws.
                 let _ = host.update(cx, |host, cx| host.show_tab(tab, window, cx));
             };
-            (Some(tabs::tabs(tab, live, show, cx)), runs)
+            (Some(tabs::tabs(tab, live, locked, show, cx)), runs)
         }
         None => (None, None),
     };
@@ -219,16 +224,30 @@ pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
         .text_color(theme.sidebar_foreground)
         .border_r_1()
         .border_color(theme.sidebar_border)
-        .children(tabs.map(|tabs| div().flex_none().w_full().px_2().pt_2().child(tabs)))
+        .children(tabs.map(|tabs| {
+            let tabs = div().flex_none().w_full().px_2().pt_2().child(tabs);
+            tabs.when(locked, turned_off)
+        }))
         .child(div().flex_1().min_h_0().w_full().child(body))
         .children(frame.banner)
         .child(frame.footer)
+}
+
+/// `part` while the sidebar is locked: dimmed as what is disabled is
+/// (`docs/ui.md`, "States"), and under a layer that takes every press, scroll
+/// and hover meant for what is in it. The keyboard goes past the layer, so a
+/// button or field in it is disabled too.
+fn turned_off(part: Div) -> Div {
+    part.relative()
+        .opacity(0.5)
+        .child(div().absolute().inset_0().occlude())
 }
 
 /// The search and the threads it finds.
 fn threads<H: Host>(host: &H, connected: bool, cx: &mut Context<H>) -> Div {
     let t = t(cx);
     let theme = cx.theme();
+    let locked = host.is_locked();
     let list = list(
         host.sidebar_list().state.clone(),
         cx.processor(|host, index: usize, _, cx| row(host, index, cx)),
@@ -243,7 +262,7 @@ fn threads<H: Host>(host: &H, connected: bool, cx: &mut Context<H>) -> Div {
             .size(px(28.))
             .icon(Icon::empty().path(icon))
             .tooltip(tooltip)
-            .disabled(!connected)
+            .disabled(!connected || locked)
     };
     let header = v_flex()
         .w_full()
@@ -258,7 +277,7 @@ fn threads<H: Host>(host: &H, connected: bool, cx: &mut Context<H>) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(look::search_input(search, cx)),
+                        .child(look::search_input(search, cx).disabled(locked)),
                 )
                 .child(
                     button(
@@ -281,10 +300,14 @@ fn threads<H: Host>(host: &H, connected: bool, cx: &mut Context<H>) -> Div {
                     .child(t.no_thread_matches),
             )
         });
-    v_flex()
-        .size_full()
-        .child(header)
-        .child(div().flex_1().min_h_0().px_2().child(list))
+    v_flex().size_full().child(header).child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .child(list)
+            .when(locked, turned_off),
+    )
 }
 
 /// Draws the list's row at `index`.
@@ -374,6 +397,7 @@ fn server_row<H: Host>(host: &H, server: &H::Server, cx: &mut Context<H>) -> Any
                 Button::new(SharedString::from(format!("server-menu-{origin}")))
                     .ghost()
                     .xsmall()
+                    .disabled(host.is_locked())
                     .icon(IconName::Ellipsis)
                     .dropdown_menu(move |menu, _, cx| {
                         let (server, name, view) =
@@ -501,6 +525,7 @@ fn group_row<H: Host>(
                         Button::new(id("project-menu"))
                             .ghost()
                             .xsmall()
+                            .disabled(host.is_locked())
                             .icon(IconName::Ellipsis)
                             .dropdown_menu(move |popup, window, cx| menu(popup, window, cx)),
                     )
@@ -509,6 +534,7 @@ fn group_row<H: Host>(
                     Button::new(id("new-thread"))
                         .ghost()
                         .xsmall()
+                        .disabled(host.is_locked())
                         .icon(IconName::Plus)
                         .tooltip(t(cx).new_thread)
                         .on_click(cx.listener(move |host, _, _, cx| {
