@@ -24,5 +24,10 @@ tern-core.workspace = true
 tern-protocol.workspace = true
 tokio.workspace = true
 
+# Times the emulator, with a `main` of its own; see docs/performance.md.
+[[bench]]
+name = "emulator"
+harness = false
+
 [lints]
 workspace = true

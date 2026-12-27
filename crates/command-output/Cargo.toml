@@ -20,5 +20,14 @@ gpui-kit = { workspace = true, optional = true }
 tern-protocol.workspace = true
 unicode-width.workspace = true
 
+[dev-dependencies]
+# Prints the benchmark's result.
+serde_json.workspace = true
+
+# Times streamed output, with a `main` of its own; see docs/performance.md.
+[[bench]]
+name = "output"
+harness = false
+
 [lints]
 workspace = true

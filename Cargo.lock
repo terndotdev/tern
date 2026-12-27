@@ -9110,6 +9110,7 @@ name = "tern-command-output"
 version = "1.20261226.2"
 dependencies = [
  "gpui-kit",
+ "serde_json",
  "tern-protocol",
  "unicode-width",
 ]
