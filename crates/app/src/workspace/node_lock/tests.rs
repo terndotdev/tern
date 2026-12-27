@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Action, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Action, Entity, TestAppContext, VisualTestContext, point, px, size};
 use tern_backend::{Backend, Event};
 use tern_connections::local_server::{DEFAULT_PORT, home_origin};
 use tern_connections::servers::{ServerKey, ServerThread};
@@ -17,6 +17,7 @@ use tern_core::panel::PanelTab;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
+use tern_updater_view::updater::testing::{found, tried_to_download};
 
 use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
@@ -324,6 +325,28 @@ fn settings_in_scratch(cx: &mut TestAppContext) {
     // The search let go of the section with the Node path.
     section("LocalServer", cx);
     assert!(shows("LocalServer", cx));
+}
+
+#[test]
+fn tern_says_that_it_has_an_update_and_gets_it_without_node() {
+    run("update_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn update_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    start_with(missing(), &workspace, cx);
+    assert!(locked(&workspace, cx));
+    cx.update(|_, cx| found(0, cx));
+    draw(cx);
+    // The button is where the callout's arrow points.
+    let callout = cx.debug_bounds("sidebar-callout").unwrap();
+    let button = callout.bottom_right() + point(px(-16.), px(6. + 16.));
+    cx.simulate_click(button, Default::default());
+    draw(cx);
+    assert!(cx.update(|_, cx| tried_to_download(cx)));
+    assert!(locked(&workspace, cx));
 }
 
 #[test]
