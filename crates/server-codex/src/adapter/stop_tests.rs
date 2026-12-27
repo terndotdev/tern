@@ -1,5 +1,9 @@
 //! A Stop on an app-server that does not end the turn. The fake app-server reads what it does
 //! wrong from the file `fault` in its home, and logs what it is asked to `requests`.
+//!
+//! The clock is the real one, with short limits for the Stop. A paused clock would not move by
+//! itself on Windows: there tokio reads a program's output with a blocking task, and holds the
+//! clock while one runs.
 
 use std::fs;
 
@@ -7,7 +11,13 @@ use tern_server_provider::SessionEvent;
 use tern_server_provider::adapter::Operation;
 use tokio::sync::mpsc;
 
+use super::runtime::StopLimits;
 use super::*;
+
+/// A wait that takes this long fails its test.
+const DEADLINE: Duration = Duration::from_secs(60);
+/// The limit of a Stop on what the app-server does not do.
+const SHORT: Duration = Duration::from_millis(200);
 
 const FAKE: &str = r#"#!/usr/bin/env python3
 import json, os, sys
@@ -57,15 +67,22 @@ struct Fake {
     requests: std::path::PathBuf,
 }
 
-/// A session whose turn runs on an app-server with `fault`.
-async fn running(fault: &str) -> Fake {
+/// What `answer` gives, which must come by the deadline.
+async fn within<T>(answer: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, answer)
+        .await
+        .expect("an answer by the deadline")
+}
+
+/// A session whose turn runs on an app-server with `fault`, and is stopped within `limits`.
+async fn running(fault: &str, limits: StopLimits) -> Fake {
     let root = tempfile::tempdir().unwrap();
     let home = tern_server_paths::canonicalize(root.path()).unwrap();
     fs::write(home.join("fault"), fault).unwrap();
     let program = tern_server_stand_ins::write(&home, "codex", FAKE).unwrap();
     let (command, folder) = (program.display().to_string(), home.display().to_string());
     let (sink, events) = mpsc::channel(128);
-    let adapter = CodexAdapter::new(
+    let adapter = CodexAdapter::with_stop_limits(
         CodexHost {
             instance: Arc::new(|_| Some(json!({ "config": {} }))),
             environment: Arc::new(|| std::env::vars().collect()),
@@ -86,6 +103,7 @@ async fn running(fault: &str) -> Fake {
             hooks_root: None,
         },
         sink,
+        limits,
     );
     let mut input = json!({
         "providerSessionId": "session", "threadId": "thread",
@@ -95,13 +113,13 @@ async fn running(fault: &str) -> Fake {
         "runOrdinal": 1, "providerTurnOrdinal": 1,
         "providerTurnId": tern_server_provider::ids::provider_turn(NAME, "turn"),
     });
-    let session = adapter.open_session(NAME, input.clone()).await.unwrap();
-    input["providerThread"] = session
-        .run(Operation::EnsureThread, input.clone())
+    let session = within(adapter.open_session(NAME, input.clone()))
         .await
         .unwrap();
-    session
-        .run(Operation::StartTurn, input.clone())
+    input["providerThread"] = within(session.run(Operation::EnsureThread, input.clone()))
+        .await
+        .unwrap();
+    within(session.run(Operation::StartTurn, input.clone()))
         .await
         .unwrap();
     Fake {
@@ -115,15 +133,34 @@ async fn running(fault: &str) -> Fake {
 }
 
 impl Fake {
+    /// Runs `operation` on the session.
+    async fn run(&self, operation: Operation) -> Result<Value, AdapterError> {
+        within(self.session.run(operation, self.input.clone())).await
+    }
+
     /// The status the turn's terminal ends it with.
     async fn terminal(&mut self) -> Value {
         loop {
-            if let Some(SessionEvent::Event { event, .. }) = self.events.recv().await
-                && event["type"] == "turn.terminal"
-            {
-                return event["status"].clone();
+            match within(self.events.recv()).await {
+                Some(SessionEvent::Event { event, .. }) if event["type"] == "turn.terminal" => {
+                    return event["status"].clone();
+                }
+                Some(SessionEvent::Ended { .. }) | None => {
+                    panic!("the session ended before its turn did")
+                }
+                Some(_) => {}
             }
         }
+    }
+
+    /// Waits until the session reports its end.
+    async fn ended(&mut self) {
+        while !matches!(
+            within(self.events.recv())
+                .await
+                .expect("the session reports its end"),
+            SessionEvent::Ended { .. }
+        ) {}
     }
 
     /// What the app-server was asked since the turn started.
@@ -135,20 +172,16 @@ impl Fake {
 
 #[tokio::test]
 async fn a_turn_codex_does_not_interrupt_ends_with_its_thread_which_the_next_turn_resumes() {
-    let mut fake = running("ignores the interrupt").await;
-    // The Stop's wait passes at once. What the app-server answers after it takes real time.
-    tokio::time::pause();
-    let stopping = tokio::spawn(
-        fake.session
-            .run(Operation::InterruptTurn, fake.input.clone()),
-    );
+    let limits = StopLimits {
+        turn: SHORT,
+        ..StopLimits::default()
+    };
+    let mut fake = running("ignores the interrupt", limits).await;
+    fake.run(Operation::InterruptTurn).await.unwrap();
     assert_eq!(fake.terminal().await, "interrupted");
-    tokio::time::resume();
-    stopping.await.unwrap().unwrap();
     assert_eq!(fake.asked(), ["turn/interrupt", "thread/unsubscribe"]);
 
-    fake.session
-        .run(Operation::StartTurn, fake.input.clone())
+    fake.run(Operation::StartTurn)
         .await
         .expect("the next turn starts");
     assert_eq!(fake.asked()[2..], ["thread/resume", "turn/start"]);
@@ -156,39 +189,27 @@ async fn a_turn_codex_does_not_interrupt_ends_with_its_thread_which_the_next_tur
 
 #[tokio::test]
 async fn an_app_server_that_hangs_is_stopped_and_the_next_session_gets_another() {
-    let mut fake = running("hangs").await;
-    tokio::time::pause();
-    fake.session
-        .run(Operation::InterruptTurn, fake.input.clone())
-        .await
-        .unwrap();
-    tokio::time::resume();
+    let limits = StopLimits {
+        turn: SHORT,
+        close: SHORT,
+    };
+    let mut fake = running("hangs", limits).await;
+    fake.run(Operation::InterruptTurn).await.unwrap();
     assert_eq!(fake.terminal().await, "interrupted");
-    while !matches!(
-        fake.events.recv().await,
-        Some(SessionEvent::Ended { .. }) | None
-    ) {}
+    fake.ended().await;
 
-    let next = fake
-        .adapter
-        .open_session(NAME, fake.input.clone())
-        .await
-        .unwrap();
-    next.run(Operation::ResumeThread, fake.input.clone())
-        .await
-        .unwrap();
-    next.run(Operation::StartTurn, fake.input.clone())
+    let opening = fake.adapter.open_session(NAME, fake.input.clone());
+    fake.session = within(opening).await.unwrap();
+    fake.run(Operation::ResumeThread).await.unwrap();
+    fake.run(Operation::StartTurn)
         .await
         .expect("the next turn starts");
 }
 
 #[tokio::test]
 async fn an_interrupt_codex_refuses_is_asked_again() {
-    let mut fake = running("refuses once").await;
-    fake.session
-        .run(Operation::InterruptTurn, fake.input.clone())
-        .await
-        .unwrap();
+    let mut fake = running("refuses once", StopLimits::default()).await;
+    fake.run(Operation::InterruptTurn).await.unwrap();
     assert_eq!(fake.terminal().await, "interrupted");
     assert_eq!(fake.asked(), ["turn/interrupt", "turn/interrupt"]);
 }

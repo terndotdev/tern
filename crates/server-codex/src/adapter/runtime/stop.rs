@@ -2,15 +2,30 @@
 //! it. A turn it does not end is ended without it, where upstream leaves the turn open, so the run
 //! never waits on an app-server that hangs and the thread's next turn starts.
 
-use tokio::time::Instant;
-
 use super::*;
 use crate::Error;
 use crate::methods::TurnInterrupt;
 
-/// `CODEX_STOP_CONFIRM_TIMEOUT_MS`: how long a Stop waits for Codex to end the turn, and then for
-/// it to close the thread.
-const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a Stop waits for Codex.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::adapter) struct StopLimits {
+    /// For it to end the turn.
+    pub turn: Duration,
+    /// Then for it to close the thread.
+    pub close: Duration,
+}
+
+impl Default for StopLimits {
+    /// `CODEX_STOP_CONFIRM_TIMEOUT_MS` for each.
+    fn default() -> Self {
+        let confirm = Duration::from_secs(10);
+        Self {
+            turn: confirm,
+            close: confirm,
+        }
+    }
+}
+
 /// How long after Codex refused an interrupt it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 /// How long the session gets to report an end the Stop made itself.
@@ -36,8 +51,8 @@ impl RuntimeState {
                 None => return Ok(Value::Null),
             }
         };
-        let deadline = Instant::now() + STOP_CONFIRM_TIMEOUT;
-        match tokio::time::timeout_at(deadline, self.ask_to_stop(native, &turn)).await {
+        let asking = self.ask_to_stop(native, &turn);
+        match tokio::time::timeout(self.inputs.stop_limits.turn, asking).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => return Err(native_error(error)),
             Err(_) => self.abandon_turn(native, &turn).await,
@@ -128,7 +143,7 @@ impl RuntimeState {
                 return;
             }
             let closing = self.process.session.close_thread(native);
-            if let Ok(Ok(())) = tokio::time::timeout(STOP_CONFIRM_TIMEOUT, closing).await {
+            if let Ok(Ok(())) = tokio::time::timeout(self.inputs.stop_limits.close, closing).await {
                 self.process.release(&self.id);
                 state.reopen = true;
                 return;

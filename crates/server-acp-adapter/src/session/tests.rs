@@ -493,19 +493,27 @@ async fn stop_cancels_the_prompt_and_waits_for_the_turn_to_end() {
     assert_eq!(harness.next("turn.terminal").await["status"], "interrupted");
 }
 
+/// Runs `steps`, and fails the test when they never end. They run on the paused clock, which moves
+/// by itself: [`FakeAgent`] is in memory, with no program whose output Windows would read with a
+/// blocking task that holds the clock.
+async fn within<T>(steps: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), steps)
+        .await
+        .expect("the test's steps end")
+}
+
 /// A Stop on a prompt the agent never ends: the turn's end.
 async fn stop_unanswered(harness: &mut Harness) -> Value {
     let (_, provider_turn_id) = start(harness, "hi", "full-access").await;
-    harness
-        .runtime
-        .session
-        .interrupt_turn(json!({
-            "providerThread": { "id": "pt1" },
-            "providerTurnId": provider_turn_id,
-        }))
+    within(harness.runtime.session.interrupt_turn(json!({
+        "providerThread": { "id": "pt1" },
+        "providerTurnId": provider_turn_id,
+    })))
+    .await
+    .expect("a Stop ends the turn whatever the agent does");
+    within(harness.agent.expect("session/cancel"))
         .await
-        .expect("a Stop ends the turn whatever the agent does");
-    harness.agent.expect("session/cancel").await.unwrap();
+        .unwrap();
     assert!(harness.runtime.session.lock().active_turn.is_none());
     harness.next("turn.terminal").await
 }
@@ -529,20 +537,23 @@ async fn a_stop_the_agent_ignores_replaces_it_and_the_next_turn_starts() {
             .runtime
             .run(Operation::StartTurn, turn("again", "full-access")),
     );
-    let request = next.expect("initialize").await.unwrap();
-    next.answer(&request, initialize).await.unwrap();
-    let request = next.expect("session/new").await.unwrap();
-    next.answer(&request, json!({ "sessionId": "s2" }))
-        .await
-        .unwrap();
-    let request = next.expect("session/load").await.unwrap();
-    assert_eq!(request["params"]["sessionId"], "s1");
-    next.answer(&request, json!({})).await.unwrap();
-    let prompt = next.expect("session/prompt").await.unwrap();
-    starting.await.unwrap().expect("the next turn starts");
-    next.answer(&prompt, json!({ "stopReason": "end_turn" }))
-        .await
-        .unwrap();
+    within(async {
+        let request = next.expect("initialize").await.unwrap();
+        next.answer(&request, initialize).await.unwrap();
+        let request = next.expect("session/new").await.unwrap();
+        next.answer(&request, json!({ "sessionId": "s2" }))
+            .await
+            .unwrap();
+        let request = next.expect("session/load").await.unwrap();
+        assert_eq!(request["params"]["sessionId"], "s1");
+        next.answer(&request, json!({})).await.unwrap();
+        let prompt = next.expect("session/prompt").await.unwrap();
+        starting.await.unwrap().expect("the next turn starts");
+        next.answer(&prompt, json!({ "stopReason": "end_turn" }))
+            .await
+            .unwrap();
+    })
+    .await;
     assert_eq!(harness.next("turn.terminal").await["status"], "completed");
 }
 
@@ -557,11 +568,10 @@ async fn a_stop_that_loses_a_session_no_agent_can_open_again_breaks_the_thread()
     let (_next, reader, writer) = FakeAgent::pipes();
     let session = harness.runtime.session.clone();
     session.lock().test_pipes.push((reader, writer));
-    let error = harness
+    let starting = harness
         .runtime
-        .run(Operation::StartTurn, turn("again", "full-access"))
-        .await
-        .expect_err("no session to go on in");
+        .run(Operation::StartTurn, turn("again", "full-access"));
+    let error = within(starting).await.expect_err("no session to go on in");
     let data = failure_data(error);
     assert_eq!(data["cause"]["reason"], "session_lost");
 }

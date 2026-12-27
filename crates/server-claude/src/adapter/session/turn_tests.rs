@@ -31,6 +31,9 @@ pub(super) fn turn_input(attempt: &str, text: &str) -> Value {
     })
 }
 
+/// A wait that takes this long fails its test.
+const DEADLINE: Duration = Duration::from_secs(60);
+
 /// The events up to and including the turn's terminal one.
 pub(super) async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
     let mut seen = Vec::new();
@@ -59,12 +62,10 @@ pub(super) fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 
 /// The prompt tern sent the query.
 pub(super) async fn prompt(harness: &Harness, query: usize) -> Value {
-    let sent = harness
-        .sdk
-        .query(query)
-        .unwrap()
-        .wait_sent(1)
+    let query = harness.sdk.query(query).unwrap();
+    let sent = tokio::time::timeout(DEADLINE, query.wait_sent(1))
         .await
+        .expect("tern sends the prompt")
         .unwrap();
     match &sent[0] {
         Sent::Input(message) => message.clone(),
@@ -413,15 +414,16 @@ async fn stop_hanging(hang: Hang) -> (Vec<Sent>, Value) {
     prompt(&harness, 0).await;
     let query = harness.sdk.query(0).unwrap();
     query.hang(hang).unwrap();
-    // Time is tokio's from here on, so the Stop's timeouts pass at once.
+    // Time is tokio's from here on, so the Stop's timeouts pass at once: the fake starts no
+    // program, whose output Windows would read with a blocking task that holds the clock.
     tokio::time::pause();
-    harness
-        .session
-        .interrupt_turn(json!({
-            "providerThread": { "id": "provider-thread-1" },
-            "providerTurnId": tern_server_provider::ids::provider_turn("claudeAgent", "turn:a1"),
-        }))
+    let stopping = harness.session.interrupt_turn(json!({
+        "providerThread": { "id": "provider-thread-1" },
+        "providerTurnId": tern_server_provider::ids::provider_turn("claudeAgent", "turn:a1"),
+    }));
+    tokio::time::timeout(DEADLINE, stopping)
         .await
+        .expect("a Stop ends")
         .expect("a Stop ends the turn whatever Claude does");
     tokio::time::resume();
     let events = until_terminal(&mut harness.events).await;

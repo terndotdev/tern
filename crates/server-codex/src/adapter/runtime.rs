@@ -29,6 +29,7 @@ use super::{history, prompt};
 mod handoff;
 mod stop;
 pub(super) use handoff::with_handoff;
+pub(super) use stop::StopLimits;
 
 struct State {
     running: Option<crate::provider::managed::Running>,
@@ -61,6 +62,7 @@ struct RuntimeState {
 pub(super) struct Inputs {
     pub thread_config: ThreadConfig,
     pub resolve_attachment: ResolveAttachment,
+    pub stop_limits: StopLimits,
 }
 
 /// A failed turn's terminal while Codex is asked when its usage limit resets.
