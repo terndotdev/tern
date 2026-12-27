@@ -39,6 +39,7 @@ impl Clone {
             branch: "work".to_owned(),
             base: "main".to_owned(),
             number: None,
+            draft: false,
         };
         let revision = ["build", commit.trim(), tree.trim()];
         Self {

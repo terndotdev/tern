@@ -7,6 +7,8 @@ use super::Workspaces;
 use super::changes::{REVISION, size};
 use crate::workflows::engine::StepCall;
 
+/// The input that says whether a new pull request is opened as a draft.
+pub const AS_DRAFT: &str = "draft";
 /// The field with what a person confirms, all of it, which an approval names.
 pub const DRAFT: &str = "draft";
 /// The input with the answer to the question that shows it.
@@ -29,11 +31,14 @@ impl Workspaces {
             ["worktree", "commit", "tree"].map(|key| revision[key].as_str().unwrap_or_default());
         let path = self.usable(&call.run_id, name).await?.path;
         let base = given("base").map(str::trim).filter(|base| !base.is_empty());
+        let as_draft = call.input.get(AS_DRAFT) == Some(&Value::Bool(true));
         let Planned {
             route,
             commits,
             uncommitted,
-        } = pull_requests.plan(&path, [commit, tree], base).await?;
+        } = pull_requests
+            .plan(&path, [commit, tree], base, as_draft)
+            .await?;
         let (title, body) = (given("title"), given("body"));
         let draft = Draft::new(
             [name, commit, tree],
@@ -69,7 +74,7 @@ impl Workspaces {
             url,
             commit,
             at,
-        } = pull_requests.publish(&path, &draft).await?;
+        } = pull_requests.publish(&path, &draft, false).await?;
         let route = draft.route;
         Ok(json!({
             "result": if route.number.is_some() { "updated" } else { "opened" },

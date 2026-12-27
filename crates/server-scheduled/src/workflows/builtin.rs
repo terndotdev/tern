@@ -17,7 +17,7 @@ use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{Ask, Choice, InputKind, PlanStep, Source, Target, Transition, WORKTREES};
 use super::templates::{compare_implementations, implement_review};
 use super::workspace::Workspaces;
-use super::workspace::publish::{CONFIRMED, DRAFT};
+use super::workspace::publish::{AS_DRAFT, CONFIRMED, DRAFT};
 use super::{StepKind, sentence};
 
 /// Reads what the run changed in a worktree ([`Workspaces::changes`]).
@@ -75,11 +75,13 @@ pub fn first_of_pull_request(id: &str) -> String {
 }
 
 /// The steps that publish a pull request with the changes that the step `changes` read, once a
-/// person confirmed it. Anything but that goes on to `unconfirmed`.
+/// person confirmed it. Anything but that goes on to `unconfirmed`. A new one is opened as a
+/// `draft` or not.
 pub fn pull_request(
     id: &str,
     changes: &str,
     words: [(&str, Option<Source>); 3],
+    draft: bool,
     next: Transition,
     unconfirmed: Target,
 ) -> [PlanStep; 3] {
@@ -95,6 +97,9 @@ pub fn pull_request(
             prepare = prepare.after(&step.clone());
         }
         prepare = prepare.input(name, InputKind::Text, from);
+    }
+    if draft {
+        prepare = prepare.input(AS_DRAFT, InputKind::Boolean, Source::Value(true.into()));
     }
     let publish = Choice::new(PUBLISH)
         .description("The branch is pushed and the pull request published, exactly as shown.")

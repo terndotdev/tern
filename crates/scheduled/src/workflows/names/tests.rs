@@ -126,6 +126,10 @@ fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
     });
     // What goes out shows as it goes out, also where it reads as the server's words.
     let opens = "acme/demo에 풀 리퀘스트를 열까요?";
+    let new = "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
+               제목 (설명 없음):\n\n```text\nFix it\n```";
+    let update = "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
+                  제목 (기존 설명 유지):\n\n```text\nFix it\n```";
     let words = [
         [
             opens,
@@ -137,16 +141,10 @@ fn a_users_own_workflow_asks_in_terns_words_before_it_publishes() {
              제목과 설명:\n\n````text\nFix it\n\nThe commits that are pushed:\n```sh\nrun\n```\n\
              Changes: nothing changed.\n````",
         ],
-        [
-            opens,
-            "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
-             제목 (설명 없음):\n\n```text\nFix it\n```",
-        ],
-        [
-            "acme/demo의 #7 풀 리퀘스트를 업데이트할까요?",
-            "브랜치: tern/build → main\n\n변경 내용: 바뀐 것 없음\n\n\
-             제목 (기존 설명 유지):\n\n```text\nFix it\n```",
-        ],
+        [opens, new],
+        ["acme/demo의 #7 풀 리퀘스트를 업데이트할까요?", update],
+        ["acme/demo에 초안 풀 리퀘스트를 열까요?", new],
+        ["acme/demo의 #7 초안 풀 리퀘스트를 업데이트할까요?", update],
     ];
     assert_eq!(shown.collect::<Vec<_>>(), words);
     for (value, name, means) in [

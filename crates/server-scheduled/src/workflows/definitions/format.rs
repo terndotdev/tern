@@ -324,6 +324,9 @@ struct PullRequestPart {
     title: Value,
     body: Option<Value>,
     base: Option<Value>,
+    /// Whether a new one is opened as a draft.
+    #[serde(default)]
+    draft: bool,
     #[serde(skip)]
     unconfirmed: Option<Value>,
 }
@@ -1056,7 +1059,7 @@ impl Compiler<'_> {
             ("body", words(&pull.body)?),
             ("base", words(&pull.base)?),
         ];
-        let steps = builtin::pull_request(id, &pull.changes, words, next, unconfirmed);
+        let steps = builtin::pull_request(id, &pull.changes, words, pull.draft, next, unconfirmed);
         Ok(steps.into())
     }
 

@@ -11,6 +11,14 @@
     [
       "Update the pull request #7 in acme/demo?",
       "From the branch tern/build into main.\n\nChanges: nothing changed.\n\nThe title. The description stays as it is:\n\n```text\nFix it\n```"
+    ],
+    [
+      "Open a draft pull request in acme/demo?",
+      "From the branch tern/build into main.\n\nChanges: nothing changed.\n\nThe title, without a description:\n\n```text\nFix it\n```"
+    ],
+    [
+      "Update the draft pull request #7 in acme/demo?",
+      "From the branch tern/build into main.\n\nChanges: nothing changed.\n\nThe title. The description stays as it is:\n\n```text\nFix it\n```"
     ]
   ],
   "choices": {

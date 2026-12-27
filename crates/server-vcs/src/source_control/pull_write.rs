@@ -98,6 +98,14 @@ impl PullWriter {
 
     pub async fn existing(&self) -> Result<Option<Value>, Error> {
         Ok(self
+            .existing_or_draft()
+            .await?
+            .map(|(existing, _)| existing))
+    }
+
+    /// The branch's open pull request, and whether it is a draft.
+    pub async fn existing_or_draft(&self) -> Result<Option<(Value, bool)>, Error> {
+        Ok(self
             .reads
             .read_head(&self.target, &self.branch, true)
             .await?
@@ -106,20 +114,21 @@ impl PullWriter {
                 self.head.matches_pull_request_head(row) && row["headRefName"] == self.branch
             })
             .map(|row| {
-                json!({
+                let existing = json!({
                     "status": "opened_existing",
                     "url": row["url"],
                     "number": row["number"],
                     "baseBranch": row["baseRefName"],
                     "headBranch": row["headRefName"],
                     "title": row["title"],
-                })
+                });
+                (existing, row["isDraft"] == true)
             }))
     }
 
     pub async fn create(&self, base: &str, generated: &Value) -> Result<Value, Error> {
         let row = self
-            .open(base, &generated["title"], &generated["body"])
+            .open(base, &generated["title"], &generated["body"], false)
             .await?;
         let mut result = json!({"status": "created"});
         if let (Some(number), Some(url)) = (row["number"].as_u64(), row["html_url"].as_str())
@@ -135,8 +144,14 @@ impl PullWriter {
         Ok(result)
     }
 
-    /// Opens the pull request, and answers it as GitHub's REST API has it.
-    async fn open(&self, base: &str, title: &Value, body: &Value) -> Result<Value, Error> {
+    /// Opens the pull request, as a `draft` or not, and answers it as GitHub's REST API has it.
+    async fn open(
+        &self,
+        base: &str,
+        title: &Value,
+        body: &Value,
+        draft: bool,
+    ) -> Result<Value, Error> {
         let head = if self.cross_repository() {
             format!("{}:{}", self.head.owner, self.branch)
         } else {
@@ -145,6 +160,9 @@ impl PullWriter {
         let mut request = json!({"base": base, "head": head, "title": title, "body": body, "maintainer_can_modify": true});
         if self.cross_repository() && self.head.owner.eq_ignore_ascii_case(&self.target.owner) {
             request["head_repo"] = json!(self.head.name);
+        }
+        if draft {
+            request["draft"] = json!(true);
         }
         let response = self
             .reads
@@ -177,11 +195,12 @@ impl PullWriter {
     }
 
     /// Has the pull request of the branch say what the `draft` does, and answers it as GitHub's
-    /// REST API has it. Updates the one that is `existing`, and opens one otherwise.
+    /// REST API has it. Updates the one that is `existing`, which stays a draft or not, and opens one
+    /// otherwise.
     pub async fn save(&self, existing: Option<&Value>, draft: &Draft) -> Result<Value, Error> {
         let (base, title, body) = (&draft.route.base, json!(draft.title), json!(draft.body));
         let Some(existing) = existing else {
-            return self.open(base, &title, &body).await;
+            return self.open(base, &title, &body, draft.route.draft).await;
         };
         let mut request = json!({ "title": title });
         if !draft.body.is_empty() {
