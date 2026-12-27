@@ -5,6 +5,7 @@
 
 mod files;
 mod keyboard;
+mod overlay;
 mod scripts;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -97,6 +98,7 @@ struct State {
     loading: Cell<Option<u64>>,
     requested: RefCell<Option<String>>,
     document: Rc<Cell<u64>>,
+    covered: Cell<bool>,
     dialog: PendingDialog,
 }
 
@@ -174,6 +176,7 @@ impl WindowsWebView {
             loading: Cell::new(None),
             requested: RefCell::new(None),
             document: Rc::new(Cell::new(0)),
+            covered: Cell::new(false),
             dialog: PendingDialog::default(),
         });
         let native = Rc::new(OnceCell::new());
@@ -289,7 +292,9 @@ impl WindowsWebView {
                 .controller()
                 .add_GotFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        focused.send(HostEvent::Focused);
+                        if !focused.covered.get() {
+                            focused.send(HostEvent::Focused);
+                        }
                         Ok(())
                     })),
                     &mut 0,
@@ -585,6 +590,25 @@ impl WebView for WindowsWebView {
         true
     }
 
+    fn cover(&mut self, picture: Option<Answer<Vec<u8>>>) {
+        self.state.covered.set(picture.is_some());
+        let child = self.native().raw();
+        if picture.is_some() {
+            let _ = child.focus_parent();
+        }
+        // SAFETY: Wry owns this child HWND on the calling UI thread.
+        // Ignore the return value, which is the previous disabled state.
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                child.hwnd(),
+                picture.is_none(),
+            );
+        }
+        if let Some(answer) = picture {
+            overlay::capture(&self.page(), answer);
+        }
+    }
+
     // WebView2's preferred color scheme belongs to the shared profile.
     fn set_dark(&mut self, _: bool) {}
 
@@ -637,7 +661,9 @@ impl WebView for WindowsWebView {
     }
 
     fn focus(&mut self) {
-        let _ = self.native().raw().focus();
+        if !self.state.covered.get() {
+            let _ = self.native().raw().focus();
+        }
     }
 
     fn blur(&mut self) {

@@ -767,3 +767,29 @@ fn a_link_in_a_page_resumes_at_its_own_address_without_granting_a_file() {
         assert_eq!(session.resume_target(), None);
     }
 }
+
+#[test]
+fn only_a_visible_child_supplies_a_picture_and_can_be_released_while_hidden() {
+    let (mut session, calls) = session();
+    let cover = |session: &mut Session| session.cover(Some(oneshot::channel().0));
+    cover(&mut session);
+    assert!(taken(&calls).is_empty());
+
+    session.apply(HostEvent::Ready, &marks());
+    session.set_frame(Some(FRAME));
+    session.set_shown(true);
+    taken(&calls);
+    cover(&mut session);
+    assert!(taken(&calls).is_empty());
+
+    session.load(web("http://localhost:1/"));
+    taken(&calls);
+    cover(&mut session);
+    session.set_shown(false);
+    cover(&mut session);
+    session.cover(None);
+    assert_eq!(
+        taken(&calls),
+        ["cover true", "visible false", "cover false"]
+    );
+}

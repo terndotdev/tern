@@ -71,6 +71,10 @@ pub trait WebView {
     fn covers(&self) -> bool {
         false
     }
+    /// A native child above the window stops taking input and returns a PNG
+    /// of the current viewport before the window hides it. None releases it.
+    /// A page drawn by the window needs no stand-in.
+    fn cover(&mut self, _picture: Option<Answer<Vec<u8>>>) {}
     /// Draws pages that follow the system's appearance dark or light, as
     /// tern's theme is.
     fn set_dark(&mut self, dark: bool);

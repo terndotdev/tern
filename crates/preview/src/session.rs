@@ -615,6 +615,14 @@ impl Session {
         self.visible == Some(true)
     }
 
+    /// Hands input to the window while a menu or dialog covers a child
+    /// view. Only a page already on screen can supply its picture.
+    pub fn cover(&mut self, picture: Option<crate::host::Answer<Vec<u8>>>) {
+        if self.readiness == Readiness::Ready && (picture.is_none() || self.page_shows()) {
+            self.view.cover(picture);
+        }
+    }
+
     /// Nothing loaded yet, so the tab offers the local servers.
     pub fn is_blank(&self) -> bool {
         self.target.is_none()
