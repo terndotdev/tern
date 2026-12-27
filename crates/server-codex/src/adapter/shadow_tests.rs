@@ -166,6 +166,16 @@ async fn shadow_turns_require_the_registered_workspace_and_resume_the_same_threa
     );
     session.close().await.unwrap();
     let next = adapter.open_session(&id, input.clone()).await.unwrap();
+    // One that broke, or came in a backup file, starts anew, though Codex would resume it.
+    let requested = log();
+    let mut broken = input.clone();
+    broken["providerThread"]["status"] = json!("error");
+    let refused = next.run(Operation::ResumeThread, broken).await.unwrap_err();
+    assert!(
+        matches!(&refused, AdapterError::Failed(error) if error.code == RpcError::FAILED && error.data.is_none()),
+        "{refused:?}"
+    );
+    assert_eq!(log(), requested);
     next.run(Operation::ResumeThread, input.clone())
         .await
         .unwrap();
