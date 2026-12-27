@@ -690,6 +690,7 @@ pub fn screenshot_url(
     origin: &str,
     base_path: &str,
     device: &str,
+    host: &str,
     platform: DevicePlatform,
 ) -> Option<String> {
     if !valid_hub_path(base_path) {
@@ -702,12 +703,17 @@ pub fn screenshot_url(
         DevicePlatform::Ios => "serve-sim",
         DevicePlatform::Android => "serve-emu",
     };
-    Some(format!(
+    let mut url = format!(
         "{}{}/vendor/{vendor}/api/screenshot?device={}",
         http.trim_end_matches('/'),
         base_path.trim_end_matches('/'),
         encode(device)
-    ))
+    );
+    if platform == DevicePlatform::Android {
+        url.push_str("&hostId=");
+        url.push_str(&encode(host));
+    }
+    Some(url)
 }
 
 pub use tern_protocol::device::extract_png;
@@ -957,14 +963,21 @@ mod tests {
     fn a_screenshot_uses_the_connected_servers_origin() {
         let origin = "wss://example.invalid";
         assert_eq!(
-            screenshot_url(origin, "/api/device-hub/", "a/b", DevicePlatform::Android).as_deref(),
+            screenshot_url(
+                origin,
+                "/api/device-hub/",
+                "a/b",
+                "device & host",
+                DevicePlatform::Android
+            )
+            .as_deref(),
             Some(
-                "https://example.invalid/api/device-hub/vendor/serve-emu/api/screenshot?device=a%2Fb"
+                "https://example.invalid/api/device-hub/vendor/serve-emu/api/screenshot?device=a%2Fb&hostId=device%20%26%20host"
             )
         );
         for base in ["@other.invalid/path", "//other.invalid/path", "/api?query"] {
             assert_eq!(
-                screenshot_url(origin, base, "fixture", DevicePlatform::Ios),
+                screenshot_url(origin, base, "fixture", "local", DevicePlatform::Ios),
                 None
             );
         }

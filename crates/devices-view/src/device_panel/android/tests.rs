@@ -1,7 +1,11 @@
 //! Exercise the bitmap adapter with synthetic pixels, with no hub or codec.
-use super::*;
+use super::{DevicePanel, DevicePlatform, Problem, Update, mpsc};
 use crate::device_panel::PanelDevice;
 use crate::prefs::Prefs;
+use gpui_kit::{
+    Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use serde_json::{Value, json};
 use tern_devices::android::Frame;
 
@@ -57,26 +61,54 @@ fn show(
 }
 
 fn next(rx: &mut mpsc::Receiver<Vec<u8>>) -> Value {
-    serde_json::from_slice(&rx.try_recv().unwrap()).unwrap()
+    rx.try_recv()
+        .ok()
+        .and_then(|message| serde_json::from_slice(&message).ok())
+        .unwrap_or_default()
 }
 
 #[gpui_kit::test]
 fn touches_follow_the_drawn_picture_as_it_turns_and_resizes(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);
     let (input, mut rx) = mpsc::channel(32);
-    for (width, height, window) in [(36, 80, 460.), (80, 36, 320.), (80, 36, 650.)] {
+    for (framed, width, height, window) in [
+        (false, 36, 80, 460.),
+        (false, 80, 36, 320.),
+        (true, 36, 80, 460.),
+        (true, 80, 36, 320.),
+        (true, 80, 36, 650.),
+    ] {
+        panel.update(cx, |_, cx| cx.global_mut::<Prefs>().device_frame = framed);
         cx.simulate_resize(size(px(window), px(620.)));
         let bounds = show(&panel, &input, width, height, cx);
         assert_eq!(bounds.size.width > bounds.size.height, width > height);
-        let at = bounds.origin + point(bounds.size.width * 0.25, bounds.size.height * 0.75);
+        let screen = panel.read_with(cx, |panel, _| {
+            let scale = f32::from(bounds.size.width) / panel.shown.width;
+            panel.shown.screen.scaled(scale)
+        });
+        assert_eq!(screen.x > 0., framed);
+        let at = bounds.origin
+            + point(
+                px(screen.x + screen.width * 0.25),
+                px(screen.y + screen.height * 0.75),
+            );
         let outside = bounds.origin + point(bounds.size.width + px(16.), -px(10.));
+        cx.simulate_click(outside, Modifiers::default());
+        if framed {
+            let bezel = bounds.origin + point(px(screen.x / 2.), bounds.size.height / 2.);
+            cx.simulate_click(bezel, Modifiers::default());
+        }
+        assert!(rx.try_recv().is_err());
         cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
         let down = next(&mut rx);
         assert_eq!(down["action"], "down");
-        assert!((down["x"].as_f64().unwrap() - 0.25).abs() < 0.001);
-        assert!((down["y"].as_f64().unwrap() - 0.75).abs() < 0.001);
+        // GPUI rounds the outer bounds to pixels, independently on each axis.
+        for (axis, expected, length) in [("x", 0.25, screen.width), ("y", 0.75, screen.height)] {
+            let error = (down[axis].as_f64().unwrap() - expected).abs() * f64::from(length);
+            assert!(error <= 1., "{axis} missed by {error} px at {window}");
+        }
         for action in ["move", "up"] {
             assert_eq!(
                 next(&mut rx),

@@ -1523,6 +1523,10 @@ impl Render for DevicePanel {
                 .p_2()
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .text_center()
                         .rounded_md()
                         .bg(theme.background.opacity(0.85))
                         .px_2()

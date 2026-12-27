@@ -193,19 +193,16 @@ pub fn screenshot(
             if reply.is_closed() || !connection.is_connected() {
                 return;
             }
-            let Some(mut url) = crate::device::screenshot_url(
+            let Some(url) = crate::device::screenshot_url(
                 &endpoint.origin,
                 &watched.hub_base_path,
                 &device,
+                &host,
                 platform,
             ) else {
                 let _ = reply.send(Err(ScreenshotError::Failed));
                 return;
             };
-            if platform == DevicePlatform::Android {
-                url.push_str("&hostId=");
-                url.push_str(&crate::device::encode(&host));
-            }
             let token = endpoint.bearer_token.clone();
             // ureq blocks; the backend's thread must not wait on it. If the
             // worker cannot start, dropping its closure closes the reply.
@@ -664,14 +661,21 @@ mod screenshot_tests {
         .into_bytes();
         reply.extend_from_slice(png);
         let (origin, served) = serve_once(reply);
-        let url =
-            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Android)
-                .unwrap();
+        let url = crate::device::screenshot_url(
+            &origin,
+            "/test-hub",
+            "fixture",
+            "remote a",
+            DevicePlatform::Android,
+        )
+        .unwrap();
         assert_eq!(post_screenshot(&url, "fixture-only").unwrap(), png);
         let headers = served.join().unwrap();
         assert_eq!(
             headers.first().map(String::as_str),
-            Some("POST /test-hub/vendor/serve-emu/api/screenshot?device=fixture HTTP/1.1")
+            Some(
+                "POST /test-hub/vendor/serve-emu/api/screenshot?device=fixture&hostId=remote%20a HTTP/1.1"
+            )
         );
         assert!(
             headers
@@ -689,9 +693,14 @@ mod screenshot_tests {
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         let (origin, served) = serve_once(reply.into_bytes());
-        let url =
-            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Ios)
-                .unwrap();
+        let url = crate::device::screenshot_url(
+            &origin,
+            "/test-hub",
+            "fixture",
+            "remote a",
+            DevicePlatform::Ios,
+        )
+        .unwrap();
         assert_eq!(
             post_screenshot(&url, "fixture-only"),
             Err(ScreenshotError::Status(307))
