@@ -195,12 +195,11 @@ impl rows::Host for ThreadView {
     fn render_page(
         &self,
         attachment: &SharedString,
-        title: &SharedString,
         height: f32,
         view: &Entity<Self>,
         cx: &App,
     ) -> AnyElement {
-        self.pages.render_page(attachment, title, height, view, cx)
+        self.pages.render_page(attachment, height, view, cx)
     }
 }
 

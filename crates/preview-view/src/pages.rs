@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_ui::scroller::ScrollerState;
@@ -22,6 +22,7 @@ use tern_ui::scroller::ScrollerState;
 use crate::frame::viewer::{PageViewer, ViewerEvent};
 use crate::frame::{FrameEvent, PageFrame, Picture};
 use crate::host::Shows;
+use crate::placeholder::Placeholder;
 use crate::text::t;
 
 #[cfg(test)]
@@ -815,19 +816,21 @@ impl Pages {
     }
 
     /// The row of a page: its picture, its web view, or the room it will
-    /// take until it has either.
+    /// take until it has either, which says that the page is on its way.
     pub fn render_page<V: Host>(
         &self,
         attachment: &SharedString,
-        title: &SharedString,
         height: f32,
         view: &Entity<V>,
         cx: &App,
     ) -> AnyElement {
         let row = div().w_full().px_1();
+        let placeholder = Placeholder::new(format!("page-placeholder-{attachment}")).outlined();
         if let Some(live) = self.live(attachment) {
             let Some(picture) = &live.leaving else {
-                return row.child(live.frame.clone()).into_any_element();
+                let waits = PageFrame::placeholder(&live.frame, placeholder, cx);
+                let page = div().relative().child(live.frame.clone()).children(waits);
+                return row.child(page).into_any_element();
             };
             // The picture is drawn over the page this frame, and the web view
             // goes before the next.
@@ -850,23 +853,18 @@ impl Pages {
             return row.child(page).into_any_element();
         }
         let height = self.height(attachment, height);
-        let room = v_flex()
-            .w_full()
-            .h(px(height))
-            .items_center()
-            .justify_center()
-            .gap_2();
+        let room = div().relative().w_full().h(px(height));
         let room = match self.loads.get(attachment) {
             Some(Load::Ready(_)) => {
                 if let Some(picture) = self.picture(attachment, cx) {
-                    return self.render_picture(attachment, picture, height, view);
+                    return self.render_picture(attachment, picture, height, placeholder, view);
                 }
                 // A page that gives no picture gets a web view of its own once
                 // its row is drawn and the conversation rests, as a web view
                 // joins the window. The others wait for the painter.
                 let opens = self.unpictured.contains(attachment) && !self.is_moving();
                 let (view, page) = (view.downgrade(), attachment.clone());
-                room.when(opens, |room| {
+                room.child(placeholder).when(opens, |room| {
                     room.child(
                         canvas(
                             move |_, window, cx| {
@@ -885,23 +883,18 @@ impl Pages {
             }
             Some(Load::Failed) => {
                 let (view, id) = (view.downgrade(), attachment.clone());
-                room.text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t(cx).page_failed.replace("{title}", title))
-                    .child(
-                        Button::new(SharedString::from(format!("page-again-{attachment}")))
-                            .small()
-                            .label(t(cx).page_again)
-                            .on_click(move |_, _, cx| {
-                                let _ = view
-                                    .update(cx, |view, cx| view.pages().load_page(id.clone(), cx));
-                            }),
-                    )
+                let again = Button::new(SharedString::from(format!("page-again-{attachment}")))
+                    .small()
+                    .label(t(cx).page_again)
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| view.pages().load_page(id.clone(), cx));
+                    });
+                room.child(placeholder.failed(t(cx).page_failed, again))
             }
-            Some(Load::Loading) | None => room,
+            Some(Load::Loading) | None => room.child(placeholder),
         };
         let measure = self.measure(&view.downgrade(), |_, _, _| {});
-        row.child(room.relative().child(measure)).into_any_element()
+        row.child(room.child(measure)).into_any_element()
     }
 
     /// Notes how wide the row draws its page, and has the view drawn again
@@ -933,12 +926,14 @@ impl Pages {
 
     /// A page's picture, which scrolls as the rest of the conversation does,
     /// until the pointer rests on it or clicks it. One of another width or
-    /// height than the row's is drawn again, and shows nothing until then.
+    /// height than the row's is drawn again, and shows `placeholder` until
+    /// then.
     fn render_picture<V: Host>(
         &self,
         attachment: &SharedString,
         picture: &Picture,
         height: f32,
+        placeholder: Placeholder,
         view: &Entity<V>,
     ) -> AnyElement {
         let view = view.downgrade();
@@ -963,7 +958,7 @@ impl Pages {
         };
         let (hover, click) = (view.clone(), view);
         let (on, at) = (attachment.clone(), attachment.clone());
-        div()
+        let page = div()
             .id(SharedString::from(format!("page-picture-{attachment}")))
             .w_full()
             .px_1()
@@ -992,7 +987,21 @@ impl Pages {
                     .h(px(height))
                     .child(redraw)
                     .child(picture.element()),
-            )
+            );
+        // Beside the page, where the row of a page that loads has it too, so
+        // it goes on as it was from one to the other.
+        let waits = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_1()
+            .right_1()
+            .child(placeholder.behind(Some(picture.clone())));
+        div()
+            .relative()
+            .w_full()
+            .child(page)
+            .child(waits)
             .into_any_element()
     }
 }

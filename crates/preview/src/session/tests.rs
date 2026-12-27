@@ -372,6 +372,42 @@ fn only_the_current_focus_request_reaches_the_visible_page() {
     }
 }
 
+#[test]
+fn a_web_view_over_the_window_hides_until_its_first_page_comes() {
+    let (mut view, calls) = FakeWebView::new();
+    view.covers = true;
+    let mut session = Session::new(Box::new(view));
+    session.set_frame(Some(FRAME));
+    session.set_shown(true);
+    session.load(web("http://localhost:1/"));
+    session.focus();
+    assert!(session.awaits_page());
+    session.apply(HostEvent::Ready, &marks());
+    taken(&calls);
+    session.apply(at("http://localhost:1/", true), &marks());
+    assert!(session.awaits_page() && !session.page_shows());
+    // It takes the keys it was given once it shows.
+    session.apply(HostEvent::Committed, &marks());
+    assert_eq!(taken(&calls), ["visible true", "focus"]);
+    assert!(!session.awaits_page());
+
+    // The page that is there stays while the next one loads.
+    session.load(web("http://localhost:2/"));
+    session.apply(at("http://localhost:2/", true), &marks());
+    assert!(!session.awaits_page() && session.page_shows());
+
+    // After one that did not load, there is none again. A load that is
+    // stopped, or a download, brings none, and nothing is on its way then.
+    session.apply(failed("http://localhost:2/"), &marks());
+    session.reload();
+    session.apply(at("http://localhost:2/", true), &marks());
+    assert!(session.awaits_page() && !session.page_shows());
+    session.apply(at("http://localhost:2/", false), &marks());
+    assert!(!session.awaits_page() && session.page_shows());
+    session.apply(at("http://localhost:3/", true), &marks());
+    assert!(session.awaits_page() && !session.page_shows());
+}
+
 /// Has the page `session` loads come at `url`, whole.
 fn arrive(session: &mut Session, url: &str) {
     session.apply(at(url, true), &marks());

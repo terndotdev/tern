@@ -50,7 +50,6 @@ pub trait Host:
     fn render_page(
         &self,
         attachment: &SharedString,
-        title: &SharedString,
         height: f32,
         view: &Entity<Self>,
         cx: &App,
@@ -389,16 +388,10 @@ fn render_row<V: Host>(
             .map(|view| view.read(cx).render_queue(&view, window, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Row::Page {
-            attachment,
-            title,
-            height,
-            ..
+            attachment, height, ..
         } => view
             .upgrade()
-            .map(|view| {
-                view.read(cx)
-                    .render_page(attachment, title, *height, &view, cx)
-            })
+            .map(|view| view.read(cx).render_page(attachment, *height, &view, cx))
             .unwrap_or_else(|| div().into_any_element()),
         Row::Message {
             id,

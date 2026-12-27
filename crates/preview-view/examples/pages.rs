@@ -146,7 +146,7 @@ impl Render for Example {
                     .upgrade()
                     .map(|view| {
                         let pages = &view.read(cx).pages;
-                        pages.render_page(&page.attachment, &page.title, page.height, &view, cx)
+                        pages.render_page(&page.attachment, page.height, &view, cx)
                     })
                     .unwrap_or_else(|| Empty.into_any_element()),
             },

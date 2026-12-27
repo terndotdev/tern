@@ -35,6 +35,8 @@ pub fn asks_for_files(heard: &Heard) -> Rc<FileRequest> {
 pub struct FakeWebView {
     pub calls: Calls,
     pub page: Option<Page>,
+    /// Whether it says that it sits over what tern draws.
+    pub covers: bool,
 }
 
 impl FakeWebView {
@@ -45,6 +47,7 @@ impl FakeWebView {
             Self {
                 calls: calls.clone(),
                 page: None,
+                covers: false,
             },
             calls,
         )
@@ -65,6 +68,10 @@ impl WebView for FakeWebView {
 
     fn set_visible(&mut self, visible: bool) {
         self.record(format!("visible {visible}"));
+    }
+
+    fn covers(&self) -> bool {
+        self.covers
     }
 
     fn set_dark(&mut self, dark: bool) {

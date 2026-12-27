@@ -14,6 +14,7 @@ use tern_ui::look::{self, Lucide};
 
 use super::{FrameEvent, PageFrame};
 use crate::host::Shows;
+use crate::placeholder::Placeholder;
 use crate::text::t;
 
 const CONTEXT: &str = "PageViewer";
@@ -133,6 +134,8 @@ impl Render for PageViewer {
                         cx.listener(move |this, _, _, cx| this.zoom_to(zoom + ZOOM_STEP, cx)),
                     ),
             );
+        let waits = Placeholder::new("page-viewer-placeholder");
+        let waits = PageFrame::placeholder(&self.frame, waits, cx);
         let card = div()
             .id("page-viewer-card")
             .w_full()
@@ -145,7 +148,7 @@ impl Render for PageViewer {
             .border_color(look.border)
             .bg(look.background)
             .shadow_lg()
-            .child(self.frame.clone());
+            .child(div().relative().child(self.frame.clone()).children(waits));
         let close = look::viewer_button(
             "page-viewer-close",
             Lucide::X,

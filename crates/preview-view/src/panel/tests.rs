@@ -425,3 +425,28 @@ fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppCont
     assert!(scripts.borrow()[1].starts_with("scrollTo(0, 720)"));
     assert_eq!(scripts.borrow().len(), 3);
 }
+
+#[gpui_kit::test]
+fn a_tab_shows_a_spinner_only_until_its_first_page_comes(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, _, cx) = fixture(cx, Some(HostEvent::Ready));
+    let loading = HostEvent::Navigation(tern_preview::host::Navigation {
+        loading: true,
+        ..Default::default()
+    });
+    // The page that is there stays while the next one loads.
+    for (event, shows) in [
+        (loading.clone(), true),
+        (HostEvent::Committed, false),
+        (loading, false),
+    ] {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open(target(), window, cx);
+            panel.receive(event, window, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("page-loading").is_some(), shows);
+    }
+}

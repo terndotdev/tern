@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme as Look, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme as Look};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::automation::{World, parse};
@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, PAGE_APPEARANCE, Shows};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
+use crate::placeholder::Placeholder;
 use crate::text::t;
 use cover::Cover;
 use press::Press;
@@ -344,6 +345,29 @@ impl PageFrame {
     /// Whether the page shows.
     pub fn is_shown(&self) -> bool {
         matches!(self.state, State::Shown)
+    }
+
+    /// `placeholder` as it shows over the frame `this`: until the page does,
+    /// or why it did not load. What holds the frame draws it, so it goes on as
+    /// it was where a page gets a web view while it loads.
+    pub fn placeholder(
+        this: &Entity<Self>,
+        placeholder: Placeholder,
+        cx: &App,
+    ) -> Option<Placeholder> {
+        let frame = this.read(cx);
+        match &frame.state {
+            State::Shown => None,
+            State::Loading => Some(placeholder.behind(frame.stand_in.clone())),
+            State::Failed(why) => {
+                let loads = this.clone();
+                let reload = Button::new(("page-reload", this.entity_id()))
+                    .small()
+                    .label(t(cx).reload)
+                    .on_click(move |_, _, cx| loads.update(cx, |this, cx| this.load(cx)));
+                Some(placeholder.failed(why.clone(), reload))
+            }
+        }
     }
 
     /// Whether the page's scripts are done drawing it. A picture of the page
@@ -822,22 +846,8 @@ impl Render for PageFrame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.theme();
         let frame = div().relative().w_full().h(px(self.tall() * self.zoom));
-        if let State::Failed(why) = &self.state {
-            let reload = Button::new("page-reload")
-                .small()
-                .label(t(cx).reload)
-                .on_click(cx.listener(|this, _, _, cx| this.load(cx)));
-            return frame.child(
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(look.muted_foreground)
-                    .child(why.clone())
-                    .child(reload),
-            );
+        if matches!(self.state, State::Failed(_)) {
+            return frame;
         }
         let (this, pressed) = (cx.weak_entity(), self.is_pressed());
         let frame_of = this.clone();
