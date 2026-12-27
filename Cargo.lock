@@ -9209,6 +9209,7 @@ dependencies = [
  "serde_json",
  "sysinfo 0.40.5",
  "tempfile",
+ "tern-l10n",
  "url",
  "windows-sys 0.61.2",
 ]
@@ -9222,6 +9223,7 @@ dependencies = [
  "tempfile",
  "tern-core",
  "tern-crash-reports",
+ "tern-l10n",
  "tern-ui",
 ]
 

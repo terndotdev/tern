@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use crate::memory::{Reading, Sample, written};
 use crate::native::Crash;
@@ -18,9 +17,6 @@ const SAMPLES: usize = 30;
 /// How long a panic can take to end tern: the marker is written on while the
 /// panic's backtrace is read.
 const ENDS_WITHIN: SignedDuration = SignedDuration::from_secs(15);
-
-/// Where a report can be made public, when the user chooses to.
-const NEW_ISSUE: &str = "https://github.com/terndotdev/tern/issues/new";
 
 /// What is known about a run of tern. The marker holds it while the run goes
 /// on, and the report after that.
@@ -161,26 +157,11 @@ impl Report {
     /// in English for whoever reads the issue it goes into.
     pub fn details(&self) -> String {
         let run = &self.run;
-        let mut text = self.summary();
+        let mut text = self.summary() + &self.context();
         let mut line = |line: String| {
             text.push_str(&line);
             text.push('\n');
         };
-        let before_end = |at| lasted(self.ended_at().duration_since(at).as_secs().max(0));
-        line(format!("- Ran for: {}", before_end(run.started_at)));
-        line(format!(
-            "- On screen: {}, with {} threads and {} panel tabs",
-            run.page.name(),
-            run.threads,
-            run.tabs
-        ));
-        if let Some((action, at)) = run.last_action {
-            line(format!(
-                "- Last action: {}, {} before the end",
-                action.sentence(),
-                before_end(at)
-            ));
-        }
         if let Some(last) = run.memory.last() {
             let low = if run.low_memory {
                 ". The computer was low on memory"
@@ -209,9 +190,7 @@ impl Report {
         let mut backtrace = |heading: &str, frames: &str| {
             let _ = write!(text, "\n{heading}\n\n```\n{frames}\n```\n");
         };
-        // It has the names of the functions, which tern's own does not.
-        let system = self.system.as_ref();
-        if let Some(frames) = system.and_then(|system| system.backtrace.as_ref()) {
+        if let Some(frames) = self.system_backtrace() {
             backtrace("Backtrace, from the system's own report:", frames);
             return text;
         }
@@ -234,8 +213,46 @@ impl Report {
         text
     }
 
+    /// The backtrace of what ended the run, if there is one.
+    pub(crate) fn backtrace(&self) -> Option<&str> {
+        let own = || match &self.cause {
+            Cause::Panic { panics } => panics.first().map(|panic| panic.backtrace.as_str()),
+            Cause::Crash { crash } => Some(crash.backtrace.as_str()),
+            Cause::Abnormal | Cause::Restart => None,
+        };
+        self.system_backtrace().or_else(own)
+    }
+
+    /// The system's own backtrace. It has the names of the functions, which
+    /// tern's own of a crash does not.
+    fn system_backtrace(&self) -> Option<&str> {
+        self.system.as_ref()?.backtrace.as_deref()
+    }
+
+    /// What the window showed and what the user last did, in a few lines.
+    pub(crate) fn context(&self) -> String {
+        let run = &self.run;
+        let before_end = |at| lasted(self.ended_at().duration_since(at).as_secs().max(0));
+        let mut text = format!(
+            "- Ran for: {}\n- On screen: {}, with {} threads and {} panel tabs\n",
+            before_end(run.started_at),
+            run.page.name(),
+            run.threads,
+            run.tabs
+        );
+        if let Some((action, at)) = run.last_action {
+            let _ = writeln!(
+                text,
+                "- Last action: {}, {} before the end",
+                action.sentence(),
+                before_end(at)
+            );
+        }
+        text
+    }
+
     /// What ended and where, in a few lines.
-    fn summary(&self) -> String {
+    pub(crate) fn summary(&self) -> String {
         let run = &self.run;
         let commit = match &run.commit {
             Some(commit) => format!(" ({commit})"),
@@ -264,32 +281,6 @@ impl Report {
             run.arch,
             self.ended_at().strftime("%Y-%m-%d %H:%M:%S UTC"),
         )
-    }
-
-    /// The page that files the report as an issue, with a short summary in it.
-    /// The details do not fit: Windows opens no address over 2,083 characters.
-    pub fn issue_url(&self) -> String {
-        /// How long each part may get once it is encoded.
-        const TITLE: usize = 300;
-        const SUMMARY: usize = 1300;
-        let title = match &self.cause {
-            Cause::Panic { panics } => {
-                let place = panics.first().and_then(|panic| panic.location.as_deref());
-                format!("tern panicked at {}", place.unwrap_or("an unknown place"))
-            }
-            Cause::Crash { crash } => format!("tern crashed with {}", crash.name),
-            Cause::Abnormal | Cause::Restart => "tern quit unexpectedly".into(),
-        };
-        let summary = self.summary();
-        let (title, summary) = (fitting(&title, TITLE), fitting(&summary, SUMMARY));
-        let body = format!(
-            "{summary}\n<!-- Copy report in tern's dialog copies the rest. Paste it here, and say \
-             what you were doing. -->\n"
-        );
-        match Url::parse_with_params(NEW_ISSUE, [("title", title), ("body", &body)]) {
-            Ok(url) => url.into(),
-            Err(_) => NEW_ISSUE.into(),
-        }
     }
 }
 
@@ -320,21 +311,6 @@ fn crashed(crash: &Crash) -> String {
         text.push_str(". The thread ran out of stack");
     }
     text
-}
-
-/// As much of the start of `text` as takes `room` characters in an address.
-fn fitting(text: &str, room: usize) -> &str {
-    let mut used = 0;
-    let end = text.char_indices().find(|(_, c)| {
-        used += match c {
-            ' ' | '-' | '_' | '.' | '*' => 1,
-            c if c.is_ascii_alphanumeric() => 1,
-            // `%` and two digits for each byte.
-            c => 3 * c.len_utf8(),
-        };
-        used > room
-    });
-    &text[..end.map_or(text.len(), |(at, _)| at)]
 }
 
 /// `seconds` in its two largest units: "2 h 13 min", "45 s".
@@ -493,17 +469,5 @@ mod tests {
         ] {
             assert!(details.contains(line), "{line}\n{details}");
         }
-    }
-
-    #[test]
-    fn the_issue_address_is_short_enough_to_open_on_windows() {
-        let mut panic = testing::panic(at(598));
-        panic.location = Some("한글/".repeat(200));
-        panic.message = "&?#% ".repeat(400);
-        let report = Report::new(run(), panicked([panic]), None);
-        let url = report.issue_url();
-        assert!(url.starts_with("https://github.com/terndotdev/tern/issues/new?title="));
-        assert!(url.len() <= 2083, "{}", url.len());
-        assert!(!url.contains("```"));
     }
 }

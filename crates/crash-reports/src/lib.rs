@@ -11,6 +11,7 @@
 //! Everything is told where to read and write: this crate never looks up the
 //! home folder or tern's own.
 
+mod issue;
 mod memory;
 mod native;
 mod panics;
