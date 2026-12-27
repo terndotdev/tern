@@ -153,6 +153,7 @@ mod workflows;
 use dialogs::*;
 use menus::FileAction;
 use tern_git::status_reads::Reread;
+use text_selection::{TextPane, TextPanes, without_text};
 
 /// The workspace's key context, for shortcuts a focused field should win.
 pub const CONTEXT: &str = "Workspace";
@@ -419,6 +420,8 @@ pub struct Workspace {
     files_pane_dragged: bool,
     /// The last layout and the size previewed during a splitter drag.
     docks: Docks,
+    /// Which pane the window's selected text is in.
+    text_panes: std::rc::Rc<TextPanes>,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: std::collections::HashSet<String>,
     /// The device the selected thread has open, in the panel.
@@ -736,6 +739,7 @@ impl Workspace {
             next_files: 0,
             files_pane_dragged: false,
             docks: Docks::default(),
+            text_panes: Default::default(),
             no_rewind: Default::default(),
             device: None,
             device_setup: WeakEntity::new_invalid(),
@@ -1779,7 +1783,7 @@ impl Render for Workspace {
         let conversation_visible = layout.fill.is_none();
         let title_bar = self.render_title_bar(title_tabs, window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
-            .then(|| self.render_sidebar(window, cx));
+            .then(|| without_text(self.render_sidebar(window, cx)));
         let sidebar_edge = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| self.render_sidebar_edge(window, cx));
         // A separate window opens on the main window's display.
@@ -1829,6 +1833,10 @@ impl Render for Workspace {
             let page = self.workflows.clone().map(IntoElement::into_any_element);
             let listing = self.listing.as_ref().map(Self::render_listing);
             let center = page.or(listing).or(conversation);
+            let center = center.map(|center| self.text_panes.draw(TextPane::Main, center));
+            let tools = tools.map(|tools| self.text_panes.draw(TextPane::Tools, tools));
+            let drawer = drawer
+                .map(|drawer| without_text(div().size_full().child(drawer)).into_any_element());
             panel_docks::compose(self, layout, center, tools, drawer, cx)
         });
         v_flex()
@@ -1848,7 +1856,7 @@ impl Render for Workspace {
                 |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
             )))
             .child(self.presence.pointer_listener())
-            .child(text_selection::release_listener())
+            .child(self.text_panes.listener())
             .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
             .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {
                 this.new_thread_without_project(false, cx)
