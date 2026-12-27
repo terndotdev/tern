@@ -3,11 +3,15 @@
 //! what ended last. Under a run are the threads its steps work in, which are on
 //! no other list.
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::ThreadShell;
+use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::sidebar::{self, Folds, SidebarRun, StepThread};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Filter, Group};
@@ -15,6 +19,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::one_line::one_line;
 
 use super::list::Words;
+use super::menus::{self, Press};
 use super::text::{Text, t};
 use super::{marks, names};
 use crate::thread_panel::WorkflowsHost;
@@ -42,6 +47,8 @@ pub trait Host: WorkflowsHost {
 
 /// What the list shows.
 pub struct Shown<'a> {
+    /// What the rows' menus read from the app and ask of it.
+    pub app: &'a Rc<dyn super::Host>,
     pub workflows: &'a Workflows,
     /// Every thread of the server.
     pub threads: &'a [ThreadShell],
@@ -273,7 +280,12 @@ fn run_row<H: Host>(
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(button)
     });
-    let (selector, pressed) = (format!("sidebar-run-{id}"), id.clone());
+    let selector = format!("sidebar-run-{id}");
+    let open: Press = {
+        let id = id.clone();
+        Rc::new(cx.listener(move |host, _, window, cx| host.show_run(id.clone(), window, cx)))
+    };
+    let (app, of) = (shown.app.clone(), id.clone());
     let picked = shown.open_run == Some(id);
     let line = || h_flex().w_full().h(px(LINE)).gap(px(GAP));
     let element = v_flex()
@@ -324,9 +336,8 @@ fn run_row<H: Host>(
                 )
                 .children(toggle),
         )
-        .on_click(
-            cx.listener(move |host, _, window, cx| host.show_run(pressed.clone(), window, cx)),
-        )
+        .on_click(menus::press(&open))
+        .context_menu(move |menu, window, cx| menus::of_run(menu, &app, &of, &open, window, cx))
         .into_any_element()
 }
 
@@ -340,7 +351,13 @@ fn thread_row<H: Host>(row: &StepThread<'_>, shown: &Shown<'_>, cx: &mut Context
     // The run that covers it is picked in its place.
     let picked = shown.open_run.is_none() && shown.open_thread == Some(id);
     let ring = cx.theme().ring;
-    let (selector, pressed) = (format!("sidebar-step-{id}"), id.clone());
+    let selector = format!("sidebar-step-{id}");
+    let presses = menus::presses(row, cx);
+    let (app, name) = (shown.app.clone(), step.clone());
+    let thread = WorkflowThread {
+        thread_id: id.clone(),
+        environment_id: None,
+    };
     let element = h_flex()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
@@ -368,9 +385,10 @@ fn thread_row<H: Host>(row: &StepThread<'_>, shown: &Shown<'_>, cx: &mut Context
                 .text_color(marks::step_color(row.state, cx))
                 .child(word),
         )
-        .on_click(cx.listener(move |host, _, window, cx| {
-            host.show_step_thread(pressed.clone(), window, cx)
-        }))
+        .on_click(menus::press(&presses[0]))
+        .context_menu(move |menu, window, cx| {
+            menus::of_thread(menu, &app, &thread, &name, &presses, window, cx)
+        })
         .into_any_element()
 }
 

@@ -66,7 +66,7 @@ impl Workspace {
         self.focus_before_workflows = self.replace_page(window, cx);
         // The last page can have gone with it open.
         self.set_step_agent_picker_open(false, window, cx);
-        let host = Rc::new(WorkspaceHost(cx.weak_entity()));
+        let host = Self::workflows_host(cx);
         let page = cx.new(|cx| WorkflowsPage::new(host, window, cx));
         page.focus_handle(cx).focus(window, cx);
         self.workflows = Some(page);
@@ -246,6 +246,12 @@ impl Workspace {
         self.draw_workflows(cx);
     }
 
+    /// What the page, and the menus of what the sidebar and the bar over a
+    /// step's thread have of its runs, reach the workspace through.
+    pub(super) fn workflows_host(cx: &Context<Self>) -> Rc<dyn Host> {
+        Rc::new(WorkspaceHost(cx.weak_entity()))
+    }
+
     /// Sends the command `decide` makes of the active server's workflows, if
     /// any, and takes in the answer.
     fn send_workflow_command(
@@ -376,7 +382,8 @@ impl Workspace {
         }
         let (server, thread, step) = self.shown_step()?;
         let threads = &server.shell.threads;
-        let bar = step_bar::step_bar(&server.workflows, step, &thread.id, threads, cx);
+        let app = Self::workflows_host(cx);
+        let bar = step_bar::step_bar(&app, &server.workflows, step, &thread.id, threads, cx);
         Some(bar)
     }
 }
@@ -404,6 +411,16 @@ impl Host for WorkspaceHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         let server = self.0.upgrade()?.read(cx).servers.active()?;
         Some(&server.workflows)
+    }
+
+    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
+        let server = self.0.upgrade()?.read(cx).servers.active()?;
+        Some(&server.shell)
+    }
+
+    fn is_local(&self, cx: &App) -> bool {
+        let workspace = self.0.upgrade();
+        workspace.is_some_and(|workspace| workspace.read(cx).on_this_mac())
     }
 
     fn is_on(&self, cx: &App) -> bool {

@@ -1,5 +1,5 @@
-//! Whether the open run goes on or ends: the pause and its way out, the
-//! commands that failed, and the button that ends the run.
+//! Whether a run goes on or ends: the pause of the open one and its way out,
+//! the commands that failed, and the button that ends it.
 
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ use super::card::{aside, tinted};
 use super::text::t;
 use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
-use crate::workflows::{Host, agents, names};
+use crate::workflows::{Host, agents, names, on_this_server};
 
 /// The open run while it is paused.
 pub(super) fn paused(workflows: &Workflows) -> Option<(&OpenRun, &WorkflowRun)> {
@@ -240,14 +240,14 @@ fn is_sent(workflows: &Workflows, run: &WorkflowRunId, which: impl Fn(&Command) 
 
 /// What there is to do about the course of a run, each with whether it can be
 /// done now. `None` for what the run or its server does not take.
-struct Course {
-    pause: Option<bool>,
-    resume: Option<bool>,
-    cancel: Option<bool>,
+pub(in crate::workflows) struct Course {
+    pub pause: Option<bool>,
+    pub resume: Option<bool>,
+    pub cancel: Option<bool>,
 }
 
-/// The [`Course`] of `run`, which its buttons go by.
-fn course(workflows: &Workflows, run: &WorkflowRunId) -> Course {
+/// The [`Course`] of `run`, which its buttons and its menu both go by.
+pub(in crate::workflows) fn course(workflows: &Workflows, run: &WorkflowRunId) -> Course {
     let ready = |command: Option<Command>, holds_up: fn(&Command) -> bool| {
         command.map(|_| workflows.can_decide() && !is_sent(workflows, run, holds_up))
     };
@@ -304,13 +304,33 @@ pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     Some(button)
 }
 
-/// Asks before the open `run` ends, and names the agents that stop as they start
-/// and finish meanwhile.
-fn confirm_cancel(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &mut App) {
+/// Asks before `run` ends, and names the agents that stop as they start and
+/// finish meanwhile. One that is not on screen goes by its title.
+pub(in crate::workflows) fn confirm_cancel(
+    app: Rc<dyn Host>,
+    run: WorkflowRunId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let titled = app
+        .workflows(cx)
+        .filter(|_| open_id(&*app, cx).as_ref() != Some(&run))
+        .and_then(|workflows| workflows.run(&run))
+        .map(|run| names(&run.workflow, cx).title(run).to_owned());
+    let (ended, is_titled) = (run.clone(), titled.is_some());
+    let cancel = move |app: &dyn Host, cx: &mut App| {
+        // Another run can have come on screen, from a notification.
+        if is_titled || open_id(app, cx).as_ref() == Some(&ended) {
+            app.cancel(&ended, cx);
+        }
+    };
+    let cancel = on_this_server(app.clone(), cancel, cx);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let workflows = app.workflows(cx);
         let open = workflows.and_then(Workflows::open_run);
+        // Only the steps of the open run are here.
+        let open = open.filter(|open| titled.is_none() || *open.id() == run);
         let run_open = open.and_then(|open| workflows?.run(open.id()));
         let names = names(run_open.map_or("", |run| &run.workflow), cx);
         let stops = match open.and_then(OpenRun::working_agents) {
@@ -318,19 +338,18 @@ fn confirm_cancel(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx
                 .map_or_else(|| text.stops_none.to_owned(), |steps| (text.stops)(&steps)),
             None => text.stops_unknown.to_owned(),
         };
-        let (app, run) = (app.clone(), run.clone());
+        let title = titled.as_deref();
+        let title = title.map_or_else(|| text.cancel_title.to_owned(), text.cancel_named);
+        let cancel = cancel.clone();
         tern_ui::surfaces::alert(alert, cx)
-            .title(text.cancel_title)
+            .title(title)
             .description(format!("{stops} {}", text.cancel_is_final))
             .ok_text(text.cancel_ok)
             .cancel_text(text.keep_going)
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                // Another run can have come on screen, from a notification.
-                if open_id(&*app, cx).as_ref() == Some(&run) {
-                    app.cancel(&run, cx);
-                }
+                cancel(cx);
                 true
             })
     });

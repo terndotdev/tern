@@ -27,6 +27,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_core::Shell;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -62,6 +63,7 @@ mod launcher;
 mod library;
 mod list;
 pub(crate) mod marks;
+pub(crate) mod menus;
 mod question;
 mod rows;
 mod run;
@@ -110,6 +112,10 @@ pub struct ServerChoice {
 pub trait Host {
     /// The active server's workflows. `None` without a server.
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
+    /// The active server's threads and their projects. `None` without a server.
+    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell>;
+    /// Whether that server runs on this computer, which has its folders.
+    fn is_local(&self, cx: &App) -> bool;
     /// Whether the active server starts runs and goes on with them, which is
     /// its setting ([`setting`]).
     fn is_on(&self, cx: &App) -> bool;
@@ -828,6 +834,30 @@ pub(crate) fn workflow_title<'a>(workflows: &'a Workflows, workflow: &'a str, cx
     let offered = workflows.offered(workflow);
     let title = offered.and_then(|template| template.title.as_deref());
     title.unwrap_or_else(|| names(workflow, cx).workflow())
+}
+
+/// The machine of the server on screen, which a link to one of its threads
+/// names.
+fn environment_of(app: &dyn Host, cx: &App) -> Option<String> {
+    let environment = app.workflows(cx).and_then(Workflows::environment);
+    environment.map(str::to_owned)
+}
+
+/// `act` for a question that asks about something of the server on screen: it
+/// does nothing once another server is there. That one can have a workflow of
+/// the same name, and a run or a schedule of the same id when one of the two
+/// took in a backup of the other.
+fn on_this_server(
+    app: Rc<dyn Host>,
+    act: impl Fn(&dyn Host, &mut App) + 'static,
+    cx: &App,
+) -> Rc<dyn Fn(&mut App)> {
+    let asked = environment_of(&*app, cx);
+    Rc::new(move |cx| {
+        if environment_of(&*app, cx) == asked {
+            act(&*app, cx);
+        }
+    })
 }
 
 /// What the parts of `workflow` are called in the language the window shows.

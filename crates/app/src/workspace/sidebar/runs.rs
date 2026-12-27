@@ -60,7 +60,9 @@ impl Workspace {
             .active_key()
             .filter(|_| several)
             .and_then(|key| list::Host::name_of(self, key));
+        let app = Self::workflows_host(cx);
         let shown = runs_view::Shown {
+            app: &app,
             workflows: &server.workflows,
             threads: &server.shell.threads,
             folds: &self.sidebar_tabs.folds,

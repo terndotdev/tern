@@ -1,5 +1,7 @@
 //! The list and the bar over a step's thread under the pointer, on fake runs.
 
+use std::rc::Rc;
+
 use gpui_kit::component::{Root, v_flex};
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
@@ -17,9 +19,13 @@ use tern_scheduled::workflows::state::Workflows;
 use super::{Host, Shown, runs};
 use crate::step_bar::step_bar;
 use crate::thread_panel::WorkflowsHost;
+use crate::workflows::tests::menus::{copies, items, pick, right_click};
+use crate::workflows::tests::{Fake as Page, FakeHost};
 
 /// The app: the list, and the bar while a step's thread is on screen.
 struct Fake {
+    /// What the menus read and ask, which has the same runs and threads.
+    page: Entity<Page>,
     workflows: Workflows,
     threads: Vec<ThreadShell>,
     folds: Folds,
@@ -60,7 +66,9 @@ impl Host for Fake {
 
 impl Render for Fake {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app: Rc<dyn crate::workflows::Host> = Rc::new(FakeHost(self.page.clone()));
         let shown = Shown {
+            app: &app,
             workflows: &self.workflows,
             threads: &self.threads,
             folds: &self.folds,
@@ -73,7 +81,7 @@ impl Render for Fake {
         let thread = threads.find(|thread| Some(&thread.id) == self.thread.as_ref());
         let bar = thread.map(|thread| {
             let origin = thread.workflow_run.as_ref().unwrap();
-            step_bar(&self.workflows, origin, &thread.id, &self.threads, cx)
+            step_bar(&app, &self.workflows, origin, &thread.id, &self.threads, cx)
         });
         v_flex()
             .size_full()
@@ -87,7 +95,10 @@ fn open(workflows: Workflows, cx: &mut TestAppContext) -> (Entity<Fake>, &mut Vi
     let mut made = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         tern_ui::theme::install(cx);
+        let runs = testing::workflow_library(Timestamp::now());
+        let page = cx.new(|_| Page::new(Some(runs)));
         let fake = cx.new(|_| Fake {
+            page,
             workflows,
             threads: testing::step_threads(Timestamp::now()),
             folds: Folds::default(),
@@ -147,6 +158,55 @@ fn the_bar_over_a_steps_thread_leads_to_its_run_and_other_steps(cx: &mut TestApp
     cx.simulate_keystrokes("down down enter");
     let thread = fake.read_with(cx, |fake, _| fake.thread.clone());
     assert_eq!(thread, Some(ThreadId("run-2-second-answer".into())));
+}
+
+#[gpui_kit::test]
+fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
+    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    right_click("sidebar-run-run-2", cx);
+    assert!(take_asked(&fake, cx).is_empty());
+    pick("Pause", cx);
+    let page = fake.read_with(cx, |fake, _| fake.page.clone());
+    let sent = page.read_with(cx, |page, _| page.sent.clone());
+    let run = sent.first().and_then(|(_, command)| command.run());
+    assert_eq!(run, Some(&WorkflowRunId("run-2".into())));
+    right_click("sidebar-run-run-4", cx);
+    pick("Open", cx);
+    assert_eq!(take_asked(&fake, cx), ["run-4"]);
+
+    let step = "sidebar-step-run-2-first-answer";
+    right_click(step, cx);
+    let (offered, copied) = copies("Thread Link", cx);
+    assert_eq!(offered, ["Thread Link", "Thread ID", "Folder Path"]);
+    let link = "[first-answer](tern-thread://v2/here/run-2-first-answer)";
+    assert_eq!(copied, link);
+    right_click(step, cx);
+    pick("Show in Run", cx);
+    assert_eq!(take_asked(&fake, cx), ["run-2 at first-answer"]);
+    assert_eq!(fake.read_with(cx, |fake, _| fake.thread.clone()), None);
+    right_click(step, cx);
+    pick("Open Thread", cx);
+    let thread = fake.read_with(cx, |fake, _| fake.thread.clone());
+    assert_eq!(thread, Some(ThreadId("run-2-first-answer".into())));
+}
+
+#[gpui_kit::test]
+fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppContext) {
+    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    press("sidebar-step-run-2-first-answer", cx);
+    press("step-bar-steps", cx);
+    right_click("step-bar-thread-run-2-second-answer", cx);
+    let menu = items(cx);
+    let expected = ["Answer 2", "Open Thread", "Show in Run", "-", "Copy"];
+    assert_eq!(menu[..5], expected);
+    pick("Open Thread", cx);
+    let thread = fake.read_with(cx, |fake, _| fake.thread.clone());
+    assert_eq!(thread, Some(ThreadId("run-2-second-answer".into())));
+    // It opens with the threads again.
+    press("step-bar-steps", cx);
+    let row = "step-bar-thread-run-2-second-answer";
+    assert!(cx.debug_bounds(row).is_some());
 }
 
 #[gpui_kit::test]
