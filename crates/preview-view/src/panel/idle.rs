@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 use super::*;
 
 pub(super) const IDLE: Duration = Duration::from_secs(60);
-const SAVE_SCROLL: Duration = Duration::from_millis(300);
+const CHECK_PAGE: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(super) struct Idle {
@@ -68,22 +68,22 @@ impl PreviewPanel {
         }
         self.idle.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(IDLE).await;
-            let Ok((target, position)) = this.update(cx, |this, _| {
+            let Ok((target, check)) = this.update(cx, |this, _| {
                 let mut session = this.session.borrow_mut();
-                let position = (session.progress() == Progress::Loaded
+                let check = (!session.is_blank()
+                    && session.failure().is_none()
                     && session.dialog().is_none())
-                .then(|| {
-                    session.evaluate("return JSON.stringify([scrollX, scrollY])", World::Tern)
-                });
-                (session.resume_target(), position)
+                .then(|| session.evaluate(include_str!("idle.js"), World::Tern));
+                (session.resume_target(), check)
             }) else {
                 return;
             };
-            let scroll = if let Some(position) = position {
-                let timer = cx.background_executor().timer(SAVE_SCROLL);
+            let needs_answer = check.is_some();
+            let scroll = if let Some(check) = check {
+                let timer = cx.background_executor().timer(CHECK_PAGE);
                 tokio::select! {
-                    answer = position => answer.ok().and_then(Result::ok)
-                        .and_then(|value| serde_json::from_str(&value).ok()),
+                    answer = check => answer.ok().and_then(Result::ok)
+                        .and_then(|value| serde_json::from_str(&value).ok()).flatten(),
                     () = timer => None,
                 }
             } else {
@@ -94,7 +94,11 @@ impl PreviewPanel {
                 if !this.can_discard() {
                     return;
                 }
-                if this.session.borrow().resume_target() != target {
+                // Only a clean document answers with a position. Keep edits
+                // and err on the side of keeping a page that did not answer.
+                if (needs_answer && scroll.is_none())
+                    || this.session.borrow().resume_target() != target
+                {
                     this.start_idle_timer(cx);
                     return;
                 }

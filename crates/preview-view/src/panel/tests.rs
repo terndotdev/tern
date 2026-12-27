@@ -24,7 +24,8 @@ fn fixture(
     cx: &mut TestAppContext,
     initial: Option<HostEvent>,
 ) -> (Entity<PreviewPanel>, Calls, &mut VisualTestContext) {
-    let (view, calls) = FakeWebView::new();
+    let (mut view, calls) = FakeWebView::new();
+    view.page = Some(Box::new(|_, _| Ok("[0,0]".into())));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     if let Some(event) = initial {
         sender.send(event).unwrap();
@@ -246,6 +247,32 @@ fn a_tab_that_never_showed_releases_the_view_but_keeps_its_page(cx: &mut TestApp
         assert_eq!(panel.reopens(&target()), Some(Reopen::Show));
         assert!(!panel.state().visible);
     });
+}
+
+#[gpui_kit::test]
+fn keep_edits_until_the_page_reports_a_clean_form(cx: &mut TestAppContext) {
+    init(cx);
+    let (mut view, calls) = FakeWebView::new();
+    let mut replies = [Ok("null".into()), Err("busy".into()), Ok("[0,0]".into())].into_iter();
+    view.page = Some(Box::new(move |_, world| {
+        assert_eq!(world, tern_preview::automation::World::Tern);
+        replies.next().unwrap()
+    }));
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    sender.send(HostEvent::Ready).unwrap();
+    let (_panel, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        let mut panel = PreviewPanel::with_view(Box::new(view), None, receiver, window, cx);
+        panel.open(target(), window, cx);
+        panel.receive(HostEvent::Committed, window, cx);
+        panel
+    });
+    cx.run_until_parked();
+    for owners in [2, 2, 1] {
+        cx.executor().advance_clock(super::idle::IDLE);
+        cx.run_until_parked();
+        assert_eq!(std::rc::Rc::strong_count(&calls), owners);
+    }
 }
 
 #[gpui_kit::test]
