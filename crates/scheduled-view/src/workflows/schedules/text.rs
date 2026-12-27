@@ -6,11 +6,11 @@ use tern_scheduled::workflows::state::schedules::ScheduleState;
 
 use super::super::list::Words;
 
-pub(super) fn t(cx: &App) -> &'static Text {
+pub(in crate::workflows) fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
 }
 
-pub(super) struct Text {
+pub(in crate::workflows) struct Text {
     // The list.
     pub list: Words,
     pub off: &'static str,

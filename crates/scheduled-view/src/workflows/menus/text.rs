@@ -22,9 +22,13 @@ pub(super) struct Text {
     pub thread_link: &'static str,
     pub thread_id: &'static str,
     pub folder_path: &'static str,
+    pub copy_name: &'static str,
     pub reveal: &'static str,
-    /// This asks first.
+    pub turn_on: &'static str,
+    pub turn_off: &'static str,
+    /// These ask first.
     pub cancel_run: &'static str,
+    pub delete: &'static str,
 }
 
 static EN: Text = Text {
@@ -42,12 +46,16 @@ static EN: Text = Text {
     thread_link: "Thread Link",
     thread_id: "Thread ID",
     folder_path: "Folder Path",
+    copy_name: "Copy Name",
     reveal: by_platform(
         "Reveal in Finder",
         "Show in File Explorer",
         "Show in File Manager",
     ),
+    turn_on: "Turn On",
+    turn_off: "Turn Off",
     cancel_run: "Cancel Run…",
+    delete: "Delete…",
 };
 
 static KO: Text = Text {
@@ -65,10 +73,14 @@ static KO: Text = Text {
     thread_link: "스레드 링크",
     thread_id: "스레드 ID",
     folder_path: "폴더 경로",
+    copy_name: "이름 복사",
     reveal: by_platform(
         "Finder에서 보기",
         "파일 탐색기에서 보기",
         "파일 관리자에서 보기",
     ),
+    turn_on: "켜기",
+    turn_off: "끄기",
     cancel_run: "워크플로우 끝내기…",
+    delete: "삭제…",
 };

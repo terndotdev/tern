@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -34,17 +34,19 @@ use tern_ui::room::in_room;
 use tern_ui::surfaces;
 
 use super::launcher::{self, Purpose};
+use super::menus::{self, Press};
 use super::question::failure_card;
 use super::rows::{Move, Place, Rows};
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
 use super::{
-    Go, Host, Leave, NARROW, library, list, marks, names, open_pane, side_by_side, workflow_title,
+    Go, Host, Leave, NARROW, library, list, marks, names, on_this_server, open_pane, side_by_side,
+    workflow_title,
 };
 use crate::{host, pickers};
 use text::t;
 
-mod text;
+pub(super) mod text;
 
 /// How often the times to come are drawn again.
 const TICK: Duration = Duration::from_secs(60);
@@ -104,9 +106,10 @@ pub(super) fn confirm_delete(
     cx: &mut App,
 ) {
     let (id, name) = (trigger.trigger_id.clone(), trigger.title.clone());
+    let delete = on_this_server(app, move |app, cx| app.delete_schedule(&id, cx), cx);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
-        let (app, id) = (app.clone(), id.clone());
+        let delete = delete.clone();
         surfaces::alert(alert, cx)
             .title((text.delete_title)(&name))
             .description(text.delete_about)
@@ -115,7 +118,7 @@ pub(super) fn confirm_delete(
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                app.delete_schedule(&id, cx);
+                delete(cx);
                 true
             })
     });
@@ -362,6 +365,17 @@ impl SchedulesPane {
                 .child(quiet(workflow.to_owned()))
         });
         let id = trigger.trigger_id.clone();
+        let open: Press = {
+            let id = id.clone();
+            Rc::new(cx.listener(move |pane, _, window, cx| {
+                if narrow {
+                    // The schedule takes the list's place.
+                    pane.focus.focus(window, cx);
+                }
+                pane.open(Some(id.clone()), cx);
+            }))
+        };
+        let (app, pane) = (self.app.clone(), cx.weak_entity());
         look::picked(row, picked, cx)
             .focus_visible(move |style| style.border_color(ring))
             .child(
@@ -385,13 +399,8 @@ impl SchedulesPane {
                     .child(quiet(often).flex_1()),
             )
             .children(workflow)
-            .on_click(cx.listener(move |pane, _, window, cx| {
-                if narrow {
-                    // The schedule takes the list's place.
-                    pane.focus.focus(window, cx);
-                }
-                pane.open(Some(id.clone()), cx);
-            }))
+            .on_click(menus::press(&open))
+            .context_menu(move |menu, _, cx| menus::of_schedule(menu, &app, &id, &open, &pane, cx))
             .into_any_element()
     }
 

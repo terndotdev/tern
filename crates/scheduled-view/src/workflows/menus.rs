@@ -1,6 +1,7 @@
-//! The right-click menus of runs and of the threads their steps work in. They
-//! read as a thread's menu in the sidebar does, and have what the buttons of the
-//! same have, under the same names and as ready.
+//! The right-click menus of runs, of the threads their steps work in, of
+//! coordinators, and of the library's workflows and the schedules. They read as
+//! a thread's menu in the sidebar does, and have what the buttons of the same
+//! have, under the same names and as ready.
 //!
 //! Each is made as it opens, from what there is then, and acts on what it was
 //! opened on, whatever is open on the page by the time an item is picked.
@@ -12,13 +13,15 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::menus::thread_folder;
-use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::ids::{ThreadId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::thread_links::ThreadLink;
-use tern_protocol::workflow::WorkflowThread;
+use tern_protocol::workflow::{WorkflowStartKind, WorkflowThread};
 use tern_scheduled::workflows::names::thread_title;
 use tern_scheduled::workflows::sidebar::StepThread;
+use tern_scheduled::workflows::state::library::Entry;
 
-use super::{Host, environment_of, names, question};
+use super::launcher::{self, Purpose};
+use super::{Go, Host, environment_of, library, names, question, schedules};
 use crate::thread_panel::WorkflowsHost;
 use text::t;
 
@@ -154,6 +157,32 @@ pub(crate) fn of_thread(
         })
 }
 
+/// The menu of the coordinator `id`, which goes by `title` and which `open`
+/// opens.
+pub(super) fn of_coordinator(
+    menu: PopupMenu,
+    app: &Rc<dyn Host>,
+    (id, title): (&ThreadId, &str),
+    open: &Press,
+    window: &mut Window,
+    cx: &mut App,
+) -> PopupMenu {
+    let text = t(cx);
+    let copies = copies(id, environment_of(&**app, cx), title, None, window, cx);
+    let (app, id) = (app.clone(), id.clone());
+    let thread = PopupMenuItem::new(text.open_thread).on_click(move |_, window, cx| {
+        let thread = WorkflowThread {
+            thread_id: id.clone(),
+            environment_id: None,
+        };
+        app.open_thread(thread, window, cx)
+    });
+    menu.item(item(text.open, open))
+        .item(thread)
+        .separator()
+        .item(copies)
+}
+
 /// What there is to copy of a `thread` that goes by `title`.
 fn copies(
     thread: &ThreadId,
@@ -177,4 +206,93 @@ fn copies(
             })
     });
     PopupMenuItem::submenu(text.copy, copies)
+}
+
+/// The menu of `workflow` in the library, which `open` opens. A run it starts
+/// opens from `pane`.
+pub(super) fn of_workflow<P: EventEmitter<Go>>(
+    menu: PopupMenu,
+    app: &Rc<dyn Host>,
+    workflow: &str,
+    open: &Press,
+    pane: &WeakEntity<P>,
+    cx: &App,
+) -> PopupMenu {
+    let text = t(cx);
+    let found = app.workflows(cx).and_then(|workflows| {
+        let entry = workflows.entry(workflow)?;
+        let (title, name) = (library::title(&entry, cx), library::name(&entry));
+        let own = matches!(entry, Entry::Definition(_));
+        let delete = own.then(|| library::can_delete(workflows, name));
+        Some((title, name.to_owned(), delete))
+    });
+    // It can have gone since its row was drawn.
+    let Some((title, name, delete)) = found else {
+        return menu;
+    };
+    let start = library::starts(&**app, workflow, WorkflowStartKind::Manual, cx);
+    let start = start.map(|ready| {
+        let (app, pane) = (app.clone(), pane.clone());
+        let (workflow, title) = (workflow.to_owned(), SharedString::from(title.clone()));
+        let start = PopupMenuItem::new(library::text::t(cx).start).disabled(!ready);
+        start.on_click(move |_, window, cx| {
+            let (app, pane) = (app.clone(), pane.clone());
+            let (workflow, title) = (workflow.clone(), title.clone());
+            launcher::open(app, workflow, title, Purpose::Start, pane, window, cx);
+        })
+    });
+    menu.item(item(text.open, open))
+        .when_some(start, PopupMenu::item)
+        .separator()
+        .item(copy(text.copy_name, name.clone()))
+        .when_some(delete, |menu, ready| {
+            let app = app.clone();
+            let delete = PopupMenuItem::new(text.delete).disabled(!ready);
+            menu.separator().item(delete.on_click(move |_, window, cx| {
+                library::confirm_delete(app.clone(), name.clone(), title.clone(), window, cx)
+            }))
+        })
+}
+
+/// The menu of the schedule `id`, which `open` opens. What it is saved as opens
+/// from `pane`.
+pub(super) fn of_schedule<P: EventEmitter<Go>>(
+    menu: PopupMenu,
+    app: &Rc<dyn Host>,
+    id: &WorkflowTriggerId,
+    open: &Press,
+    pane: &WeakEntity<P>,
+    cx: &App,
+) -> PopupMenu {
+    let text = t(cx);
+    let found = app
+        .workflows(cx)
+        .and_then(|it| Some((it.trigger(id)?.clone(), schedules::is_ready(it, id))));
+    // It can have gone since its row was drawn.
+    let Some((trigger, ready)) = found else {
+        return menu;
+    };
+    let edit = schedules::can_edit(&trigger).then(|| {
+        let (app, pane, trigger) = (app.clone(), pane.clone(), trigger.clone());
+        let edit = PopupMenuItem::new(schedules::text::t(cx).edit).disabled(!ready);
+        edit.on_click(move |_, window, cx| {
+            schedules::edit(app.clone(), trigger.clone(), pane.clone(), window, cx)
+        })
+    });
+    let on = !trigger.enabled;
+    let label = if on { text.turn_on } else { text.turn_off };
+    let switch = PopupMenuItem::new(label).disabled(!ready).on_click({
+        let (app, id) = (app.clone(), id.clone());
+        move |_, _, cx| app.switch_schedule(&id, on, cx)
+    });
+    let app = app.clone();
+    let delete = PopupMenuItem::new(text.delete).disabled(!ready);
+    let delete = delete.on_click(move |_, window, cx| {
+        schedules::confirm_delete(app.clone(), &trigger, window, cx)
+    });
+    menu.item(item(text.open, open))
+        .when_some(edit, PopupMenu::item)
+        .item(switch)
+        .separator()
+        .item(delete)
 }

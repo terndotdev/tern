@@ -4,6 +4,7 @@ use gpui_kit::MouseButton;
 use gpui_kit::test::TestWindowExt as _;
 use tern_protocol::workflow::WorkflowRunSubject;
 
+use super::coordination::beside_runs;
 use super::*;
 
 /// Right-clicks what goes by `selector`, and draws the menu it opens.
@@ -208,4 +209,86 @@ fn a_step_has_the_menu_of_its_thread_in_the_flow(cx: &mut TestAppContext) {
     let (offered, copied) = copies("Folder Path", shown.cx);
     assert_eq!(offered, ["Thread Link", "Thread ID", "Folder Path"]);
     assert_eq!(copied, "/work/thread-compare");
+}
+
+#[gpui_kit::test]
+fn a_coordinators_menu_opens_it_and_its_thread(cx: &mut TestAppContext) {
+    let mut shown = beside_runs(1100., cx);
+    let row = "workflow-graph-coordinator-1";
+    assert_eq!(shown.menu(row), ["Open", "Open Thread", "-", "Copy"]);
+    let (offered, copied) = copies("Thread ID", shown.cx);
+    assert_eq!(offered, ["Thread Link", "Thread ID"]);
+    assert_eq!(copied, "coordinator-1");
+    shown.menu(row);
+    shown.pick("Open Thread");
+    assert_eq!(shown.asked(), ["coordinator-1"]);
+    assert!(!shown.shows("workflow-graph-title"));
+    shown.menu(row);
+    shown.pick("Open");
+    assert!(shown.shows("workflow-graph-title"));
+}
+
+#[gpui_kit::test]
+fn a_workflows_menu_starts_it_and_deletes_the_users_own(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    // One that nobody approved does not start, and tern's own are not deleted.
+    let draft = shown.menu("workflow-entry-custom/fix-and-review");
+    assert_eq!(draft, ["Open", "-", "Copy Name", "-", "Delete…"]);
+    shown.pick("Copy Name");
+    let copied = shown.cx.update(|_, cx| cx.read_from_clipboard());
+    assert_eq!(copied.unwrap().text().unwrap(), "fix-and-review");
+    let row = "workflow-entry-compare-implementations";
+    let builtin = ["Open", "Start…", "-", "Copy Name"];
+    assert_eq!(shown.menu(row), builtin);
+    // That workflows are off is said over the list, which moves the row from
+    // under its menu. The menu goes with it.
+    shown.fake.update(shown.cx, |fake, _| fake.on = false);
+    shown.draw();
+    assert!(items(shown.cx).is_empty());
+    assert_eq!(shown.menu(row), builtin);
+    assert!(shown.refuses("Start…"));
+
+    shown.menu("workflow-entry-custom/release-notes");
+    shown.pick("Delete…");
+    assert!(shown.sent().is_empty());
+    shown.press("enter");
+    let sent = shown.sent();
+    let name = sent.first().and_then(Command::definition);
+    assert_eq!((sent.len(), name), (1, Some("release-notes")));
+}
+
+#[gpui_kit::test]
+fn a_schedules_menu_turns_it_on_or_off_and_deletes_it(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.click("workflow-section-schedules");
+    let on = ["Open", "Edit…", "Turn Off", "-", "Delete…"];
+    assert_eq!(shown.menu("workflow-schedule-nightly"), on);
+    let off = ["Open", "Edit…", "Turn On", "-", "Delete…"];
+    assert_eq!(shown.menu("workflow-schedule-notes"), off);
+    shown.pick("Turn On");
+    let sent = shown.sent();
+    assert!(matches!(&sent[..], [Command::SwitchTrigger(to)] if to.enabled));
+
+    shown.menu("workflow-schedule-nightly");
+    shown.pick("Delete…");
+    assert_eq!(shown.sent().len(), 1);
+    shown.press("enter");
+    let sent = shown.sent();
+    let deleted = sent.last().and_then(Command::trigger);
+    assert_eq!(deleted.unwrap().as_str(), "nightly");
+}
+
+#[gpui_kit::test]
+fn a_schedule_is_not_deleted_on_a_server_that_came_on_screen_meanwhile(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.click("workflow-section-schedules");
+    for deleted in [0, 1] {
+        shown.menu("workflow-schedule-nightly");
+        shown.pick("Delete…");
+        if deleted == 0 {
+            shown.switch_server();
+        }
+        shown.press("enter");
+        assert_eq!(shown.sent().len(), deleted);
+    }
 }

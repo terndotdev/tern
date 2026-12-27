@@ -35,7 +35,9 @@ use super::super::rows::Place;
 use super::super::run::{WIDTH, fact, fact_over, facts, heading, note, section, skeleton};
 use super::super::steps::stands_for;
 use super::super::text::t as page;
-use super::super::{Host, Leave, flow, launcher, list, marks, names, open_pane, tabs};
+use super::super::{
+    Host, Leave, flow, launcher, list, marks, names, on_this_server, open_pane, tabs,
+};
 use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
@@ -160,9 +162,10 @@ pub(in super::super) fn confirm_delete(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let delete = on_this_server(app, move |app, cx| app.remove_definition(&name, cx), cx);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
-        let (app, name) = (app.clone(), name.clone());
+        let delete = delete.clone();
         surfaces::alert(alert, cx)
             .title((text.delete_title)(&title))
             .description(text.delete_about)
@@ -171,7 +174,7 @@ pub(in super::super) fn confirm_delete(
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                app.remove_definition(&name, cx);
+                delete(cx);
                 true
             })
     });

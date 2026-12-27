@@ -452,12 +452,16 @@ impl WorkflowsPage {
                     Entry::Graph(graph) => coordination::row(graph, cx),
                 };
                 let id = entry.id();
+                let title = row.title.clone();
                 let row = row.render(open.as_ref() == Some(&id), &focus, cx);
                 let (app, open) = (app.clone(), self.opens(id.clone(), narrow));
                 row.on_click(menus::press(&open))
                     .context_menu(move |menu, window, cx| match &id {
                         EntryId::Run(run) => menus::of_run(menu, &app, run, &open, window, cx),
-                        EntryId::Graph(_) => menu,
+                        EntryId::Graph(id) => {
+                            let of = (id, &*title);
+                            menus::of_coordinator(menu, &app, of, &open, window, cx)
+                        }
                     })
                     .into_any_element()
             })
