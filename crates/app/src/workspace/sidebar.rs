@@ -227,6 +227,7 @@ impl Workspace {
         Footer {
             shown: self.shown(),
             connected: self.backend().is_some(),
+            locked: false,
             workflows: live,
             servers: footer::Servers {
                 connection: lone.then(|| (self.status_text(cx), color)),
@@ -301,6 +302,10 @@ impl footer::Host for Workspace {
 impl list::Host for Workspace {
     fn origin(server: &ServerKey) -> &str {
         server.origin()
+    }
+
+    fn is_locked(&self) -> bool {
+        false
     }
 
     fn sidebar_list(&self) -> &SidebarList<ServerKey> {

@@ -248,6 +248,10 @@ impl list::Host for Example {
         ["this-computer", "studio"][*server]
     }
 
+    fn is_locked(&self) -> bool {
+        false
+    }
+
     fn sidebar_list(&self) -> &SidebarList<Server> {
         &self.list
     }
@@ -429,6 +433,7 @@ impl Render for Example {
         let shown = Footer {
             shown: self.shown,
             connected: true,
+            locked: false,
             workflows: Some(LIVE),
             servers: footer::Servers {
                 // The list says how each of the two servers is.

@@ -29,6 +29,7 @@ impl Workspace {
             },
             place: self.title_bar_place(cx),
             panel: self.title_bar_panel(tabs_width, cx),
+            locked: false,
             // The workflows have none of the thread's tools.
             tools: (self.listing.is_none() && self.workflows.is_none()).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),

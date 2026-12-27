@@ -72,10 +72,12 @@ fn spoken(label: &str, words: Option<&str>) -> String {
     }
 }
 
-/// The tabs, with `current` on. A press on one calls `show`.
+/// The tabs, with `current` on. A press on one calls `show`, unless they are
+/// `locked`.
 pub(crate) fn tabs(
     current: Tab,
     live: Live,
+    locked: bool,
     show: impl Fn(Tab, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
@@ -100,7 +102,10 @@ pub(crate) fn tabs(
             .role(Role::Tab)
             .aria_label(spoken(label, words.as_deref()))
             .aria_selected(chosen)
-            .tab_index(0)
+            .when(!locked, |tab| {
+                tab.tab_index(0)
+                    .on_click(move |_, window, cx| show(value, window, cx))
+            })
             // One with marks takes the room it needs from the other.
             .flex_auto()
             .min_w_0()
@@ -132,7 +137,6 @@ pub(crate) fn tabs(
             )
             .children(live.map(|live| marks(live, cx)))
             .when_some(words, |tab, words| tab.live_tooltip(words))
-            .on_click(move |_, window, cx| show(value, window, cx))
     });
     let theme = cx.theme();
     h_flex()

@@ -39,6 +39,9 @@ pub struct TopBar {
     /// The buttons of the thread's tools. `None` on a page that lists pull
     /// requests or issues, which has the panel's button only.
     pub tools: Option<Tools>,
+    /// Whether no button works, as while the window is held to its start
+    /// screen.
+    pub locked: bool,
 }
 
 /// The sidebar below the bar's left part.
@@ -157,6 +160,7 @@ pub fn top_bar<H: Host>(
         place,
         panel,
         tools,
+        locked,
     } = shown;
     // The bar's left part is as wide as the column below it, and
     // gpui-kit keeps the room for the traffic lights or the window
@@ -172,7 +176,7 @@ pub fn top_bar<H: Host>(
     // baseline.
     let rise = letter_rise(window, cx);
     let has_tools = tools.is_some();
-    let panel_toggles = panel_toggles(host, &panel, tools, cx);
+    let panel_toggles = panel_toggles(host, &panel, tools, locked, cx);
     // Over the right panel, the bar's part as wide as the panel holds its
     // tabs, with the window controls that gpui-kit keeps at that end.
     let (middle_toggles, panel_part) = if let Some(width) = panel.tabs_width {
@@ -211,6 +215,7 @@ pub fn top_bar<H: Host>(
                     sidebar.toggle,
                 )
                 .ml(shift)
+                .disabled(locked)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             ),
         )
@@ -304,6 +309,7 @@ fn panel_toggles<H: Host>(
     host: &H,
     panel: &Panel,
     tools: Option<Tools>,
+    locked: bool,
     cx: &mut Context<H>,
 ) -> Div {
     let t = t(cx);
@@ -322,7 +328,7 @@ fn panel_toggles<H: Host>(
         .debug_selector(|| "toggle-right-panel".into())
         .size(px(BAR_BUTTON))
         .selected(panel.open)
-        .disabled(panel.disabled)
+        .disabled(panel.disabled || locked)
         .on_click(cx.listener(|this, _, window, cx| this.toggle_right_panel(window, cx)));
     let buttons = h_flex().flex_none().gap_1();
     let Some(tools) = tools else {
@@ -337,7 +343,7 @@ fn panel_toggles<H: Host>(
                 .size(px(BAR_BUTTON))
                 .icon(Lucide::SquareTerminal)
                 .selected(tools.terminal.open)
-                .disabled(tools.terminal.disabled)
+                .disabled(tools.terminal.disabled || locked)
                 .tooltip_with_action(tools.terminal.tooltip, &*H::terminal_action(), None)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))),
         )
@@ -347,7 +353,8 @@ fn panel_toggles<H: Host>(
                 .small()
                 .size(px(BAR_BUTTON))
                 .icon(Lucide::FileDiff)
-                .selected(host.panel_tabs().is_active(&changes))
+                .selected(!locked && host.panel_tabs().is_active(&changes))
+                .disabled(locked)
                 .tooltip_with_action(tools.changes, &*H::changes_action(), None)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx))),
         )
