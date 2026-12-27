@@ -12,6 +12,7 @@ mod export;
 mod import;
 pub mod pending;
 mod places;
+mod relocate;
 mod remap;
 mod secrets;
 #[cfg(test)]
@@ -159,6 +160,13 @@ fn absolute(path: &str) -> Result<&Path, Failure> {
     let shown = path.display().to_string();
     let message = format!("{shown} is not an absolute path.");
     Err(Failure::new(BackupErrorReason::Folder, message).about([shown]))
+}
+
+/// `folder`, which is there, written so that Windows takes the path of a file in it however long
+/// it gets: starting with `\\?\`. The standard library sees to that itself, but `tempfile` hands
+/// Windows a path as it is. Only for such calls, never to show or keep.
+fn of_any_length(folder: &Path) -> io::Result<PathBuf> {
+    std::fs::canonicalize(folder)
 }
 
 /// A new folder under `parent` that only the user can open.

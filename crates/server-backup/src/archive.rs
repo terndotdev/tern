@@ -20,7 +20,7 @@ use tern_protocol::backup::{
 use tern_server_paths::access;
 
 use crate::places::{self, MANIFEST, Part};
-use crate::{Failure, disk};
+use crate::{Failure, disk, of_any_length};
 
 pub const FORMAT: &str = "tern-backup";
 /// Goes up when an older tern could not read a file any more.
@@ -173,9 +173,10 @@ pub fn write(to: &Path, mut manifest: Manifest, items: &[Item]) -> Result<u64, F
     }
     let failed = |error| disk(to)(error);
     let folder = to.parent().unwrap_or(Path::new("."));
+    let folder = of_any_length(folder).map_err(failed)?;
     let mut file = tempfile::Builder::new()
         .prefix(".tern-backup-")
-        .tempfile_in(folder)
+        .tempfile_in(&folder)
         .map_err(failed)?;
     // On Windows, whoever reaches the folder reaches a new file in it.
     match access::keep_file_private(file.path()) {
@@ -212,6 +213,7 @@ pub fn write(to: &Path, mut manifest: Manifest, items: &[Item]) -> Result<u64, F
         .and_then(|buffer| buffer.into_inner().map_err(io::IntoInnerError::into_error))
         .and_then(|file| file.sync_all())
         .map_err(failed)?;
+    let to = folder.join(to.file_name().unwrap_or_default());
     let file = file.persist(to).map_err(|error| failed(error.error))?;
     Ok(file.metadata().map_err(failed)?.len())
 }

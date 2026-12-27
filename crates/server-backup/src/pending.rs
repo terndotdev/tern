@@ -5,23 +5,20 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tern_protocol::backup::{BackupLastImport, BackupOutcome, STAGED_IMPORT as PLAN};
 use tern_server_paths::{access, when_free};
 use tern_server_store::db::{Database, OpenError};
 
-use crate::{Failure, chats, disk, now};
+use crate::relocate::{self, WAIT, exists, relocate, remove};
+use crate::{Failure, chats, disk, now, of_any_length};
 
 const LAST: &str = "last-import.json";
 /// Where files are read into and made ready, in the server's folder.
 pub const IMPORTS: &str = "imports";
 /// Where what was here before each import is kept.
 pub const BACKUPS: &str = "backups";
-/// How long an import waits for another program to let go of a file: the server that ran before
-/// may still be ending, and a virus scanner reads what was just written.
-const WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,7 +91,7 @@ impl Plan {
     }
 
     fn save(&self, base: &Path) -> io::Result<()> {
-        write_whole(&base.join(PLAN), &serde_json::to_vec_pretty(self)?)
+        write_whole(base, PLAN, &serde_json::to_vec_pretty(self)?)
     }
 
     fn apply(&mut self, base: &Path) -> Result<(), Failure> {
@@ -160,7 +157,11 @@ impl Plan {
             backup: self.backup.display().to_string(),
             error,
         };
-        write_whole(&base.join(LAST), &serde_json::to_vec_pretty(&outcome)?)?;
+        write_whole(base, LAST, &serde_json::to_vec_pretty(&outcome)?)?;
+        for step in &self.moves {
+            relocate::clear(&step.to);
+            relocate::clear(&step.keep);
+        }
         remove(&base.join(PLAN))?;
         sweep(base);
         Ok(())
@@ -245,44 +246,11 @@ fn sweep(base: &Path) {
     }
 }
 
-fn exists(path: &Path) -> bool {
-    path.symlink_metadata().is_ok()
-}
-
-/// Removes a file or folder, if there is one.
-pub fn remove(path: &Path) -> io::Result<()> {
-    let removed = when_free(WAIT, || match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
-    });
-    match removed {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
-}
-
-/// Moves a file or folder to where nothing is, making the folders above it. A file may go to
-/// another disk, where it appears whole.
-fn relocate(from: &Path, to: &Path) -> io::Result<()> {
-    let folder = to.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(folder)?;
-    match when_free(WAIT, || fs::rename(from, to)) {
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices && from.is_file() => {
-            let mut copy = tempfile::NamedTempFile::new_in(folder)?;
-            io::copy(&mut fs::File::open(from)?, &mut copy)?;
-            copy.as_file()
-                .set_permissions(from.metadata()?.permissions())?;
-            copy.as_file().sync_all()?;
-            copy.persist(to)?;
-            remove(from)
-        }
-        moved => moved,
-    }
-}
-
-fn write_whole(path: &Path, text: &[u8]) -> io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+/// Writes one of this module's files, which are in `base`, so that it appears whole.
+fn write_whole(base: &Path, name: &str, text: &[u8]) -> io::Result<()> {
+    let folder = of_any_length(base)?;
+    let path = &folder.join(name);
+    let mut file = tempfile::NamedTempFile::new_in(&folder)?;
     file.write_all(text)?;
     file.as_file().sync_all()?;
     let mut whole = Some(file);

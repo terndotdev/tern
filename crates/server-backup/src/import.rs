@@ -16,6 +16,7 @@ use tern_server_store::baseline;
 use crate::archive::{self, Entry, Manifest};
 use crate::pending::{self, BACKUPS, IMPORTS, Plan};
 use crate::places::{ATTACHMENTS, AgentFolder, DATABASE, Part, SETTINGS, WORKFLOWS};
+use crate::relocate;
 use crate::remap::{Remap, Style};
 use crate::{
     Backup, Failure, absolute, app, chats, check_folders, disk, now, private_folder, secrets,
@@ -257,7 +258,7 @@ impl Backup {
         }
         let remap = self.remap(opened, &input.projects)?;
         let ready = opened.folder.join("ready");
-        pending::remove(&ready).map_err(disk(&ready))?;
+        relocate::remove(&ready).map_err(disk(&ready))?;
         let ready = private_folder(&opened.folder, "ready")?;
         let time = jiff::ZonedDateTime::now()
             .strftime("%Y%m%d-%H%M%S")
