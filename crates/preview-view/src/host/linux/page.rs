@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{Receiver, Sender};
 
 use super::display::{Command, Display};
 use super::input;
+use super::menu::Menu;
 use super::options::Options;
 
 /// The longest side a page is drawn at.
@@ -24,6 +25,7 @@ pub(super) struct Surface {
     pub view: webkit6::WebView,
     window: gtk::Window,
     paintable: gtk::WidgetPaintable,
+    pub(super) menu: Menu,
     pub options: Rc<Options>,
     pub display: Display,
     damage: Sender<()>,
@@ -60,6 +62,7 @@ impl Surface {
             view,
             window,
             paintable,
+            menu: Menu::default(),
             options,
             display,
             damage,
@@ -80,6 +83,10 @@ impl Surface {
             self.window.set_default_size(size.0, size.1);
             self.display.send(Command::Resize(size.0, size.1));
         }
+    }
+
+    pub(super) fn redraw(&self) {
+        let _ = self.damage.try_send(());
     }
 
     fn set_scale(&self, scale: f32) {
@@ -109,6 +116,7 @@ impl Surface {
                 let _ = self.damage.try_send(());
             }
         } else if self.window.is_visible() {
+            self.menu.close();
             self.focus(false);
             self.window.set_visible(false);
             let _ = self.damage.try_send(());
@@ -301,7 +309,10 @@ impl PendingPage {
         let damage = cx.spawn_in(window, async move |this, cx| {
             while invalidated.recv().await.is_some() {
                 let result = this.update_in(cx, |_, window, cx| {
-                    let next = surface.upgrade().and_then(|surface| surface.image());
+                    let next = surface.upgrade().and_then(|surface| {
+                        Menu::show(&surface, window, cx);
+                        surface.image()
+                    });
                     if let Some(old) = image.replace(next) {
                         let _ = window.drop_image(old);
                     }
@@ -327,7 +338,9 @@ impl PendingPage {
             if !window.is_window_active()
                 && let Some(surface) = surface.upgrade()
             {
+                surface.menu.close();
                 surface.focus(false);
+                surface.redraw();
             }
         });
         let image = page.image.clone();
@@ -351,6 +364,13 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn test_image(&self) -> Option<Arc<RenderImage>> {
         self.image.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_menu_shown(&self) -> bool {
+        self.surface
+            .upgrade()
+            .is_some_and(|surface| surface.menu.is_shown())
     }
 
     #[cfg(test)]
@@ -396,6 +416,11 @@ impl Page {
         .size_full();
         input::element(self.surface.clone(), focus, bounds)
             .child(page)
+            .children(
+                self.surface
+                    .upgrade()
+                    .and_then(|surface| surface.menu.render()),
+            )
             .into_any_element()
     }
 }

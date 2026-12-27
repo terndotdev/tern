@@ -22,6 +22,12 @@ pub fn text(locale: Locale) -> &'static Text {
 pub struct Text {
     /// The tab with nothing loaded, and the launcher's row.
     pub browser: &'static str,
+    pub open_link: &'static str,
+    pub copy_link: &'static str,
+    pub cut: &'static str,
+    pub copy: &'static str,
+    pub paste: &'static str,
+    pub select_all: &'static str,
     pub back: &'static str,
     pub forward: &'static str,
     pub refresh: &'static str,
@@ -155,6 +161,12 @@ impl Text {
 
 static EN: Text = Text {
     browser: "Browser",
+    open_link: "Open Link",
+    copy_link: "Copy Link Address",
+    cut: "Cut",
+    copy: "Copy",
+    paste: "Paste",
+    select_all: "Select All",
     back: "Back",
     forward: "Forward",
     refresh: "Refresh",
@@ -231,6 +243,12 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     browser: "브라우저",
+    open_link: "링크 열기",
+    copy_link: "링크 주소 복사",
+    cut: "잘라내기",
+    copy: "복사",
+    paste: "붙여넣기",
+    select_all: "모두 선택",
     back: "뒤로",
     forward: "앞으로",
     refresh: "새로고침",

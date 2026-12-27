@@ -41,6 +41,7 @@ pub(super) fn element(
             let Some(surface) = press.upgrade().filter(|surface| surface.visible()) else {
                 return;
             };
+            surface.menu.press(event, &focus);
             window.focus(&focus, cx);
             surface.focus(true);
             surface.pressed_button.set(Some(event.button));

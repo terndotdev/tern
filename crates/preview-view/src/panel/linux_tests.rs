@@ -30,8 +30,16 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
           onchange="document.title = 'Selected: ' + this.value">
           <option value="first">First option</option><option value="second">Second option</option>
         </select>
+        <a style="position:absolute;left:16px;top:115px;width:180px;height:36px" href="index.html#docs"
+          oncontextmenu="document.title = 'Link menu'">Read the guide</a>
+        <div style="position:absolute;left:16px;top:222px;width:180px;height:36px"
+          oncontextmenu="event.preventDefault(); document.title = 'Custom menu'">Custom</div>
         <div style="height:1600px"></div>
-        <script>addEventListener('scroll', () => {
+        <script>addEventListener('keydown', event => {
+          if (event.key === 'Escape' && document.title === 'Custom menu')
+            document.title = 'Custom dismissed';
+        });
+        addEventListener('scroll', () => {
           document.title = scrollY > 0 ? 'Scrolled' : 'Scroll reset';
         });</script>"#,
     )
@@ -165,6 +173,42 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                             .then_some(())
                     },
                 )
+                .await
+                .unwrap();
+                window
+                    .button(cx, MouseButton::Right, point(px(50.), px(header + 128.)))
+                    .unwrap();
+                wait_for(&window, cx, "right click the link", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Link menu")).then_some(())
+                })
+                .await
+                .unwrap();
+                wait_for(&window, cx, "show the browser menu for a link", |panel| {
+                    panel.raster.as_ref()?.0.test_menu_shown().then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
+                wait_for(&window, cx, "dismiss the browser menu", |panel| {
+                    (!panel.raster.as_ref()?.0.test_menu_shown()).then_some(())
+                })
+                .await
+                .unwrap();
+                // A cancelled contextmenu can still report the previous link.
+                window
+                    .button(cx, MouseButton::Right, point(px(50.), px(header + 233.)))
+                    .unwrap();
+                wait_for(&window, cx, "let the page handle its own menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Custom menu")
+                        && !panel.raster.as_ref()?.0.test_menu_shown())
+                    .then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
+                wait_for(&window, cx, "dismiss the page's own menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Custom dismissed")).then_some(())
+                })
                 .await
                 .unwrap();
                 window
@@ -400,11 +444,20 @@ impl PreviewWindow {
     }
 
     fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<(), String> {
+        self.button(cx, MouseButton::Left, position)
+    }
+
+    fn button(
+        &self,
+        cx: &mut AsyncApp,
+        button: MouseButton,
+        position: Point<Pixels>,
+    ) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
+                        button,
                         position,
                         click_count: 1,
                         ..MouseDownEvent::default()
@@ -413,7 +466,7 @@ impl PreviewWindow {
                 );
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
+                        button,
                         position,
                         click_count: 1,
                         ..MouseUpEvent::default()

@@ -4,6 +4,7 @@
 mod display;
 mod files;
 mod input;
+mod menu;
 mod options;
 mod page;
 pub(crate) use page::PendingPage;
@@ -119,6 +120,11 @@ impl LinuxWebView {
         let state = signals::State::connect(&view, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let surface = Rc::new(page::Surface::new(view, display, damage));
+        if shows == Shows::Tab {
+            menu::Menu::connect(&surface, state.clone());
+        } else {
+            surface.view.connect_context_menu(|_, _, _| true);
+        }
         let page = PendingPage::new(Rc::downgrade(&surface), invalidated);
         let _ = state.events.send(HostEvent::Ready);
         Some((
