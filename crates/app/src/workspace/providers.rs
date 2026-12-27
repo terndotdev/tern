@@ -229,14 +229,19 @@ fn account_request(
     }
     let revision = server.settings_revision.clone();
     let instance = match &request {
-        AccountRequest::Add(id, _) | AccountRequest::Remove(id) => id.as_str(),
+        AccountRequest::Add(id, _) | AccountRequest::Update(id, _) | AccountRequest::Remove(id) => {
+            id.as_str()
+        }
         AccountRequest::Setup(call) => call.instance(),
         AccountRequest::Select(input, _) => &input.instance_id,
     }
     .to_owned();
     let expected = shown.saved.get(&instance).cloned();
     let remove_profile = shown.removes_google_profile(&instance);
-    let settings_change = matches!(request, AccountRequest::Add(..) | AccountRequest::Remove(_));
+    let settings_change = matches!(
+        request,
+        AccountRequest::Add(..) | AccountRequest::Update(..) | AccountRequest::Remove(_)
+    );
     let (reply, answer) = oneshot::channel();
     cx.spawn(async move |cx| {
         let saved: Result<ServerSettings, _> =
@@ -313,6 +318,7 @@ async fn send_account_request(
                 "operation":"create","instanceId":id,"instance":value
             })),
         },
+        AccountRequest::Update(id, value) => UpdateSettingsInput::upsert_instance(&id, value),
         // A distinct operation makes older servers reject profile removal
         // rather than silently forgetting the settings without signing out.
         AccountRequest::Remove(id) if remove_profile => UpdateSettingsInput {

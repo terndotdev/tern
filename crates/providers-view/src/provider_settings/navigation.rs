@@ -220,6 +220,11 @@ impl ProvidersView {
                     _ => self.summary_row(service, state, window, cx),
                 }
             }))
+            .children(
+                state
+                    .filter(|state| known && state.connected && state.local)
+                    .map(|state| local_acp::section(self, state, cx)),
+            )
             .into_any_element()
     }
 

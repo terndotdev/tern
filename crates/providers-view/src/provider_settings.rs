@@ -14,6 +14,7 @@ mod account_usage;
 pub mod accounts;
 mod add_account;
 mod claude_install;
+mod local_acp;
 mod navigation;
 mod order;
 mod registrations;
