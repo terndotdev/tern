@@ -201,12 +201,7 @@ impl Backup {
     /// tern's folders and the home folder where they are here.
     fn remap(&self, opened: &Opened, projects: &[BackupFolderMove]) -> Result<Remap, Failure> {
         let source = &opened.manifest.source;
-        let from = if source.windows {
-            Style::Windows
-        } else {
-            Style::Posix
-        };
-        let mut remap = Remap::new(from, Style::HERE);
+        let mut remap = Remap::new(source.style(), Style::HERE);
         for project in projects {
             remap.folder(&project.from, &project.to);
         }
@@ -319,7 +314,8 @@ impl Backup {
         // Each thread without a project works in a folder of its own, which stayed behind. No
         // agent starts in one that is not there, so it gets an empty one.
         let scratch = self.base.join(SCRATCH);
-        for name in chats::folders_in(&chats::live(&from)?, &scratch)? {
+        let shown = scratch.display().to_string();
+        for name in chats::folders_in(&chats::live(&from)?, &shown, Style::HERE)? {
             let to = scratch.join(&name);
             if !to.exists() {
                 let empty = private_folder(ready, &format!("{SCRATCH}-{name}"))?;
@@ -416,11 +412,9 @@ fn projects_in(
     manifest: &Manifest,
     remap: &Remap,
 ) -> Result<Vec<BackupProject>, Failure> {
-    let base = &manifest.source.base;
+    let source = &manifest.source;
     let own = |folder: &str| {
-        folder
-            .strip_prefix(base.as_str())
-            .is_some_and(|rest| rest.starts_with(['/', '\\']))
+        (source.style().rest(folder, &source.base)).is_some_and(|inside| !inside.is_empty())
     };
     let projects = chats::projects(database)?.into_iter();
     let shown = projects

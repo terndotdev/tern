@@ -21,6 +21,32 @@ impl Style {
     } else {
         Self::Posix
     };
+
+    /// What of `path` follows `folder`, when it is that folder or in it, without separators
+    /// around it. Windows takes a name in any case, and either separator between two.
+    pub fn rest<'a>(self, path: &'a str, folder: &str) -> Option<&'a str> {
+        let is_separator = |c: char| c == '/' || self == Self::Windows && c == '\\';
+        let is_same = |one: &str, other: &str| {
+            one == other || self == Self::Windows && one.to_lowercase() == other.to_lowercase()
+        };
+        let mut names = folder
+            .split(is_separator)
+            .filter(|name| !name.is_empty())
+            .peekable();
+        names.peek()?;
+        if path.starts_with(is_separator) != folder.starts_with(is_separator) {
+            return None;
+        }
+        let mut rest = path.trim_start_matches(is_separator);
+        for name in names {
+            let end = rest.find(is_separator).unwrap_or(rest.len());
+            if !is_same(&rest[..end], name) {
+                return None;
+            }
+            rest = rest[end..].trim_start_matches(is_separator);
+        }
+        Some(rest.trim_end_matches(is_separator))
+    }
 }
 
 pub struct Remap {
@@ -252,6 +278,33 @@ mod tests {
             remap.folder(from, to);
         }
         remap
+    }
+
+    #[test]
+    fn a_path_is_in_a_folder_as_its_own_os_sees_it() {
+        let (posix, windows) = (Style::Posix, Style::Windows);
+        for (style, path, folder, rest) in [
+            (posix, "/b/scratch/a", "/b/scratch", Some("a")),
+            (posix, "/b/scratch/a/", "/b/scratch/", Some("a")),
+            (posix, "/b/scratch", "/b/scratch", Some("")),
+            (posix, "/b/scratches/a", "/b/scratch", None),
+            (posix, "/B/scratch/a", "/b/scratch", None),
+            // A name may hold a backslash there.
+            (posix, r"/b/scratch/a\b", "/b/scratch", Some(r"a\b")),
+            (posix, r"/b/scratch\a", "/b/scratch", None),
+            (posix, "/b", "/", None),
+            (posix, "/b", "", None),
+            (posix, "b/scratch/a", "/b/scratch", None),
+            (windows, r"C:\B\scratch\a", r"C:\B\scratch", Some("a")),
+            (windows, r"c:/b/Scratch/a\c", r"C:\B\scratch\", Some(r"a\c")),
+            (windows, r"C:\B\\scratch\a\", r"C:\B\scratch", Some("a")),
+            (windows, r"C:\Users\ÉMILE\a", r"c:\users\émile", Some("a")),
+            (windows, r"C:\B\scratches\a", r"C:\B\scratch", None),
+            (windows, r"D:\B\scratch\a", r"C:\B\scratch", None),
+            (windows, r"\\NAS\home\a", r"\\nas\home", Some("a")),
+        ] {
+            assert_eq!(style.rest(path, folder), rest, "{path} in {folder}");
+        }
     }
 
     #[test]

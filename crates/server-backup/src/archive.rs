@@ -20,6 +20,7 @@ use tern_protocol::backup::{
 use tern_server_paths::access;
 
 use crate::places::{self, MANIFEST, Part};
+use crate::remap::Style;
 use crate::{Failure, disk, of_any_length};
 
 pub const FORMAT: &str = "tern-backup";
@@ -61,6 +62,17 @@ pub struct Source {
     pub config: String,
     pub data: String,
     pub environment_id: String,
+}
+
+impl Source {
+    /// How the paths of that computer are written.
+    pub fn style(&self) -> Style {
+        if self.windows {
+            Style::Windows
+        } else {
+            Style::Posix
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
