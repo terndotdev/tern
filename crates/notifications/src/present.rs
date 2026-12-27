@@ -51,7 +51,7 @@ impl Focus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Presentation {
     pub sound: bool,
-    /// A macOS notification, which also counts its thread on the Dock badge.
+    /// A desktop notification, which also counts what it is about as unseen.
     pub banner: bool,
 }
 

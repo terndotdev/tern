@@ -669,10 +669,10 @@ pub fn set_language(choice: Language, cx: &mut App) {
 }
 
 /// Sets how tern tells the user, and keeps it for the next launch. A new
-/// mode starts the Dock icon's count afresh, as upstream's does.
+/// mode forgets what is unseen, as upstream's does.
 pub fn set_notification_mode(mode: NotificationMode, cx: &mut App) {
     if get(cx).notification_mode != mode {
-        tern_notifications_view::notify::seen(cx);
+        tern_notifications_view::notify::clear(cx);
     }
     update(cx, |prefs| prefs.notification_mode = mode);
 }

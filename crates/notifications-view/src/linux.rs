@@ -16,7 +16,7 @@ use zbus::proxy::SignalStream;
 use zbus::zvariant::Value;
 use zbus::{Connection, Message, Proxy};
 
-use crate::notify::{Click, DesktopDelivery, record_delivery};
+use crate::notify::{Click, DesktopDelivery, count, record_delivery};
 
 mod launcher;
 
@@ -40,6 +40,18 @@ enum Command {
         body: String,
     },
     Prune,
+    /// Shows this many on the launcher.
+    Count(usize),
+}
+
+/// What became of a banner.
+enum Delivery {
+    /// The desktop took the one of `thread`.
+    Accepted {
+        thread: String,
+        live: Arc<AtomicBool>,
+    },
+    Unavailable,
 }
 
 pub(crate) struct Activation {
@@ -56,7 +68,7 @@ impl Activation {
 pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
     let (commands, rx) = mpsc::unbounded_channel();
     let (clicks, click_rx) = mpsc::unbounded_channel();
-    let (delivery, mut updates) = mpsc::unbounded_channel();
+    let (delivery, mut deliveries) = mpsc::unbounded_channel();
     let worker = std::thread::Builder::new()
         .name("tern-notifications".into())
         .spawn(move || {
@@ -66,7 +78,7 @@ pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
             {
                 Ok(runtime) => runtime.block_on(run(rx, clicks, delivery)),
                 Err(_) => {
-                    let _ = delivery.send(DesktopDelivery::Unavailable);
+                    let _ = delivery.send(Delivery::Unavailable);
                 }
             }
         });
@@ -75,8 +87,8 @@ pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
         return None;
     }
     cx.spawn(async move |cx| {
-        while let Some(delivery) = updates.recv().await {
-            cx.update(|cx| record_delivery(delivery, cx));
+        while let Some(delivery) = deliveries.recv().await {
+            cx.update(|cx| take(delivery, cx));
         }
     })
     .detach();
@@ -118,6 +130,28 @@ pub(super) fn show(
     }
 }
 
+fn take(delivery: Delivery, cx: &mut App) {
+    match delivery {
+        Delivery::Accepted { thread, live } => {
+            record_delivery(DesktopDelivery::Accepted, cx);
+            // The user may have seen the thread while its banner was on the
+            // way.
+            if live.load(Ordering::Relaxed) {
+                count(&thread, cx);
+            }
+        }
+        Delivery::Unavailable => record_delivery(DesktopDelivery::Unavailable, cx),
+    }
+}
+
+/// Shows `count` on the launchers that can.
+pub(super) fn show_count(count: usize, cx: &App) {
+    if let Some(desktop) = cx.try_global::<Desktop>() {
+        let _ = desktop.commands.send(Command::Count(count));
+    }
+}
+
+/// Closes the banners whose threads `gone` names, also those on their way.
 pub(super) fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
     if cx.try_global::<Desktop>().is_none() {
         return;
@@ -152,7 +186,7 @@ struct Service {
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     clicks: UnboundedSender<Click>,
-    delivery: UnboundedSender<DesktopDelivery>,
+    delivery: UnboundedSender<Delivery>,
 ) {
     let mut service = None;
     let mut launcher = None;
@@ -165,21 +199,24 @@ async fn run(
                     ).await;
                     match result {
                         Ok(Ok(Some(bus))) => {
-                            let _ = delivery.send(DesktopDelivery::Accepted);
-                            launcher.get_or_insert_with(|| launcher::Launcher::start(bus))
-                                .delivered(thread, live);
+                            // The count that comes of it goes to the launcher.
+                            launcher.get_or_insert_with(|| launcher::Launcher::start(bus));
+                            let _ = delivery.send(Delivery::Accepted { thread, live });
                         }
                         Ok(Ok(None)) => {}
                         Ok(Err(_)) | Err(_) => {
-                            let _ = delivery.send(DesktopDelivery::Unavailable);
+                            let _ = delivery.send(Delivery::Unavailable);
                             tracing::debug!("Desktop notification unavailable");
                         }
                     }
                 }
-                Some(Command::Prune) => {
-                    if let Some(launcher) = &mut launcher {
-                        launcher.prune();
+                Some(Command::Count(count)) => {
+                    // Without a banner there was never anything to count.
+                    if let Some(launcher) = &launcher {
+                        launcher.show(count);
                     }
+                }
+                Some(Command::Prune) => {
                     if let Some(service) = &mut service {
                         service.prune().await;
                     }
@@ -362,7 +399,27 @@ fn clicked(banners: &mut HashMap<u32, Banner>, signal: Message) -> Option<(u32, 
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
+
+    #[gpui_kit::test]
+    fn a_banner_counts_unless_its_thread_was_seen_on_the_way(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let banners = [
+                ("a#1", false, 0),
+                ("a#1", true, 1),
+                ("a#1", true, 1),
+                ("b#1", true, 2),
+            ];
+            for (thread, live, unseen) in banners {
+                let live = Arc::new(AtomicBool::new(live));
+                let thread = thread.to_owned();
+                take(Delivery::Accepted { thread, live }, cx);
+                assert_eq!(crate::testing::unseen(cx), unseen);
+            }
+        });
+    }
 
     fn banner(thread: &str, actionable: bool) -> Banner {
         Banner {

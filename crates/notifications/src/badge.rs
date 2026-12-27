@@ -1,12 +1,14 @@
-//! The count on tern's Dock icon: the threads with a macOS notification the
-//! user has not seen yet, and the questions and pauses of workflow runs that
-//! have one.
+//! The alerts the user has not seen yet: the threads with a desktop
+//! notification, and the questions and pauses of workflow runs that have one.
+//! The dots in the sidebar and the count on the app's icon both read it, so
+//! they always agree.
 //!
-//! Ported from how `ThreadNotificationCoordinator.tsx` keeps its `pending`
-//! notifications, one per thread tag, and hands their number to
+//! The threads are counted as `ThreadNotificationCoordinator.tsx` keeps its
+//! `pending` notifications, one per thread tag, and hands their number to
 //! `setNotificationBadge`, which `apps/desktop/src/ipc/methods/notificationBadge.ts`
-//! puts on the Dock. A thread counts once however many notifications it
-//! sent, and the count clears when the user comes back to the app.
+//! puts on the Dock. A thread counts once however many notifications it sent.
+//! Upstream clears them all when the user comes back to the app. tern keeps
+//! each until the user sees what it is about (`docs/notifications.md`).
 
 use std::collections::BTreeSet;
 
@@ -22,17 +24,19 @@ impl Badge {
         self.0.insert(key.to_owned())
     }
 
-    /// Clears the count, as when the user comes back to tern or changes the
-    /// notification mode. Whether the count changed.
-    pub fn seen(&mut self) -> bool {
-        let changed = !self.0.is_empty();
-        self.0.clear();
-        changed
+    /// Whether what `key` names has a notification the user has not seen.
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains(key)
     }
 
-    /// Stops counting what `gone` names, as when the user mutes a thread,
-    /// removes a server or decided a workflow's question, and says what that
-    /// was.
+    /// Whether [`Self::forget`] would take anything out.
+    pub fn any(&self, gone: impl Fn(&str) -> bool) -> bool {
+        self.0.iter().any(|key| gone(key))
+    }
+
+    /// Stops counting what `gone` names, as when the user sees or mutes a
+    /// thread, removes a server or decided a workflow's question, and says
+    /// what that was.
     pub fn forget(&mut self, gone: impl Fn(&str) -> bool) -> Vec<String> {
         let (gone, kept) = std::mem::take(&mut self.0)
             .into_iter()
@@ -65,11 +69,15 @@ mod tests {
     }
 
     #[test]
-    fn coming_back_clears_the_count() {
+    fn each_thread_counts_until_it_is_seen() {
         let mut badge = Badge::default();
-        assert!(!badge.seen());
         badge.notified("ws://a#1");
-        assert!(badge.seen());
+        badge.notified("ws://a#2");
+        assert_eq!(badge.forget(|key| key == "ws://a#1"), ["ws://a#1"]);
+        assert!(!badge.contains("ws://a#1"));
+        assert!(badge.contains("ws://a#2"));
+        assert_eq!(badge.label().as_deref(), Some("1"));
+        badge.forget(|key| key == "ws://a#2");
         assert_eq!(badge.label(), None);
     }
 
@@ -80,7 +88,9 @@ mod tests {
         badge.notified("ws://a#2");
         badge.notified("ws://b#1");
         assert_eq!(badge.forget(|key| key == "ws://a#2"), ["ws://a#2"]);
+        assert!(badge.any(|key| key.starts_with("ws://b#")));
         assert_eq!(badge.forget(|key| key.starts_with("ws://b#")), ["ws://b#1"]);
+        assert!(!badge.any(|key| key.starts_with("ws://b#")));
         assert!(badge.forget(|key| key.starts_with("ws://b#")).is_empty());
         assert_eq!(badge.count(), 1);
     }

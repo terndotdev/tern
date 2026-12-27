@@ -136,6 +136,9 @@ fn center() -> Option<Retained<UNUserNotificationCenter>> {
 /// Starts hearing of clicks on tern's notifications, and returns the
 /// identifiers of those clicked. `None` outside an app bundle. Call it while the app launches, so
 /// the click that launched it is heard too.
+///
+/// What an earlier launch left in Notification Center goes: tern counts what
+/// the user has not seen anew, and nothing in it would take those out later.
 pub fn start() -> Option<mpsc::UnboundedReceiver<Click>> {
     let center = center()?;
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -144,6 +147,7 @@ pub fn start() -> Option<mpsc::UnboundedReceiver<Click>> {
     center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // The center holds its delegate weakly, and tern needs it until it quits.
     std::mem::forget(delegate);
+    center.removeAllDeliveredNotifications();
     Some(receiver)
 }
 
@@ -299,20 +303,23 @@ fn add(center: &UNUserNotificationCenter, pending: &Pending) {
     center.addNotificationRequest_withCompletionHandler(&request, None);
 }
 
-/// Takes tern's notifications out of Notification Center, once the user is
-/// back in tern and sees for themselves.
+/// Takes every notification of tern's out of Notification Center, and those
+/// that wait for the user's answer about notifications with them.
 pub fn clear() {
+    drop_waiting(|_| true);
     if let Some(center) = center() {
         center.removeAllDeliveredNotifications();
     }
 }
 
 /// Takes the notifications named `identifiers` out of Notification Center,
-/// once nobody needs to see them any more.
+/// once nobody needs to see them any more, and drops them where they still
+/// wait for the user's answer about notifications.
 pub fn remove(identifiers: &[String]) {
     if identifiers.is_empty() {
         return;
     }
+    drop_waiting(|identifier| identifiers.iter().any(|gone| gone == identifier));
     if let Some(center) = center() {
         let identifiers: Vec<_> = identifiers
             .iter()
@@ -321,6 +328,14 @@ pub fn remove(identifiers: &[String]) {
         center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(
             &identifiers,
         ));
+    }
+}
+
+/// Drops the notifications `gone` names that wait for the user's answer about
+/// notifications, so allowing them later shows none that was seen meanwhile.
+fn drop_waiting(gone: impl Fn(&str) -> bool) {
+    if let Authorization::Asking { queue, .. } = &mut *authorization() {
+        queue.retain(|pending| !gone(&pending.identifier));
     }
 }
 

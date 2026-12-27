@@ -12,6 +12,11 @@ layer = "feature"
 feature = "notifications"
 part = "view"
 
+[features]
+# A desktop that takes every notification, for the tests of what the user has not
+# seen (`testing`).
+testing = []
+
 [dependencies]
 gpui-kit.workspace = true
 tern-notifications.workspace = true

@@ -621,7 +621,7 @@ impl Workspace {
                 }
                 // Back in tern, the user sees for themselves, and may have
                 // changed in System Settings whether tern may notify.
-                tern_notifications_view::notify::seen(cx);
+                tern_notifications_view::notify::clear(cx);
                 tern_notifications_view::notify::refresh_permission(cx);
                 if let Some(shown) = this.toast_route() {
                     toast::forget(shown, cx);
