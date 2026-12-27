@@ -607,6 +607,26 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Takes what last failed off the composer, to be said elsewhere while
+    /// the conversation is not on screen.
+    pub fn take_failure(&mut self, cx: &mut Context<Self>) -> Option<(Attempt, SharedString)> {
+        let failure = self.command_error.take()?;
+        cx.notify();
+        Some(failure)
+    }
+
+    /// What the composer says failed.
+    #[cfg(test)]
+    pub(crate) fn failure(&self) -> Option<&(Attempt, SharedString)> {
+        self.command_error.as_ref()
+    }
+
+    /// What the composer holds, once it draws it.
+    #[cfg(test)]
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        self.held.text(cx)
+    }
+
     /// Continues `run`, which a server restart cancelled: the Retry on its
     /// notice. The button spins until the continuation starts or the server
     /// refuses it.

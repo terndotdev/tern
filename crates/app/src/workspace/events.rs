@@ -528,18 +528,7 @@ impl Workspace {
                 return;
             }
             Event::CommandFailed(attempt, reason) => {
-                // A move whose new thread failed to start leaves the old one as it was.
-                self.moving_from = None;
-                // So does a side chat whose fork failed, whose question goes
-                // back to its composer.
-                self.side_chat_refused(reason.clone(), cx);
-                self.error = Some(Failure {
-                    attempt,
-                    reason: reason.clone().into(),
-                });
-                cx.notify();
-                self.thread_view
-                    .update(cx, |view, cx| view.command_failed(attempt, reason, cx));
+                self.command_refused(attempt, reason, cx);
                 return;
             }
         }

@@ -103,6 +103,7 @@ mod dialogs;
 mod docker;
 mod docks;
 mod events;
+mod failures;
 mod file_saves;
 mod files;
 mod find;
