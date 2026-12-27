@@ -477,8 +477,9 @@ pub fn source<E>(
 }
 
 /// `decideForkExecution`: whether the provider on `instance` forks the source's own thread, from
-/// its `capabilities`, rather than taking a handoff of its history. `native_turn_boundary` says
-/// whether the source run's provider turn has a native turn ref.
+/// its `capabilities`, rather than taking a handoff of its history. A source thread that broke, or
+/// that a backup file brought from another computer, has no native conversation to fork.
+/// `native_turn_boundary` says whether the source run's provider turn has a native turn ref.
 pub fn forks_natively(
     transfer: &Record,
     source: &Source,
@@ -491,6 +492,7 @@ pub fn forks_natively(
     matches!(source_status, Some("completed" | "waiting"))
         && transfer.get("sourceProviderInstanceId") == Some(&json!(instance))
         && source.provider_thread["nativeThreadRef"]["strength"] == "strong"
+        && source.provider_thread["status"] != "error"
         && (!source.busy()
             || (threads["canForkWhileSourceRunning"] == true
                 && (native_turn_boundary || capabilities["turns"]["exposesNativeTurnId"] != true)))
