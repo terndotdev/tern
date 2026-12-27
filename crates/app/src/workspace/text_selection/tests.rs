@@ -1,7 +1,9 @@
 //! What a press, a drag and a scroll select: over an answer's image and its
 //! text, and in panes side by side.
 
+use std::cell::Cell;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::ActiveTheme as _;
@@ -10,9 +12,9 @@ use gpui_kit::component::input::Copy;
 use gpui_kit::component::text::TextView;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Background, Bounds, ClipboardItem, Context, Entity, Modifiers, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
-    VisualTestContext, point, px, size,
+    App, Background, Bounds, ClipboardItem, Context, Entity, InteractiveElement as _, Modifiers,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, ScrollDelta, ScrollEvent,
+    Styled as _, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::json;
 use tern_backend::{Event, WorkflowEvent};
@@ -23,6 +25,7 @@ use tern_listings_view::host::Host;
 use tern_panel_view::placement::{Dock, PanelMode, Surface};
 use tern_protocol::ids::ThreadId;
 
+use super::TextPane;
 use crate::prefs;
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
@@ -747,5 +750,70 @@ fn a_dialog_over_the_panes_in_scratch(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.close_dialog(cx));
         draw(cx);
         only(whose, &drag(&[from, to], cx)[0]);
+    }
+}
+
+#[test]
+fn a_press_on_a_dialog_over_another_pane_lands_there_once() {
+    run("a_press_on_a_dialog_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn a_press_on_a_dialog_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_panes(Dock::Right, cx);
+    let presses = Rc::new(Cell::new(0));
+    cx.update(|window, cx| {
+        let presses = presses.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let presses = presses.clone();
+            let count = move |_: &MouseDownEvent, _: &mut Window, _: &mut App| {
+                presses.set(presses.get() + 1);
+            };
+            let counts = div().h(px(200.)).debug_selector(|| "counts".into());
+            dialog.child(counts.on_mouse_down(MouseButton::Left, count))
+        });
+    });
+    draw(cx);
+    let dialog = cx.debug_bounds("counts").unwrap();
+    let [chat, _] = panes(&workspace, Dock::Right, cx);
+    assert!(chat.contains(&dialog.center()));
+    for pane in [TextPane::Main, TextPane::Tools] {
+        workspace.read_with(cx, |this, _| this.text_panes.active.set(pane));
+        draw(cx);
+        cx.simulate_click(dialog.center(), Modifiers::default());
+        assert_eq!(presses.take(), 1);
+        // The pane under the dialog was not pressed.
+        let active = workspace.read_with(cx, |this, _| this.text_panes.active.get());
+        assert!(active == pane);
+    }
+}
+
+#[test]
+fn nothing_is_left_over_what_a_pane_shows() {
+    run("nothing_over_a_pane_in_scratch");
+}
+
+/// AppKit gives a web view the pointer only while nothing of the window's is
+/// over it, so a pane that kept an area over its own would leave a browser tab
+/// or an agent's page without clicks, the wheel and pinches.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn nothing_over_a_pane_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_panes(Dock::Right, cx);
+    let [chat, file] = panes(&workspace, Dock::Right, cx);
+    let bare = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, _| {
+            let areas = this.text_panes.areas.borrow();
+            let areas = areas.iter().map(|area| area.as_ref().unwrap());
+            areas.map(|area| area.over.is_none()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(bare(cx), [true, true]);
+    for pane in [file, chat] {
+        cx.simulate_click(pane.center(), Modifiers::default());
+        assert_eq!(bare(cx), [true, true]);
+        draw(cx);
+        assert_eq!(bare(cx), [true, true]);
     }
 }

@@ -29,10 +29,22 @@ pub(super) enum TextPane {
 pub(super) struct TextPanes {
     active: Cell<TextPane>,
     waiting: TextSelectionScopeId,
-    /// Where each pane was last drawn. One no longer drawn is never hovered.
-    areas: RefCell<[Option<Hitbox>; 2]>,
+    /// Where each pane is on the frame drawn last, if it is.
+    areas: RefCell<[Option<Area>; 2]>,
+    /// Whether a frame is drawn to tell what a press is on.
+    asks: Cell<bool>,
     /// Whether a press waits for the panes to be drawn again.
     held: Cell<bool>,
+    /// Whether the window gets a press again that waited.
+    again: Cell<bool>,
+}
+
+struct Area {
+    bounds: Bounds<Pixels>,
+    /// Over all the pane shows, and under what shows over the pane, as a dialog
+    /// does. Only on a frame that asks: AppKit gives a web view the pointer
+    /// only while nothing at all of the window's is over it.
+    over: Option<Hitbox>,
 }
 
 impl Default for TextPanes {
@@ -41,7 +53,9 @@ impl Default for TextPanes {
             active: Cell::new(TextPane::Main),
             waiting: TextSelectionScopeId::new(),
             areas: RefCell::default(),
+            asks: Cell::default(),
             held: Cell::default(),
+            again: Cell::default(),
         }
     }
 }
@@ -61,19 +75,20 @@ impl TextPanes {
             // Over the content, some of which hides what is under it from
             // the pointer.
             .on_prepaint(move |bounds, window, _| {
-                let area = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                panes.areas.borrow_mut()[pane as usize] = Some(area);
+                let over = (panes.asks.get())
+                    .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+                panes.areas.borrow_mut()[pane as usize] = Some(Area { bounds, over });
             })
             .text_selection_scope(scope)
             .into_any_element()
     }
 
     /// Hears the presses and releases of the left button before the window's
-    /// content does. Add once at the window root.
+    /// content does. Add once at the window root, ahead of the panes.
     pub(super) fn listener(self: &Rc<Self>) -> impl IntoElement + use<> {
-        let panes = self.clone();
+        let (panes, last) = (self.clone(), self.clone());
         canvas(
-            |_, _, _| {},
+            move |_, _, _| *last.areas.borrow_mut() = Default::default(),
             move |_, (), window, _| {
                 let released = panes.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -97,27 +112,52 @@ impl TextPanes {
     /// a press on the waiting pane stops here, and the window gets it again,
     /// once, as soon as the panes are drawn with their new scopes.
     fn press(self: &Rc<Self>, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
-        let hovered = [TextPane::Main, TextPane::Tools].into_iter().find(|pane| {
+        if self.again.get() {
+            return;
+        }
+        // A maximized panel has the conversation's place too, over it.
+        let under = [TextPane::Tools, TextPane::Main].into_iter().find(|pane| {
             let areas = self.areas.borrow();
             let area = areas[*pane as usize].as_ref();
-            area.is_some_and(|area| area.is_hovered(window))
+            area.is_some_and(|area| area.bounds.contains(&event.position))
         });
-        let Some(pane) = hovered.filter(|pane| *pane != self.active.get()) else {
+        let Some(pane) = under.filter(|pane| *pane != self.active.get()) else {
             return;
         };
         cx.stop_propagation();
         self.held.set(true);
         let (panes, event) = (self.clone(), event.clone());
         window.defer(cx, move |window, cx| {
-            // Also what a click with Shift would extend, which is in the
-            // other pane.
-            TextSelection::clear(window, cx);
-            panes.active.set(pane);
-            window.refresh();
-            window.draw(cx).clear(cx);
+            let draw = |window: &mut Window, cx: &mut App| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            };
+            // The first of the two frames tells whose the press is. The second
+            // has nothing over the panes again, as the web views need.
+            panes.asks.set(true);
+            draw(window, cx);
+            panes.asks.set(false);
+            if panes.is_on(pane, window) {
+                // Also what a click with Shift would extend, which is in the
+                // other pane.
+                TextSelection::clear(window, cx);
+                panes.active.set(pane);
+            }
+            draw(window, cx);
             panes.held.set(false);
+            panes.again.set(true);
             window.dispatch_event(PlatformInput::MouseDown(event), cx);
+            panes.again.set(false);
         });
+    }
+
+    /// Whether the pointer is on what `pane` shows, on a frame that asks.
+    fn is_on(&self, pane: TextPane, window: &Window) -> bool {
+        let areas = self.areas.borrow();
+        let over = areas[pane as usize]
+            .as_ref()
+            .and_then(|area| area.over.as_ref());
+        over.is_some_and(|over| over.is_hovered(window))
     }
 
     /// Ends the drag that selects text, whoever takes the release. The
