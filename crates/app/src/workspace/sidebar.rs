@@ -243,13 +243,18 @@ impl Workspace {
                 tern_providers_view::email::text_with(notice, self.notice_email.as_deref())
             }),
             error: self.error.as_ref().map(|error| error.says(cx)),
-            update: tern_updater_view::sidebar_button(updater::phase(cx), false, cx, updater::act)
-                .map(|button| footer::Update {
-                    button,
-                    callout: None,
-                }),
+            update: update(cx),
         }
     }
+}
+
+/// The update's button, and the callout over it until the person answers it.
+fn update(cx: &App) -> Option<footer::Update> {
+    let offer = updater::offer(cx);
+    let phase = updater::phase(cx);
+    let button = tern_updater_view::sidebar_button(phase, offer.is_some(), cx, updater::act)?;
+    let callout = offer.map(|offer| tern_updater_view::callout(offer, cx, updater::dismiss_offer));
+    Some(footer::Update { button, callout })
 }
 
 impl footer::Host for Workspace {

@@ -60,6 +60,7 @@ pub(super) fn run_in_scratch(test: &str) {
         ("XDG_CACHE_HOME", "cache"),
         ("XDG_STATE_HOME", "state"),
         ("XDG_RUNTIME_DIR", "runtime"),
+        ("LOCALAPPDATA", "local"),
         ("TMPDIR", "tmp"),
         ("CLAUDE_CONFIG_DIR", "claude"),
     ] {
