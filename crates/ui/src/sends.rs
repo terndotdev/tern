@@ -1,0 +1,105 @@
+use std::rc::Rc;
+
+use gpui_kit::{AnyWindowHandle, App, Context, WeakEntity, Window};
+
+/// Lets a view send a request without knowing which entity takes it.
+pub struct Sends<T>(Rc<Take<T>>);
+
+type Take<T> = dyn Fn(T, &mut App);
+
+impl<T> Clone for Sends<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: 'static> Sends<T> {
+    /// `wrap` identifies the target as the view sends. `take` runs after the
+    /// current update, when the receiving entity can be borrowed again.
+    pub fn new<D: 'static, I: 'static>(
+        to: WeakEntity<D>,
+        window: AnyWindowHandle,
+        wrap: impl Fn(T) -> I + 'static,
+        take: fn(&mut D, I, &mut Window, &mut Context<D>),
+    ) -> Self {
+        Self(Rc::new(move |ask, cx| {
+            let input = wrap(ask);
+            let to = to.clone();
+            cx.defer(move |cx| {
+                // The window or its receiver may have closed in the meantime.
+                let _ = window.update(cx, |_, window, cx| {
+                    to.update(cx, |receiver, cx| take(receiver, input, window, cx))
+                });
+            });
+        }))
+    }
+
+    pub fn send(&self, ask: T, cx: &mut App) {
+        (self.0)(ask, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::{IntoElement, Render, TestAppContext, div};
+
+    use super::*;
+
+    struct Receiver(Vec<(u32, &'static str)>);
+
+    impl Render for Receiver {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sends_use_the_place_at_send_time_and_arrive_after_the_update(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Receiver(Vec::new()));
+        window
+            .update(cx, |receiver, window, cx| {
+                let place = Rc::new(Cell::new(1));
+                let drawn = place.clone();
+                let sends = Sends::new(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    move |ask| (drawn.get(), ask),
+                    |receiver, input, _, _| receiver.0.push(input),
+                );
+                sends.send("first", cx);
+                place.set(2);
+                sends.clone().send("second", cx);
+                place.set(3);
+                assert!(receiver.0.is_empty());
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |receiver, _, _| {
+                assert_eq!(receiver.0, [(1, "first"), (2, "second")]);
+            })
+            .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_send_does_not_keep_a_closing_window_alive(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| Receiver(Vec::new()));
+        let received = Rc::new(Cell::new(false));
+        window
+            .update(cx, |_, window, cx| {
+                let sends = Sends::new(
+                    cx.weak_entity(),
+                    window.window_handle(),
+                    |flag: Rc<Cell<bool>>| flag,
+                    |_, flag, _, _| flag.set(true),
+                );
+                sends.send(received.clone(), cx);
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!received.get());
+    }
+}
