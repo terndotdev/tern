@@ -157,26 +157,11 @@ impl Report {
     /// in English for whoever reads the issue it goes into.
     pub fn details(&self) -> String {
         let run = &self.run;
-        let mut text = self.summary();
+        let mut text = self.summary() + &self.context();
         let mut line = |line: String| {
             text.push_str(&line);
             text.push('\n');
         };
-        let before_end = |at| lasted(self.ended_at().duration_since(at).as_secs().max(0));
-        line(format!("- Ran for: {}", before_end(run.started_at)));
-        line(format!(
-            "- On screen: {}, with {} threads and {} panel tabs",
-            run.page.name(),
-            run.threads,
-            run.tabs
-        ));
-        if let Some((action, at)) = run.last_action {
-            line(format!(
-                "- Last action: {}, {} before the end",
-                action.sentence(),
-                before_end(at)
-            ));
-        }
         if let Some(last) = run.memory.last() {
             let low = if run.low_memory {
                 ". The computer was low on memory"
@@ -205,9 +190,7 @@ impl Report {
         let mut backtrace = |heading: &str, frames: &str| {
             let _ = write!(text, "\n{heading}\n\n```\n{frames}\n```\n");
         };
-        // It has the names of the functions, which tern's own does not.
-        let system = self.system.as_ref();
-        if let Some(frames) = system.and_then(|system| system.backtrace.as_ref()) {
+        if let Some(frames) = self.system_backtrace() {
             backtrace("Backtrace, from the system's own report:", frames);
             return text;
         }
@@ -226,6 +209,44 @@ impl Report {
                 backtrace("Backtrace:", &crash.backtrace);
             }
             Cause::Crash { .. } | Cause::Abnormal | Cause::Restart => {}
+        }
+        text
+    }
+
+    /// The backtrace of what ended the run, if there is one.
+    pub(crate) fn backtrace(&self) -> Option<&str> {
+        let own = || match &self.cause {
+            Cause::Panic { panics } => panics.first().map(|panic| panic.backtrace.as_str()),
+            Cause::Crash { crash } => Some(crash.backtrace.as_str()),
+            Cause::Abnormal | Cause::Restart => None,
+        };
+        self.system_backtrace().or_else(own)
+    }
+
+    /// The system's own backtrace. It has the names of the functions, which
+    /// tern's own of a crash does not.
+    fn system_backtrace(&self) -> Option<&str> {
+        self.system.as_ref()?.backtrace.as_deref()
+    }
+
+    /// What the window showed and what the user last did, in a few lines.
+    pub(crate) fn context(&self) -> String {
+        let run = &self.run;
+        let before_end = |at| lasted(self.ended_at().duration_since(at).as_secs().max(0));
+        let mut text = format!(
+            "- Ran for: {}\n- On screen: {}, with {} threads and {} panel tabs\n",
+            before_end(run.started_at),
+            run.page.name(),
+            run.threads,
+            run.tabs
+        );
+        if let Some((action, at)) = run.last_action {
+            let _ = writeln!(
+                text,
+                "- Last action: {}, {} before the end",
+                action.sentence(),
+                before_end(at)
+            );
         }
         text
     }

@@ -61,9 +61,19 @@ The commit is what the bundle scripts pass in `TERN_COMMIT` when they build tern
 
 ## What shows
 
-A card above the sidebar's footer, as the one for resource pressure, says "tern이 예기치 않게 종료됐어요" with "보고서 보기" under it, on the warning color at 12%. It moves nothing else and takes no focus. Its × puts the reports away. A click opens the latest in a dialog: why it ended in a sentence, when, and the whole report as it is copied, in English for whoever reads the issue, in a box that scrolls with GPUI Kit's own scrollbar. With more than one, arrows step through them. Its × closes it, as Esc, Enter and a click outside it do, and its buttons are "보고서 복사" and a primary "GitHub 이슈 열기", which copies the whole report, says so with the keys that paste it, and opens a new issue in the browser with a short summary filled in. The summary is short because Windows opens no address over 2,083 characters, so the text asks for the copied report. Opening the dialog or the card's × marks every report as read, so none comes up at the next launch.
+A card above the sidebar's footer, as the one for resource pressure, says "tern이 예기치 않게 종료됐어요" with "보고서 보기" under it, on the warning color at 12%. It moves nothing else and takes no focus. Its × puts the reports away. A click opens the latest in a dialog: why it ended in a sentence, when, and the whole report as it is copied, in English for whoever reads the issue, in a box that scrolls with GPUI Kit's own scrollbar. With more than one, arrows step through them. Its × closes it, as Esc, Enter and a click outside it do, and its buttons are "보고서 복사" and a primary "GitHub 이슈 열기", which copies the whole report, says so with the keys that paste it, and opens a new issue in the browser ([below](#the-issue)). Opening the dialog or the card's × marks every report as read, so none comes up at the next launch.
 
 `cargo run -p tern-crash-reports-view --example crash_report` shows both with made-up reports.
+
+## The issue
+
+The whole report does not fit in the address that fills in an issue: Windows opens none over 2,083 characters, counted once it is percent-encoded, and every system keeps to that so that an issue reads the same from each. So the address carries what helps most (`issue`), and the clipboard the rest. The issue's text has three headings, all of which show in GitHub's editor, its preview and an issue filed as it is:
+
+- **What were you doing?** Empty, for the user to answer.
+- **What happened:** how the run ended, the page that showed, what the user last did, and the top of the backtrace as far as it fits: some 40 frames that give only a place in a program or library, or around 10 with the names of the functions.
+- **Full crash report:** asks to paste the report there, with ⌘V on macOS and Ctrl+V on Windows and Linux.
+
+The title and the summary are cut to a share of the address each, so a long message leaves room for the rest. All of it comes from the report as it was kept, after the filter, so the address holds nothing that the report in the dialog does not.
 
 ## Trying it
 
