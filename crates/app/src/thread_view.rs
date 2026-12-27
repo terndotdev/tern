@@ -139,6 +139,10 @@ pub struct ThreadView {
     /// The chat width and text size the rows were measured at.
     column: (ChatWidth, TextSize),
     show_message_rail: bool,
+    /// The room of the thread panel's card, pinned right of the view, which
+    /// the conversation's list reaches under. The workspace sets it as it
+    /// draws, and a change of it draws the view again too.
+    pub card_room: Pixels,
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
@@ -431,6 +435,7 @@ impl ThreadView {
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
             show_message_rail: prefs::get(cx).show_message_rail,
+            card_room: px(0.),
             _prefs: prefs_changes,
             composer_controls: None,
             mention_menu,
@@ -803,7 +808,8 @@ impl Render for ThreadView {
             None => {
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);
-                conversation::body(self, width, self.show_message_rail, painter, cx)
+                let (card, rail) = (self.card_room, self.show_message_rail);
+                conversation::body(self, width, card, rail, painter, cx)
             }
         };
 

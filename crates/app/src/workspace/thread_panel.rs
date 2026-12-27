@@ -17,6 +17,8 @@ use super::*;
 
 mod agents;
 mod resources;
+#[cfg(test)]
+mod tests;
 pub(super) use resources::Resources;
 
 impl Workspace {

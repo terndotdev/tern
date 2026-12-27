@@ -182,7 +182,14 @@ impl ScrollbarMoves {
             && p.drag.is_none()
             && first < self.list.item_count()
         {
-            p.drag = Some(Drag::new(&self.list, from, first, estimate, &mut height));
+            p.drag = Some(Drag::new(
+                &self.list,
+                from,
+                first,
+                size.width,
+                estimate,
+                &mut height,
+            ));
         }
         if top == p.thumb.max || (top == px(0.) && first == 0) {
             if pending.is_some() {
@@ -207,9 +214,10 @@ impl ScrollbarMoves {
         }
     }
 
-    pub(super) fn after_layout(&self, window: &mut Window, cx: &mut App) {
+    /// `width` is the rows' own, as in `before_layout`.
+    pub(super) fn after_layout(&self, width: Pixels, window: &mut Window, cx: &mut App) {
         let mut p = self.position.borrow_mut();
-        let size = self.list.viewport_bounds().size;
+        let size = size(width, self.list.viewport_bounds().size.height);
         p.list = Range::of(&self.list);
         // GPUI discards hints on the first layout at a new width. Supply
         // them on the next pass, once the visible rows have real heights.

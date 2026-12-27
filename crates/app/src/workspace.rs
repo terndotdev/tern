@@ -1812,8 +1812,12 @@ impl Render for Workspace {
             let main = self.render_main(cx).into_any_element();
             let conversation = self.with_player(main, cx);
             // The pinned thread card sits in the conversation's top right
-            // corner, and the conversation keeps room for it.
+            // corner, and the conversation keeps room for it. Only its list
+            // goes on under the card, for its scrollbar at the edge.
             let card = self.render_pinned_thread_card(window, cx);
+            let card_room = self.pinned_card_room(cx);
+            self.thread_view
+                .update(cx, |view, _| view.card_room = card_room);
             let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()
@@ -1827,7 +1831,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_1()
                         .min_w_0()
-                        .pr(self.pinned_card_room(cx))
+                        .pr(card_room)
                         .child(conversation),
                 )
                 .child(

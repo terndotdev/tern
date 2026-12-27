@@ -54,6 +54,8 @@ pub struct ScrollerState {
     scrollbar_moved: Rc<Cell<bool>>,
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
+    /// What the rows left free beside them at the last layout.
+    beside: Pixels,
     /// The former first row whose top padding went away on prepend.
     prepended: Option<Prepend>,
 }
@@ -95,6 +97,7 @@ impl ScrollerState {
             scrollbar_moved: Rc::default(),
             scrollbar: Rc::default(),
             row_width: px(0.),
+            beside: px(0.),
             prepended: None,
         }
     }
@@ -411,6 +414,7 @@ pub struct Scroller {
     renderer: RowRenderer,
     estimate: Option<Box<RowEstimate>>,
     gutter: Rems,
+    beside: Pixels,
     style: StyleRefinement,
     jump_button_label: SharedString,
 }
@@ -426,6 +430,7 @@ impl Scroller {
             state,
             estimate: None,
             gutter: rems(0.75),
+            beside: px(0.),
             renderer: Box::new(move |index, window, cx| {
                 renderer(index, window, cx).into_any_element()
             }),
@@ -447,6 +452,13 @@ impl Scroller {
     /// The room at each side of the rows, 0.75rem unless set.
     pub fn gutter(mut self, gutter: Rems) -> Self {
         self.gutter = gutter;
+        self
+    }
+
+    /// Keeps `beside` free of the rows and the jump button at the list's
+    /// right, for what shows over it there. The scrollbar stays at the edge.
+    pub fn room_beside(mut self, beside: Pixels) -> Self {
+        self.beside = beside;
         self
     }
 
@@ -501,6 +513,7 @@ impl RenderOnce for Scroller {
             self.state.clone(),
             self.estimate,
             gutter,
+            self.beside,
             move |index, window, cx| {
                 div()
                     .w_full()
@@ -539,7 +552,7 @@ impl RenderOnce for Scroller {
                     div()
                         .absolute()
                         .left_0()
-                        .right_0()
+                        .right(self.beside)
                         .bottom(rems(0.5 + jump_visibility * 0.5))
                         .flex()
                         .justify_center()
@@ -639,6 +652,7 @@ mod tests {
         state: Entity<ScrollerState>,
         height: Pixels,
         reply: Pixels,
+        beside: Pixels,
         hint: Option<Pixels>,
         painted_bottoms: Rc<RefCell<Vec<(usize, Pixels)>>>,
     }
@@ -669,7 +683,9 @@ mod tests {
                 }
                 None => list,
             };
-            div().size_full().child(list.size_full())
+            div()
+                .size_full()
+                .child(list.room_beside(self.beside).size_full())
         }
     }
 
@@ -679,6 +695,7 @@ mod tests {
             state: cx.new(|cx| ScrollerState::new(count, cx)),
             height: px(100.),
             reply: px(1800.),
+            beside: px(0.),
             hint: None,
             painted_bottoms: Rc::default(),
         });
@@ -864,7 +881,8 @@ mod tests {
             top: px(500.),
             max: px(500.),
         };
-        let drag = Drag::new(&handle.list, thumb, 0, Some(&|_, _| px(100.)), &mut height);
+        let (width, estimate) = (px(600.), |_, _| px(100.));
+        let drag = Drag::new(&handle.list, thumb, 0, width, Some(&estimate), &mut height);
         drag.seek(&handle.list, px(50.), 0, px(8.), &mut height);
         assert_eq!(measured.len(), 2);
         assert!(measured[0] > 1900 && measured[1] < 210);
@@ -1037,6 +1055,30 @@ mod tests {
         assert_eq!(strip.right(), px(600.));
         // The kit's own place for it, which is over the whole list.
         assert!(cx.debug_bounds("scrollbar-overlay").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn room_beside_the_rows_moves_neither_the_scrollbar_nor_the_reader(cx: &mut TestAppContext) {
+        let (rows, cx) = list(50, cx);
+        let scroller = state(&rows, cx);
+        let strip = cx.debug_bounds("scrollbar-strip").unwrap();
+        scroller.update(cx, |state, cx| {
+            state.scroll_to_item(20, cx);
+            state.scroll_by(px(30.), cx);
+        });
+        for beside in [px(200.), px(0.)] {
+            rows.update(cx, |rows, cx| {
+                rows.beside = beside;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("scrollbar-strip"), Some(strip));
+            scroller.read_with(cx, |state, _| {
+                assert_eq!(state.row_width(), px(600. - 24.) - beside);
+                let row = state.item_bounds(20).unwrap();
+                assert_eq!((row.top(), row.size.width), (px(-30.), px(600.) - beside));
+            });
+        }
     }
 
     #[gpui_kit::test]

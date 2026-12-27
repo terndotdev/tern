@@ -8,13 +8,22 @@ pub(super) fn bottom_anchored_list(
     state: Entity<ScrollerState>,
     estimate: Option<Box<super::RowEstimate>>,
     gutter: Rems,
+    beside: Pixels,
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     canvas(
-        move |bounds, window, cx| {
+        move |mut bounds, window, cx| {
+            // The rows' own room from here on. The list takes the rest of the
+            // width too, as its padding.
+            let list_width = bounds.size.width;
+            bounds.size.width = (list_width - beside).max(px(0.));
             state.update(cx, |state, _| {
                 let gutters = gutter.to_pixels(window.rem_size()) * 2.;
                 state.row_width = (bounds.size.width - gutters).max(px(0.));
+                // The rows wrap anew. Keep the part of a long one that shows.
+                if std::mem::replace(&mut state.beside, beside) != beside {
+                    state.list_state.remeasure();
+                }
             });
             let scroller = state.read(cx);
             let list_state = scroller.list_state.clone();
@@ -107,11 +116,12 @@ pub(super) fn bottom_anchored_list(
             })
             .size_full()
             .min_h_0()
+            .pr(beside)
             .into_any_element();
             let origin = bounds.origin + point(px(0.), inset);
-            let size = size(bounds.size.width, bounds.size.height - inset);
+            let size = size(list_width, bounds.size.height - inset);
             list.prepaint_as_root(origin, size.into(), window, cx);
-            scrollbar.after_layout(window, cx);
+            scrollbar.after_layout(bounds.size.width, window, cx);
             list
         },
         |_, mut list, window, cx| list.paint(window, cx),
