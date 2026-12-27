@@ -8,7 +8,6 @@
 //! decided through the platform backend.
 
 use gpui_kit::{App, Global, Window};
-#[cfg(target_os = "macos")]
 use tern_notifications::badge::Badge;
 use tern_notifications::mode::Sound;
 use tern_notifications::present::{Focus, presentation};
@@ -68,13 +67,16 @@ pub(crate) fn record_delivery(delivery: DesktopDelivery, cx: &mut App) {
 /// Whether tern can play its own notification sounds.
 pub const SOUND_AVAILABLE: bool = cfg!(target_os = "macos");
 
-/// What is counted on the Dock icon.
-#[cfg(target_os = "macos")]
+/// Accepted desktop alerts. The sidebar observes the same set as the app icon.
 #[derive(Default)]
-struct Unseen(Badge);
+pub struct Unseen(Badge);
 
-#[cfg(target_os = "macos")]
 impl Global for Unseen {}
+
+pub fn unseen(key: &str, cx: &App) -> bool {
+    cx.try_global::<Unseen>()
+        .is_some_and(|alerts| alerts.0.contains(key))
+}
 
 /// A system notification the user clicked.
 pub struct Click {
@@ -176,24 +178,40 @@ fn play(sound: Sound) {
 #[cfg(not(target_os = "macos"))]
 fn play(_sound: Sound) {}
 
+/// Dropping a task cancels a banner while the permission prompt is open.
 #[cfg(target_os = "macos")]
-fn deliver(key: String, title: &str, body: &str, _open: &str, cx: &mut App) {
+#[derive(Default)]
+struct Waiting(std::collections::HashMap<String, gpui_kit::Task<()>>);
+
+#[cfg(target_os = "macos")]
+impl Global for Waiting {}
+
+#[cfg(target_os = "macos")]
+fn deliver(key: String, title: &'static str, body: &str, _open: &'static str, cx: &mut App) {
+    deliver_when_allowed(key, title, body, cx);
+}
+
+#[cfg(target_os = "macos")]
+fn deliver_when_allowed(key: String, title: &'static str, body: &str, cx: &mut App) {
+    cx.default_global::<Waiting>().0.remove(&key);
     match crate::user_notifications::show(&key, title, body) {
-        Delivery::Shown => count(&key, cx),
+        Delivery::Shown => delivered(&key, cx),
         Delivery::Asking(answer) => {
-            count(&key, cx);
-            cx.spawn(async move |cx| {
+            let pending = key.clone();
+            let body = body.to_owned();
+            let task = cx.spawn(async move |cx| {
                 let allowed = answer.await.unwrap_or(false);
                 cx.update(|cx| {
-                    // The user may have returned to tern while macOS
-                    // asked. In that case there is no banner.
-                    if !allowed || app_in_front(cx) {
-                        forget(|counted| counted == key, cx);
+                    if let Some(task) = cx.global_mut::<Waiting>().0.remove(&pending) {
+                        task.detach();
+                    }
+                    if allowed && !app_in_front(cx) {
+                        deliver_when_allowed(pending, title, &body, cx);
                     }
                     refresh_permission(cx);
                 });
-            })
-            .detach();
+            });
+            cx.global_mut::<Waiting>().0.insert(key, task);
         }
         Delivery::Refused => {}
     }
@@ -240,6 +258,9 @@ pub fn refresh_permission(cx: &mut App) {
             if let Ok(permission) = answer.await {
                 cx.update(|cx| {
                     if self::permission(cx) != Some(permission) {
+                        if permission == Permission::Denied {
+                            seen(cx);
+                        }
                         cx.set_global(NotificationPermission(Some(permission)));
                     }
                 });
@@ -259,46 +280,34 @@ pub fn open_settings(cx: &App) {
     let _ = cx;
 }
 
-#[cfg(target_os = "macos")]
-fn count(key: &str, cx: &mut App) {
-    update_badge(cx, |badge| badge.notified(key));
+/// Count only accepted banners, even if the OS later expires them.
+pub fn delivered(key: &str, cx: &mut App) {
+    cx.default_global::<Unseen>().0.notified(key);
+    // A replacement launcher may never have received the previous count.
+    update_badge(cx);
 }
 
-/// Forgets the alerts whose keys `gone` names, as when the user mutes a
-/// thread, removes a server or decided a workflow's question: they leave the
-/// screen and the count.
+/// Retire delivered banners and cancel pending delivery for the same keys.
 pub fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
     #[cfg(target_os = "macos")]
-    {
-        // The badge counts each one that shows until the user has seen it.
-        let mut gone_from = Vec::new();
-        update_badge(cx, |badge| {
-            gone_from = badge.forget(gone);
-            !gone_from.is_empty()
-        });
-        crate::user_notifications::remove(&gone_from);
-    }
+    cx.default_global::<Waiting>().0.retain(|key, _| !gone(key));
     #[cfg(target_os = "linux")]
-    crate::linux::forget(gone, cx);
+    crate::linux::forget(&gone, cx);
     #[cfg(windows)]
-    crate::windows::forget(gone, cx);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    let _ = (gone, cx);
+    crate::windows::forget(&gone, cx);
+    let removed = cx.default_global::<Unseen>().0.forget(gone);
+    if !removed.is_empty() {
+        #[cfg(target_os = "macos")]
+        crate::user_notifications::remove(&removed);
+        update_badge(cx);
+    }
 }
 
-/// Clears alerts when the user returns to tern or changes how tern notifies.
+/// Changing notification mode discards all previous desktop notifications.
 pub fn seen(cx: &mut App) {
+    forget(|_| true, cx);
     #[cfg(target_os = "macos")]
-    {
-        update_badge(cx, Badge::seen);
-        crate::user_notifications::clear();
-    }
-    #[cfg(target_os = "linux")]
-    crate::linux::forget(|_| true, cx);
-    #[cfg(windows)]
-    crate::windows::forget(|_| true, cx);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    let _ = cx;
+    crate::user_notifications::clear();
 }
 
 /// Attaches the main window's native notification badge.
@@ -309,12 +318,14 @@ pub fn attach_main_window(window: &Window) {
     let _ = window;
 }
 
-#[cfg(target_os = "macos")]
-fn update_badge(cx: &mut App, change: impl FnOnce(&mut Badge) -> bool) {
-    let unseen = &mut cx.default_global::<Unseen>().0;
-    if change(unseen) {
-        crate::dock::set_badge(unseen.label().as_deref());
-    }
+fn update_badge(cx: &App) {
+    let badge = &cx.global::<Unseen>().0;
+    #[cfg(target_os = "macos")]
+    crate::dock::set_badge(badge.label().as_deref());
+    #[cfg(windows)]
+    crate::windows::badge::update(badge.count());
+    #[cfg(target_os = "linux")]
+    crate::linux::update_badge(badge.count(), cx);
 }
 
 /// Starts hearing of clicks on notifications, and returns those clicked, by

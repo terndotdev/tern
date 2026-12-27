@@ -25,10 +25,10 @@ use jiff::{SignedDuration, Timestamp};
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
-use tern_core::shell::is_snoozed;
+use tern_core::shell::{is_settled, is_snoozed};
 use tern_core::{Shell, is_usage_limited, waits_on_background_work};
 
-use workflows::Need;
+use workflows::{Need, News};
 
 /// How long a completion stays held back once the work the thread waited on
 /// ended. The run that work wakes can start a moment later, and tells instead.
@@ -82,6 +82,10 @@ struct Observation {
     attention: Option<(AlertKind, String)>,
     /// Whether the attention key names a request, which announces once.
     request: bool,
+    /// The read mark covers the latest request or completion. An older
+    /// visit in flight must not retire a newer banner.
+    read: bool,
+    settled: bool,
     /// When the latest run completed, if the thread is done with it.
     completed_at: Option<Timestamp>,
     /// When the latest run completed, if the thread waits on work it left.
@@ -94,7 +98,19 @@ impl Observation {
             .then(|| thread.latest_run_completed_at.as_deref()?.parse().ok())
             .flatten();
         let waits = waits_on_background_work(thread);
+        let at = thread
+            .pending_runtime_request
+            .as_ref()
+            .map(|request| request.created_at.as_str())
+            .or(thread.latest_run_completed_at.as_deref())
+            .unwrap_or(&thread.updated_at);
         let quiet = Self {
+            read: thread
+                .last_visited_at
+                .as_ref()
+                .and_then(|visit| visit.as_deref())
+                .is_some_and(|visit| visit >= at),
+            settled: is_settled(thread),
             attention: None,
             request: false,
             completed_at: None,
@@ -184,16 +200,36 @@ impl Notifier {
     /// for the first time only set the baseline, so connecting raises none.
     /// [`Self::due`] says when to observe again with no change.
     pub fn observe(&mut self, shell: &Shell, now: Timestamp) -> Vec<Alert> {
-        let mut alerts = Vec::new();
+        self.news(shell, now).alerts
+    }
+
+    /// Includes alerts to retire, even when a different client marked the
+    /// thread read, answered it, settled it or removed it.
+    pub fn news(&mut self, shell: &Shell, now: Timestamp) -> News {
+        let mut news = News::default();
         let previous = std::mem::take(&mut self.previous);
         let mut next = HashMap::new();
         // Subagents and side chats tell their parent's view, not the user.
-        for thread in shell.threads.iter().filter(|t| t.lineage.is_listed()) {
+        for thread in shell
+            .threads
+            .iter()
+            .filter(|t| t.lineage.is_listed() && t.archived_at.is_none())
+        {
             let observation = Observation::of(thread);
             let prior = previous.get(&thread.id);
             let snoozed = snoozed_for(thread, observation.completed_at, now);
-            if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed, now) {
-                alerts.push(Alert {
+            if prior.is_some_and(|before| {
+                (!before.read && observation.read)
+                    || (!before.settled && observation.settled)
+                    || (before.request && !observation.request)
+            }) {
+                news.settled.push(About::Thread(thread.id.clone()));
+            }
+            if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed, now)
+                && !observation.settled
+                && !observation.read
+            {
+                news.alerts.push(Alert {
                     about: About::Thread(thread.id.clone()),
                     kind,
                     body: thread.title.clone(),
@@ -205,8 +241,14 @@ impl Notifier {
         self.handled.retain(|id, _| next.contains_key(id));
         self.released.retain(|id, _| next.contains_key(id));
         self.attended.retain(|id, _| next.contains_key(id));
+        news.settled.extend(
+            previous
+                .into_keys()
+                .filter(|id| !next.contains_key(id))
+                .map(About::Thread),
+        );
         self.previous = next;
-        alerts
+        news
     }
 
     /// When the first completion still held back is due.
@@ -341,6 +383,45 @@ mod tests {
             kind: kind.into(),
             created_at: "2026-11-30T05:00:00Z".into(),
         });
+    }
+
+    #[test]
+    fn a_late_visit_does_not_clear_a_newer_alert_but_a_read_or_settle_does() {
+        let mut shell = shell();
+        let about = About::Thread(shell.threads[0].id.clone());
+        let mut notifier = Notifier::default();
+        notifier.news(&shell, now());
+        complete(&mut shell, "2026-11-30T05:59:00Z");
+        assert_eq!(notifier.news(&shell, now()).alerts.len(), 1);
+        shell.threads[0].last_visited_at = Some(Some("2026-11-30T05:58:00Z".into()));
+        assert_eq!(notifier.news(&shell, now()), News::default());
+        shell.threads[0].last_visited_at = Some(Some("2026-11-30T05:59:00Z".into()));
+        assert_eq!(notifier.news(&shell, now()).settled, [about.clone()]);
+        assert_eq!(notifier.news(&shell, now()), News::default());
+
+        complete(&mut shell, "2026-11-30T06:00:00Z");
+        assert_eq!(notifier.news(&shell, now()).alerts.len(), 1);
+        shell.threads[0].settled_override = Some(tern_protocol::shell::SettledOverride::Settled);
+        assert_eq!(notifier.news(&shell, now()).settled, [about]);
+    }
+
+    #[test]
+    fn answering_archiving_or_deleting_retires_the_threads_alert() {
+        for action in ["answer", "archive", "delete"] {
+            let mut shell = shell();
+            let about = About::Thread(shell.threads[0].id.clone());
+            let mut notifier = Notifier::default();
+            notifier.news(&shell, now());
+            ask(&mut shell, "user_input", "one");
+            assert_eq!(notifier.news(&shell, now()).alerts.len(), 1);
+            match action {
+                "answer" => shell.threads[0].pending_runtime_request = None,
+                "archive" => shell.threads[0].archived_at = Some(now().to_string()),
+                _ => shell.threads.clear(),
+            }
+            assert_eq!(notifier.news(&shell, now()).settled, [about]);
+            assert_eq!(notifier.news(&shell, now()), News::default());
+        }
     }
 
     #[test]

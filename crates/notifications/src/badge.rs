@@ -1,4 +1,4 @@
-//! The count on tern's Dock icon: the threads with a macOS notification the
+//! The count on tern's app icon: the threads with a desktop notification the
 //! user has not seen yet, and the questions and pauses of workflow runs that
 //! have one.
 //!
@@ -6,7 +6,7 @@
 //! notifications, one per thread tag, and hands their number to
 //! `setNotificationBadge`, which `apps/desktop/src/ipc/methods/notificationBadge.ts`
 //! puts on the Dock. A thread counts once however many notifications it
-//! sent, and the count clears when the user comes back to the app.
+//! sent, and leaves the count when the user sees that thread.
 
 use std::collections::BTreeSet;
 
@@ -22,8 +22,12 @@ impl Badge {
         self.0.insert(key.to_owned())
     }
 
-    /// Clears the count, as when the user comes back to tern or changes the
-    /// notification mode. Whether the count changed.
+    /// Whether this thread or workflow need still has an unseen alert.
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains(key)
+    }
+
+    /// Clears the count when the notification mode changes.
     pub fn seen(&mut self) -> bool {
         let changed = !self.0.is_empty();
         self.0.clear();
@@ -65,12 +69,35 @@ mod tests {
     }
 
     #[test]
-    fn coming_back_clears_the_count() {
+    fn changing_mode_clears_the_count() {
         let mut badge = Badge::default();
         assert!(!badge.seen());
         badge.notified("ws://a#1");
         assert!(badge.seen());
         assert_eq!(badge.label(), None);
+    }
+
+    #[test]
+    fn visiting_one_run_removes_its_needs_but_keeps_other_runs_and_threads() {
+        use crate::present::DismissToasts;
+        let mut badge = Badge::default();
+        for key in [
+            "a#1",
+            "b#1",
+            "a#workflow#1#question:x",
+            "a#workflow#1#question:y",
+            "a#workflow#10#paused:z",
+        ] {
+            badge.notified(key);
+        }
+        let run = DismissToasts::Run("a#workflow#1".into());
+        assert_eq!(badge.forget(|key| run.matches(key)).len(), 2);
+        assert_eq!(badge.count(), 3);
+        assert!(badge.contains("a#workflow#10#paused:z"));
+        badge.forget(|key| key == "a#1");
+        assert!(!badge.contains("a#1"));
+        assert!(badge.contains("b#1"));
+        assert_eq!(badge.count(), 2);
     }
 
     #[test]
