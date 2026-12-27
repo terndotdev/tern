@@ -333,28 +333,6 @@ pub fn interrupt(
     .caused_by(cause)
 }
 
-/// `ProviderAdapterInterruptTimeoutError`.
-pub fn interrupt_timeout(
-    driver: &str,
-    provider_thread_id: &str,
-    provider_turn_id: &str,
-    timeout_ms: u64,
-) -> Tagged {
-    Tagged::new(
-        "ProviderAdapterInterruptTimeoutError",
-        format!(
-            "The {driver} provider did not confirm stopping turn {provider_turn_id} within {timeout_ms} ms."
-        ),
-        json!({
-            "driver": driver,
-            "providerThreadId": provider_thread_id,
-            "providerTurnId": provider_turn_id,
-            "timeoutMs": timeout_ms,
-        }),
-        None,
-    )
-}
-
 /// `ProviderAdapterSessionStoppedError`: no running session owns the thread.
 pub fn session_stopped(driver: &str) -> Tagged {
     Tagged::new(

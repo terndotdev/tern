@@ -428,9 +428,12 @@ impl Session {
         self.lock().loading_session_id = Some(session_id.to_owned());
         let activated = async {
             if !can_load && !can_resume {
-                return Err(errors::protocol(
+                // The reason has the server start the thread anew (`abandons_conversation`).
+                return Err(errors::protocol_with(
                     self.driver,
                     format!("ACP driver cannot load or resume session {session_id}"),
+                    Some("session_lost"),
+                    None,
                 )
                 .into());
             }

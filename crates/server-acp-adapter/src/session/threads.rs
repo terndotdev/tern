@@ -7,17 +7,22 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tern_server_acp_core::errors::{self, Failure};
 use tern_server_acp_core::rpc::AcpError;
+use tern_server_acp_core::runtime::CANCEL_TIMEOUT;
 use tern_server_provider::AdapterError;
 
-use super::finalize::TurnEnd;
+use super::finalize::{FinalizeOptions, TurnEnd};
 use super::follow::with_usage_limit;
 use super::replace::NewThread;
 use super::state::{PendingAnswer, Snapshot};
 use super::turn::{native_session_id, use_provider_thread_identity};
 use super::{Session, now};
 
-/// `ACP_STOP_CONFIRM_TIMEOUT_MS`.
-const STOP_CONFIRM_TIMEOUT_MS: u64 = 10_000;
+/// `ACP_STOP_CONFIRM_TIMEOUT_MS`: how long a Stop waits for the turn to end once the agent was told
+/// to cancel it, before the agent is stopped.
+const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a Stop waits to hand the agent its cancel: for the prompt to go out, then, with an
+/// agent that is waited for, for the prompt to end.
+const CANCEL_DEADLINE: Duration = Duration::from_secs(2 * CANCEL_TIMEOUT.as_secs());
 /// How long the session's end waits for `session/close`.
 const CLOSE_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -239,12 +244,10 @@ impl Session {
         }))
     }
 
-    /// `interruptTurn`: Stop cancels the prompt and waits until the turn ends.
+    /// `interruptTurn`: Stop cancels the prompt and waits until the turn ends. An agent that does
+    /// not end it in time is stopped, and the turn ends without it, where upstream leaves the turn
+    /// open: an open turn would refuse every later one.
     pub(crate) async fn interrupt_turn(&self, input: Value) -> Result<Value, AdapterError> {
-        let provider_thread_id = input["providerThread"]["id"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
         let provider_turn_id = input["providerTurnId"]
             .as_str()
             .unwrap_or_default()
@@ -285,32 +288,76 @@ impl Session {
         let (mut completed, soft) = completed;
         let cancelled = match self.runtime() {
             Ok(_) if soft => Ok(()),
-            Ok(runtime) => runtime.cancel().await.map_err(Failure::from),
+            Ok(runtime) => match tokio::time::timeout(CANCEL_DEADLINE, runtime.cancel()).await {
+                Ok(cancelled) => cancelled.map_err(Failure::from),
+                Err(_) => Err(errors::protocol(
+                    self.driver,
+                    "The ACP agent did not take the cancel in time",
+                )
+                .into()),
+            },
             Err(error) => Err(error),
         };
         if let Err(cause) = cancelled {
-            return Err(errors::interrupt(
-                self.driver,
-                &provider_thread_id,
-                &provider_turn_id,
-                &cause,
-            )
-            .into_adapter_error());
+            // A turn whose prompt the cancel failed ends all the same.
+            tracing::warn!(
+                driver = self.driver,
+                provider_turn_id = provider_turn_id.as_str(),
+                cause = %cause.encode(),
+                "the ACP agent did not take the cancel"
+            );
         }
-        let stopped = tokio::time::timeout(
-            Duration::from_millis(STOP_CONFIRM_TIMEOUT_MS),
-            completed.wait_for(|done| *done),
+        let ended = tokio::time::timeout(
+            STOP_CONFIRM_TIMEOUT,
+            completed.wait_for(|completed| *completed),
         )
-        .await;
-        match stopped {
-            Ok(_) => Ok(Value::Null),
-            Err(_) => Err(errors::interrupt_timeout(
-                self.driver,
-                &provider_thread_id,
-                &provider_turn_id,
-                STOP_CONFIRM_TIMEOUT_MS,
-            )
-            .into_adapter_error()),
+        .await
+        .is_ok();
+        if !ended {
+            tracing::warn!(
+                driver = self.driver,
+                provider_turn_id = provider_turn_id.as_str(),
+                "the ACP agent did not confirm the Stop in time; stopping it"
+            );
+            self.stop_agent_of(&provider_turn_id).await;
+        }
+        Ok(Value::Null)
+    }
+
+    /// Ends a turn its agent did not end on a Stop, under the transition permit: the agent is
+    /// stopped, the turn ends as interrupted, and the next one starts a new agent.
+    async fn stop_agent_of(&self, provider_turn_id: &str) {
+        let retired = {
+            let mut state = self.lock();
+            let open = state
+                .active_turn
+                .as_ref()
+                .is_some_and(|turn| turn.provider_turn_id == provider_turn_id);
+            if !open {
+                return;
+            }
+            self.retire_runtime(&mut state)
+        };
+        {
+            // The turn's subagents read their last transcripts off the lock first.
+            let _reads = self.read_turn_end().await;
+            let mut state = self.lock();
+            // A session the agent cannot open again is lost with it, so the thread is handed over
+            // to a new one.
+            let reopens = self
+                .negotiated
+                .get()
+                .is_some_and(|negotiated| negotiated.can_load || negotiated.can_resume);
+            let options = FinalizeOptions {
+                thread_disposition: (!reopens).then(|| "broken".to_owned()),
+                ..FinalizeOptions::default()
+            };
+            self.finalize_turn_with(&mut state, TurnEnd::Interrupted, None, options);
+            // What earlier turns left running in the agent ended with it.
+            self.runtime_terminated(&mut state);
+        }
+        if let Some(runtime) = retired {
+            runtime.close().await;
         }
     }
 
