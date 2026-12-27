@@ -16,7 +16,7 @@ mod windows;
 use gpui_kit::{App, NativeView, Window};
 use tern_preview::host::{HostEvents, WebView};
 
-/// For `tests/mac_title_bar.rs`, which puts one in a window of its own.
+/// For `tests/mac_web_view.rs`, which puts one in a window of its own.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
 pub use mac::page_view;
@@ -63,6 +63,17 @@ pub enum Shows {
 }
 
 impl Shows {
+    /// Whether a pinch makes all that it shows larger, as in a browser, where
+    /// nothing but the page is there to be made larger. A page among the text
+    /// of the conversation looks like part of it, so it keeps its size.
+    #[cfg(target_os = "macos")]
+    fn grows(self) -> bool {
+        match self {
+            Self::Tab | Self::WholeWindow => true,
+            Self::Conversation | Self::Unseen => false,
+        }
+    }
+
     /// Where its pages keep what they store, such as cookies.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn storage(self) -> Storage {

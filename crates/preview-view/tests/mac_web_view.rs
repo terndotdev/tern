@@ -1,24 +1,32 @@
-//! A page scrolled up under an opaque title bar, as the window has in full
-//! screen on macOS, moves with its frame (#1416).
+//! The web view of a page on macOS: a page scrolled up under an opaque title
+//! bar, as the window has in full screen, moves with its frame (#1416), and a
+//! pinch leaves a page in the conversation its size (#1606).
 //!
 //! AppKit's views live on the main thread, where the test harness runs no
-//! test, so this one has no harness and answers cargo and cargo-nextest
-//! itself. Its window is never shown.
+//! test, so these have no harness and answer cargo and cargo-nextest
+//! themselves. Their window is never shown.
 //!
-//! AppKit and WebKit are Objective-C APIs, so this needs `unsafe`. Every
+//! AppKit and WebKit are Objective-C APIs, so these need `unsafe`. Every
 //! block says what it relies on.
 #![cfg_attr(target_os = "macos", allow(unsafe_code))]
 
 #[cfg(target_os = "macos")]
 fn main() -> Result<(), &'static str> {
-    let asked = |flag: &str| std::env::args().any(|arg| arg == flag);
-    if asked("--list") {
-        if !asked("--ignored") {
-            println!("page_under_an_opaque_title_bar_moves_with_its_frame: test");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let asked = |flag: &str| args.iter().any(|arg| arg == flag);
+    let named: Vec<_> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    for (name, test) in mac::TESTS {
+        let wanted = named.is_empty() || named.iter().any(|part| name.contains(part.as_str()));
+        if !wanted || asked("--ignored") {
+            continue;
         }
-        return Ok(());
+        if asked("--list") {
+            println!("{name}: test");
+        } else {
+            test()?;
+        }
     }
-    mac::page_under_an_opaque_title_bar_moves_with_its_frame()
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -33,7 +41,20 @@ mod mac {
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
-    use tern_preview_view::host::page_view;
+    use tern_preview_view::host::{Shows, page_view};
+
+    type Test = (&'static str, fn() -> Result<(), &'static str>);
+
+    pub const TESTS: [Test; 2] = [
+        (
+            "page_under_an_opaque_title_bar_moves_with_its_frame",
+            page_under_an_opaque_title_bar_moves_with_its_frame,
+        ),
+        (
+            "a_pinch_leaves_a_page_in_the_conversation_its_size",
+            a_pinch_leaves_a_page_in_the_conversation_its_size,
+        ),
+    ];
 
     /// How far WebKit pushed the page down in its view.
     fn pushed_down(view: &WKWebView) -> f64 {
@@ -61,7 +82,7 @@ mod mac {
         window
     }
 
-    pub fn page_under_an_opaque_title_bar_moves_with_its_frame() -> Result<(), &'static str> {
+    fn page_under_an_opaque_title_bar_moves_with_its_frame() -> Result<(), &'static str> {
         let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
         // A window needs the application first.
         let _app = NSApplication::sharedApplication(mtm);
@@ -79,7 +100,7 @@ mod mac {
                 &configuration,
             )
         };
-        let page = page_view(mtm);
+        let page = page_view(Shows::Conversation, mtm);
         // Both reach 400 points over the window's top, as a page does once
         // the conversation scrolled by as much.
         let scrolled = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 1000.));
@@ -100,6 +121,20 @@ mod mac {
         }
         assert!(pushed_down(&plain) >= 400.);
         assert_eq!(pushed_down(&page), 0.);
+        Ok(())
+    }
+
+    fn a_pinch_leaves_a_page_in_the_conversation_its_size() -> Result<(), &'static str> {
+        let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
+        for (shows, grows) in [
+            (Shows::Conversation, false),
+            (Shows::Tab, true),
+            (Shows::WholeWindow, true),
+        ] {
+            let page = page_view(shows, mtm);
+            // SAFETY: a WKWebView property, on the main thread.
+            assert_eq!(unsafe { page.allowsMagnification() }, grows, "{shows:?}");
+        }
         Ok(())
     }
 }

@@ -357,12 +357,21 @@ fn swipe(event: &NSEvent) -> Swipe {
 }
 
 impl PageView {
-    fn new(configuration: &WKWebViewConfiguration, mtm: MainThreadMarker) -> Retained<Self> {
+    /// A web view for what it `shows`.
+    fn new(
+        configuration: &WKWebViewConfiguration,
+        shows: Shows,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Placement::default());
         // SAFETY: WKWebView's designated initializer, with a new configuration.
         let this: Retained<Self> = unsafe {
             msg_send![super(this), initWithFrame: UNPLACED, configuration: configuration]
         };
+        // WebKit still gives the scripts of a page that does not grow the
+        // pinch, so a map that zooms with one goes on doing so.
+        // SAFETY: a WKWebView property, on the main thread.
+        unsafe { this.setAllowsMagnification(shows.grows()) };
         // WebKit pushes a page down by as much as its view reaches under an
         // opaque title bar, which the window has in full screen. A page in the
         // conversation scrolls up under it, and stood still on screen while
@@ -480,11 +489,11 @@ impl Delegate {
     }
 }
 
-/// A page's web view, in no window yet.
-pub fn page_view(mtm: MainThreadMarker) -> Retained<WKWebView> {
+/// The web view of a page for what it `shows`, in no window yet.
+pub fn page_view(shows: Shows, mtm: MainThreadMarker) -> Retained<WKWebView> {
     // SAFETY: a new configuration, on the main thread.
     let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-    PageView::new(&configuration, mtm).into_super()
+    PageView::new(&configuration, shows, mtm).into_super()
 }
 
 impl MacWebView {
@@ -509,7 +518,7 @@ impl MacWebView {
             }
             configuration
         };
-        let view = PageView::new(&configuration, mtm);
+        let view = PageView::new(&configuration, shows, mtm);
         // SAFETY: WKWebView methods taking the delegate, which `MacWebView`
         // keeps alive as long as the web view, and booleans. WebKit holds
         // its delegates weakly.
@@ -517,7 +526,6 @@ impl MacWebView {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             view.setAllowsBackForwardNavigationGestures(true);
-            view.setAllowsMagnification(true);
         }
         // Safari's Web Inspector can open the page, as a browser's dev tools,
         // on macOS 13.3 and later.
