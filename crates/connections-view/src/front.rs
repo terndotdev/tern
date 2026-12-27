@@ -1,15 +1,21 @@
 //! `tern-server`, the server tern runs on this Mac: the route each followed
 //! server's backend dials, starting the server for this Mac's entry and
-//! starting it again when it stops, and the setting that changes how it
-//! runs. What to do is decided in `tern_connections::front`.
+//! starting it again when it stops, looking for the Node it needs, and the
+//! setting that changes how it runs. What to do is decided in
+//! `tern_connections::front`, and what the lack of Node does to the window in
+//! `tern_connections::node_lock`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use tern_backend::Route;
 use tern_connections::front::{self as decide, Front, Own, Plan, Situation};
 use tern_connections::local_server::{self, Restarts};
+use tern_connections::node::{self, Found, NoNode};
+use tern_connections::node_lock;
+use tern_connections::servers::ServerKey;
 use tern_core::dirs;
 use tokio::sync::{oneshot, watch};
 
@@ -31,6 +37,12 @@ struct Entry {
     route: watch::Sender<Route>,
     front: Option<Front>,
     restarts: Restarts,
+    /// Why the last look for Node found none to use. It stays while tern looks
+    /// again, so the window changes only once tern knows better.
+    no_node: Option<NoNode>,
+    /// Whether a look for Node is under way, or waits for the server's next
+    /// start.
+    looking: bool,
     /// Starts the server, then waits for it to exit. Dropped, it stops
     /// waiting.
     _task: Option<Task<()>>,
@@ -47,7 +59,12 @@ pub fn route<H: Host>(origin: &str, cx: &mut Context<H>) -> watch::Receiver<Rout
     let state = cx.global_mut::<FrontState>();
     state.node_path.get_or_insert(node_path);
     if let Some(entry) = state.entries.get(origin) {
-        return entry.route.subscribe();
+        let receiver = entry.route.subscribe();
+        if entry.no_node.is_some() && !entry.looking {
+            // Added again: Node may have come since tern last looked.
+            decide_route(origin.to_owned(), Duration::ZERO, cx);
+        }
+        return receiver;
     }
     let (route, receiver) = watch::channel(Route::Deciding);
     state.entries.insert(
@@ -56,6 +73,8 @@ pub fn route<H: Host>(origin: &str, cx: &mut Context<H>) -> watch::Receiver<Rout
             route,
             front: None,
             restarts: Restarts::default(),
+            no_node: None,
+            looking: false,
             _task: None,
         },
     );
@@ -63,18 +82,21 @@ pub fn route<H: Host>(origin: &str, cx: &mut Context<H>) -> watch::Receiver<Rout
     receiver
 }
 
+/// What tern knows of the server at `origin` when it opens a connection to it.
+fn situation<'a>(origin: &'a str, cx: &App) -> Situation<'a> {
+    Situation {
+        overridden: std::env::var_os("TERN_SERVER").is_some(),
+        origin,
+        home_port: local_server::home_port(prefs::get(cx).local_port),
+    }
+}
+
 /// Starts tern's server for the entry at `origin` when it is this Mac's,
 /// after `delay`, and routes its backend.
 fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
-    let situation_port = local_server::home_port(prefs::get(cx).local_port);
     let node_path = prefs::get(cx).node_path;
     let key = origin.clone();
-    let plan = decide::plan(&Situation {
-        overridden: std::env::var_os("TERN_SERVER").is_some(),
-        origin: &origin,
-        home_port: situation_port,
-    });
-    if plan == Plan::Direct {
+    if decide::plan(&situation(&origin, cx)) == Plan::Direct {
         set_route(&key, Route::Direct, cx);
         return;
     }
@@ -82,13 +104,17 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
         if !delay.is_zero() {
             cx.background_executor().timer(delay).await;
         }
+        let found = cx
+            .background_executor()
+            .spawn(async move { node::find(node_path.as_deref()) })
+            .await;
+        let Ok(Some(node)) = this.update(cx, |this, cx| looked(this, &key, found, cx)) else {
+            return;
+        };
         let (exits, exited) = oneshot::channel();
-        let no_node = this
-            .update(cx, |_, cx| t(cx).own_no_node)
-            .unwrap_or_default();
         let started = cx
             .background_executor()
-            .spawn(async move { start_own(node_path, no_node, exits) })
+            .spawn(async move { start_own(node, exits) })
             .await;
         let started_at = Instant::now();
         let ready = this.update(cx, |this, cx| match started {
@@ -132,7 +158,81 @@ fn decide_route<H: Host>(origin: String, delay: Duration, cx: &mut Context<H>) {
         });
     });
     if let Some(entry) = cx.global_mut::<FrontState>().entries.get_mut(&origin) {
+        entry.looking = true;
         entry._task = Some(task);
+    }
+    cx.notify();
+}
+
+/// Takes in what a look for Node came to for the server at `origin`, and
+/// returns the Node to start it with. Without one the server is down, and the
+/// window locks unless tern follows another server, where a notice says why
+/// this one is missing.
+fn looked<H: Host>(
+    this: &mut H,
+    origin: &str,
+    found: Result<Found, NoNode>,
+    cx: &mut Context<H>,
+) -> Option<PathBuf> {
+    let (node, no_node) = match found {
+        Ok(found) => (Some(found.path), None),
+        Err(no_node) => (None, Some(no_node)),
+    };
+    let entry = cx.global_mut::<FrontState>().entries.get_mut(origin)?;
+    entry.looking = false;
+    let before = std::mem::replace(&mut entry.no_node, no_node.clone());
+    if no_node.is_some() {
+        set_route(origin, Route::Down, cx);
+    }
+    let locked = this.sync_node_lock(cx);
+    if no_node.is_none() {
+        this.withdraw_notice(&no_node_notice(cx));
+    } else if !locked && before != no_node {
+        // Said once, not each time tern looks again in vain.
+        this.show_notice(no_node_notice(cx));
+    }
+    cx.notify();
+    node
+}
+
+/// The notice of a server on this computer that has no Node to run with, while
+/// another one keeps tern open.
+pub fn no_node_notice(cx: &App) -> SharedString {
+    let t = t(cx);
+    (t.own_not_started)(t.own_no_node).into()
+}
+
+/// Why tern holds itself to its start screen, following the servers at
+/// `followed`, or `None` while it does not.
+pub fn node_lock<'a>(followed: impl Iterator<Item = &'a str>, cx: &App) -> Option<NoNode> {
+    let state = cx.try_global::<FrontState>()?;
+    let no_node = state.entries.values().find_map(|e| e.no_node.as_ref());
+    let followed = followed.map(|origin| situation(origin, cx));
+    node_lock::locks(no_node, followed).then(|| no_node.cloned())?
+}
+
+/// Whether tern looks for Node now.
+pub fn is_looking(cx: &App) -> bool {
+    cx.try_global::<FrontState>()
+        .is_some_and(|state| state.entries.values().any(|entry| entry.looking))
+}
+
+/// Looks for Node again where there was none to use, such as after the user
+/// installed it, and starts the server that waits for it. Does nothing while
+/// tern has a Node or looks already.
+pub fn look_again<H: Host>(this: &H, cx: &mut Context<H>) {
+    let Some(state) = cx.try_global::<FrontState>() else {
+        return;
+    };
+    let waiting: Vec<String> = state
+        .entries
+        .iter()
+        .filter(|(_, entry)| entry.no_node.is_some() && !entry.looking)
+        .map(|(origin, _)| origin.clone())
+        .filter(|origin| this.follows(&ServerKey(origin.clone())))
+        .collect();
+    for origin in waiting {
+        decide_route(origin, Duration::ZERO, cx);
     }
 }
 
@@ -142,22 +242,14 @@ fn set_route(origin: &str, route: Route, cx: &mut App) {
     }
 }
 
-/// Starts tern's server on its folder, with the Node the user chose or the
-/// one found. Blocks.
+/// Starts tern's server on its folder, with `node` for the agents. Blocks.
 fn start_own(
-    node_path: Option<String>,
-    no_node: &str,
+    node: PathBuf,
     exits: oneshot::Sender<String>,
 ) -> Result<(Front, String, String), String> {
     let exe = std::env::current_exe().map_err(|_| "tern's own path is unknown".to_owned())?;
     let binary =
         decide::binary_beside(&exe).ok_or_else(|| "tern's own path is unknown".to_owned())?;
-    let node = match node_path.as_deref() {
-        Some(chosen) => tern_connections::node::chosen_path(chosen),
-        None => tern_connections::node::locate(None),
-    }
-    .filter(|node| tern_connections::node::check(node).is_ok())
-    .ok_or_else(|| no_node.to_owned())?;
     let own = Own {
         base_dir: decide::own_dir().ok_or_else(|| dirs::UNKNOWN.to_owned())?,
         node,

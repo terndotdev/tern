@@ -51,6 +51,15 @@ pub struct Text {
     pub own_stopped: fn(&str, &str) -> String,
     /// No Node to run tern's server.
     pub own_no_node: &'static str,
+    /// The start screen while the lack of Node holds tern to it.
+    pub lock_title: &'static str,
+    pub lock_help: &'static str,
+    pub lock_download: &'static str,
+    pub lock_download_url: &'static str,
+    pub lock_settings: &'static str,
+    pub lock_look_again: &'static str,
+    /// Why the settings open only on Local server meanwhile.
+    pub lock_other_settings: &'static str,
     pub add_project: &'static str,
     pub add_project_prompt: &'static str,
     /// The folder browser's button to the folder above.
@@ -125,6 +134,16 @@ static EN: Text = Text {
         format!("tern's server on {computer} keeps stopping ({status}). Its log is in {log}.")
     },
     own_no_node: "Node isn't installed or is too old. Install Node 18.14 or later, or choose it under ‘Local server’ in Settings",
+    lock_title: "tern needs Node.js",
+    lock_help: mac_or(
+        "Starting tern's server on this Mac takes Node.js 18.14 or later. Install it, or choose where it is. tern checks again when you come back to it.",
+        "Starting tern's server on this computer takes Node.js 18.14 or later. Install it, or choose where it is. tern checks again when you come back to it.",
+    ),
+    lock_download: "Download Node.js",
+    lock_download_url: "https://nodejs.org/en/download",
+    lock_settings: "Local server settings",
+    lock_look_again: "Check again",
+    lock_other_settings: "The other settings open once tern finds Node.js 18.14 or later.",
     add_project: "Add project",
     add_project_prompt: "Add",
     folder_up: "Enclosing folder",
@@ -230,6 +249,16 @@ static KO: Text = Text {
         format!("{computer}의 tern 서버가 계속 멈춰요({status}). 로그는 {log}에 있어요.")
     },
     own_no_node: "Node가 없거나 너무 오래된 버전이에요. Node 18.14 이상을 설치하거나 설정의 ‘로컬 서버’에서 위치를 선택하세요",
+    lock_title: "Node.js가 필요해요",
+    lock_help: mac_or(
+        "이 Mac에서 tern 서버를 시작하려면 Node.js 18.14 이상이 필요해요. Node.js를 설치하거나 위치를 선택하세요. 설치한 뒤 tern으로 돌아오면 자동으로 다시 확인해요.",
+        "이 컴퓨터에서 tern 서버를 시작하려면 Node.js 18.14 이상이 필요해요. Node.js를 설치하거나 위치를 선택하세요. 설치한 뒤 tern으로 돌아오면 자동으로 다시 확인해요.",
+    ),
+    lock_download: "Node.js 다운받기",
+    lock_download_url: "https://nodejs.org/ko/download",
+    lock_settings: "로컬 서버 설정",
+    lock_look_again: "다시 확인",
+    lock_other_settings: "tern이 Node.js 18.14 이상을 찾으면 다른 설정도 열 수 있어요.",
     add_project: "프로젝트 추가",
     add_project_prompt: "추가",
     folder_up: "상위 폴더",
@@ -278,6 +307,7 @@ mod tests {
                 t.local_pair_refused.to_owned(),
                 (t.own_not_started)("no port"),
                 (t.own_stopped)("1", "server.log"),
+                t.lock_help.to_owned(),
             ] {
                 assert!(line.contains(computer), "{line}");
             }

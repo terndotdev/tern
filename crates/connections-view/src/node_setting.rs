@@ -1,15 +1,18 @@
 //! The Node path setting under Local server: the path as typed, the Node it
 //! finds to run tern's server, and choosing one.
 
+use std::path::Path;
+
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use tern_connections::node::{self, NodeError};
+use tern_connections::node::{self, Found, NoNode, NodeError};
 use tern_core::cli::CheckError;
+use tern_core::dirs;
 use tern_ui::look::{self, PathSetting};
 
 use crate::prefs;
-use crate::text::t;
+use crate::text::{Text, t};
 
 /// Asks for the node command and keeps the one chosen.
 fn choose(cx: &mut App) {
@@ -31,14 +34,18 @@ fn choose(cx: &mut App) {
     .detach();
 }
 
-/// What checking Node found.
-enum NodeCheck {
-    Checking,
-    /// Its version, at its path.
-    Found(String, String),
-    Failed(String, NodeError),
-    /// Nothing chosen, and nothing found automatically.
-    NotFound,
+/// What looking for Node came to, or `None` while tern looks.
+type NodeCheck = Option<Result<Found, NoNode>>;
+
+/// Why a Node at a path does not do, in words.
+pub(crate) fn unfit(path: &Path, error: &NodeError, t: &Text) -> String {
+    let path = dirs::shown(path);
+    match error {
+        NodeError::TooOld(version) => (t.node_too_old)(version, &path),
+        NodeError::Check(CheckError::Missing) => (t.cli_failed)(&path, t.cli_missing),
+        NodeError::Check(CheckError::NotExecutable) => (t.cli_failed)(&path, t.cli_not_executable),
+        NodeError::Check(CheckError::Failed(error)) => (t.cli_failed)(&path, error),
+    }
 }
 
 /// The setting, over the path in [`prefs`].
@@ -49,7 +56,7 @@ pub struct NodeSetting {
     checked: Option<Option<String>>,
     check: NodeCheck,
     _check_task: Option<Task<()>>,
-    _changes: [Subscription; 2],
+    _changes: [Subscription; 3],
 }
 
 impl NodeSetting {
@@ -74,12 +81,19 @@ impl NodeSetting {
             this.check(window, cx);
             cx.notify();
         });
+        // The user may have installed Node outside tern meanwhile. A path
+        // being typed stays as it is.
+        let returned = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && matches!(this.check, Some(Err(_))) {
+                this.look(cx);
+            }
+        });
         let mut setting = Self {
             path,
             checked: None,
-            check: NodeCheck::Checking,
+            check: None,
             _check_task: None,
-            _changes: [typing, changed],
+            _changes: [typing, changed, returned],
         };
         setting.check(window, cx);
         setting
@@ -95,33 +109,26 @@ impl NodeSetting {
         self.checked = Some(chosen.clone());
         let typed = self.path.read(cx).value().to_string();
         if typed.trim() != chosen.as_deref().unwrap_or_default() {
-            let value = chosen.clone().unwrap_or_default();
+            let value = chosen.unwrap_or_default();
             self.path
                 .update(cx, |input, cx| input.set_value(value, window, cx));
         }
-        self.check = NodeCheck::Checking;
-        let check = cx.background_spawn(async move {
-            let path = match chosen {
-                Some(chosen) => node::chosen_path(&chosen),
-                None => node::locate(None),
-            };
-            let Some(path) = path else {
-                return NodeCheck::NotFound;
-            };
-            let shown = path.to_string_lossy().into_owned();
-            match node::check(&path) {
-                Ok(version) => NodeCheck::Found(shown, version),
-                Err(error) => NodeCheck::Failed(shown, error),
-            }
-        });
+        self.check = None;
+        self.look(cx);
+        cx.notify();
+    }
+
+    /// Looks for the Node, showing what the last look came to until then.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let chosen = prefs::get(cx).node_path;
+        let check = cx.background_spawn(async move { node::find(chosen.as_deref()) });
         self._check_task = Some(cx.spawn(async move |this, cx| {
             let result = check.await;
             let _ = this.update(cx, |this, cx| {
-                this.check = result;
+                this.check = Some(result);
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 }
 
@@ -130,22 +137,13 @@ impl Render for NodeSetting {
         let t = t(cx);
         let theme = cx.theme();
         let status: (SharedString, Hsla) = match &self.check {
-            NodeCheck::Checking => (t.cli_checking.into(), theme.muted_foreground),
-            NodeCheck::Found(path, version) => {
-                ((t.node_found)(version, path).into(), theme.muted_foreground)
+            None => (t.cli_checking.into(), theme.muted_foreground),
+            Some(Ok(Found { path, version })) => {
+                let found = (t.node_found)(version, &dirs::shown(path));
+                (found.into(), theme.muted_foreground)
             }
-            NodeCheck::Failed(path, NodeError::TooOld(version)) => {
-                ((t.node_too_old)(version, path).into(), theme.danger)
-            }
-            NodeCheck::Failed(path, NodeError::Check(error)) => {
-                let error = match error {
-                    CheckError::Missing => t.cli_missing,
-                    CheckError::NotExecutable => t.cli_not_executable,
-                    CheckError::Failed(error) => error.as_str(),
-                };
-                ((t.cli_failed)(path, error).into(), theme.danger)
-            }
-            NodeCheck::NotFound => (t.node_none.into(), theme.warning),
+            Some(Err(NoNode::Unfit(path, error))) => (unfit(path, error, t).into(), theme.danger),
+            Some(Err(NoNode::NotFound)) => (t.node_none.into(), theme.warning),
         };
         look::path_setting(
             PathSetting {

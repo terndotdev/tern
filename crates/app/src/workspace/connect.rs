@@ -26,6 +26,20 @@ impl Host for Workspace {
         self.notice = Some(notice);
     }
 
+    fn withdraw_notice(&mut self, notice: &SharedString) {
+        if self.notice.as_ref() == Some(notice) {
+            self.notice = None;
+        }
+    }
+
+    fn sync_node_lock(&mut self, _: &mut Context<Self>) -> bool {
+        false
+    }
+
+    fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(window, cx);
+    }
+
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
         Workspace::connect(self, endpoint, cx);
     }

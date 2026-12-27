@@ -2,7 +2,7 @@
 //! workspace implements [`Host`]: it keeps the connect form's state and the
 //! servers it follows.
 
-use gpui_kit::{Context, SharedString};
+use gpui_kit::{Context, SharedString, Window};
 use tern_connections::servers::ServerKey;
 use tern_core::Endpoint;
 
@@ -18,6 +18,13 @@ pub trait Host: Sized + 'static {
     fn follows(&self, key: &ServerKey) -> bool;
     /// Shows `notice` above the window's content.
     fn show_notice(&mut self, notice: SharedString);
+    /// Takes `notice` away, if it is the one that shows.
+    fn withdraw_notice(&mut self, notice: &SharedString);
+    /// Has the window follow whether tern holds itself to its start screen
+    /// ([`crate::front::node_lock`]), and says whether it does.
+    fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool;
+    /// Opens the settings on the Node path.
+    fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Connects to `endpoint` and shows it.
     fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>);
     /// Follows `endpoint` beside the server on screen.
