@@ -32,11 +32,12 @@ impl Host for Workspace {
         }
     }
 
-    fn sync_node_lock(&mut self, _: &mut Context<Self>) -> bool {
-        false
+    fn sync_node_lock(&mut self, cx: &mut Context<Self>) -> bool {
+        Workspace::sync_node_lock(self, cx)
     }
 
     fn open_node_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While tern is locked, the settings open on it.
         self.open_settings(window, cx);
     }
 

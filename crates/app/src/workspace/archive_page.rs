@@ -90,9 +90,13 @@ impl Workspace {
         before
     }
 
-    /// Whether a page shows in place of the conversation.
+    /// Whether a page shows in place of the conversation, or the start screen
+    /// that tern is held to.
     pub(super) fn page_shows(&self) -> bool {
-        self.archive.is_some() || self.listing.is_some() || self.workflows.is_some()
+        self.archive.is_some()
+            || self.listing.is_some()
+            || self.workflows.is_some()
+            || self.node_lock.is_some()
     }
 }
 

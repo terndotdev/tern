@@ -31,7 +31,10 @@ impl Workspace {
         let key = |about: &About| key(from, about);
         let focus = self.focus_on(self.servers.is_active(from), cx);
         notify::show(alerts, key, &focus, cx);
-        toast::show(alerts, key, focus, self.usage.is_some(), cx);
+        // The start screen that tern is held to has nowhere for one to lead.
+        if self.node_lock.is_none() {
+            toast::show(alerts, key, focus, self.usage.is_some(), cx);
+        }
     }
 
     /// Tells of the threads of the server at `from` that finished or came to
