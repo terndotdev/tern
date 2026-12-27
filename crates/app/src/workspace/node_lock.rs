@@ -3,8 +3,8 @@
 //! `tern_connections::node_lock`, and `tern_connections_view::node_lock` draws
 //! what the start screen says.
 //!
-//! While it lasts the workspace draws the start screen, or the settings on
-//! Local server, and nothing else ([`Workspace::render_locked`]). The actions,
+//! While it lasts the workspace draws the start screen, or the settings on a
+//! section that takes no server, and nothing else ([`Workspace::render_locked`]). The actions,
 //! drops and fields of the rest are not in the window then, so no shortcut,
 //! menu item or press reaches them, and none needs a check of its own. What is
 //! heard without the window asks [`is_locked`]: the actions of `main`, the menu
@@ -22,8 +22,8 @@ pub(crate) struct NodeLock(bool);
 
 impl Global for NodeLock {}
 
-/// Whether nothing of tern works but its start screen and the Local server
-/// settings.
+/// Whether nothing of tern works but its start screen and the settings that
+/// take no server.
 pub(crate) fn is_locked(cx: &App) -> bool {
     cx.try_global::<NodeLock>().is_some_and(|lock| lock.0)
 }
@@ -52,7 +52,8 @@ impl Workspace {
     }
 
     /// Closes the pages, the panels and what shows over the window, for the
-    /// start screen to take their place. The Local server settings stay.
+    /// start screen to take their place. The settings stay on a section that
+    /// opens without Node.
     ///
     /// The thread on screen, what its composer holds and its panel with the
     /// files being edited are kept as they are, only not drawn, and show again
@@ -64,7 +65,7 @@ impl Workspace {
         self.usage_reset = None;
         self.focus_before_usage = None;
         if let Some((page, _)) = &self.settings
-            && !page.read(cx).shows_local_server()
+            && !page.read(cx).stays_without_node()
         {
             page.update(cx, |page, cx| page.leave(cx));
             self.settings = None;

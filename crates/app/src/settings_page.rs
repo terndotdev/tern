@@ -180,6 +180,26 @@ impl Section {
         Section::About,
     ];
 
+    /// The sections that open while tern is held to its start screen for want
+    /// of Node: where the Node path is, which shows first, and how tern looks
+    /// and the language it speaks, which take no server.
+    const WITHOUT_NODE: [Section; 2] = [Section::LocalServer, Section::Appearance];
+
+    /// Whether the section opens, `locked` saying whether tern is held to its
+    /// start screen. The list, what shows and whether the settings stay open
+    /// as tern locks all go by this.
+    fn opens(self, locked: bool) -> bool {
+        !locked || Self::WITHOUT_NODE.contains(&self)
+    }
+
+    /// The section, or the first one that opens in its place.
+    fn or_open(self, locked: bool) -> Section {
+        match self.opens(locked) {
+            true => self,
+            false => Self::WITHOUT_NODE[0],
+        }
+    }
+
     /// The sections there are, in the list and for the search. How workflows
     /// go shows only once the server runs them, which Labs turns on.
     fn offered(workflows: bool) -> impl Iterator<Item = Section> {
@@ -598,7 +618,11 @@ impl SettingsPage {
         });
         let lock = cx.observe_global_in::<workspace::NodeLock>(window, |this, window, cx| {
             if workspace::is_locked(cx) {
-                this.show_section(Section::LocalServer, window, cx);
+                // The section on screen stays as it is, without the search
+                // that may have found it, which is off now.
+                this.chosen = this.shown.unwrap_or(this.chosen).or_open(true);
+                this.search
+                    .update(cx, |search, cx| search.set_value("", window, cx));
             }
             cx.notify();
         });
@@ -638,9 +662,8 @@ impl SettingsPage {
                 .set_offset(point(px(0.), px(0.)));
             cx.notify();
         });
-        // The only section there is without Node.
         let chosen = match workspace::is_locked(cx) {
-            true => Section::LocalServer,
+            true => Section::WITHOUT_NODE[0],
             false => Section::Appearance,
         };
         Self {
@@ -833,9 +856,10 @@ impl SettingsPage {
         }
     }
 
-    /// Whether the Local server section is on screen, where the Node path is.
-    pub fn shows_local_server(&self) -> bool {
-        self.shown == Some(Section::LocalServer)
+    /// Whether the section on screen stays there while tern is held to its
+    /// start screen.
+    pub fn stays_without_node(&self) -> bool {
+        self.shown.is_some_and(|section| section.opens(true))
     }
 
     /// Ends what the page would leave behind, as it closes without the user.
@@ -948,8 +972,7 @@ impl SettingsPage {
                     )
                     .child(v_flex().gap_1().children(listed.into_iter().map(|section| {
                         let current = shown == Some(section);
-                        // Nothing else can be set while there is no Node.
-                        let works = !locked || section == Section::LocalServer;
+                        let works = section.opens(locked);
                         h_flex()
                             .id(section.title(cx))
                             .debug_selector(|| format!("settings-section-{section:?}"))
@@ -1287,7 +1310,8 @@ impl Render for SettingsPage {
             },
         );
         let found = search::find(&query, &searchable);
-        let shown = search::shown(self.chosen, &found);
+        let locked = workspace::is_locked(cx);
+        let shown = search::shown(self.chosen.or_open(locked), &found);
         self.shown = shown;
         self.performance.update(cx, |view, cx| {
             view.follow(shown == Some(Section::Performance), cx)
@@ -1364,6 +1388,7 @@ impl Render for SettingsPage {
                 (
                     Some(title),
                     v_flex()
+                        .debug_selector(|| format!("settings-shown-{section:?}"))
                         .w_full()
                         .max_w(px(CONTENT_WIDTH))
                         .px_8()
@@ -1384,12 +1409,9 @@ impl Render for SettingsPage {
                                             .child(help),
                                     )
                                     // Why the other sections are off.
-                                    .children(workspace::is_locked(cx).then(|| {
+                                    .children(locked.then(|| {
                                         let t = tern_connections_view::text::t(cx);
-                                        div()
-                                            .debug_selector(|| "settings-locked".into())
-                                            .text_xs()
-                                            .child(t.lock_other_settings)
+                                        div().text_xs().child(t.lock_other_settings)
                                     })),
                             )
                         })

@@ -1,10 +1,10 @@
 //! Without Node for the only server, which runs on this computer, nothing
-//! shows and nothing works but the start screen and the Local server
-//! settings, and what the user was doing is back once there is a Node.
+//! shows and nothing works but the start screen and the settings that take no
+//! server, and what the user was doing is back once there is a Node.
 
 use std::path::PathBuf;
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Action, Entity, TestAppContext, VisualTestContext, px, size};
 use tern_backend::{Backend, Event};
@@ -19,7 +19,7 @@ use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 
 use super::is_locked;
-use crate::prefs::{self, Language};
+use crate::prefs::{self, Appearance, Language};
 use crate::workspace::test_support::{self, FOLDER, SERVER};
 use crate::workspace::{Links, Workspace};
 
@@ -113,6 +113,7 @@ fn works(action: &dyn Action, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| window.is_action_available(action, cx))
 }
 
+/// Presses the section `name` in the settings' list.
 fn section(name: &str, cx: &mut VisualTestContext) {
     let selector: &'static str = format!("settings-section-{name}").leak();
     let at = cx.debug_bounds(selector).unwrap().center();
@@ -120,11 +121,26 @@ fn section(name: &str, cx: &mut VisualTestContext) {
     draw(cx);
 }
 
-fn shows_local_server(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |this, cx| {
-        let (page, _) = this.settings.as_ref().unwrap();
-        page.read(cx).shows_local_server()
-    })
+/// Whether the settings show the section `name`.
+fn shows(name: &str, cx: &mut VisualTestContext) -> bool {
+    let selector: &'static str = format!("settings-shown-{name}").leak();
+    cx.debug_bounds(selector).is_some()
+}
+
+fn open_settings(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.open_settings(window, cx)));
+    draw(cx);
+}
+
+/// Types `text` in the settings' search, as far as it takes it.
+fn search(text: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let (page, _) = workspace.read(cx).settings.as_ref().unwrap();
+        let page = page.clone();
+        page.update(cx, |page, cx| page.focus_search(window, cx));
+    });
+    cx.simulate_input(text);
+    draw(cx);
 }
 
 fn target() -> SaveTarget {
@@ -246,7 +262,7 @@ fn returns_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn only_the_local_server_settings_open() {
+fn only_the_node_path_and_the_appearance_open_in_the_settings() {
     run("settings_in_scratch");
 }
 
@@ -254,12 +270,11 @@ fn only_the_local_server_settings_open() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn settings_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let open = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| workspace.update(cx, |this, cx| this.open_settings(window, cx)));
-        draw(cx);
-    };
-    open(cx);
-    assert!(!shows_local_server(&workspace, cx));
+    // Every section is in the list without scrolling.
+    cx.simulate_resize(size(px(1400.), px(1400.)));
+    open_settings(&workspace, cx);
+    section("Chat", cx);
+    assert!(shows("Chat", cx));
     // The other settings make way for the start screen.
     start_with(node("v18.13.0"), &workspace, cx);
     assert!(locked(&workspace, cx));
@@ -268,31 +283,91 @@ fn settings_in_scratch(cx: &mut TestAppContext) {
     let button = cx.debug_bounds("node-settings").unwrap().center();
     cx.simulate_click(button, Default::default());
     draw(cx);
-    assert!(shows_local_server(&workspace, cx));
+    assert!(shows("LocalServer", cx));
+    for off in ["Chat", "Backup", "Providers", "Labs"] {
+        section(off, cx);
+        assert!(shows("LocalServer", cx), "{off}");
+    }
     section("Appearance", cx);
-    section("Providers", cx);
-    assert!(shows_local_server(&workspace, cx));
+    assert!(shows("Appearance", cx));
     // Nor does the search lead to another.
-    cx.update(|window, cx| {
-        let (page, _) = workspace.read(cx).settings.as_ref().unwrap();
-        let page = page.clone();
-        page.update(cx, |page, cx| page.focus_search(window, cx));
-    });
-    cx.simulate_input("theme");
-    draw(cx);
-    assert!(shows_local_server(&workspace, cx));
+    search("path", &workspace, cx);
+    assert!(shows("Appearance", cx));
+    section("LocalServer", cx);
+    assert!(shows("LocalServer", cx));
 
     // The user sets the path there, and goes on from the same page.
     start_with(node("v18.14.0"), &workspace, cx);
     assert!(!locked(&workspace, cx));
-    assert!(shows_local_server(&workspace, cx));
+    assert!(shows("LocalServer", cx));
     // It stays as Node goes, too.
     start_with(missing(), &workspace, cx);
     assert!(locked(&workspace, cx));
-    assert!(shows_local_server(&workspace, cx));
+    assert!(shows("LocalServer", cx));
     start_with(node("v18.14.0"), &workspace, cx);
+    section("Chat", cx);
+    assert!(shows("Chat", cx));
+
+    // So does the appearance, also when a search led to it, with the theme
+    // being made there.
+    let editing =
+        |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("save-theme").is_some());
+    search("theme", &workspace, cx);
+    assert!(shows("Appearance", cx));
+    cx.update(|window, cx| window.click("new-theme", cx));
+    draw(cx);
+    assert!(editing(cx));
+    start_with(missing(), &workspace, cx);
+    assert!(locked(&workspace, cx));
+    assert!(shows("Appearance", cx));
+    assert!(editing(cx));
+    // The search let go of the section with the Node path.
+    section("LocalServer", cx);
+    assert!(shows("LocalServer", cx));
+}
+
+#[test]
+fn how_tern_looks_and_its_language_can_be_changed_without_node() {
+    run("appearance_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn appearance_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| {
+        prefs::set_appearance(Appearance::Light, cx);
+        crate::hear_appearance_and_language(cx);
+        crate::unless_locked(cx, |_: &crate::ToggleNotifications, _| {
+            panic!("heard without Node")
+        });
+    });
+    start_with(missing(), &workspace, cx);
+    assert!(locked(&workspace, cx));
+
+    // From the menus.
+    cx.dispatch_action(crate::AppearanceDark);
+    cx.dispatch_action(crate::LanguageKorean);
+    cx.dispatch_action(crate::ToggleNotifications);
+    draw(cx);
+    cx.update(|_, cx| {
+        assert!(cx.theme().is_dark());
+        assert_eq!(prefs::get(cx).appearance, Appearance::Dark);
+        assert_eq!(prefs::get(cx).language, Language::Korean);
+    });
+
+    // From the settings, which every system has.
+    open_settings(&workspace, cx);
     section("Appearance", cx);
-    assert!(!shows_local_server(&workspace, cx));
+    cx.update(|window, cx| window.click("language", cx));
+    draw(cx);
+    // Past the system's language, to English.
+    cx.simulate_keystrokes("down down enter");
+    draw(cx);
+    let language = cx.update(|_, cx| prefs::get(cx).language);
+    assert_eq!(language, Language::English);
+    assert!(locked(&workspace, cx));
+    assert!(shows("Appearance", cx));
 }
 
 #[test]

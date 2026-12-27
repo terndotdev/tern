@@ -58,7 +58,7 @@ pub struct Text {
     pub lock_download_url: &'static str,
     pub lock_settings: &'static str,
     pub lock_look_again: &'static str,
-    /// Why the settings open only on Local server meanwhile.
+    /// Why most sections of the settings are off meanwhile.
     pub lock_other_settings: &'static str,
     pub add_project: &'static str,
     pub add_project_prompt: &'static str,
@@ -143,7 +143,7 @@ static EN: Text = Text {
     lock_download_url: "https://nodejs.org/en/download",
     lock_settings: "Local server settings",
     lock_look_again: "Check again",
-    lock_other_settings: "The other settings open once tern finds Node.js 18.14 or later.",
+    lock_other_settings: "The rest of the settings open once tern finds Node.js 18.14 or later.",
     add_project: "Add project",
     add_project_prompt: "Add",
     folder_up: "Enclosing folder",
@@ -258,7 +258,7 @@ static KO: Text = Text {
     lock_download_url: "https://nodejs.org/ko/download",
     lock_settings: "로컬 서버 설정",
     lock_look_again: "다시 확인",
-    lock_other_settings: "tern이 Node.js 18.14 이상을 찾으면 다른 설정도 열 수 있어요.",
+    lock_other_settings: "나머지 설정은 tern이 Node.js 18.14 이상을 찾으면 열 수 있어요.",
     add_project: "프로젝트 추가",
     add_project_prompt: "추가",
     folder_up: "상위 폴더",
