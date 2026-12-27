@@ -863,9 +863,10 @@ impl Turns {
             session.has_operation(Operation::ResumeTurn),
         );
         let started = match operation {
-            Ok(operation) => session
-                .runtime
-                .run(
+            Ok(operation) => self
+                .start_turn(
+                    &session,
+                    &running_thread,
                     match operation {
                         TurnOperation::ResumeTurn => Operation::ResumeTurn,
                         TurnOperation::StartTurn => Operation::StartTurn,
@@ -874,7 +875,6 @@ impl Turns {
                     input,
                 )
                 .await
-                .map(|_| ())
                 .map_err(|error| {
                     let abandoned = abandons_conversation(error.data(), recovery.is_some());
                     let described = described_failure(error.data());
@@ -1610,7 +1610,9 @@ mod tests {
     use std::sync::Mutex;
 
     use tern_server_bridge::RpcError;
-    use tern_server_provider::{Answer, Opened, ProviderAdapter, Registry, SessionRuntime};
+    use tern_server_provider::{
+        Answer, Opened, ProviderAdapter, Registry, SessionEvent, SessionRuntime,
+    };
 
     use super::*;
     use crate::db::Database;
@@ -1770,6 +1772,7 @@ mod tests {
                     let failed = self.fault(|faults| &mut faults.starts);
                     Box::pin(async move { failed.map_or(Ok(Value::Null), Err) })
                 }
+                Operation::InterruptTurn => Box::pin(async { Ok(Value::Null) }),
                 _ => Box::pin(async { Err(AdapterError::Closed) }),
             }
         }
@@ -1859,24 +1862,39 @@ mod tests {
             self.calls.lock().unwrap()[from..].to_vec()
         }
 
-        /// Waits until the run settled as failed, and gives its failure.
-        async fn failed(&self, run_id: &str) -> Value {
-            let settled = async {
+        /// The session reports `event`.
+        async fn route(&self, event: Value) {
+            let session_id = "s-1".to_owned();
+            self.turns
+                .route(SessionEvent::Event { session_id, event })
+                .await;
+        }
+
+        /// Waits until `read` finds what it looks for.
+        async fn until<T>(&self, read: impl Fn(&Database) -> Option<T>) -> T {
+            let found = async {
                 loop {
-                    let run = self
-                        .db
-                        .read(|tx| payload(tx, "runs", "run_id", run_id))
-                        .unwrap()
-                        .unwrap();
-                    if run["status"] == "failed" {
-                        return run["failure"].clone();
+                    if let Some(found) = read(&self.db) {
+                        return found;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
             };
-            tokio::time::timeout(std::time::Duration::from_secs(10), settled)
+            tokio::time::timeout(std::time::Duration::from_secs(10), found)
                 .await
-                .expect("the run settles")
+                .expect("what is waited for happens")
+        }
+
+        /// Waits until the run settled as failed, and gives its failure.
+        async fn failed(&self, run_id: &str) -> Value {
+            self.until(|db| {
+                let run = db
+                    .read(|tx| payload(tx, "runs", "run_id", run_id))
+                    .unwrap()
+                    .unwrap();
+                (run["status"] == "failed").then(|| run["failure"].clone())
+            })
+            .await
         }
     }
 
@@ -2499,6 +2517,124 @@ mod tests {
         assert!(!operations(&calls).contains(&Operation::EnsureThread));
         let thread = &calls.last().unwrap().1["providerThread"];
         assert_eq!(thread["nativeThreadRef"]["nativeId"], "old-native");
+    }
+
+    /// The session's refusal of a turn while `turn` runs, for this run's attempt.
+    fn still_active(turn: &str, run: &str, attempt: &str) -> AdapterError {
+        use tern_server_provider::adapter_error::{previous_turn_active, turn_start};
+        let running = tern_server_provider::error::RunningTurn {
+            provider_turn_id: turn.into(),
+            run_id: run.into(),
+            attempt_id: attempt.into(),
+        };
+        let detail = format!("Claude provider turn {turn} is still active");
+        let cause = previous_turn_active("claudeAgent", detail, &running);
+        turn_start("claudeAgent", "t-1", "pt-1", "run-2", &cause).into_turn_start_error()
+    }
+
+    #[tokio::test]
+    async fn a_turn_left_active_after_its_run_ended_is_stopped_and_the_next_one_starts() {
+        let faults = Faults {
+            starts: vec![still_active("turn-1", "run-1", "att-1")],
+            ..Faults::default()
+        };
+        let harness = setup_on("claudeAgent", "idle", faults);
+        harness.turns.start("t-1", "run-2").await.unwrap();
+
+        let calls = harness.asked(0);
+        assert_eq!(
+            operations(&calls),
+            [
+                Operation::ResumeThread,
+                Operation::StartTurn,
+                Operation::InterruptTurn,
+                Operation::StartTurn
+            ]
+        );
+        assert_eq!(calls[2].1["providerTurnId"], "turn-1");
+        assert_eq!(calls[2].1["requireActiveTurn"], true);
+        assert_eq!(calls[3].1, calls[1].1);
+        assert_eq!(stored_run_status(&harness.db), "running");
+
+        // The stopped turn reports the thread as its own run left it, once this run has it.
+        let mut left = stored_provider_thread(&harness.db);
+        left["status"] = json!("idle");
+        left["lastRunOrdinal"] = json!(1);
+        left["contextUsage"] = json!({ "usedTokens": 7 });
+        harness
+            .route(json!({
+                "type": "provider_thread.updated",
+                "driver": "claudeAgent",
+                "providerThread": left,
+            }))
+            .await;
+        let kept = harness
+            .until(|db| {
+                Some(stored_provider_thread(db)).filter(|at| at["contextUsage"].is_object())
+            })
+            .await;
+        assert_eq!(kept["status"], "active");
+        assert_eq!(kept["lastRunOrdinal"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_turn_whose_run_is_under_way_is_not_stopped_for_another() {
+        let faults = Faults {
+            starts: vec![still_active("turn-2", "run-2", "att-2")],
+            ..Faults::default()
+        };
+        let harness = setup_on("claudeAgent", "idle", faults);
+        harness.turns.start("t-1", "run-2").await.unwrap();
+
+        let failure = harness.failed("run-2").await;
+        let message = failure["message"].as_str().unwrap();
+        assert!(
+            message.contains("previous turn is still running"),
+            "{message}"
+        );
+        assert_eq!(
+            operations(&harness.asked(0)),
+            [Operation::ResumeThread, Operation::StartTurn]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_opens_once_stop_has_settled_its_run_is_stopped() {
+        let harness = setup_on("claudeAgent", "idle", Faults::default());
+        harness.turns.start("t-1", "run-2").await.unwrap();
+        // Stop found no provider turn to interrupt, so it settled the run at once.
+        harness
+            .db
+            .write(|tx| {
+                tx.execute(
+                    "UPDATE orchestration_v2_projection_runs SET status = 'interrupted' \
+                     WHERE run_id = 'run-2'",
+                    [],
+                )
+            })
+            .unwrap();
+        harness
+            .route(json!({
+                "type": "provider_turn.updated",
+                "driver": "claudeAgent",
+                "providerTurn": {
+                    "id": "turn-2", "providerThreadId": "pt-1", "nodeId": "node-2",
+                    "runAttemptId": "att-2", "nativeTurnRef": null, "ordinal": 1,
+                    "status": "running", "startedAt": AT, "completedAt": null,
+                },
+            }))
+            .await;
+        let (_, input) = harness
+            .until(|_| {
+                harness
+                    .asked(0)
+                    .into_iter()
+                    .find(|(operation, _)| *operation == Operation::InterruptTurn)
+            })
+            .await;
+        assert_eq!(input["providerTurnId"], "turn-2");
+        assert_eq!(input["requireActiveTurn"], true);
+        assert_eq!(stored_run_status(&harness.db), "interrupted");
     }
 
     #[tokio::test]

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tern_server_acp_core::errors::{self, Failure};
 use tern_server_provider::AdapterError;
+use tern_server_provider::error::RunningTurn;
 use tern_server_provider::event::ProviderEvent;
 use tokio::sync::watch;
 
@@ -92,14 +93,13 @@ impl Session {
         {
             let mut state = self.lock();
             if let Some(existing) = &state.active_turn {
-                return Err(errors::protocol_with(
+                return Err(errors::previous_turn_active(
                     self.driver,
                     format!(
                         "ACP provider turn {} is still active",
                         existing.provider_turn_id
                     ),
-                    Some("previous_turn_active"),
-                    None,
+                    &RunningTurn::started_with(&existing.provider_turn_id, &existing.input),
                 )
                 .into());
             }

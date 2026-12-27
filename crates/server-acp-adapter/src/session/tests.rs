@@ -360,12 +360,18 @@ async fn complete_updates_replace_streamed_text_in_the_projected_turn() {
 #[tokio::test]
 async fn a_second_turn_is_refused_while_one_runs() {
     let mut harness = plain("full-access").await;
-    start(&mut harness, "hi", "full-access").await;
+    let (_, provider_turn_id) = start(&mut harness, "hi", "full-access").await;
+    let mut more = turn("more", "full-access");
+    more["runId"] = json!("r2");
     let error = harness
         .runtime
-        .run(Operation::StartTurn, turn("more", "full-access"))
+        .run(Operation::StartTurn, more)
         .await
         .expect_err("refused");
+    // It names the turn that runs, not the one refused.
+    let running = error.running_turn().expect("the running turn");
+    assert_eq!(running.provider_turn_id, provider_turn_id);
+    assert_eq!(running.run_id, "r1");
     let data = failure_data(error);
     assert_eq!(data["_tag"], "ProviderAdapterTurnStartError");
     assert_eq!(data["cause"]["reason"], "previous_turn_active");
@@ -485,6 +491,89 @@ async fn stop_cancels_the_prompt_and_waits_for_the_turn_to_end() {
         .unwrap();
     stopping.await.unwrap().expect("the turn stopped");
     assert_eq!(harness.next("turn.terminal").await["status"], "interrupted");
+}
+
+/// Runs `steps`, and fails the test when they never end. They run on the paused clock, which moves
+/// by itself: [`FakeAgent`] is in memory, with no program whose output Windows would read with a
+/// blocking task that holds the clock.
+async fn within<T>(steps: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(120), steps)
+        .await
+        .expect("the test's steps end")
+}
+
+/// A Stop on a prompt the agent never ends: the turn's end.
+async fn stop_unanswered(harness: &mut Harness) -> Value {
+    let (_, provider_turn_id) = start(harness, "hi", "full-access").await;
+    within(harness.runtime.session.interrupt_turn(json!({
+        "providerThread": { "id": "pt1" },
+        "providerTurnId": provider_turn_id,
+    })))
+    .await
+    .expect("a Stop ends the turn whatever the agent does");
+    within(harness.agent.expect("session/cancel"))
+        .await
+        .unwrap();
+    assert!(harness.runtime.session.lock().active_turn.is_none());
+    harness.next("turn.terminal").await
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_the_agent_ignores_replaces_it_and_the_next_turn_starts() {
+    let initialize = json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "loadSession": true },
+    });
+    let mut harness = opened("full-access", initialize.clone()).await;
+    let terminal = stop_unanswered(&mut harness).await;
+    assert_eq!(terminal["status"], "interrupted");
+    assert_eq!(terminal["threadDisposition"], "reusable");
+
+    let (mut next, reader, writer) = FakeAgent::pipes();
+    let session = harness.runtime.session.clone();
+    session.lock().test_pipes.push((reader, writer));
+    let starting = tokio::spawn(
+        harness
+            .runtime
+            .run(Operation::StartTurn, turn("again", "full-access")),
+    );
+    within(async {
+        let request = next.expect("initialize").await.unwrap();
+        next.answer(&request, initialize).await.unwrap();
+        let request = next.expect("session/new").await.unwrap();
+        next.answer(&request, json!({ "sessionId": "s2" }))
+            .await
+            .unwrap();
+        let request = next.expect("session/load").await.unwrap();
+        assert_eq!(request["params"]["sessionId"], "s1");
+        next.answer(&request, json!({})).await.unwrap();
+        let prompt = next.expect("session/prompt").await.unwrap();
+        starting.await.unwrap().expect("the next turn starts");
+        next.answer(&prompt, json!({ "stopReason": "end_turn" }))
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_loses_a_session_no_agent_can_open_again_breaks_the_thread() {
+    let mut harness = plain("full-access").await;
+    let terminal = stop_unanswered(&mut harness).await;
+    assert_eq!(terminal["status"], "interrupted");
+    assert_eq!(terminal["threadDisposition"], "broken");
+
+    // A turn on it all the same says that the session is lost.
+    let (_next, reader, writer) = FakeAgent::pipes();
+    let session = harness.runtime.session.clone();
+    session.lock().test_pipes.push((reader, writer));
+    let starting = harness
+        .runtime
+        .run(Operation::StartTurn, turn("again", "full-access"));
+    let error = within(starting).await.expect_err("no session to go on in");
+    let data = failure_data(error);
+    assert_eq!(data["cause"]["reason"], "session_lost");
 }
 
 #[tokio::test(start_paused = true)]

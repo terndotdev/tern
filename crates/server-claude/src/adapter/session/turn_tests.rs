@@ -8,7 +8,7 @@ use tern_server_provider::instructions::orchestration::tern_orchestration_instru
 use tokio::sync::mpsc;
 
 use super::tests::{Harness, harness, harness_with_tern_mcp};
-use crate::pipe::fake::Sent;
+use crate::pipe::fake::{Hang, Sent};
 use crate::pipe::{Control, QueryEnd, QueryFailure};
 
 pub(super) fn turn_input(attempt: &str, text: &str) -> Value {
@@ -30,6 +30,9 @@ pub(super) fn turn_input(attempt: &str, text: &str) -> Value {
         "message": { "text": text, "attachments": [], "createdBy": "user", "creationSource": "user" },
     })
 }
+
+/// A wait that takes this long fails its test.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 /// The events up to and including the turn's terminal one.
 pub(super) async fn until_terminal(events: &mut mpsc::Receiver<SessionEvent>) -> Vec<Value> {
@@ -59,12 +62,10 @@ pub(super) fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 
 /// The prompt tern sent the query.
 pub(super) async fn prompt(harness: &Harness, query: usize) -> Value {
-    let sent = harness
-        .sdk
-        .query(query)
-        .unwrap()
-        .wait_sent(1)
+    let query = harness.sdk.query(query).unwrap();
+    let sent = tokio::time::timeout(DEADLINE, query.wait_sent(1))
         .await
+        .expect("tern sends the prompt")
         .unwrap();
     match &sent[0] {
         Sent::Input(message) => message.clone(),
@@ -323,6 +324,19 @@ async fn a_second_turn_waits_for_the_first() {
         .start_turn(turn_input("a2", "two"))
         .await
         .unwrap_err();
+    // It names the turn that runs, not the one refused.
+    let running = error.running_turn().expect("the running turn");
+    assert_eq!(running.run_id, "run-a1");
+    assert_eq!(running.attempt_id, "a1");
+    let active = harness
+        .session
+        .lock()
+        .active_turn
+        .as_ref()
+        .unwrap()
+        .provider_turn_id
+        .clone();
+    assert_eq!(running.provider_turn_id, active);
     let tern_server_provider::AdapterError::Failed(failure) = error else {
         panic!("a failure");
     };
@@ -386,6 +400,103 @@ async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
     assert!(sent.contains(&Sent::Control(Control::Interrupt)));
     let events = until_terminal(&mut harness.events).await;
     assert_eq!(events.last().unwrap()["status"], "interrupted");
+}
+
+/// A Stop of a turn whose query hangs: what the query was sent and the turn's end, once the next
+/// turn started on a query of its own.
+async fn stop_hanging(hang: Hang) -> (Vec<Sent>, Value) {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let query = harness.sdk.query(0).unwrap();
+    query.hang(hang).unwrap();
+    // Time is tokio's from here on, so the Stop's timeouts pass at once: the fake starts no
+    // program, whose output Windows would read with a blocking task that holds the clock.
+    tokio::time::pause();
+    let stopping = harness.session.interrupt_turn(json!({
+        "providerThread": { "id": "provider-thread-1" },
+        "providerTurnId": tern_server_provider::ids::provider_turn("claudeAgent", "turn:a1"),
+    }));
+    tokio::time::timeout(DEADLINE, stopping)
+        .await
+        .expect("a Stop ends")
+        .expect("a Stop ends the turn whatever Claude does");
+    tokio::time::resume();
+    let events = until_terminal(&mut harness.events).await;
+    assert!(harness.session.lock().active_turn.is_none());
+
+    let mut second = turn_input("a2", "two");
+    second["providerTurnOrdinal"] = json!(2);
+    harness
+        .session
+        .start_turn(second)
+        .await
+        .expect("the next turn starts");
+    let start = harness.sdk.query(1).unwrap().start().unwrap();
+    assert_eq!(start.options["resume"], "native-1");
+    // What the stopped query still sends is not the new turn's.
+    let _ = query.emit(success("late"));
+    prompt(&harness, 1).await;
+    harness.sdk.query(1).unwrap().emit(success("2")).unwrap();
+    let next = until_terminal(&mut harness.events).await;
+    assert_eq!(next.last().unwrap()["status"], "completed");
+    assert_eq!(of_type(&next, "message.updated")[0]["message"]["text"], "2");
+    (query.sent().unwrap(), events.last().unwrap().clone())
+}
+
+#[tokio::test]
+async fn a_stop_claude_does_not_confirm_kills_it_and_the_next_turn_starts() {
+    let (sent, terminal) = stop_hanging(Hang::UntilKilled).await;
+    assert_eq!(terminal["status"], "interrupted");
+    assert_eq!(
+        sent[1..],
+        [
+            Sent::Control(Control::Interrupt),
+            Sent::Close { kill: true }
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_even_when_the_kill_is_not_confirmed() {
+    let (sent, terminal) = stop_hanging(Hang::Forever).await;
+    assert_eq!(terminal["status"], "interrupted");
+    assert_eq!(sent.last(), Some(&Sent::Close { kill: true }));
+}
+
+#[tokio::test]
+async fn a_stop_closes_a_claude_that_refuses_the_interrupt() {
+    let mut harness = harness();
+    harness
+        .session
+        .start_turn(turn_input("a1", "one"))
+        .await
+        .unwrap();
+    prompt(&harness, 0).await;
+    let refused = crate::pipe::SdkError::Failed {
+        method: "query.control",
+        message: "no".into(),
+    };
+    harness
+        .sdk
+        .answer_control("interrupt", Err(refused))
+        .unwrap();
+    harness
+        .session
+        .interrupt_turn(json!({
+            "providerThread": { "id": "provider-thread-1" },
+            "providerTurnId": tern_server_provider::ids::provider_turn("claudeAgent", "turn:a1"),
+        }))
+        .await
+        .unwrap();
+    let events = until_terminal(&mut harness.events).await;
+    assert_eq!(events.last().unwrap()["status"], "interrupted");
+    let sent = harness.sdk.query(0).unwrap().sent().unwrap();
+    assert_eq!(sent.last(), Some(&Sent::Close { kill: false }));
 }
 
 /// Claude Code's exit when it does not have the session it was told to resume.

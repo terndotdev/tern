@@ -7,7 +7,7 @@ use tern_server_bridge::codec::RpcError;
 use tern_server_provider::adapter::{Answer, Opened, Operation, ProcessRoot, SessionRuntime};
 use tern_server_provider::event::{SessionEvent, TurnTerminal};
 use tern_server_provider::{AdapterError, EventSink, ProviderEvent, ids};
-use tokio::sync::{Mutex, broadcast, oneshot};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
 use crate::Event;
@@ -27,11 +27,15 @@ use super::{
 use super::{history, prompt};
 
 mod handoff;
+mod stop;
 pub(super) use handoff::with_handoff;
+pub(super) use stop::StopLimits;
 
 struct State {
     running: Option<crate::provider::managed::Running>,
     native_thread: Option<String>,
+    /// A Stop closed the native thread, which the next turn resumes first.
+    reopen: bool,
     turn: Option<Turn>,
     compacting: Option<(TurnContext, oneshot::Sender<()>)>,
     closed: bool,
@@ -46,12 +50,19 @@ struct RuntimeState {
     process: Arc<Process>,
     inputs: Inputs,
     state: Mutex<State>,
+    /// Wakes when the turn stops running.
+    turn_end: Notify,
+    /// Events tern makes itself, read as Codex's are.
+    local: mpsc::UnboundedSender<Event>,
+    /// Whether the session reported its end.
+    ended: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
 pub(super) struct Inputs {
     pub thread_config: ThreadConfig,
     pub resolve_attachment: ResolveAttachment,
+    pub stop_limits: StopLimits,
 }
 
 /// A failed turn's terminal while Codex is asked when its usage limit resets.
@@ -98,6 +109,7 @@ impl Runtime {
         inputs: Inputs,
     ) -> Arc<Self> {
         let mut events = process.events.resubscribe();
+        let (local, mut made) = mpsc::unbounded_channel();
         let shared = Arc::new(RuntimeState {
             id,
             instance,
@@ -107,12 +119,16 @@ impl Runtime {
             state: Mutex::new(State {
                 running: None,
                 native_thread: None,
+                reopen: false,
                 turn: None,
                 compacting: None,
                 closed: false,
                 requests: Requests::new(),
                 mcp_notices: Notices::default(),
             }),
+            turn_end: Notify::new(),
+            local,
+            ended: watch::Sender::new(false),
         });
         let state = Arc::downgrade(&shared);
         let session_id = shared.id.clone();
@@ -141,6 +157,7 @@ impl Runtime {
                         }
                         continue;
                     }
+                    Some(event) = made.recv() => Ok(Arc::new(event)),
                     received = events.recv() => received,
                 };
                 match received {
@@ -216,6 +233,9 @@ impl Runtime {
                 }
             }
             let _ = sink.send(SessionEvent::Ended { session_id, error }).await;
+            if let Some(runtime) = state.upgrade() {
+                runtime.ended.send_replace(true);
+            }
         })
         .abort_handle();
         let runtime = Arc::new(Self {
@@ -294,8 +314,11 @@ impl SessionRuntime for Runtime {
                 Operation::EnsureThread | Operation::ResumeThread => {
                     runtime.load(&mut state, op, &input).await
                 }
-                Operation::SteerTurn | Operation::InterruptTurn => {
-                    runtime.control(&mut state, op, &input).await
+                Operation::SteerTurn => runtime.steer(&mut state, &input).await,
+                Operation::InterruptTurn => {
+                    // Its turn's events are read while it waits.
+                    drop(state);
+                    runtime.interrupt(&input).await
                 }
                 Operation::RespondToRuntimeRequest => {
                     state
@@ -335,6 +358,7 @@ impl SessionRuntime for Runtime {
                     Ok(thread)
                 }
                 Operation::CompactThread => {
+                    runtime.reopen(&mut state, &input).await?;
                     let started = runtime.compact(&mut state, &input).await?;
                     drop(state);
                     if !matches!(
@@ -367,7 +391,10 @@ impl SessionRuntime for Runtime {
                         .run(&runtime.process.session, &runtime.id, native, &input)
                         .await
                 }
-                Operation::StartTurn => runtime.start(&mut state, &input).await,
+                Operation::StartTurn => {
+                    runtime.reopen(&mut state, &input).await?;
+                    runtime.start(&mut state, &input).await
+                }
                 Operation::UnloadThread => runtime.unload(&mut state).await.map(|()| Value::Null),
                 _ => Err(unsupported(&format!(
                     "The Rust Codex adapter does not support {} yet.",
@@ -516,6 +543,7 @@ impl RuntimeState {
                     *running = None;
                 }
                 if was_active && !turn.owns_request(None) {
+                    self.turn_end.notify_waiters();
                     requests.cancel(&self.process.session).await;
                 }
                 events
@@ -580,12 +608,7 @@ impl RuntimeState {
         }
     }
 
-    async fn control(
-        &self,
-        state: &mut State,
-        op: Operation,
-        input: &Value,
-    ) -> Result<Value, AdapterError> {
+    async fn steer(&self, state: &mut State, input: &Value) -> Result<Value, AdapterError> {
         let native = required(&input["providerThread"]["nativeThreadRef"], "nativeId")?;
         if state.native_thread.as_deref() != Some(native) {
             return Err(failure(
@@ -598,32 +621,19 @@ impl RuntimeState {
             .as_ref()
             .and_then(|turn| turn.active_native_id(provider_turn))
         else {
-            if op == Operation::InterruptTurn {
-                return Ok(Value::Null);
-            }
             return Err(failure("The Codex turn is no longer active."));
         };
-        let client = self.process.session.client();
-        if op == Operation::SteerTurn {
-            let prompt = prompt::build(&input["message"], &self.inputs.resolve_attachment).await?;
-            client
-                .call(crate::methods::TurnSteer {
-                    thread_id: native.to_owned(),
-                    expected_turn_id: turn.to_owned(),
-                    input: prompt,
-                })
-                .await
-                .map_err(native_error)?;
-        } else {
-            state.requests.cancel(&self.process.session).await;
-            client
-                .call(crate::methods::TurnInterrupt {
-                    thread_id: native.to_owned(),
-                    turn_id: turn.to_owned(),
-                })
-                .await
-                .map_err(native_error)?;
-        }
+        let prompt = prompt::build(&input["message"], &self.inputs.resolve_attachment).await?;
+        self.process
+            .session
+            .client()
+            .call(crate::methods::TurnSteer {
+                thread_id: native.to_owned(),
+                expected_turn_id: turn.to_owned(),
+                input: prompt,
+            })
+            .await
+            .map_err(native_error)?;
         Ok(Value::Null)
     }
 
@@ -679,6 +689,7 @@ impl RuntimeState {
         }
         self.process.claim(thread.id.clone(), &self.id);
         state.native_thread = Some(thread.id.clone());
+        state.reopen = false;
         let mut result = source.as_object().cloned().unwrap_or_default();
         if op == Operation::EnsureThread {
             let replacing = input["forceNewNativeThread"] == true && source["id"].is_string();
@@ -728,6 +739,7 @@ impl RuntimeState {
         if !state.closed || !self.process.managed {
             state.native_thread = None;
         }
+        state.reopen = false;
         state.mcp_notices = Notices::default();
         self.process.release(&self.id);
         Ok(())

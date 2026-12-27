@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 use tern_server_provider::adapter_error::Cause;
 pub use tern_server_provider::adapter_error::{
-    Tagged, compaction_unsupported, ensure_thread, fork_thread, interrupt, interrupt_timeout,
-    open_session, protocol, protocol_with, read_snapshot, resume_thread, rollback_thread,
+    Tagged, compaction_unsupported, ensure_thread, fork_thread, open_session, previous_turn_active,
+    protocol, protocol_with, read_snapshot, resume_thread, rollback_thread,
     runtime_request_response, steer_run, steer_unsupported, turn_start,
 };
 

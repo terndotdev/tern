@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tern_server_acp_core::flavor::{PromptOutcome, PromptOutcomeCheck};
+use tern_server_acp_core::runtime::AcpRuntime;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
 use tokio::time::Instant;
 
@@ -163,6 +164,18 @@ impl Session {
         });
     }
 
+    /// Lets go of an agent that no longer answers: its callbacks are ignored from now on, what it
+    /// asked is cancelled, and the next turn starts a new one. The caller closes the runtime it
+    /// returns.
+    pub(super) fn retire_runtime(&self, state: &mut State) -> Option<AcpRuntime> {
+        state.open_agent_requests.clear();
+        // `quarantineNativeTransportAtGeneration`, `advanceRuntimeCallbackGeneration`.
+        state.generation = state.allocate_generation();
+        state.runtime_restart_required = true;
+        self.cancel_pending_runtime_requests(state);
+        state.runtime.take()
+    }
+
     /// `retireInactivePrompt`, under the transition permit so Stop and the next turn see a
     /// running prompt or a replaced agent: the prompt's agent is stopped, its callbacks are
     /// ignored from now on, and the turn ends.
@@ -198,13 +211,9 @@ impl Session {
                 }
                 return Retirement::Rearm;
             }
-            state.open_agent_requests.clear();
-            // `quarantineNativeTransportAtGeneration`, `advanceRuntimeCallbackGeneration`.
-            state.generation = state.allocate_generation();
-            state.runtime_restart_required = true;
-            self.cancel_pending_runtime_requests(&mut state);
+            let retired = self.retire_runtime(&mut state);
             self.terminalize_open_foreground_tools(&mut state, ProjectedToolStatus::Failed, false);
-            state.runtime.take()
+            retired
         };
         let recorded = match check {
             Some(check) => {

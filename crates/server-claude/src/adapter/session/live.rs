@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use serde_json::Value;
 use tern_server_provider::failure::{ProviderFailureInput, make_provider_failure};
@@ -11,8 +12,11 @@ use tokio::sync::{mpsc, watch};
 use super::Session;
 use super::finalize::TurnEnd;
 use crate::adapter::result;
-use crate::pipe::{CallbackAnswer, CallbackError, QueryCallbacks, QueryEvent};
+use crate::pipe::{CallbackAnswer, CallbackError, QueryCallbacks, QueryEnd, QueryEvent};
 use crate::usage::{limits, tokens};
+
+/// How long a killed CLI gets to exit before what it left settles without it.
+const KILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the SDK asks of a query: the CLI's start, tool requests, MCP forms, dialogs and
 /// hooks, each answered by the session ([`super::requests`]).
@@ -222,8 +226,37 @@ impl Session {
         }
     }
 
+    /// Ends query `number`, whose CLI did not stop when asked to: its process group is killed, and
+    /// what it leaves settles even when its frames never end. Nothing it still sends counts, and
+    /// the next turn opens a new query.
+    pub(super) async fn kill_query(&self, number: u64) {
+        let killing = {
+            let mut state = self.lock();
+            state
+                .live
+                .as_mut()
+                .filter(|live| live.number == number)
+                .map(|live| {
+                    live.stopping = true;
+                    (live.control.clone(), live.closed.clone())
+                })
+        };
+        let Some((control, mut closed)) = killing else {
+            return;
+        };
+        let exited = tokio::time::timeout(KILL_TIMEOUT, async {
+            let _ = control.close(true).await;
+            let _ = closed.wait_for(|closed| *closed).await;
+        })
+        .await;
+        if exited.is_err() {
+            tracing::warn!("Claude's CLI did not report its exit once killed");
+        }
+        self.query_ended(number, &QueryEnd::default());
+    }
+
     /// The query's frames ended: a query tern was not closing failed, and its turn with it.
-    pub(super) fn query_ended(&self, number: u64, end: &crate::pipe::QueryEnd) {
+    pub(super) fn query_ended(&self, number: u64, end: &QueryEnd) {
         let mut state = self.lock();
         let Some(live) = state.live.as_ref().filter(|live| live.number == number) else {
             return;

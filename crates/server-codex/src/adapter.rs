@@ -27,6 +27,8 @@ mod requests;
 mod runtime;
 #[cfg(test)]
 mod shadow_tests;
+#[cfg(test)]
+mod stop_tests;
 mod thread_config;
 
 const NAME: &str = "codex";
@@ -107,6 +109,7 @@ pub struct CodexAdapter {
 struct Adapter {
     host: CodexHost,
     sink: EventSink,
+    stop_limits: runtime::StopLimits,
     processes: Mutex<HashMap<String, Weak<Process>>>,
     compatibility: std::sync::OnceLock<Compatibility>,
     shadow: std::sync::OnceLock<shadow::Source>,
@@ -138,10 +141,19 @@ struct AccountLimits {
 
 impl CodexAdapter {
     pub fn new(host: CodexHost, sink: EventSink) -> Arc<Self> {
+        Self::with_stop_limits(host, sink, runtime::StopLimits::default())
+    }
+
+    fn with_stop_limits(
+        host: CodexHost,
+        sink: EventSink,
+        stop_limits: runtime::StopLimits,
+    ) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::new(Adapter {
                 host,
                 sink,
+                stop_limits,
                 processes: Mutex::default(),
                 compatibility: std::sync::OnceLock::new(),
                 shadow: Default::default(),
@@ -311,6 +323,7 @@ impl Adapter {
             runtime::Inputs {
                 thread_config,
                 resolve_attachment: self.host.resolve_attachment.clone(),
+                stop_limits: self.stop_limits,
             },
         );
         Ok(runtime::with_handoff(runtime, self))

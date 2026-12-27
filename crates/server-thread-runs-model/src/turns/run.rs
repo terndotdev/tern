@@ -10,7 +10,8 @@
 //!   updates (`root_thread_update`) are written while the run is current, and after the
 //!   terminal while it still owns the thread (`owns_provider_thread`). They report the thread
 //!   as the adapter holds it (`adapter_thread`) and whether background work is left
-//!   (`reports_pending_work`).
+//!   (`reports_pending_work`). Until the run's turn ends, an earlier turn that ends late does
+//!   not take the thread back (`as_run_holds`).
 //! - **Stopping.** The run reads until its turn ended, the turns it drives settled and no
 //!   background work is left (`should_stop`). A stream that ends without a terminal settles the
 //!   run as failed (`ended_early`).
@@ -123,6 +124,34 @@ pub fn with_status(event: &Value) -> Cow<'_, Value> {
     } else {
         Cow::Borrowed(event)
     }
+}
+
+/// The event as the run that has the root thread now holds it, until its turn ends. A turn of an
+/// earlier run that ends only now, as one that outlived its run, reports the thread as that run
+/// leaves it: idle, and last run by it. The thread keeps the rest of what it says.
+pub fn as_run_holds<'a>(run: &Run, event: Cow<'a, Value>) -> Cow<'a, Value> {
+    let ordinal = run.run["ordinal"].as_i64();
+    let last = event["providerThread"]["lastRunOrdinal"].as_i64();
+    let earlier = last.is_some_and(|last| ordinal.is_some_and(|ordinal| last < ordinal));
+    if !earlier || !root_thread_update(run, &event) {
+        return event;
+    }
+    let mut held = event.into_owned();
+    held["providerThread"]["lastRunOrdinal"] = json!(ordinal);
+    if held["providerThread"]["status"] == "idle" {
+        held["providerThread"]["status"] = json!("active");
+    }
+    Cow::Owned(held)
+}
+
+/// The run's own provider turn, when the event reports it running.
+pub fn opened_turn<'a>(run: &Run, event: &'a Value) -> Option<&'a str> {
+    let turn = &event["providerTurn"];
+    (event["type"] == "provider_turn.updated"
+        && turn["status"] == "running"
+        && turn["runAttemptId"] == run.attempt_id())
+    .then(|| turn["id"].as_str())
+    .flatten()
 }
 
 /// The attempt of a provider turn that starts running, which takes the steers parked for it.

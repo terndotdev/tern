@@ -15,6 +15,7 @@ use tern_server_threads_model::turns::control::{
     answerable, interrupt_input, steer_failure, steer_input, steer_message, steerable,
 };
 
+use super::stale::attempt_under_way;
 use super::{Session, Turns, queue, schemas};
 use tern_server_provider::Operation;
 use tern_server_provider::error::STEER_DECLINED;
@@ -201,8 +202,7 @@ impl Turns {
         let run_scoped = request["expectedRunId"].is_string();
         if let Some(run_id) = request["expectedRunId"].as_str() {
             let db = self.db.clone();
-            let (thread, run, attempt) = (
-                thread_id.to_owned(),
+            let (run, attempt) = (
                 run_id.to_owned(),
                 target.turn["runAttemptId"]
                     .as_str()
@@ -210,16 +210,7 @@ impl Turns {
                     .to_owned(),
             );
             let active = tokio::task::spawn_blocking(move || {
-                db.read(|transaction| {
-                    transaction.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs \
-                         WHERE thread_id = ?1 AND run_id = ?2 \
-                           AND json_extract(payload_json, '$.activeAttemptId') = ?3 \
-                           AND status IN ('starting', 'running', 'waiting'))",
-                        [&thread, &run, &attempt],
-                        |row| row.get::<_, bool>(0),
-                    )
-                })
+                db.read(|transaction| attempt_under_way(transaction, &run, &attempt))
             })
             .await
             .map_err(|error| error.to_string())?
@@ -237,7 +228,7 @@ impl Turns {
         };
         // Settled turns still reach the adapter, which alone knows whether background work is left.
         let input = interrupt_input(
-            &target,
+            &target.provider_thread,
             &reference.provider_turn_id,
             restart_runtime,
             run_scoped,

@@ -192,13 +192,13 @@ pub fn answer_input(request_id: &str, request: &Value) -> Value {
 /// What the session is sent for an interrupt (`interruptTurn`): `restart_runtime` asks for a
 /// runtime restart, and an interrupt of one run (`run_scoped`) needs its turn still active.
 pub fn interrupt_input(
-    target: &Target,
+    provider_thread: &Map<String, Value>,
     provider_turn_id: &str,
     restart_runtime: bool,
     run_scoped: bool,
 ) -> Value {
     let mut input = json!({
-        "providerThread": target.provider_thread,
+        "providerThread": provider_thread,
         "providerTurnId": provider_turn_id,
     });
     if restart_runtime {

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use tern_server_bridge::RpcError;
 
 use crate::AdapterError;
+use crate::error::{PREVIOUS_TURN_ACTIVE, RunningTurn};
 use crate::failure::{ProviderFailureInput, make_provider_failure};
 
 /// What an adapter error can be caused by: another tagged error, or an adapter's own.
@@ -140,6 +141,15 @@ pub fn protocol_with(
         fields,
         cause,
     )
+}
+
+/// `ProviderAdapterProtocolError` of a turn that cannot start while `active` runs. The error names
+/// that turn, as upstream's does not, so the server can end one whose run is already over
+/// ([`AdapterError::running_turn`]).
+pub fn previous_turn_active(driver: &str, detail: String, active: &RunningTurn) -> Tagged {
+    let mut error = protocol_with(driver, detail, Some(PREVIOUS_TURN_ACTIVE), None);
+    error.fields.insert("activeTurn".into(), json!(active));
+    error
 }
 
 /// `ProviderCompactionUnsupportedError`.
@@ -321,28 +331,6 @@ pub fn interrupt(
         None,
     )
     .caused_by(cause)
-}
-
-/// `ProviderAdapterInterruptTimeoutError`.
-pub fn interrupt_timeout(
-    driver: &str,
-    provider_thread_id: &str,
-    provider_turn_id: &str,
-    timeout_ms: u64,
-) -> Tagged {
-    Tagged::new(
-        "ProviderAdapterInterruptTimeoutError",
-        format!(
-            "The {driver} provider did not confirm stopping turn {provider_turn_id} within {timeout_ms} ms."
-        ),
-        json!({
-            "driver": driver,
-            "providerThreadId": provider_thread_id,
-            "providerTurnId": provider_turn_id,
-            "timeoutMs": timeout_ms,
-        }),
-        None,
-    )
 }
 
 /// `ProviderAdapterSessionStoppedError`: no running session owns the thread.

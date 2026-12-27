@@ -235,7 +235,7 @@ fn invariant_an_interrupt_asks_for_a_restart_or_an_active_turn_only_when_told_to
     for _ in 0..CASES {
         let target = target(&mut draw);
         let (restart, scoped) = (draw.below(2) == 0, draw.below(2) == 0);
-        let input = interrupt_input(&target, "turn1", restart, scoped);
+        let input = interrupt_input(&target.provider_thread, "turn1", restart, scoped);
         assert_eq!(input["providerThread"], json!(target.provider_thread));
         assert_eq!(input["providerTurnId"], "turn1");
         assert_eq!(
