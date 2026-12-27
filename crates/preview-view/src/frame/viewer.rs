@@ -13,6 +13,7 @@ use gpui_kit::*;
 use tern_ui::look::{self, Lucide};
 
 use super::{FrameEvent, PageFrame};
+use crate::host::Shows;
 use crate::text::t;
 
 const CONTEXT: &str = "PageViewer";
@@ -61,7 +62,7 @@ impl PageViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let frame = cx.new(|cx| PageFrame::new(html, height, window, cx));
+        let frame = cx.new(|cx| PageFrame::new(html, height, Shows::WholeWindow, window, cx));
         let told = cx.subscribe(&frame, |this, _, event: &FrameEvent, cx| match event {
             FrameEvent::Wheel(by) => {
                 let offset = this.scroll.offset();

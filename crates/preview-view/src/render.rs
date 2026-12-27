@@ -12,7 +12,7 @@ use tern_preview::page::{self, LOOK, Look, Theme};
 use tern_protocol::preview_automation::{MAX_RENDER_HEIGHT, Rendered};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{PAGE_APPEARANCE, Storage};
+use crate::host::{PAGE_APPEARANCE, Shows};
 
 /// The web view's height while the page is measured, as upstream's.
 const HEIGHT: u32 = 800;
@@ -59,7 +59,7 @@ pub fn render(
     let html = page::to_look_at(html, theme);
     let dark = theme.dark;
     let drawn = cx.new(|cx| {
-        let host = crate::host::open(window, cx, sender, Storage::None);
+        let host = crate::host::open(window, cx, sender, Shows::Unseen);
         Drawn {
             view: host.web_view,
             _page: host.page,

@@ -56,7 +56,7 @@ use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
-use super::Storage;
+use super::{Shows, Storage};
 
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
@@ -494,7 +494,7 @@ impl MacWebView {
         window: &mut Window,
         cx: &mut App,
         events: HostEvents,
-        storage: Storage,
+        shows: Shows,
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
         let delegate = Delegate::new(events.clone(), mtm);
@@ -504,7 +504,7 @@ impl MacWebView {
             let configuration = WKWebViewConfiguration::new(mtm);
             configuration
                 .setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
-            if storage == Storage::None {
+            if shows.storage() == Storage::None {
                 configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
             }
             configuration

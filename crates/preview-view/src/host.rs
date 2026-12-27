@@ -49,28 +49,53 @@ pub struct Host {
     pub(crate) raster: Option<linux::PendingPage>,
 }
 
-/// Where a web view keeps what its pages store, such as cookies.
+/// What a web view is for, which every platform's follows alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Storage {
+pub enum Shows {
+    /// A tab of the browser panel.
+    Tab,
+    /// A page of an agent's among the text of the conversation.
+    Conversation,
+    /// A page of an agent's over the whole window.
+    WholeWindow,
+    /// A page of an agent's out of sight, for the agent to look at.
+    Unseen,
+}
+
+impl Shows {
+    /// Where its pages keep what they store, such as cookies.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn storage(self) -> Storage {
+        match self {
+            Self::Tab => Storage::Shared,
+            Self::Conversation | Self::WholeWindow | Self::Unseen => Storage::None,
+        }
+    }
+}
+
+/// Where a web view keeps what its pages store, such as cookies.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Storage {
     /// With every tab's.
     Shared,
     /// Nowhere: it starts with nothing and leaves nothing.
     None,
 }
 
-/// A web view for a tab in `window`, reporting to `events`. It reports
-/// [`tern_preview::host::HostEvent::Ready`] once it can take calls, or
+/// A web view in `window` for what it `shows`, reporting to `events`. It
+/// reports [`tern_preview::host::HostEvent::Ready`] once it can take calls, or
 /// [`tern_preview::host::HostEvent::Unavailable`].
-pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Storage) -> Host {
+pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows) -> Host {
     #[cfg(target_os = "macos")]
-    if let Some((web_view, page)) = mac::MacWebView::open(window, cx, events.clone(), storage) {
+    if let Some((web_view, page)) = mac::MacWebView::open(window, cx, events.clone(), shows) {
         return Host {
             web_view: Box::new(web_view),
             page: Some(page),
         };
     }
     #[cfg(target_os = "linux")]
-    if let Some((web_view, raster)) = linux::LinuxWebView::open(cx, events.clone(), storage) {
+    if let Some((web_view, raster)) = linux::LinuxWebView::open(cx, events.clone(), shows) {
         return Host {
             web_view: Box::new(web_view),
             page: None,
@@ -83,7 +108,7 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
         use windows::{OpenError, WindowsWebView};
 
         // Inline and offscreen renderers cannot host a child HWND.
-        let event = if storage == Storage::Shared {
+        let event = if shows.storage() == Storage::Shared {
             match WindowsWebView::open(window, cx, events.clone()) {
                 Ok(view) => {
                     return Host {
@@ -100,7 +125,7 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, storage: Stor
         Box::new(Unavailable::with_event(events, event))
     };
     #[cfg(not(any(target_os = "macos", windows)))]
-    let _ = (window, cx, storage);
+    let _ = (window, cx, shows);
     #[cfg(not(windows))]
     let web_view = Box::new(Unavailable::new(events));
     Host {
