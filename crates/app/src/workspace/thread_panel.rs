@@ -330,4 +330,8 @@ impl tern_scheduled_view::thread_panel::WorkflowsHost for Workspace {
         self.close_thread_popover(cx);
         self.open_workflow_step(step, window, cx);
     }
+
+    fn show_step_thread(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        self.click_thread(thread, Modifiers::default(), window, cx);
+    }
 }

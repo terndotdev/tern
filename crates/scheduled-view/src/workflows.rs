@@ -18,6 +18,8 @@
 //! What is open is as large as the page and does not scroll: it is a flow under
 //! its heading. The rest of what there is to know, [`inspector`] has for the
 //! app's right panel ([`WorkflowsPage::render_inspector`]).
+//!
+//! [`sidebar`] lists the runs outside the page, in the app's sidebar.
 
 use std::rc::Rc;
 
@@ -65,6 +67,7 @@ mod run;
 mod said;
 mod schedules;
 pub mod setting;
+pub mod sidebar;
 mod steps;
 mod stops;
 mod tabs;

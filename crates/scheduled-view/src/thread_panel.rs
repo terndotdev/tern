@@ -21,7 +21,8 @@ pub trait Host: Sized + 'static {
     fn show_scheduled_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
-/// What the workflows section asks of the app.
+/// What the workflows section and the bar over a step's thread
+/// ([`crate::step_bar`]) ask of the app.
 pub trait WorkflowsHost: Sized + 'static {
     /// Opens the workflow run `step` is of, with that step picked.
     fn show_workflow_step(
@@ -30,6 +31,8 @@ pub trait WorkflowsHost: Sized + 'static {
         window: &mut Window,
         cx: &mut Context<Self>,
     );
+    /// Opens the thread a step of a run works in.
+    fn show_step_thread(&mut self, thread: ThreadId, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// The tasks of `list` whose latest run went to `thread`, among `threads`,
