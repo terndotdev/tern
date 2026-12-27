@@ -373,6 +373,9 @@ impl Turns {
                 .await;
             return Err(Failure::Settled { failed });
         }
+        if let Some(missing) = super::folder::missing(&context.thread, &context.cwd).await {
+            return Err(Failure::from(missing));
+        }
         let compact = super::commands::is_compaction(&user_text, &attachments);
         let slash_command = super::commands::is_slash_command_message(&user_text);
         let stores = self.thread_stores(&context.thread).map_err(Failure::from)?;
