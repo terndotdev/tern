@@ -581,6 +581,10 @@ impl WebView for WindowsWebView {
         self.place();
     }
 
+    fn covers(&self) -> bool {
+        true
+    }
+
     // WebView2's preferred color scheme belongs to the shared profile.
     fn set_dark(&mut self, _: bool) {}
 

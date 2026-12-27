@@ -66,6 +66,11 @@ pub trait WebView {
     fn set_frame(&mut self, frame: Frame);
     /// Shows or hides the page, keeping what it loaded.
     fn set_visible(&mut self, visible: bool);
+    /// Whether it sits over all that tern draws, so nothing of tern's shows in
+    /// its place while it is visible.
+    fn covers(&self) -> bool {
+        false
+    }
     /// Draws pages that follow the system's appearance dark or light, as
     /// tern's theme is.
     fn set_dark(&mut self, dark: bool);

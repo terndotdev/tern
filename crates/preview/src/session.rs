@@ -72,6 +72,17 @@ enum Landing {
     Nowhere,
 }
 
+/// How far the web view is to its first page, or the first since one did not
+/// load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// None came yet.
+    Awaited,
+    /// Its load ended with none, as when it is stopped.
+    Missed,
+    Came,
+}
+
 pub struct Session {
     view: Box<dyn WebView>,
     readiness: Readiness,
@@ -93,6 +104,10 @@ pub struct Session {
     written: Option<SystemTime>,
     /// Some page came and is still there, whatever a later load came to.
     document: bool,
+    /// Unlike `document`, starts over with a new web view.
+    first: First,
+    /// The page was given the keys while its web view hid until it came.
+    focus_waits: bool,
     /// The size the page has of its own, and how large it is drawn.
     viewport: (Option<(u32, u32)>, f64),
     failure: Option<(String, Failure)>,
@@ -123,6 +138,8 @@ impl Session {
             landing: Landing::Nowhere,
             written: None,
             document: false,
+            first: First::Awaited,
+            focus_waits: false,
             viewport: (None, 1.),
             failure: None,
             dialog: None,
@@ -139,6 +156,7 @@ impl Session {
         self.readiness = Readiness::Starting;
         self.pending.clear();
         self.visible = None;
+        self.first = First::Awaited;
         self.committed = false;
         self.history.discard();
         self.navigation.loading = false;
@@ -157,6 +175,7 @@ impl Session {
     /// address as well, so a link which redirected still finds this tab.
     pub fn resume(&mut self, target: Target) {
         self.document = false;
+        self.first = First::Awaited;
         self.failure = None;
         self.written = written(&target);
         self.call(Call::Load(target));
@@ -191,7 +210,7 @@ impl Session {
                 }
                 self.sync_visible();
                 if focus {
-                    self.view.focus();
+                    self.run(Call::Focus);
                 }
             }
             HostEvent::Unavailable | HostEvent::WebView2Missing => {
@@ -212,6 +231,11 @@ impl Session {
                     // earlier failure.
                     self.failure = None;
                 }
+                self.first = match (self.first, self.navigation.loading, navigation.loading) {
+                    (First::Awaited, true, false) => First::Missed,
+                    (First::Missed, false, true) => First::Awaited,
+                    (first, ..) => first,
+                };
                 self.navigation = navigation;
                 if !self.navigation.loading
                     && self.document
@@ -242,18 +266,21 @@ impl Session {
                 }
                 self.committed = true;
                 self.document = true;
+                self.first = First::Came;
                 if !self.navigation.loading
                     && let Some(page) = self.resume_target()
                 {
                     self.history.visit(page, &self.navigation);
                     self.history.buttons(&mut self.navigation);
                 }
+                self.sync_visible();
             }
             HostEvent::Failed { url, failure } => {
                 self.answer_dialog(false, None);
                 self.files = None;
                 self.failure = Some((url, failure));
                 self.document = false;
+                self.first = First::Awaited;
                 self.navigation.loading = false;
                 self.sync_visible();
             }
@@ -293,6 +320,17 @@ impl Session {
             (false, true) => Progress::Loading,
             (false, false) => Progress::Idle,
         }
+    }
+
+    /// Whether the first page of the web view is on its way, or the first since
+    /// one did not load. The tab has none to show meanwhile.
+    pub fn awaits_page(&self) -> bool {
+        let coming = match self.readiness {
+            Readiness::Starting => true,
+            Readiness::Ready => self.navigation.loading,
+            Readiness::Unavailable | Readiness::WebView2Missing => false,
+        };
+        coming && !self.is_blank() && self.failure.is_none() && self.first == First::Awaited
     }
 
     /// Whether loading `target` only moves within the page that is there, to
@@ -407,6 +445,13 @@ impl Session {
         answered
     }
 
+    /// Answers once what the page drew so far shows ([`WebView::presented`]).
+    pub fn presented(&mut self) -> oneshot::Receiver<Result<(), String>> {
+        let (answer, answered) = oneshot::channel();
+        self.view.presented(answer);
+        answered
+    }
+
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
     }
@@ -480,6 +525,7 @@ impl Session {
 
     /// Takes the keyboard back from the page, for the address or find bar.
     pub fn blur(&mut self) {
+        self.focus_waits = false;
         match self.readiness {
             Readiness::Ready => self.view.blur(),
             Readiness::Starting => self.pending.retain(|call| !matches!(call, Call::Focus)),
@@ -653,8 +699,17 @@ impl Session {
             Call::Reload => self.view.reload(),
             Call::Stop => self.view.stop(),
             Call::Find(find, marks) => self.view.find(&find, &marks),
-            Call::Focus => self.view.focus(),
+            Call::Focus => {
+                self.view.focus();
+                self.focus_waits = self.hides_until_first();
+            }
         }
+    }
+
+    /// Whether the web view hides until its first page comes, since the tab
+    /// shows that one is on its way in its place.
+    fn hides_until_first(&self) -> bool {
+        self.first == First::Awaited && self.view.covers()
     }
 
     fn sync_visible(&mut self) {
@@ -664,10 +719,14 @@ impl Session {
         let visible = self.shown
             && self.target.is_some()
             && self.failure.is_none()
+            && !self.hides_until_first()
             && self.frame.is_some_and(|frame| !frame.is_empty());
         if self.visible != Some(visible) {
             self.visible = Some(visible);
             self.view.set_visible(visible);
+            if visible && std::mem::take(&mut self.focus_waits) {
+                self.view.focus();
+            }
         }
     }
 }
