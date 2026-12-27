@@ -18,13 +18,13 @@ use crate::turns::schemas::PROVIDER_THREAD;
 use crate::turns::start::{
     COMPACTION_UNSUPPORTED, Command, CommandTarget, FailureOf, Load, McpFacts, PendingContext,
     Prompt, PromptFacts, RESUME_PROMPT, RESUME_UNSUPPORTED, RunningEvents, RunningFacts, Settle,
-    SettleFacts, TurnFacts, TurnOperation, Usage, baseline_ordinal, carry_missed, command_settle,
-    compacts_empty_thread, compacts_without_history, described_failure, empty_compaction,
-    ensure_input, failed_start_terminal, forked_thread, handoff_usage, is_current, latest_measured,
-    load, load_key, open_input, outcome_unknown, prompt, prompt_command_settle, resume_input,
-    resume_unsupported, resume_unsupported_settle, retired_side_chat, running, running_events,
-    runtime_policy, settle_events, start_failure, startable, turn_input, turn_operation,
-    waits_in_background, windowed_usage, with_sender_note,
+    SettleFacts, TurnFacts, TurnOperation, Usage, abandons_conversation, baseline_ordinal,
+    carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
+    described_failure, empty_compaction, ensure_input, failed_start_terminal, forked_thread,
+    handoff_usage, is_current, latest_measured, load, load_key, open_input, outcome_unknown,
+    prompt, prompt_command_settle, resume_input, resume_unsupported, resume_unsupported_settle,
+    retired_side_chat, running, running_events, runtime_policy, settle_events, start_failure,
+    startable, turn_input, turn_operation, waits_in_background, windowed_usage, with_sender_note,
 };
 
 const BASE: i64 = 1_796_198_400_000;
@@ -765,10 +765,45 @@ fn invariant_a_turn_runs_the_operation_its_session_has_or_says_why_not() {
         };
         assert_eq!(turn_operation(resume, compact, compacts, resumes), expected);
     }
-    let terminal = failed_start_terminal("codex", "pt1", "turn-1", 7, json!({ "class": "x" }));
-    assert_eq!(terminal["failureItemOrdinal"], 701);
-    assert_eq!(terminal["status"], "failed");
-    assert_eq!(terminal["failureItemPersisted"], false);
+    for (broken, disposition) in [(true, "broken"), (false, "reusable")] {
+        let failure = json!({ "class": "x" });
+        let terminal = failed_start_terminal("codex", "pt1", "turn-1", 7, failure, broken);
+        assert_eq!(terminal["failureItemOrdinal"], 701);
+        assert_eq!(terminal["status"], "failed");
+        assert_eq!(terminal["failureItemPersisted"], false);
+        assert_eq!(terminal["threadDisposition"], disposition);
+    }
+}
+
+#[test]
+fn invariant_a_turn_that_did_not_start_keeps_its_conversation_unless_it_is_gone_or_was_just_made() {
+    let mut draw = Draw::new(0x5A7E_0107);
+    let plain = [
+        json!({ "_tag": "ProviderAdapterTurnStartError" }),
+        json!({ "_tag": "ClaudeAgentSdkQueryRunnerError" }),
+        json!({}),
+    ];
+    for _ in 0..CASES {
+        let gone = draw.below(2) == 0;
+        let mut error = if gone {
+            json!({ "_tag": "ClaudeConversationNotFoundError" })
+        } else {
+            draw.pick(&plain).clone()
+        };
+        for _ in 0..draw.below(4) {
+            let mut wrapper = draw.pick(&plain).clone();
+            wrapper["cause"] = error;
+            error = wrapper;
+        }
+        assert_eq!(abandons_conversation(Some(&error), false), gone, "{error}");
+        assert!(abandons_conversation(Some(&error), true), "{error}");
+        // The provider took the fresh session and only refused what it was sent.
+        error["refusedBeforePrompt"] = json!(true);
+        assert_eq!(abandons_conversation(Some(&error), true), gone, "{error}");
+    }
+    // An adapter that stopped answering describes nothing.
+    assert!(!abandons_conversation(None, false));
+    assert!(abandons_conversation(None, true));
 }
 
 #[test]
@@ -1179,12 +1214,11 @@ fn invariant_a_session_is_told_the_thread_its_modes_and_the_folder_it_works_in()
         );
         assert_eq!(ensured["providerSessionId"], "s1");
         assert_eq!(ensured["existingProviderThread"], json!(provider_thread));
+        // Its status tells the adapter whether the conversation can still be resumed.
         let status = *draw.pick(&["idle", "error"]);
         let provider_thread = map(json!({ "id": "pt1", "status": status }));
         let resumed = resume_input("t1", &provider_thread, &selection, &policy);
         assert_eq!(resumed["providerThread"], json!(provider_thread));
-        // A conversation that broke may be gone, which only the provider can tell.
-        assert_eq!(resumed["importedNativeSession"] == true, status == "error");
         for input in [&ensured, &resumed] {
             assert_eq!(input["threadId"], "t1");
             assert_eq!(input["modelSelection"], selection);

@@ -254,71 +254,78 @@ async fn a_new_thread_gets_a_fresh_native_session_with_its_title() {
 async fn only_a_session_whose_transcript_holds_a_conversation_resumes() {
     let home = tempfile::tempdir().unwrap();
     let session = session(home.path());
-    let resume = |native: &str, imported: bool| {
-        json!({
-            "providerThread": {
-                "id": format!("provider-thread:claudeAgent:{native}"),
-                "nativeThreadRef": { "driver": "claudeAgent", "nativeId": native, "strength": "strong" },
-                "status": "running",
-                "nativeMetadata": { "title": "Recorded" },
-            },
-            "importedNativeSession": imported,
-        })
-    };
+    let resume = |native: &str| resume_input(native, "running");
 
     transcript(
         home.path(),
         "talked",
         &[r#"{"type":"summary"}"#, r#"{"type":"user"}"#],
     );
-    let thread = session
-        .resume_thread(resume("talked", false))
-        .await
-        .unwrap();
+    let thread = session.resume_thread(resume("talked")).await.unwrap();
     assert_eq!(thread["status"], "idle");
     assert_eq!(thread["providerSessionId"], "provider-session:claude");
     assert_eq!(thread["nativeMetadata"]["title"], "Recorded");
     assert!(session.lock().opened_native_threads.contains("talked"));
 
     transcript(home.path(), "empty", &[r#"{"type":"summary"}"#, "not json"]);
-    let (tag, detail) = failure_tag(
-        session
-            .resume_thread(resume("empty", false))
-            .await
-            .unwrap_err(),
-    );
+    let (tag, detail) = failure_tag(session.resume_thread(resume("empty")).await.unwrap_err());
     assert_eq!(tag, "ProviderAdapterResumeThreadError");
     assert_eq!(
         detail,
         "Claude session empty has no conversation to resume."
     );
 
-    // A missing session resumes through the CLI, unless it was imported.
-    assert!(
-        session
-            .resume_thread(resume("never-saved", false))
-            .await
-            .is_ok()
-    );
+    // A missing session is the CLI's to look for.
+    assert!(session.resume_thread(resume("never-saved")).await.is_ok());
     assert!(!session.lock().opened_native_threads.contains("never-saved"));
-    assert!(
-        session
-            .resume_thread(resume("never-saved", true))
-            .await
-            .is_err()
-    );
 
     session
         .lock()
         .missing_native_threads
         .insert("gone".to_owned());
-    let (_, detail) = failure_tag(
-        session
-            .resume_thread(resume("gone", false))
-            .await
-            .unwrap_err(),
-    );
+    let (_, detail) = failure_tag(session.resume_thread(resume("gone")).await.unwrap_err());
     assert_eq!(detail, "Claude Code has no conversation gone to resume.");
+}
+
+/// What the server sends to load `native` again, on a provider thread stored as `status`.
+fn resume_input(native: &str, status: &str) -> Value {
+    json!({
+        "providerThread": {
+            "id": format!("provider-thread:claudeAgent:{native}"),
+            "nativeThreadRef": { "driver": "claudeAgent", "nativeId": native, "strength": "strong" },
+            "status": status,
+            "nativeMetadata": { "title": "Recorded" },
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_thread_that_broke_or_came_in_a_backup_file_never_resumes_its_old_session() {
+    let home = tempfile::tempdir().unwrap();
+    let session = session(home.path());
+    // The other computer's `~/.claude` may have come along, under the folders it had there.
+    transcript(home.path(), "talked", &[r#"{"type":"user"}"#]);
+    transcript(home.path(), "empty", &[r#"{"type":"summary"}"#]);
+    session.lock().live_native_thread = Some("live".to_owned());
+    for native in ["talked", "empty", "on-the-other-computer", "live"] {
+        let refused = session.resume_thread(resume_input(native, "error")).await;
+        let (tag, detail) = failure_tag(refused.unwrap_err());
+        assert_eq!(tag, "ProviderAdapterResumeThreadError", "{native}");
+        assert_eq!(detail, "The native session history is unusable.");
+        assert!(!session.lock().opened_native_threads.contains(native));
+    }
+    // The session that takes over is another one.
+    let fresh = session
+        .ensure_thread(json!({ "threadId": "thread-1", "forceNewNativeThread": true }))
+        .await
+        .unwrap();
+    assert_eq!(fresh["status"], "idle");
+    assert!(
+        session
+            .resume_thread(json!({ "providerThread": fresh }))
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]

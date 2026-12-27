@@ -639,6 +639,11 @@ impl RuntimeState {
         } else {
             &input["existingProviderThread"]
         };
+        // It broke, or a backup file brought it from another computer: the server starts a fresh
+        // one and hands the thread over.
+        if op == Operation::ResumeThread && source["status"] == "error" {
+            return Err(failure("The native session history is unusable."));
+        }
         let app_thread = required(input, "threadId")?;
         let session = &self.process.session;
         let model = input["modelSelection"]["model"].as_str().map(str::to_owned);
@@ -676,7 +681,7 @@ impl RuntimeState {
         state.native_thread = Some(thread.id.clone());
         let mut result = source.as_object().cloned().unwrap_or_default();
         if op == Operation::EnsureThread {
-            let replacing = input["forceNew"] == true && source["id"].is_string();
+            let replacing = input["forceNewNativeThread"] == true && source["id"].is_string();
             if !replacing {
                 result.insert("id".into(), json!(ids::provider_thread(NAME, &thread.id)));
             }

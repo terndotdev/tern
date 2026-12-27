@@ -553,6 +553,7 @@ fn provider_thread(draw: &mut Draw) -> Option<Record> {
         record(json!({
             "id": "pt1",
             "nativeThreadRef": { "strength": *draw.pick(&["strong", "weak"]) },
+            "status": *draw.pick(&["idle", "idle", "active", "error"]),
         }))
     })
 }
@@ -653,6 +654,8 @@ fn invariant_a_native_fork_needs_a_finished_source_on_a_strong_thread_and_every_
         let required = matches!(text(&source.run, "status"), Some("completed" | "waiting"))
             && transfer["sourceProviderInstanceId"] == instance
             && source.provider_thread["nativeThreadRef"]["strength"] == "strong"
+            // A broken one is gone, or on the computer a backup file was made on.
+            && source.provider_thread["status"] != "error"
             && threads["canForkThread"] == true
             && threads["canForkFromTurn"] == true
             && capabilities["identity"]["nativeThreadIds"] == "strong";

@@ -1,7 +1,7 @@
 //! A provider that runs in the test process, so own mode's turns run without Node or a model:
 //! each turn completes as soon as it starts, with no items of its own, and a session opened
-//! again resumes the thread it had, unless it is told the thread may be gone. It takes the `codex`
-//! driver's instances, so a thread on the default `codex` instance runs on it.
+//! again resumes the thread it had, unless that thread broke. It takes the `codex` driver's
+//! instances, so a thread on the default `codex` instance runs on it.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -356,8 +356,8 @@ impl SessionRuntime for FakeSession {
                     thread["status"] = json!("idle");
                     Ok(thread)
                 }
-                // As Claude does, whose conversation is on another computer or lost.
-                Operation::ResumeThread if input["importedNativeSession"] == true => {
+                // As every adapter does with a conversation that broke or is on another computer.
+                Operation::ResumeThread if input["providerThread"]["status"] == "error" => {
                     Err(AdapterError::Failed(RpcError::new(
                         RpcError::FAILED,
                         "fake provider has no conversation to resume",

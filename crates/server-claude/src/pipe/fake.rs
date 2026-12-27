@@ -34,6 +34,8 @@ struct State {
     controls: HashMap<&'static str, Result<Value, SdkError>>,
     /// The next starts' failures, first first.
     start_failures: Vec<SdkError>,
+    /// How the next query ends as it starts.
+    ends_at_start: Option<QueryEnd>,
     history: Vec<(HistoryCall, HistoryTarget)>,
     history_answers: Vec<Result<Value, SdkError>>,
     /// Prompts are taken but not answered yet, as when Node is slow to answer the send while
@@ -80,6 +82,12 @@ impl FakeSdk {
     /// Fails the next start with `error`.
     pub fn fail_next_start(&self, error: SdkError) -> Result<(), SdkError> {
         self.state()?.start_failures.push(error);
+        Ok(())
+    }
+
+    /// Ends the next query with `end` as it starts, as when Claude Code exits while it boots.
+    pub fn end_next_query(&self, end: QueryEnd) -> Result<(), SdkError> {
+        self.state()?.ends_at_start = Some(end);
         Ok(())
     }
 
@@ -296,7 +304,11 @@ impl QueryControl for FakeControl {
                 .cloned()
                 .unwrap_or(Ok(Value::Null))
         });
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            // Node answers later, once what the query reported before is read.
+            tokio::task::yield_now().await;
+            answer
+        })
     }
 
     fn close(&self, kill: bool) -> SdkAnswer<()> {
@@ -316,12 +328,19 @@ impl ClaudeSdk for FakeSdk {
             if state.start_failures.is_empty() {
                 let id = format!("q{}", state.queries.len() + 1);
                 let (events, receiver) = mpsc::unbounded_channel();
+                let events = match state.ends_at_start.take() {
+                    Some(end) => {
+                        let _ = events.send(QueryEvent::Ended(end));
+                        None
+                    }
+                    None => Some(events),
+                };
                 state.queries.push((
                     id.clone(),
                     FakeQueryState {
                         start,
                         callbacks,
-                        events: Some(events),
+                        events,
                         sent: Vec::new(),
                     },
                 ));

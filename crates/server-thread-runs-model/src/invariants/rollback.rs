@@ -25,9 +25,10 @@ use crate::turns::rollback::{
     any_repository_rewinds, capability_refusal, checkouts, checkpoint_refusal, discarded_ordinals,
     ensure_rollback, failed, kept_provider_turns, kept_turns_replaced, overlaps,
     provider_changed_message, provider_turn_target, repository_name, repository_rewind_checkpoint,
-    requested, restorable, restores, rewind_repositories, rewound, rollback_input,
-    rollback_session, rolled_thread, scope_refusal, sharing, stale_in_scope, target_turn,
-    truncates_conversation, turn_refusal, turn_unavailable_message, unrestored, valid_target,
+    requested, restorable, restores, rewind_repositories, rewinds_natively, rewound,
+    rollback_input, rollback_session, rolled_thread, scope_refusal, sharing, stale_in_scope,
+    target_turn, truncates_conversation, turn_refusal, turn_unavailable_message, unrestored,
+    valid_target,
 };
 
 const STORED: &str = r#"{"createdBy":"user","creationSource":"web","id":"t1","projectId":"p1","title":"One","providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"gpt-5.5"},"runtimeMode":"full-access","interactionMode":"default","branch":null,"worktreePath":null,"pullRequests":[],"activeProviderThreadId":null,"lineage":{"parentThreadId":null,"relationshipToParent":null,"rootThreadId":"t1"},"forkedFrom":null,"createdAt":"2026-12-02T07:56:46.080Z","updatedAt":"2026-12-02T07:56:46.080Z","archivedAt":null,"settledOverride":null,"settledAt":null,"snoozedUntil":null,"snoozedAt":null,"lastVisitedAt":null,"deletedAt":null}"#;
@@ -526,6 +527,16 @@ fn invariant_the_command_refuses_another_scope_and_a_turn_off_its_provider_threa
             turn_refusal("cp1", "pt1", turn).is_none(),
             turn.is_some_and(|turn| text(turn, "providerThreadId") == Some("pt1"))
         );
+    }
+}
+
+#[test]
+fn invariant_a_rewind_asks_the_provider_only_for_runs_a_conversation_it_still_has_holds() {
+    let discarded = [map(json!({ "id": "r1" }))];
+    for status in ["idle", "active", "not_loaded", "error"] {
+        let thread = map(json!({ "id": "pt1", "status": status }));
+        assert!(!rewinds_natively(&thread, &[]));
+        assert_eq!(rewinds_natively(&thread, &discarded), status != "error");
     }
 }
 

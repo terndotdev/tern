@@ -499,6 +499,13 @@ pub fn rollback_input(provider_thread: &Record, target: &Value, turns: &[Record]
     })
 }
 
+/// Whether a rewind has the provider drop the `discarded` runs from its native conversation. One
+/// that broke, or that a backup file brought from another computer, stays as it is: the next turn
+/// hands the kept runs to a fresh one.
+pub fn rewinds_natively(provider_thread: &Record, discarded: &[Record]) -> bool {
+    !discarded.is_empty() && provider_thread["status"] != "error"
+}
+
 /// The provider thread a rollback's snapshot returned.
 pub fn rolled_thread(snapshot: &Value) -> Record {
     snapshot["providerThread"]

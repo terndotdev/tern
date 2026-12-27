@@ -27,8 +27,8 @@ use tern_server_threads_model::turns::handoff::OwnHistory;
 use tern_server_threads_model::turns::start::{
     Command, CommandTarget, FailureOf, Load, McpFacts, PendingContext, PromptFacts,
     RESUME_UNSUPPORTED, ResumeFailure, Running, RunningEvents, RunningFacts, Settle, SettleFacts,
-    SideChat, TurnFacts, TurnOperation, Usage, attached, baseline_ordinal, budget_text,
-    carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
+    SideChat, TurnFacts, TurnOperation, Usage, abandons_conversation, attached, baseline_ordinal,
+    budget_text, carry_missed, command_settle, compacts_empty_thread, compacts_without_history,
     described_failure, empty_compaction, ensure_input, failed_start_terminal, forked_thread,
     handoff_usage, is_current, latest_measured, load, load_key, manual_resume, may_answer_itself,
     open_input, opens_fresh_session, prompt, prompt_command_settle, recovers_resume_failure,
@@ -171,7 +171,9 @@ fn read(
     }))
 }
 
-/// `nativeThreadHasTurns`: whether an earlier run's input already reached this native thread.
+/// `nativeThreadHasTurns`: whether an earlier run's input already reached this native thread. A run
+/// whose turn never started has no provider turn: its provider may never have made the
+/// conversation, so there is none to resume.
 fn native_thread_has_turns(
     transaction: &Transaction<'_>,
     provider_thread_id: &str,
@@ -182,10 +184,13 @@ fn native_thread_has_turns(
     };
     transaction
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_run_attempts \
-             WHERE json_extract(payload_json, '$.providerThreadId') = ?1 \
-               AND json_extract(payload_json, '$.nativeThreadId') = ?2 \
-               AND status IN ('completed', 'interrupted', 'failed'))",
+            "SELECT EXISTS (SELECT 1 FROM orchestration_v2_projection_run_attempts AS attempt \
+             WHERE json_extract(attempt.payload_json, '$.providerThreadId') = ?1 \
+               AND json_extract(attempt.payload_json, '$.nativeThreadId') = ?2 \
+               AND attempt.status IN ('completed', 'interrupted', 'failed') \
+               AND EXISTS (SELECT 1 FROM orchestration_v2_projection_provider_turns AS turn \
+                 WHERE turn.run_attempt_id = attempt.attempt_id \
+                   AND json_extract(turn.payload_json, '$.promptDropped') IS NOT 1))",
         )?
         .query_row([provider_thread_id, native], |row| row.get(0))
 }
@@ -868,11 +873,16 @@ impl Turns {
                 .await
                 .map(|_| ())
                 .map_err(|error| {
-                    described_failure(error.data()).unwrap_or_else(|| failure(&error.to_string()))
+                    let abandoned = abandons_conversation(error.data(), recovery.is_some());
+                    let described = described_failure(error.data());
+                    (
+                        described.unwrap_or_else(|| failure(&error.to_string())),
+                        abandoned,
+                    )
                 }),
-            Err(unsupported) => Err(failure(unsupported)),
+            Err(unsupported) => Err((failure(unsupported), false)),
         };
-        if let Err(failure) = started {
+        if let Err((failure, abandoned)) = started {
             // The run is running: end it through its stream, as a turn that failed, the failure
             // written when the run settles. The effect that started it succeeded.
             let terminal = failed_start_terminal(
@@ -881,6 +891,7 @@ impl Turns {
                 &ids::failed_provider_turn(&session.driver, &context.attempt),
                 context.provider_turn_ordinal,
                 failure,
+                abandoned,
             );
             session.hub.publish(&terminal);
             return Ok(true);
@@ -1662,12 +1673,44 @@ mod tests {
         )));
     }
 
+    /// What the next operations fail with, in order; one without an entry succeeds.
+    #[derive(Default)]
+    struct Faults {
+        resumes: Vec<AdapterError>,
+        starts: Vec<AdapterError>,
+    }
+
+    type Shared<T> = Arc<Mutex<T>>;
+
     struct FakeSession {
+        driver: &'static str,
         id: String,
         opened: Opened,
-        resume_error: AdapterError,
-        new_native_id: String,
-        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+        faults: Shared<Faults>,
+        calls: Shared<Vec<(Operation, Value)>>,
+    }
+
+    impl FakeSession {
+        /// A native id it has not given before.
+        fn new_native_id(&self) -> String {
+            let calls = self.calls.lock().unwrap();
+            let made = calls
+                .iter()
+                .filter(|(op, _)| *op == Operation::EnsureThread);
+            match made.count() {
+                1 => "new-native".to_owned(),
+                made => format!("new-native-{made}"),
+            }
+        }
+
+        fn fault(
+            &self,
+            faults: impl FnOnce(&mut Faults) -> &mut Vec<AdapterError>,
+        ) -> Option<AdapterError> {
+            let mut held = self.faults.lock().unwrap();
+            let faults = faults(&mut held);
+            (!faults.is_empty()).then(|| faults.remove(0))
+        }
     }
 
     impl SessionRuntime for FakeSession {
@@ -1687,11 +1730,24 @@ mod tests {
             self.calls.lock().unwrap().push((operation, input.clone()));
             match operation {
                 Operation::ResumeThread => {
-                    let error = self.resume_error.clone();
-                    Box::pin(async move { Err(error) })
+                    let mut thread = input["providerThread"].clone();
+                    let resumed = match self.fault(|faults| &mut faults.resumes) {
+                        Some(error) => Err(error),
+                        // As the adapters of Claude, Codex and the ACP agents do.
+                        None if thread["status"] == "error" => Err(rpc_failed(
+                            "The native session history is unusable.",
+                            Some(json!({ "_tag": "ProviderAdapterResumeThreadError" })),
+                        )),
+                        None => {
+                            thread["providerSessionId"] = json!(self.id);
+                            thread["status"] = json!("idle");
+                            Ok(thread)
+                        }
+                    };
+                    Box::pin(async move { resumed })
                 }
                 Operation::EnsureThread => {
-                    let native_id = self.new_native_id.clone();
+                    let native_id = self.new_native_id();
                     let session_id = self.id.clone();
                     let existing = input["existingProviderThread"].clone();
                     let mut thread = existing.as_object().cloned().unwrap_or_default();
@@ -1699,7 +1755,7 @@ mod tests {
                     thread.insert(
                         "nativeThreadRef".into(),
                         json!({
-                            "driver": "antigravity",
+                            "driver": self.driver,
                             "nativeId": native_id,
                             "strength": "strong",
                         }),
@@ -1707,7 +1763,10 @@ mod tests {
                     thread.insert("status".into(), json!("idle"));
                     Box::pin(async move { Ok(Value::Object(thread)) })
                 }
-                Operation::StartTurn => Box::pin(async { Ok(Value::Null) }),
+                Operation::StartTurn => {
+                    let failed = self.fault(|faults| &mut faults.starts);
+                    Box::pin(async move { failed.map_or(Ok(Value::Null), Err) })
+                }
                 _ => Box::pin(async { Err(AdapterError::Closed) }),
             }
         }
@@ -1720,10 +1779,10 @@ mod tests {
     }
 
     struct FakeAdapter {
-        resume_error: AdapterError,
-        new_native_id: String,
-        open_inputs: Arc<Mutex<Vec<Value>>>,
-        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+        driver: &'static str,
+        faults: Shared<Faults>,
+        open_inputs: Shared<Vec<Value>>,
+        calls: Shared<Vec<(Operation, Value)>>,
     }
 
     impl ProviderAdapter for FakeAdapter {
@@ -1745,8 +1804,8 @@ mod tests {
             let opened = Opened {
                 provider_session: json!({
                     "id": id,
-                    "driver": "antigravity",
-                    "providerInstanceId": "antigravity",
+                    "driver": self.driver,
+                    "providerInstanceId": self.driver,
                     "threadId": input["threadId"],
                     "status": "ready",
                     "capabilities": {},
@@ -1762,10 +1821,10 @@ mod tests {
                 background_tasks_end_with_process: false,
             };
             let runtime: Arc<dyn SessionRuntime> = Arc::new(FakeSession {
+                driver: self.driver,
                 id,
                 opened,
-                resume_error: self.resume_error.clone(),
-                new_native_id: self.new_native_id.clone(),
+                faults: self.faults.clone(),
                 calls: self.calls.clone(),
             });
             Box::pin(async move { Ok(runtime) })
@@ -1774,13 +1833,63 @@ mod tests {
 
     struct Harness {
         _dir: tempfile::TempDir,
+        driver: &'static str,
         db: Arc<Database>,
         turns: Arc<Turns>,
-        open_inputs: Arc<Mutex<Vec<Value>>>,
-        calls: Arc<Mutex<Vec<(Operation, Value)>>>,
+        open_inputs: Shared<Vec<Value>>,
+        calls: Shared<Vec<(Operation, Value)>>,
     }
 
+    impl Harness {
+        /// Sends the thread another message, whose run starts.
+        async fn say(&self, ordinal: i64, text: &str) {
+            let driver = self.driver;
+            self.db
+                .write(|tx| starting_run(tx, driver, ordinal, text))
+                .unwrap();
+            let run = format!("run-{ordinal}");
+            self.turns.start("t-1", &run).await.unwrap();
+        }
+
+        /// What the session was asked after its first `from` calls.
+        fn asked(&self, from: usize) -> Vec<(Operation, Value)> {
+            self.calls.lock().unwrap()[from..].to_vec()
+        }
+
+        /// Waits until the run settled as failed, and gives its failure.
+        async fn failed(&self, run_id: &str) -> Value {
+            let settled = async {
+                loop {
+                    let run = self
+                        .db
+                        .read(|tx| payload(tx, "runs", "run_id", run_id))
+                        .unwrap()
+                        .unwrap();
+                    if run["status"] == "failed" {
+                        return run["failure"].clone();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), settled)
+                .await
+                .expect("the run settles")
+        }
+    }
+
+    const AT: &str = "2026-12-06T00:00:00.000Z";
+
     fn setup(provider_thread_status: &str, resume_error: AdapterError) -> Harness {
+        let faults = Faults {
+            resumes: vec![resume_error],
+            ..Faults::default()
+        };
+        setup_on("antigravity", provider_thread_status, faults)
+    }
+
+    /// A thread of `driver`'s provider that took one message, whose provider thread is stored as
+    /// `provider_thread_status`, with a second message starting.
+    fn setup_on(driver: &'static str, provider_thread_status: &str, faults: Faults) -> Harness {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(dir.path()).unwrap());
         let settings = Settings::open(dir.path().join("settings.json"));
@@ -1789,24 +1898,24 @@ mod tests {
         let open_inputs = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
         let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeAdapter {
-            resume_error,
-            new_native_id: "new-native".into(),
+            driver,
+            faults: Arc::new(Mutex::new(faults)),
             open_inputs: open_inputs.clone(),
             calls: calls.clone(),
         });
-        let registry = Arc::new(Registry::new().route("antigravity", adapter));
+        let registry = Arc::new(Registry::new().route(driver, adapter));
         let (_tx, rx) = tokio::sync::mpsc::channel(1);
         turns.attach(registry, rx);
 
-        let at = "2026-12-06T00:00:00.000Z";
+        let at = AT;
         let thread = json!({
             "createdBy": "user",
             "creationSource": "web",
             "id": "t-1",
             "projectId": "p-1",
-            "title": "Antigravity thread",
-            "providerInstanceId": "antigravity",
-            "modelSelection": { "instanceId": "antigravity", "model": "default" },
+            "title": "Moved thread",
+            "providerInstanceId": driver,
+            "modelSelection": { "instanceId": driver, "model": "default" },
             "runtimeMode": "full-access",
             "interactionMode": "default",
             "branch": null,
@@ -1832,13 +1941,13 @@ mod tests {
         });
         let provider_thread = json!({
             "id": "pt-1",
-            "driver": "antigravity",
-            "providerInstanceId": "antigravity",
+            "driver": driver,
+            "providerInstanceId": driver,
             "providerSessionId": "s-1",
             "appThreadId": "t-1",
             "ownerNodeId": null,
             "nativeThreadRef": {
-                "driver": "antigravity",
+                "driver": driver,
                 "nativeId": "old-native",
                 "strength": "strong",
             },
@@ -1859,8 +1968,8 @@ mod tests {
             "id": "run-1",
             "threadId": "t-1",
             "ordinal": 1,
-            "providerInstanceId": "antigravity",
-            "modelSelection": { "instanceId": "antigravity", "model": "default" },
+            "providerInstanceId": driver,
+            "modelSelection": { "instanceId": driver, "model": "default" },
             "providerThreadId": "pt-1",
             "userMessageId": "m-1",
             "rootNodeId": "node-1",
@@ -1893,67 +2002,10 @@ mod tests {
             "text": "Earlier user prompt",
             "attachments": [],
         });
-        let starting_run = json!({
-            "id": "run-2",
-            "threadId": "t-1",
-            "ordinal": 2,
-            "providerInstanceId": "antigravity",
-            "modelSelection": { "instanceId": "antigravity", "model": "default" },
-            "providerThreadId": "pt-1",
-            "userMessageId": "m-2",
-            "rootNodeId": "node-2",
-            "activeAttemptId": "att-2",
-            "status": "starting",
-            "queuePosition": null,
-            "requestedAt": at,
-            "startedAt": null,
-            "completedAt": null,
-            "checkpointId": null,
-            "contextHandoffId": null,
-        });
-        let attempt = json!({
-            "id": "att-2",
-            "runId": "run-2",
-            "attemptOrdinal": 1,
-            "rootNodeId": "node-2",
-            "providerInstanceId": "antigravity",
-            "providerThreadId": "pt-1",
-            "providerTurnId": null,
-            "reason": "initial",
-            "status": "pending",
-            "startedAt": null,
-            "completedAt": null,
-        });
-        let root_node = json!({
-            "id": "node-2",
-            "threadId": "t-1",
-            "runId": "run-2",
-            "parentNodeId": null,
-            "rootNodeId": "node-2",
-            "kind": "root",
-            "providerInstanceId": "antigravity",
-            "providerThreadId": "pt-1",
-            "providerTurnId": null,
-            "checkpointScopeId": "scope-1",
-            "status": "pending",
-            "startedAt": null,
-            "completedAt": null,
-        });
         let scope = json!({
             "id": "scope-1",
             "threadId": "t-1",
             "cwd": dir.path().display().to_string(),
-            "createdAt": at,
-            "updatedAt": at,
-        });
-        let message = json!({
-            "id": "m-2",
-            "threadId": "t-1",
-            "role": "user",
-            "text": "Follow up message",
-            "attachments": [],
-            "createdBy": "user",
-            "creationSource": "web",
             "createdAt": at,
             "updatedAt": at,
         });
@@ -1963,15 +2015,20 @@ mod tests {
                 "INSERT INTO orchestration_v2_projection_provider_threads \
                  (provider_thread_id, thread_id, provider, provider_session_id, owner_node_id, \
                   status, updated_at, payload_json, provider_instance_id) \
-                 VALUES ('pt-1', 't-1', 'antigravity', 's-1', NULL, ?1, ?2, ?3, 'antigravity')",
-                rusqlite::params![provider_thread_status, at, provider_thread.to_string()],
+                 VALUES ('pt-1', 't-1', ?4, 's-1', NULL, ?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    provider_thread_status,
+                    at,
+                    provider_thread.to_string(),
+                    driver
+                ],
             )?;
             tx.execute(
                 "INSERT INTO orchestration_v2_projection_runs \
                  (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, \
                   payload_json, provider_instance_id) \
-                 VALUES ('run-1', 't-1', 1, 'antigravity', 'completed', ?1, ?1, ?2, 'antigravity')",
-                rusqlite::params![at, prior_run.to_string()],
+                 VALUES ('run-1', 't-1', 1, ?3, 'completed', ?1, ?1, ?2, ?3)",
+                rusqlite::params![at, prior_run.to_string(), driver],
             )?;
             tx.execute(
                 "INSERT INTO orchestration_v2_projection_turn_items \
@@ -1982,54 +2039,180 @@ mod tests {
                 rusqlite::params![at, prior_item.to_string()],
             )?;
             tx.execute(
-                "INSERT INTO orchestration_v2_projection_runs \
-                 (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, \
-                  payload_json, provider_instance_id) \
-                 VALUES ('run-2', 't-1', 2, 'antigravity', 'starting', ?1, NULL, ?2, 'antigravity')",
-                rusqlite::params![at, starting_run.to_string()],
-            )?;
-            tx.execute(
-                "INSERT INTO orchestration_v2_projection_run_attempts \
-                 (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, \
-                  provider_instance_id, provider_thread_id, provider_turn_id, status, payload_json) \
-                 VALUES ('att-2', 't-1', 'run-2', 1, 'node-2', 'antigravity', 'antigravity', \
-                         'pt-1', NULL, 'pending', ?1)",
-                [attempt.to_string()],
-            )?;
-            tx.execute(
-                "INSERT INTO orchestration_v2_projection_nodes \
-                 (node_id, thread_id, run_id, parent_node_id, root_node_id, kind, status, \
-                  provider_thread_id, provider_turn_id, started_at, completed_at, payload_json) \
-                 VALUES ('node-2', 't-1', 'run-2', NULL, 'node-2', 'root', 'pending', \
-                         'pt-1', NULL, NULL, NULL, ?1)",
-                [root_node.to_string()],
-            )?;
-            tx.execute(
                 "INSERT INTO orchestration_v2_projection_checkpoint_scopes \
                  (scope_id, thread_id, run_id, node_id, provider_thread_id, kind, \
                   ordinal_within_parent, advances_app_run_count, created_at, payload_json) \
                  VALUES ('scope-1', 't-1', 'run-1', 'node-1', 'pt-1', 'root', 0, 1, ?1, ?2)",
                 rusqlite::params![at, scope.to_string()],
             )?;
-            tx.execute(
-                "INSERT INTO orchestration_v2_projection_messages \
-                 (message_id, thread_id, run_id, node_id, role, streaming, created_at, \
-                  updated_at, payload_json, search_text) \
-                 VALUES ('m-2', 't-1', 'run-2', 'node-2', 'user', 0, ?1, ?1, ?2, \
-                         'Follow up message')",
-                rusqlite::params![at, message.to_string()],
-            )?;
+            starting_run(tx, driver, 2, "Follow up message")?;
             Ok::<_, rusqlite::Error>(())
         })
         .unwrap();
 
         Harness {
             _dir: dir,
+            driver,
             db,
             turns,
             open_inputs,
             calls,
         }
+    }
+
+    /// The rows a message leaves once its run may start.
+    fn starting_run(
+        tx: &Transaction<'_>,
+        driver: &str,
+        ordinal: i64,
+        text: &str,
+    ) -> rusqlite::Result<()> {
+        let at = AT;
+        let id = |kind: &str| format!("{kind}-{ordinal}");
+        let selection = json!({ "instanceId": driver, "model": "default" });
+        let run = json!({
+            "id": id("run"),
+            "threadId": "t-1",
+            "ordinal": ordinal,
+            "providerInstanceId": driver,
+            "modelSelection": selection,
+            "providerThreadId": "pt-1",
+            "userMessageId": id("m"),
+            "rootNodeId": id("node"),
+            "activeAttemptId": id("att"),
+            "status": "starting",
+            "queuePosition": null,
+            "requestedAt": at,
+            "startedAt": null,
+            "completedAt": null,
+            "checkpointId": null,
+            "contextHandoffId": null,
+        });
+        let attempt = json!({
+            "id": id("att"),
+            "runId": id("run"),
+            "attemptOrdinal": 1,
+            "rootNodeId": id("node"),
+            "providerInstanceId": driver,
+            "providerThreadId": "pt-1",
+            "providerTurnId": null,
+            "reason": "initial",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null,
+        });
+        let root_node = json!({
+            "id": id("node"),
+            "threadId": "t-1",
+            "runId": id("run"),
+            "parentNodeId": null,
+            "rootNodeId": id("node"),
+            "kind": "root",
+            "providerInstanceId": driver,
+            "providerThreadId": "pt-1",
+            "providerTurnId": null,
+            "checkpointScopeId": "scope-1",
+            "status": "pending",
+            "startedAt": null,
+            "completedAt": null,
+        });
+        let message = json!({
+            "id": id("m"),
+            "threadId": "t-1",
+            "role": "user",
+            "text": text,
+            "attachments": [],
+            "createdBy": "user",
+            "creationSource": "web",
+            "createdAt": at,
+            "updatedAt": at,
+        });
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_runs \
+             (run_id, thread_id, ordinal, provider, status, requested_at, completed_at, \
+              payload_json, provider_instance_id) \
+             VALUES (?1, 't-1', ?2, ?3, 'starting', ?4, NULL, ?5, ?3)",
+            rusqlite::params![id("run"), ordinal, driver, at, run.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_run_attempts \
+             (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, \
+              provider_instance_id, provider_thread_id, provider_turn_id, status, payload_json) \
+             VALUES (?1, 't-1', ?2, 1, ?3, ?4, ?4, 'pt-1', NULL, 'pending', ?5)",
+            rusqlite::params![
+                id("att"),
+                id("run"),
+                id("node"),
+                driver,
+                attempt.to_string()
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_nodes \
+             (node_id, thread_id, run_id, parent_node_id, root_node_id, kind, status, \
+              provider_thread_id, provider_turn_id, started_at, completed_at, payload_json) \
+             VALUES (?1, 't-1', ?2, NULL, ?1, 'root', 'pending', 'pt-1', NULL, NULL, NULL, ?3)",
+            rusqlite::params![id("node"), id("run"), root_node.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_messages \
+             (message_id, thread_id, run_id, node_id, role, streaming, created_at, \
+              updated_at, payload_json, search_text) \
+             VALUES (?1, 't-1', ?2, ?3, 'user', 0, ?4, ?4, ?5, ?6)",
+            rusqlite::params![
+                id("m"),
+                id("run"),
+                id("node"),
+                at,
+                message.to_string(),
+                text
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// An earlier run's attempt on the native thread `native`, settled as `status`, with the
+    /// provider turn it ran when the provider `took` its message.
+    fn attempted(
+        tx: &Transaction<'_>,
+        ordinal: i64,
+        native: &str,
+        status: &str,
+        took: Option<Value>,
+    ) -> rusqlite::Result<()> {
+        let (attempt, run) = (format!("att-{ordinal}"), format!("run-{ordinal}"));
+        let payload = json!({
+            "id": attempt,
+            "nativeThreadId": native,
+            "runId": run,
+            "providerThreadId": "pt-1",
+            "status": status,
+        });
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_run_attempts \
+             (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, \
+              provider_instance_id, provider_thread_id, provider_turn_id, status, payload_json) \
+             VALUES (?1, 't-1', ?2, 1, 'node-1', 'x', 'x', 'pt-1', NULL, ?3, ?4)",
+            rusqlite::params![attempt, run, status, payload.to_string()],
+        )?;
+        let Some(mut turn) = took else {
+            return Ok(());
+        };
+        turn["runAttemptId"] = json!(attempt);
+        tx.execute(
+            "INSERT INTO orchestration_v2_projection_provider_turns \
+             (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, \
+              status, started_at, completed_at, payload_json) \
+             VALUES (?1, 't-1', 'pt-1', 'node-1', ?2, ?3, ?4, NULL, NULL, ?5)",
+            rusqlite::params![
+                format!("turn-{ordinal}"),
+                attempt,
+                ordinal,
+                status,
+                turn.to_string()
+            ],
+        )?;
+        Ok(())
     }
 
     fn stored_provider_thread(db: &Database) -> Value {
@@ -2177,6 +2360,167 @@ mod tests {
         let pt = stored_provider_thread(&harness.db);
         assert_eq!(pt["status"], "active");
         assert_eq!(pt["nativeThreadRef"]["nativeId"], "new-native");
+    }
+
+    fn operations(calls: &[(Operation, Value)]) -> Vec<Operation> {
+        calls.iter().map(|(operation, _)| *operation).collect()
+    }
+
+    /// The turn `calls` started, on a conversation of its own that starts from the thread's
+    /// history.
+    fn started_anew(calls: &[(Operation, Value)], native: &str, text: &str) {
+        let (operation, turn) = calls.last().unwrap();
+        assert_eq!(*operation, Operation::StartTurn);
+        assert_eq!(
+            turn["providerThread"]["nativeThreadRef"]["nativeId"],
+            native
+        );
+        assert_eq!(turn["nativeThreadHasTurns"], false);
+        let prompt = turn["message"]["text"].as_str().unwrap();
+        assert!(prompt.contains(text), "{prompt}");
+        assert_eq!(prompt.matches("Earlier user prompt").count(), 1, "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn a_thread_a_backup_file_brought_goes_on_from_its_history_on_every_provider() {
+        for driver in ["claudeAgent", "codex", "antigravity"] {
+            let harness = setup_on(driver, "error", Faults::default());
+
+            harness.turns.start("t-1", "run-2").await.unwrap();
+
+            let opened = harness.open_inputs.lock().unwrap().clone();
+            assert!(opened[0].get("initialNativeThreadId").is_none(), "{driver}");
+            let calls = harness.asked(0);
+            assert_eq!(
+                operations(&calls),
+                [
+                    Operation::ResumeThread,
+                    Operation::EnsureThread,
+                    Operation::StartTurn
+                ],
+                "{driver}"
+            );
+            assert!(calls[1].1["existingProviderThread"]["nativeThreadRef"].is_null());
+            started_anew(&calls, "new-native", "Follow up message");
+            let thread = stored_provider_thread(&harness.db);
+            assert_eq!(thread["status"], "active", "{driver}");
+            assert_eq!(thread["nativeThreadRef"]["nativeId"], "new-native");
+            let strategy: String = harness
+                .db
+                .read(|tx| {
+                    tx.query_row(
+                        "SELECT json_extract(payload_json, '$.strategy') \
+                         FROM orchestration_v2_projection_context_handoffs",
+                        [],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap();
+            assert_eq!(strategy, "full_thread_summary", "{driver}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_conversation_whose_first_turn_did_not_start_is_not_resumed() {
+        let not_started = rpc_failed(
+            "Failed to start the turn.",
+            Some(json!({ "_tag": "ProviderAdapterTurnStartError" })),
+        );
+        let faults = Faults {
+            starts: vec![not_started],
+            ..Faults::default()
+        };
+        let harness = setup_on("claudeAgent", "error", faults);
+        harness.turns.start("t-1", "run-2").await.unwrap();
+        harness.failed("run-2").await;
+        assert_eq!(stored_provider_thread(&harness.db)["status"], "error");
+        let before = harness.asked(0).len();
+
+        harness.say(3, "Try again").await;
+
+        let calls = harness.asked(before);
+        assert_eq!(
+            operations(&calls),
+            [
+                Operation::ResumeThread,
+                Operation::EnsureThread,
+                Operation::StartTurn
+            ]
+        );
+        started_anew(&calls, "new-native-2", "Try again");
+    }
+
+    #[tokio::test]
+    async fn a_conversation_claude_code_no_longer_has_is_replaced_by_the_next_message() {
+        let lost = rpc_failed(
+            "Failed to start the turn.",
+            Some(json!({
+                "_tag": "ProviderAdapterTurnStartError",
+                "cause": { "cause": { "_tag": "ClaudeConversationNotFoundError" } },
+            })),
+        );
+        let faults = Faults {
+            starts: vec![lost],
+            ..Faults::default()
+        };
+        let harness = setup_on("claudeAgent", "idle", faults);
+        harness.turns.start("t-1", "run-2").await.unwrap();
+        harness.failed("run-2").await;
+        assert_eq!(
+            operations(&harness.asked(0)),
+            [Operation::ResumeThread, Operation::StartTurn]
+        );
+
+        harness.say(3, "Try again").await;
+
+        started_anew(&harness.asked(2), "new-native", "Try again");
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_did_not_start_for_another_reason_keeps_its_conversation() {
+        let not_started = rpc_failed(
+            "Failed to start the turn.",
+            Some(json!({ "_tag": "ProviderAdapterTurnStartError" })),
+        );
+        let faults = Faults {
+            starts: vec![not_started],
+            ..Faults::default()
+        };
+        let harness = setup_on("claudeAgent", "idle", faults);
+        harness.turns.start("t-1", "run-2").await.unwrap();
+        harness.failed("run-2").await;
+
+        harness.say(3, "Try again").await;
+
+        let calls = harness.asked(2);
+        assert!(!operations(&calls).contains(&Operation::EnsureThread));
+        let thread = &calls.last().unwrap().1["providerThread"];
+        assert_eq!(thread["nativeThreadRef"]["nativeId"], "old-native");
+    }
+
+    #[tokio::test]
+    async fn only_a_turn_the_provider_took_makes_a_conversation_to_resume() {
+        let harness = setup_on("claudeAgent", "idle", Faults::default());
+        let has_turns = |native: &str| {
+            harness
+                .db
+                .read(|tx| native_thread_has_turns(tx, "pt-1", Some(native)))
+                .unwrap()
+        };
+        harness
+            .db
+            .write(|tx| {
+                attempted(tx, 3, "never-started", "failed", None)?;
+                let dropped = json!({ "promptDropped": true });
+                attempted(tx, 4, "dropped", "interrupted", Some(dropped))?;
+                attempted(tx, 5, "failed", "failed", Some(json!({})))?;
+                attempted(tx, 6, "answered", "completed", Some(json!({})))
+            })
+            .unwrap();
+        assert!(!has_turns("never-started"));
+        assert!(!has_turns("dropped"));
+        assert!(has_turns("failed"));
+        assert!(has_turns("answered"));
     }
 
     #[tokio::test]

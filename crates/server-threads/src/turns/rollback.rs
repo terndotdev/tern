@@ -36,9 +36,10 @@ use tern_server_threads_model::turns::rollback::{
     capability_refusal, checkouts, checkpoint_refusal, discarded_ordinals, failed, invalid_message,
     kept_provider_turns, kept_turns_replaced, linked_project_folder, overlaps, provider_changed,
     provider_changed_message, provider_turn_target, repository_name, requested, restores,
-    rewind_repositories, rewound, rollback_input, rollback_session, rolled_thread, runtime_policy,
-    scope_refusal, sharing, stale_in_scope, target_turn, task_repositories, thread_start_target,
-    truncates_conversation, turn_refusal, turn_unavailable_message, unrestored, valid_target,
+    rewind_repositories, rewinds_natively, rewound, rollback_input, rollback_session,
+    rolled_thread, runtime_policy, scope_refusal, sharing, stale_in_scope, target_turn,
+    task_repositories, thread_start_target, truncates_conversation, turn_refusal,
+    turn_unavailable_message, unrestored, valid_target,
 };
 
 use super::Turns;
@@ -823,7 +824,7 @@ impl Turns {
                 &context.runtime_policy,
             )
             .await?;
-        let rolled = if context.runs.is_empty() {
+        let rolled = if !rewinds_natively(&context.provider_thread, &context.runs) {
             Ok(context.provider_thread.clone())
         } else {
             session

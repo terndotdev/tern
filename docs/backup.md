@@ -52,7 +52,7 @@ The plan replaces files the app reads as it starts, too, such as its settings an
 - **Paths.** The home folder of the other computer becomes this one's wherever text names it, in settings, messages and tool output alike, and so do tern's folders. A project the user pointed elsewhere goes there. A folder counts only as a whole, the longest one wins, and separators follow this OS (`remap.rs`). Approved workflow definitions keep their text, since the approval is for exactly that.
 - **Programs** that are not where the settings say are forgotten, so tern looks for them.
 - **Nothing starts by itself.** Schedules arrive off, workflow runs paused, pull request watches ended, and work that was queued is dropped.
-- **Threads go on in a new session.** The agent's own session is on the other computer, so its thread is marked broken. The next message fails to resume it and hands the conversation over, as after any lost session.
+- **Threads go on in a new session.** The agent's own session is on the other computer, so its thread is marked broken (`status: "error"`). No agent's adapter resumes a broken thread, not even when a transcript of the old session came along, so the next message starts a fresh session and hands the conversation over, as after any lost session.
 - **A thread without a project** gets an empty folder in `scratch`, since the one it worked in stayed behind and no agent starts without one. A thread in a worktree keeps its path and goes on once a worktree is there, as after its worktree was removed on the same computer.
 - **This computer's clients stay paired**, and Claude accounts signed in here stay signed in.
 - **Files of a CLI** that would be replaced must each be agreed to (`replaces`). The rest of its folder stays.

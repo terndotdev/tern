@@ -70,6 +70,14 @@ impl RunnerError {
         }
     }
 
+    /// A query that ended because the session to resume is gone.
+    pub(crate) fn conversation_missing() -> Self {
+        Self {
+            method: "fromAsyncIterable",
+            failure: RunnerFailure::ConversationNotFound,
+        }
+    }
+
     /// `claudeProcessExitFailure`: the failure's message and code when the CLI exited after it
     /// started.
     pub fn process_exit_failure(&self) -> Option<(String, String)> {

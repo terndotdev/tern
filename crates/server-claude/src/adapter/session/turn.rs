@@ -281,6 +281,12 @@ impl Session {
                 .as_mut()
                 .filter(|live| live.number == query && !live.stopping);
             let Some(live) = live else {
+                // It says so, and has the server hand the thread over to a fresh session.
+                if state.missing_native_threads.contains(&native_thread_id) {
+                    return Err(StartFailure::Runner(
+                        runner::RunnerError::conversation_missing(),
+                    ));
+                }
                 return Err(adapter_error::protocol(DRIVER, QUERY_ENDED_BEFORE_TURN).into());
             };
             live.last_turn = Some(provider_turn_id.clone());
