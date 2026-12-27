@@ -360,12 +360,12 @@ impl Workspace {
                 return;
             }
             // What a server refused shows whichever is on screen.
-            Event::SendFailed(message, reason) => {
+            Event::SendFailed(message, _, reason) => {
                 self.send_refused(from, &message, reason, cx);
                 return;
             }
-            Event::CommandFailed(attempt, reason) => {
-                self.command_refused(from, attempt, reason, cx);
+            Event::CommandFailed(refused, reason) => {
+                self.command_refused(from, refused.attempt, reason, cx);
                 return;
             }
             // The rest is about what the window works on, which is the

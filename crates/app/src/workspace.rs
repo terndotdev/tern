@@ -18,7 +18,7 @@ use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
 use tern_conversation::file_open::{self, MediaKind};
 use tern_conversation_view::text::t as conversation_text;
-use tern_core::command::Attempt;
+use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};

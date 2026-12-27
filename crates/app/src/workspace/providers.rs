@@ -274,7 +274,10 @@ fn account_request(
                     if settings_change && target.current(cx).is_some() {
                         workspace.receive(
                             &key,
-                            Event::CommandFailed(Attempt::Change, error.to_string()),
+                            Event::CommandFailed(
+                                Refused::request(Attempt::Change, None),
+                                error.to_string(),
+                            ),
                             cx,
                         );
                     }

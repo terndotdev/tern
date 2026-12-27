@@ -46,6 +46,75 @@ impl Attempt {
     }
 }
 
+/// A request the server refused, other than a message: what it was meant to
+/// do, and which thread it was for, whose conversation says why it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub attempt: Attempt,
+    /// `None` for what is no thread's, such as a change to a project.
+    pub thread: Option<ThreadId>,
+    /// The thread it was to start, when it was a fork of `thread`.
+    pub fork: Option<ThreadId>,
+}
+
+impl Refused {
+    pub fn of(command: &Command) -> Self {
+        let (thread, fork) = match command {
+            Command::ThreadFork {
+                source_thread_id,
+                target_thread_id,
+                ..
+            } => (source_thread_id, Some(target_thread_id)),
+            Command::SubagentStart {
+                parent_thread_id, ..
+            } => (parent_thread_id, None),
+            Command::MessageDispatch { thread_id, .. }
+            | Command::ThreadRename { thread_id, .. }
+            | Command::ThreadRegenerateTitle { thread_id, .. }
+            | Command::ThreadArchive { thread_id, .. }
+            | Command::ThreadPin { thread_id, .. }
+            | Command::ThreadPinReorder { thread_id, .. }
+            | Command::ThreadActiveReorder { thread_id, .. }
+            | Command::ThreadUnpin { thread_id, .. }
+            | Command::ThreadVisit { thread_id, .. }
+            | Command::ThreadMarkUnread { thread_id, .. }
+            | Command::ThreadUnarchive { thread_id, .. }
+            | Command::ThreadDelete { thread_id, .. }
+            | Command::ThreadModelSet { thread_id, .. }
+            | Command::ThreadRuntimeModeSet { thread_id, .. }
+            | Command::ThreadInteractionModeSet { thread_id, .. }
+            | Command::ThreadStop { thread_id, .. }
+            | Command::SubagentStop { thread_id, .. }
+            | Command::ThreadSettle { thread_id, .. }
+            | Command::ThreadUnsettle { thread_id, .. }
+            | Command::ThreadSnooze { thread_id, .. }
+            | Command::ThreadMetadataUpdate { thread_id, .. }
+            | Command::ThreadUnsnooze { thread_id, .. }
+            | Command::QueueResume { thread_id, .. }
+            | Command::QueuedRunStart { thread_id, .. }
+            | Command::QueuedRunEdit { thread_id, .. }
+            | Command::QueuedMessagePromoteToSteer { thread_id, .. }
+            | Command::QueuedRunCancel { thread_id, .. }
+            | Command::CheckpointRollback { thread_id, .. }
+            | Command::RuntimeRequestRespond { thread_id, .. } => (thread_id, None),
+        };
+        Self {
+            attempt: Attempt::of(command),
+            thread: Some(thread.clone()),
+            fork: fork.cloned(),
+        }
+    }
+
+    /// A request that is not a command, for `thread`, or for none.
+    pub fn request(attempt: Attempt, thread: Option<ThreadId>) -> Self {
+        Self {
+            attempt,
+            thread,
+            fork: None,
+        }
+    }
+}
+
 /// The command that stops what a thread is doing.
 ///
 /// The web client sends this when it names no run, on a server that offers it,
@@ -192,6 +261,8 @@ pub fn answer_questions(
 
 #[cfg(test)]
 mod tests {
+    use tern_protocol::command::ForkPoint;
+
     use super::*;
 
     fn thread() -> ThreadId {
@@ -232,6 +303,46 @@ mod tests {
             thread_id: thread(),
         };
         assert_eq!(Attempt::of(&stop), Attempt::Action);
+    }
+
+    #[test]
+    fn what_was_refused_belongs_to_the_thread_it_was_sent_from() {
+        let child = ThreadId("child".into());
+        let fork = Command::ThreadFork {
+            command_id: new_id(),
+            created_by: CreatedBy::User,
+            creation_source: CreationSource::Web,
+            source_thread_id: thread(),
+            target_thread_id: child.clone(),
+            source_point: ForkPoint::LatestStable,
+            title: None,
+            side_chat: true,
+        };
+        assert_eq!(
+            Refused::of(&fork),
+            Refused {
+                attempt: Attempt::Action,
+                thread: Some(thread()),
+                fork: Some(child),
+            }
+        );
+        let start = Command::SubagentStart {
+            command_id: new_id(),
+            parent_thread_id: thread(),
+            model_selection: serde_json::from_value(
+                serde_json::json!({ "instanceId": "codex", "model": "gpt-5" }),
+            )
+            .expect("a selection decodes"),
+            runtime_mode: "full-access".into(),
+            interaction_mode: "default".into(),
+            text: "Look".into(),
+            title: None,
+            created_by: CreatedBy::User,
+            creation_source: CreationSource::Web,
+        };
+        let from_the_thread = Refused::request(Attempt::Action, Some(thread()));
+        assert_eq!(Refused::of(&start), from_the_thread);
+        assert_eq!(Refused::of(&stop_thread(thread())), from_the_thread);
     }
 
     #[test]

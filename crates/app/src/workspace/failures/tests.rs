@@ -7,7 +7,7 @@ use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::turns::Host as _;
 use tern_core::Shell;
-use tern_core::command::Attempt;
+use tern_core::command::{Attempt, Refused};
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
@@ -79,7 +79,7 @@ fn said(this: &Workspace, cx: &App) -> Said {
 
 /// Has the server at `from` refuse a command.
 fn refuse(this: &mut Workspace, from: &str, attempt: Attempt, cx: &mut Context<Workspace>) {
-    let refused = Event::CommandFailed(attempt, REFUSED.into());
+    let refused = Event::CommandFailed(Refused::request(attempt, None), REFUSED.into());
     this.receive(&server(from), refused, cx);
 }
 
@@ -382,7 +382,7 @@ fn a_message_that_did_not_go_comes_back_and_says_why_once() {
 fn message_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let refuse_send = |this: &mut Workspace, message: MessageId, cx: &mut Context<Workspace>| {
-        let refused = Event::SendFailed(message, REFUSED.into());
+        let refused = Event::SendFailed(message, id("a"), REFUSED.into());
         this.receive(&server(SERVER), refused, cx);
     };
     // One no conversation sent, such as a move's, is the footer's.
@@ -443,7 +443,7 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
                 if closed {
                     this.close_panel_tab(&tab, cx);
                 }
-                let refused = Event::SendFailed(message, REFUSED.into());
+                let refused = Event::SendFailed(message, id("a"), REFUSED.into());
                 this.receive(&server(SERVER), refused, cx);
                 let expected = if closed {
                     Said::in_footer(Attempt::Message, cx)
@@ -502,7 +502,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
             // Nor does what the conversation says of its own server go.
             refuse(this, OTHER, Attempt::Action, cx);
             this.moving_from = Some(id("theirs"));
-            let refused = Event::SendFailed(message, REFUSED.into());
+            let refused = Event::SendFailed(message, id("a"), REFUSED.into());
             this.receive(&server(SERVER), refused, cx);
             let expected = Said {
                 conversation: Some(words(Attempt::Action, cx)),
