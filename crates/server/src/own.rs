@@ -54,9 +54,10 @@ use tern_server_auth::remote::Reach;
 use tern_server_auth::scopes;
 use tern_server_backup::{Backup, pending};
 pub use tern_server_projection::shell_reads as shell;
-use tern_server_scheduled::workflows::engine::Templates;
+use tern_server_scheduled::workflows::engine::{Engine, Templates};
 use tern_server_store::secrets;
 pub use tern_server_store::settings;
+use tern_server_store::settings::workflow_autonomy;
 pub use tern_server_store::settings_secrets;
 mod socket;
 pub use tern_server_terminals as terminals;
@@ -510,16 +511,18 @@ impl Own {
     }
 
     /// Starts the workflow runner, on while `workflowsEnabled` is: it goes on with the runs a
-    /// restart left unfinished, and turned off it lets each run finish its step and pause. The
-    /// threads whose agents started runs are told how those go.
+    /// restart left unfinished, and turned off it lets each run finish its step and pause. What it
+    /// does without a person is as `workflowAutonomy` says. The threads whose agents started runs
+    /// are told how those go.
     fn run_workflows(&self) {
-        fn enabled(settings: &serde_json::Value) -> bool {
-            settings["workflowsEnabled"].as_bool().unwrap_or(false)
+        fn follow(workflows: &Arc<Engine>, settings: &Value) {
+            // First, since turning workflows on starts what is due.
+            workflows.set_autonomy(workflow_autonomy::of(settings));
+            workflows.set_enabled(settings["workflowsEnabled"].as_bool().unwrap_or(false));
         }
         // Subscribed before the first read, so no change falls between the two.
         let mut changes = self.settings.subscribe();
-        self.workflows
-            .set_enabled(enabled(&self.settings.current()));
+        follow(&self.workflows, &self.settings.current());
         self.workflows.run();
         self.workflows.tell_coordinators(self.threads.clone());
         let settings = Arc::downgrade(&self.settings);
@@ -540,7 +543,7 @@ impl Own {
                 let Some(workflows) = workflows.upgrade() else {
                     return;
                 };
-                workflows.set_enabled(enabled(&current));
+                follow(&workflows, &current);
             }
         }));
     }

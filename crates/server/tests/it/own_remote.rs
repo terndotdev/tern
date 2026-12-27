@@ -184,6 +184,9 @@ async fn a_remote_session_never_administers_the_server_whatever_its_code_grants(
     let patch = json!({ "patch": { "enableAssistantStreaming": false } });
     let refused = call(&mut socket, 2, "server.updateSettings", &patch).await?;
     assert_eq!(lacked(&refused), "settings:write", "{refused}");
+    let publishing = json!({ "patch": { "workflowAutonomy": { "confirmPublishing": "never" } } });
+    let refused = call(&mut socket, 5, "server.updateSettings", &publishing).await?;
+    assert_eq!(lacked(&refused), "settings:write", "{refused}");
     let mcp = json!({ "patch": { "mcpServers": {} } });
     let refused = call(&mut socket, 3, "server.updateSettings", &mcp).await?;
     assert_eq!(lacked(&refused), "providers:manage", "{refused}");
