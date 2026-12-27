@@ -65,6 +65,8 @@ pub struct Text {
     pub page_asks: &'static str,
     pub accept: &'static str,
     pub dismiss: &'static str,
+    /// The system's panel for the files a page asks for did not open.
+    pub files_failed: &'static str,
     pub unavailable: &'static str,
     pub unavailable_hint: &'static str,
     pub webview2_missing: &'static str,
@@ -190,6 +192,10 @@ static EN: Text = Text {
     page_asks: "{site} says",
     accept: "OK",
     dismiss: "Cancel",
+    files_failed: mac_or(
+        "The file picker couldn’t open. Try again.",
+        "The file picker couldn’t open. Check that xdg-desktop-portal is installed and running.",
+    ),
     unavailable: "Preview isn’t available here yet",
     unavailable_hint: "This platform has no web view tern can show in the panel.",
     webview2_missing: "Install Microsoft Edge WebView2 Runtime and restart tern to use the preview.",
@@ -262,6 +268,10 @@ static KO: Text = Text {
     page_asks: "{site} 내용:",
     accept: "확인",
     dismiss: "취소",
+    files_failed: mac_or(
+        "파일 선택 창을 열지 못했어요. 다시 시도하세요.",
+        "파일 선택 창을 열지 못했어요. xdg-desktop-portal이 설치되어 실행 중인지 확인하세요.",
+    ),
     unavailable: "여기서는 아직 미리보기를 쓸 수 없어요",
     unavailable_hint: "이 플랫폼에는 패널에 띄울 수 있는 웹 뷰가 없어요.",
     webview2_missing: "미리보기를 사용하려면 Microsoft Edge WebView2 런타임을 설치하고 tern을 다시 시작하세요.",
