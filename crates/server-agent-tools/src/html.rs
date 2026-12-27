@@ -37,7 +37,7 @@ const MAX_HEIGHT: i64 = 2_000;
 /// In characters.
 const MAX_TITLE: usize = 200;
 /// What the agent reads once its page shows.
-const SHOWN: &str = "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.";
+const SHOWN: &str = "Shown to the reader above your reply. Don't repeat what the page shows. Headings and explanations go in your reply.";
 
 pub(crate) fn is_tool(name: &str) -> bool {
     matches!(name, "html_preview" | "html_render")
