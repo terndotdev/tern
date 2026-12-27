@@ -1,5 +1,6 @@
 //! Runs that agents start: what their threads may start and change, and what they are told.
 
+use super::publishing_tests::ALL;
 use super::question_tests::{asking, person, pick};
 use super::*;
 use crate::workflows::coordinators::{self, Coordinator, Notice, Refused, What, owed, told};
@@ -219,13 +220,17 @@ fn one_agent(access: &str, publishes: bool) -> Template {
 #[test]
 fn an_agent_starts_no_run_that_goes_past_its_own_thread() {
     let input = json!({ "project": "p", "maker": { "instanceId": "codex", "model": "m" } });
-    let within = |access: &str, publishes: bool, runtime: &str, interaction: &str| {
+    let within_as = |access: &str, publishes, runtime: &str, interaction: &str, autonomy| {
         let plan = one_agent(access, publishes).plan(&input).unwrap();
         let limit = Limit {
             runtime_mode: runtime.to_owned(),
             interaction_mode: interaction.to_owned(),
         };
-        coordinators::within(&plan, "custom/one", &input, &limit)
+        coordinators::within(&plan, "custom/one", &input, &limit, autonomy)
+    };
+    let within = |access: &str, publishes: bool, runtime: &str, interaction: &str| {
+        let strict = WorkflowAutonomy::default();
+        within_as(access, publishes, runtime, interaction, strict)
     };
     assert_eq!(
         within("approval-required", false, "approval-required", "default"),
@@ -245,7 +250,7 @@ fn an_agent_starts_no_run_that_goes_past_its_own_thread() {
         runtime_mode: "approval-required".to_owned(),
         interaction_mode: "default".to_owned(),
     };
-    let above = coordinators::within(&split.plan, "custom/split", &parts, &reads);
+    let above = coordinators::within(&split.plan, "custom/split", &parts, &reads, ALL);
     assert!(matches!(&above, Err(Refused::Above { step, .. }) if step == "worker"));
     // One that only plans starts no agent that does more.
     let above = within("approval-required", false, "full-access", "plan");
@@ -262,6 +267,11 @@ fn an_agent_starts_no_run_that_goes_past_its_own_thread() {
             within(access, publishes, "full-access", "default"),
             Err(Refused::Publishes { .. })
         ));
+        // Once the user lets agents start it, the thread's modes are still the limit.
+        let started = within_as(access, publishes, "full-access", "default", ALL);
+        assert_eq!(started, Ok(()));
+        let above = within_as(access, publishes, "approval-required", "default", ALL);
+        assert!(matches!(above, Err(Refused::Above { .. })));
     }
 }
 

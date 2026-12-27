@@ -5,10 +5,12 @@ use rusqlite::params;
 use tern_protocol::workflow::{WorkflowDefinition, WorkflowDefinitionStatus};
 
 use super::parallel_tests::done;
+use super::publishing_tests::ALL;
 use super::question_tests::{person, pick};
 use super::triggers_tests::{HOUR, every, sweep};
 use super::*;
 use crate::workflows::agents::{AgentChange, When};
+use crate::workflows::coordinators::Coordinator;
 use crate::workflows::definitions::{DefinitionError, compiled, format};
 use crate::workflows::questions::Respondent;
 use crate::workflows::triggers::{Configuration, SkipReason, TriggerError};
@@ -456,6 +458,38 @@ fn a_draft_is_changed_only_from_what_it_is_now() {
         std::fs::rename(&aside, &folder).unwrap();
         assert!(kept.saved.is_some());
         assert_eq!(only(&engine).await, kept);
+    });
+}
+
+#[test]
+fn nothing_the_user_lets_workflows_do_starts_or_approves_a_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    life(dir.path(), &[1], &fake, &clock, async |engine| {
+        engine.set_autonomy(ALL);
+        let mut open = note("tidy");
+        open["steps"][0]["agent"]["access"] = json!("full-access");
+        let hash = format::hash(&open);
+        let saved = engine.save_draft(open, None, an_agent()).await;
+        saved.unwrap();
+        for version in [0, 1] {
+            let agent = Coordinator::unchecked("thread-1", "full-access", "default");
+            let started = engine.start_for(run_of(WORKFLOW, "k", version), agent);
+            assert!(not_approved(started.await, version));
+            let run = engine.start(run_of(WORKFLOW, "k", version)).await;
+            assert!(not_approved(run, version));
+            let trigger = engine.save_trigger("t", None, hourly(WORKFLOW, version));
+            let Err(TriggerError::Engine(refused)) = trigger.await else {
+                panic!("a schedule starts a draft");
+            };
+            assert!(not_approved::<()>(Err(refused), version));
+        }
+        let approved = engine.approve_definition("note", &hash, an_agent()).await;
+        assert!(matches!(approved, Err(DefinitionError::AgentRefused)));
+        let removed = engine.remove_definition("note", an_agent()).await;
+        assert!(matches!(removed, Err(DefinitionError::AgentRefused)));
+        assert_eq!(only(&engine).await.status, WorkflowDefinitionStatus::Draft);
+        assert!(fake.calls().is_empty());
     });
 }
 

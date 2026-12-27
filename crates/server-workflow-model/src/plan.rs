@@ -31,7 +31,8 @@
 //! when the question was asked.
 //!
 //! A step of the server's own that [publishes](PlanStep::publishes) something is only ever led to by
-//! a choice that approves it, so no run of any plan does that without a person having confirmed it.
+//! a choice that approves it, so no run of any plan does that without that choice having been made:
+//! by a person, or by the user's settings when they say so.
 //! A wait step waits for something outside the server, such as a pull request's checks, and lets go
 //! of the run until then.
 //!
@@ -100,8 +101,9 @@ pub struct PlanStep {
     /// Set on one of the steps such a step became.
     pub worker: Option<Worker>,
     /// Whether the step sends something where others see it, such as a push, a pull request or a
-    /// comment. A person confirms each start of a run that does, so no schedule starts one. What the
-    /// server itself sends they confirm once more in the run, as it is then sent.
+    /// comment. A person confirms each start of a run that does, and what the server itself sends
+    /// once more in the run, as it is then sent. The user's settings can let agents and schedules
+    /// start one too, and confirm what is sent.
     pub publishes: bool,
     pub next: Transition,
 }

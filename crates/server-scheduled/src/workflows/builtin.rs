@@ -2,9 +2,9 @@
 //!
 //! All but one only read. [`CREATE`] publishes a pull request, and only ever as the last of the
 //! three steps it stands for in a definition ([`pull_request`]): one works out what would be
-//! published, a question shows a person all of it, and what they confirmed goes out as it is. Each
-//! does the same thing however many times it runs, so an attempt the server lost sight of runs
-//! again.
+//! published, a question shows a person all of it, and what they confirmed goes out as it is. The
+//! user's settings can confirm it in their place ([`super::autonomy`]). Each does the same thing
+//! however many times it runs, so an attempt the server lost sight of runs again.
 
 use std::sync::Arc;
 
@@ -74,9 +74,8 @@ pub fn first_of_pull_request(id: &str) -> String {
     format!("{id}/prepare")
 }
 
-/// The steps that publish a pull request with the changes that the step `changes` read, once a
-/// person confirmed it. Anything but that goes on to `unconfirmed`. A new one is opened as a
-/// `draft` or not.
+/// The steps that publish a pull request with the changes that the step `changes` read, once it was
+/// confirmed. Anything but that goes on to `unconfirmed`. A new one is opened as a `draft` or not.
 pub fn pull_request(
     id: &str,
     changes: &str,

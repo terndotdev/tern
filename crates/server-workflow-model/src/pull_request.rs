@@ -1,8 +1,9 @@
 //! The pull request a workflow opens from one of its worktrees, and what it then waits for.
 //!
-//! - A person confirms a [`Draft`] before anything is sent: the exact files, where they go and the
-//!   words with them. Only that is published ([`PullRequests::publish`]), whatever became of the
-//!   worktree since, and publishing it again changes nothing.
+//! - A person confirms a [`Draft`] before anything is sent, or the user's settings do in their
+//!   place: the exact files, where they go and the words with them. Only that is published
+//!   ([`PullRequests::publish`]), whatever became of the worktree since, and publishing it again
+//!   changes nothing.
 //! - A step that waits for the pull request's checks or for a review keeps a [`Watch`], from which
 //!   a server that starts again goes on. [`Watch::looked`] decides when that has come:
 //!   - The required checks count, and all of them when none is required. What they came to has to

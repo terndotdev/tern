@@ -26,6 +26,7 @@
 //!   sweep looks at, as upstream's does. What comes up on GitHub does so too.
 //! - Turned off, the engine starts nothing: a run lets the steps it is running finish, then
 //!   pauses. Existing runs are kept as they are, and their questions can still be answered.
+//! - The user's settings can confirm a pull request in a person's place ([`super::autonomy`]).
 //!
 //! Plans come only from tern's own templates ([`Templates`]) and from the definitions a person
 //! approved ([`super::definitions`]), which a run keeps whole from its start. Their steps name
@@ -42,12 +43,14 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Map, Value};
+use tern_protocol::server::WorkflowAutonomy;
 use tern_server_workflow_model::github::{GitHub, Unread};
 use tern_server_workflow_model::pull_request::{Seen, Watch};
 use tokio::sync::{Notify, watch};
 use tokio::task::{self, JoinSet};
 
 use super::agents::{Agents, Assigned, Planned};
+use super::autonomy;
 use super::coordinators::Refused;
 use super::definitions::{self, Defined, Folder};
 use super::plan::{Ask, End, Next, Plan, PlanError, PlanStep, Pool, kind_of};
@@ -527,6 +530,8 @@ pub struct Engine {
     /// How many agent steps work at once.
     agent_limit: u32,
     enabled: watch::Sender<bool>,
+    /// What the user lets workflows do by themselves ([`super::autonomy`]).
+    pub(super) autonomy: watch::Sender<WorkflowAutonomy>,
     drives: Mutex<HashMap<String, Drive>>,
     /// Told whenever a drive ends.
     settled: Notify,
@@ -558,6 +563,7 @@ impl Engine {
             executor,
             agent_limit,
             enabled: watch::Sender::new(false),
+            autonomy: watch::Sender::default(),
             drives: Mutex::default(),
             settled: Notify::new(),
             github: OnceLock::new(),
@@ -1135,6 +1141,16 @@ impl Engine {
             return self.wait(run_id, step, &input).await;
         }
         let record = looked.steps.iter().find(|record| record.name == step.id);
+        let confirm = self.autonomy().confirm_publishing;
+        if let Some(question) = autonomy::lapsed(step, &input, record, confirm) {
+            let (id, question, name) = (run_id.clone(), question.to_owned(), step.id.clone());
+            let reopened = self
+                .store
+                .blocking(move |store| store.question_reopened(&id, &question, &name));
+            let reopened = reopened.await?;
+            self.drive(run_id.clone());
+            return Ok(reopened);
+        }
         let doing = Doing {
             step: step.clone(),
             pools: pools::of(
@@ -1232,7 +1248,8 @@ impl Engine {
     }
 
     /// Opens the ask step's question, unless it is open already; its answer drives the run again.
-    /// `false` when the run paused instead.
+    /// One about a pull request that the user's settings confirm is answered instead, the first
+    /// time the run comes to it. `false` when the run paused instead.
     async fn ask(
         self: &Arc<Self>,
         looked: &Looked,
@@ -1259,6 +1276,28 @@ impl Engine {
             }
         };
         let (id, name) = (run_id.clone(), step.id.clone());
+        let first = !looked.steps.iter().any(|record| record.name == step.id);
+        let confirm = self.autonomy().confirm_publishing;
+        let answer = autonomy::answer(&looked.plan, step, &request, confirm);
+        if let Some((answer, approved)) = answer.filter(|_| first)
+            // A person is told what is wrong with it when they answer.
+            && self.executor.unchanged(id.clone(), approved).await.is_ok()
+        {
+            let answered = self
+                .store
+                .blocking(move |store| store.question_settled(&id, &name, answer));
+            let answered = answered.await?;
+            if answered {
+                tracing::info!(
+                    run = run_id,
+                    step = step.id,
+                    ?confirm,
+                    "a pull request goes out without a person, as the user's settings let it"
+                );
+                self.drive(run_id.clone());
+            }
+            return Ok(answered);
+        }
         self.store
             .blocking(move |store| store.question_asked(&id, &name, &request))
             .await

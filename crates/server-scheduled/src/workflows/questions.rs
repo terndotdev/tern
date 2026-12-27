@@ -10,13 +10,15 @@
 //!   transaction, so of two answers at once only the first decides the next step, and a restart
 //!   either finds the question open or finds its outcome in the step's checkpoint.
 //! - Only a person whom the connection lets start the run's workflow answers, withdraws or
-//!   cancels: an agent never answers a question meant for a person.
+//!   cancels: an agent never answers a question meant for a person. The user's settings can
+//!   confirm a pull request instead ([`super::autonomy`]), whose question then never opens.
 //! - A withdrawn or expired question ends unanswered. Its outcome has no choice, so the run takes
 //!   the path the plan gives an unanswered question and never one a choice takes.
 //!
 //! The ask step's output says how its question ended: `outcome` is `answered`, `withdrawn` or
 //! `expired`; an answer has its `choice` and `reason`; an answer and a withdrawal say `by` whom,
-//! with the session and the client's name; and each says `at` what time. An answer that approves
+//! with the session and the client's name, or with the setting that gave the answer and what it
+//! was; and each says `at` what time. An answer that approves
 //! something says what under `approves`, as it was when the question was asked. The engine checks
 //! that it still is so before the answer counts.
 //!
@@ -472,6 +474,52 @@ impl WorkflowStore {
                         at,
                     ])?;
             }
+            Ok(true)
+        })
+    }
+
+    /// Completes the run's ask step with the `answer` that the user's settings give, without its
+    /// question having been open. `false` while the run is paused, when nothing is decided.
+    pub(super) fn question_settled(
+        &self,
+        run_id: &str,
+        step: &str,
+        mut answer: Value,
+    ) -> Result<bool, StoreError> {
+        let at = self.stamp();
+        answer["at"] = json!(at);
+        self.write(|transaction| {
+            if live(transaction, run_id)? == RunStatus::Paused {
+                return Ok(false);
+            }
+            start_step(transaction, run_id, step, StepKind::Ask, &at)?;
+            complete_step(transaction, run_id, step, &answer, None, &at)?;
+            Ok(true)
+        })
+    }
+
+    /// Takes back the answer that the user's settings gave to the question of the run's ask step,
+    /// so that the run comes to it again and asks a person. An attempt of `after`, the step that
+    /// goes on from it, is one no longer. `false` while the run is paused, when nothing changes.
+    pub(super) fn question_reopened(
+        &self,
+        run_id: &str,
+        step: &str,
+        after: &str,
+    ) -> Result<bool, StoreError> {
+        let at = self.stamp();
+        self.write(|transaction| {
+            if live(transaction, run_id)? == RunStatus::Paused {
+                return Ok(false);
+            }
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET status = 'interrupted', ended_at = ?4, \
+                     detail = NULL, result_json = NULL, tern_checkpoint_json = NULL \
+                     WHERE run_id = ?1 \
+                       AND (name = ?2 OR (name = ?3 AND status = 'running'))",
+                )?
+                .execute([run_id, step, after, &at])?;
             Ok(true)
         })
     }
