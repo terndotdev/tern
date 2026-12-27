@@ -191,6 +191,14 @@ impl State {
                             == Decision::Allow
                     });
             if allow {
+                if response.is_main_frame_main_resource()
+                    && response
+                        .request()
+                        .and_then(|r| r.http_method())
+                        .is_some_and(|m| m != "GET")
+                {
+                    let _ = self.events.send(HostEvent::NonGet);
+                }
                 decision.use_();
             } else {
                 decision.ignore();

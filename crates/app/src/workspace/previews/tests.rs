@@ -127,7 +127,17 @@ fn serve(workspace: &Entity<Workspace>, path: &str, url: &str, cx: &mut VisualTe
     let owner = Owner::Thread(ThreadId("a".into()));
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.open_served_in_preview(owner, path, url.into(), window, cx)
+            this.open_served_in_preview(
+                owner,
+                path,
+                url.into(),
+                (
+                    this.backend().unwrap().clone(),
+                    tern_protocol::attachments::CreateAssetUrlInput::workspace_file("a", path),
+                ),
+                window,
+                cx,
+            )
         });
     });
     cx.run_until_parked();
@@ -225,7 +235,7 @@ fn served_in_scratch(cx: &mut TestAppContext) {
     };
     workspace.update(cx, |this, cx| {
         let panel = this.preview(&first.tab).unwrap();
-        panel.update(cx, |panel, _| panel.set_served(path, &signed(1)));
+        panel.update(cx, |panel, _| panel.set_served(path, &signed(1), None));
     });
     first.arrive(&signed(1), cx);
 

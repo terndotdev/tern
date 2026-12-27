@@ -159,7 +159,16 @@ define_class!(
                 decide(&url, root.as_deref(), main_frame)
             };
             let policy = match decision {
-                Decision::Allow => WKNavigationActionPolicy::Allow,
+                Decision::Allow => {
+                    if main_frame
+                        && request.HTTPMethod().is_some_and(|method| {
+                            !method.isEqualToString(&NSString::from_str("GET"))
+                        })
+                    {
+                        let _ = self.ivars().events.send(HostEvent::NonGet);
+                    }
+                    WKNavigationActionPolicy::Allow
+                }
                 Decision::OpenElsewhere => {
                     let _ = self.ivars().events.send(HostEvent::OpenElsewhere(url));
                     WKNavigationActionPolicy::Cancel

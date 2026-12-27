@@ -15,6 +15,7 @@ mod automation;
 mod chrome;
 mod dialog;
 mod find_bar;
+mod idle;
 mod servers;
 mod surface;
 mod unreachable;
@@ -47,6 +48,7 @@ use tern_ui::text;
 use crate::text::t;
 
 pub use automation::TabState;
+pub use idle::AgentUse;
 
 /// The key context of a browser tab, which keeps Cmd-F, Cmd-L, Cmd-R and
 /// Cmd-[ and Cmd-] for its page.
@@ -171,7 +173,10 @@ pub struct PreviewPanel {
     /// The room the page had when it was last drawn at a size of its own.
     pane: Rc<Cell<gpui_kit::Size<Pixels>>>,
     locale: Locale,
-    _events: Task<()>,
+    events: Option<Task<()>>,
+    idle: idle::Idle,
+    #[cfg(target_os = "linux")]
+    raster_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,17 +195,7 @@ impl PreviewPanel {
         #[cfg(target_os = "linux")]
         let panel = {
             let mut panel = panel;
-            if let Some(pending) = host.raster {
-                let (raster, damage, subscriptions) = pending.attach(window, cx);
-                let focus = cx.focus_handle();
-                panel._subscriptions.extend(subscriptions);
-                panel
-                    ._subscriptions
-                    .push(cx.on_blur(&focus, window, |this, _, _| {
-                        this.session.borrow_mut().blur()
-                    }));
-                panel.raster = Some((raster, focus, damage));
-            }
+            panel.attach_raster(host.raster, window, cx);
             panel
         };
         panel
@@ -211,7 +206,7 @@ impl PreviewPanel {
     pub fn with_view(
         view: Box<dyn tern_preview::host::WebView>,
         page: Option<NativeView>,
-        mut receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -230,18 +225,6 @@ impl PreviewPanel {
                 this.session.borrow_mut().blur()
             }),
         ];
-        // A host can already know it is unavailable when it is constructed.
-        // Apply those initial events before the tab can accept an agent call.
-        let initial: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
-        let events = cx.spawn_in(window, async move |this, cx| {
-            while let Some(event) = receiver.recv().await {
-                let applied =
-                    this.update_in(cx, |this, window, cx| this.receive(event, window, cx));
-                if applied.is_err() {
-                    break;
-                }
-            }
-        });
         let mut panel = Self {
             session: Rc::new(RefCell::new(Session::new(view))),
             focus,
@@ -268,13 +251,39 @@ impl PreviewPanel {
             color_scheme: ColorScheme::default(),
             pane: Rc::default(),
             locale,
-            _events: events,
+            events: None,
+            idle: idle::Idle::default(),
+            #[cfg(target_os = "linux")]
+            raster_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         };
-        for event in initial {
-            panel.receive(event, window, cx);
-        }
+        panel.listen(receiver, window, cx);
+        panel.schedule_discard(cx);
         panel
+    }
+
+    fn listen(
+        &mut self,
+        mut receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A host can already know it is unavailable when it is constructed.
+        // Apply those initial events before the tab can accept an agent call.
+        let initial: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = receiver.recv().await {
+                let applied =
+                    this.update_in(cx, |this, window, cx| this.receive(event, window, cx));
+                if applied.is_err() {
+                    break;
+                }
+            }
+        });
+        self.events = Some(events);
+        for event in initial {
+            self.receive(event, window, cx);
+        }
     }
 
     /// What the tab is called: the page's title, else its host or file,
@@ -315,10 +324,18 @@ impl PreviewPanel {
     /// Whether the tab shows with nothing of tern's over it. The page hides
     /// while it does not.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if shown == self.shown {
+        self.set_visibility(shown, false, cx);
+    }
+
+    /// A menu can hide a native surface without putting away its tab.
+    pub fn set_visibility(&mut self, selected: bool, covered: bool, cx: &mut Context<Self>) {
+        let shown = selected && !covered;
+        if selected == self.idle.selected && shown == self.shown {
             return;
         }
+        self.idle.selected = selected;
         self.shown = shown;
+        self.schedule_discard(cx);
         self.session.borrow_mut().set_shown(shown);
         self.sync_watch();
         cx.notify();
@@ -362,6 +379,8 @@ impl PreviewPanel {
 
     /// Loads `target`, as from a local server's card or a file's menu.
     pub fn open(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake(false, window, cx);
+        self.idle.cancel_restore();
         self.address_error = None;
         self.details_open = false;
         let shown = target.address();
@@ -395,7 +414,14 @@ impl PreviewPanel {
     /// Notes that the page at `url`, which the tab is about to load, is the
     /// file at `path` on the server's computer. The server signs another
     /// address each time it is asked for one, so the path tells the page.
-    pub fn set_served(&mut self, path: &str, url: &str) {
+    /// Keep the original server and resource kind to renew the URL.
+    pub fn set_served(
+        &mut self,
+        path: &str,
+        url: &str,
+        source: Option<(Backend, tern_protocol::attachments::CreateAssetUrlInput)>,
+    ) {
+        self.idle.source = source;
         self.served = Some((path.to_owned(), Target::Web(url.to_owned())));
     }
 
@@ -410,6 +436,8 @@ impl PreviewPanel {
     ) {
         if how == Reopen::Load {
             self.open(target, window, cx);
+        } else {
+            self.wake(true, window, cx);
         }
         self.focus_page(window, cx);
     }
@@ -437,8 +465,13 @@ impl PreviewPanel {
             window.focus(&self.focus, cx);
             return;
         }
+        if event == HostEvent::Committed {
+            self.watch_edits();
+        }
         let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
         let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));
+        self.finish_restore();
+        self.start_idle_timer(cx);
         if let Some(url) = elsewhere {
             cx.open_url(&url);
         }
@@ -539,9 +572,38 @@ impl PreviewPanel {
         self.session.borrow_mut().edit(edit);
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn travel(&mut self, forward: bool) {
+        let mut session = self.session.borrow_mut();
+        let nav = session.navigation();
+        let can_move = if forward {
+            nav.can_go_forward
+        } else {
+            nav.can_go_back
+        };
+        if can_move {
+            self.idle.cancel_restore();
+            if forward {
+                session.go_forward();
+            } else {
+                session.go_back();
+            }
+        }
+    }
+
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.details_open = false;
-        self.session.borrow_mut().reload();
+        let restoring = self.idle.restoring;
+        self.idle.cancel_restore();
+        let retry = self.served.as_ref().filter(|(_, page)| {
+            self.idle.source.is_some()
+                && (restoring || self.session.borrow().failure().is_some())
+                && self.reopens(page).is_some()
+        });
+        if let Some((_, page)) = retry {
+            self.resume_page(page.clone(), window, cx);
+        } else {
+            self.session.borrow_mut().reload();
+        }
         cx.notify();
     }
 
@@ -552,9 +614,9 @@ impl PreviewPanel {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
                 "l" => self.focus_address_bar(window, cx),
-                "r" => self.reload(cx),
-                "[" => self.session.borrow_mut().go_back(),
-                "]" => self.session.borrow_mut().go_forward(),
+                "r" => self.reload(window, cx),
+                "[" => self.travel(false),
+                "]" => self.travel(true),
                 _ => return,
             }
             cx.stop_propagation();
@@ -719,6 +781,9 @@ impl Drop for PreviewPanel {
 
 impl Render for PreviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shown {
+            self.wake(true, window, cx);
+        }
         self.relocalize(window, cx);
         self.sync_appearance(cx);
         let find_open = self.session.borrow().find().open;

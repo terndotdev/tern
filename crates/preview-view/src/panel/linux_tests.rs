@@ -17,9 +17,13 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
         &path,
         r#"<!doctype html><title>Preview fixture</title><link rel="stylesheet" href="site.css">
         <p>tern fixture</p><p>tern fixture</p>
+        <form id="other"></form>
+        <form style="margin:0" onreset="event.preventDefault()">
         <input style="position:absolute;left:16px;top:0;width:240px;height:80px"
           onfocus="document.title = 'Form focused'"
-          oninput="document.title = (event.isTrusted ? 'Typed: ' : 'Untrusted: ') + this.value">
+          oninput="this.defaultValue = this.value; this.form.reset(); document.getElementById('other').reset();
+            document.title = (event.isTrusted ? 'Typed: ' : 'Untrusted: ') + this.value">
+        </form>
         <button style="position:absolute;left:287px;top:121px;width:10px;height:10px;padding:0;appearance:none;border:0;background:#02f1aa"
           onclick="if (event.isTrusted) document.title = 'Aligned click'"></button>
         <select style="position:absolute;left:113px;top:178px;width:160px;height:30px;appearance:none;border:0;background:#f6bb0a"
@@ -115,6 +119,7 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
+                assert!(!window.keeps_edits(cx).await.unwrap());
                 window.key(cx, "a", Some("a")).unwrap();
                 window.key(cx, "shift-b", Some("B")).unwrap();
                 wait_for(
@@ -137,6 +142,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
+                // The controlled input mirrors its edits into its default.
+                // Neither a cancelled reset nor resetting another form clears them.
+                assert!(window.keeps_edits(cx).await.unwrap());
                 window.click_painted(cx, [10, 187, 246, 255]).await.unwrap();
                 wait_for(
                     &window,
@@ -175,7 +183,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
-                window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
+                window
+                    .update(cx, |panel, window, cx| panel.reload(window, cx))
+                    .unwrap();
                 wait_for(&window, cx, "reload the artifact", |panel| {
                     let session = panel.session.borrow();
                     (!session.navigation().loading
@@ -284,7 +294,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                     })
                     .await
                     .unwrap();
-                    window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
+                    window
+                        .update(cx, |panel, window, cx| panel.reload(window, cx))
+                        .unwrap();
                     wait_for(&window, cx, "reload the local server", |panel| {
                         let session = panel.session.borrow();
                         (session.title().as_deref() == Some("Local HTTP fixture")
@@ -329,6 +341,21 @@ struct PreviewWindow {
 }
 
 impl PreviewWindow {
+    async fn keeps_edits(&self, cx: &mut AsyncApp) -> Result<bool, String> {
+        let answer = self
+            .update(cx, |panel, _, _| {
+                panel.session.borrow_mut().evaluate(
+                    include_str!("idle.js"),
+                    tern_preview::automation::World::Tern,
+                )
+            })
+            .ok_or("preview closed before idle check")?;
+        tokio::select! {
+            result = answer => Ok(result.map_err(|error| error.to_string())?? == "null"),
+            () = cx.background_executor().timer(Duration::from_secs(8)) => Err("idle check timed out".into()),
+        }
+    }
+
     async fn click_painted(&self, cx: &mut AsyncApp, color: [u8; 4]) -> Result<(), String> {
         // CSS pixels can differ from GPUI's logical pixels on X11 with
         // desktop text scaling. Click the center of the painted control.

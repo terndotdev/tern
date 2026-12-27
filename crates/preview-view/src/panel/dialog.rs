@@ -118,6 +118,7 @@ impl PreviewPanel {
             .session
             .borrow_mut()
             .answer_dialog(accept, text.as_deref());
+        self.start_idle_timer(cx);
         cx.notify();
         answered
     }

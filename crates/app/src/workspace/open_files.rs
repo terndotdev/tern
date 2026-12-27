@@ -158,10 +158,15 @@ impl Workspace {
         } else {
             CreateAssetUrlInput::media_file(thread.as_str(), &file.path)
         };
-        let answer = backend.asset_url(page);
+        let backend = backend.clone();
+        let answer = backend.asset_url(page.clone());
         let owner = self.panels.on_screen().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let url = answer.await.ok().and_then(Result::ok);
+            let url = answer
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|url| (url, backend, page));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.served_page(url, file, folder, owner, window, cx)
             });
@@ -174,7 +179,7 @@ impl Workspace {
     /// source shows there instead.
     fn served_page(
         &mut self,
-        url: Option<String>,
+        url: Option<(String, Backend, CreateAssetUrlInput)>,
         file: FileLink,
         folder: Option<String>,
         owner: Owner,
@@ -182,7 +187,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match url {
-            Some(url) => self.open_served_in_preview(owner, &file.path, url, window, cx),
+            Some((url, backend, page)) => {
+                self.open_served_in_preview(owner, &file.path, url, (backend, page), window, cx)
+            }
             None => self.on_panel_of(owner, cx, |this, cx| {
                 this.show_source(file, folder, false, window, cx)
             }),

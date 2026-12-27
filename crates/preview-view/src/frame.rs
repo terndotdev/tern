@@ -527,6 +527,7 @@ impl PageFrame {
             HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), cx),
             HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), cx),
             HostEvent::Navigation(_)
+            | HostEvent::NonGet
             | HostEvent::OpenElsewhere(_)
             | HostEvent::Found(_)
             | HostEvent::Focused => {}

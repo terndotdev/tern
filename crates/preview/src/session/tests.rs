@@ -544,3 +544,143 @@ fn a_file_written_since_it_was_read_is_read_again() {
     session.reload();
     assert_eq!(session.reopens(&report), Some(Reopen::Show));
 }
+
+#[test]
+fn restoring_the_landed_page_keeps_the_original_link_and_history() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let first = web("https://example.com/one");
+    let asked = web("https://example.com/two");
+    let landed = web("https://example.com/redirected");
+    for (target, page) in [(&first, &first), (&asked, &landed)] {
+        session.load(target.clone());
+        session.apply(at(&page.address(), true), &marks());
+        session.apply(HostEvent::Committed, &marks());
+        session.apply(at(&page.address(), false), &marks());
+    }
+    session.set_dark(true);
+    session.set_viewport(Some((640, 480)), 0.5);
+    let (view, calls) = FakeWebView::new();
+    session.replace_view(Box::new(view));
+    assert_eq!(session.reopens(&asked), Some(Reopen::Show));
+    assert_eq!(session.resume_target(), Some(landed.clone()));
+    session.resume(landed.clone());
+    assert_eq!(session.progress(), Progress::Idle);
+    session.apply(HostEvent::Ready, &marks());
+    assert_eq!(
+        taken(&calls),
+        [
+            "dark true",
+            "viewport Some((640, 480)) 0.5",
+            "load https://example.com/redirected",
+            "visible false"
+        ]
+    );
+    session.apply(at(&landed.address(), true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    session.apply(at(&landed.address(), false), &marks());
+    assert_eq!(session.reopens(&asked), Some(Reopen::Show));
+    assert!(session.navigation().can_go_back);
+    session.go_back();
+    assert_eq!(taken(&calls), ["load https://example.com/one"]);
+    session.apply(at(&first.address(), false), &marks());
+    assert!(session.navigation().can_go_forward);
+    session.go_forward();
+    assert_eq!(taken(&calls), ["load https://example.com/redirected"]);
+}
+
+#[test]
+fn native_back_keeps_the_forward_entry_after_discard() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let a = "https://example.com/a";
+    let b = "https://example.com/b";
+    let c = "https://example.com/c";
+    session.load(web(a));
+    for page in [a, b, c] {
+        arrive(&mut session, page);
+    }
+    // The page called history.back(), bypassing the tab's own buttons.
+    session.apply(
+        HostEvent::Navigation(Navigation {
+            url: Some(b.into()),
+            can_go_back: true,
+            can_go_forward: true,
+            ..Navigation::default()
+        }),
+        &marks(),
+    );
+    let (view, calls) = FakeWebView::new();
+    session.replace_view(Box::new(view));
+    session.resume(web(b));
+    session.apply(HostEvent::Ready, &marks());
+    arrive(&mut session, b);
+    taken(&calls);
+    session.go_back();
+    assert_eq!(taken(&calls), [format!("load {a}")]);
+    arrive(&mut session, a);
+    session.go_forward();
+    assert_eq!(taken(&calls), [format!("load {b}")]);
+    arrive(&mut session, b);
+    session.go_forward();
+    assert_eq!(taken(&calls), [format!("load {c}")]);
+}
+
+#[test]
+fn the_browser_keeps_post_results_even_after_navigating_away() {
+    let (mut session, calls) = session();
+    session.apply(HostEvent::Ready, &marks());
+    session.load(web("https://example.com/"));
+    session.apply(HostEvent::NonGet, &marks());
+    arrive(&mut session, "https://example.com/receipt");
+    assert_eq!(session.resume_target(), None);
+    session.apply(
+        HostEvent::Navigation(Navigation {
+            url: Some("https://example.com/next".into()),
+            can_go_back: true,
+            ..Navigation::default()
+        }),
+        &marks(),
+    );
+    assert_eq!(session.resume_target(), None);
+    taken(&calls);
+    session.go_back();
+    assert_eq!(taken(&calls), ["back"]);
+}
+
+#[test]
+fn a_file_grant_cannot_recreate_a_query_or_fragment() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("index.html");
+    std::fs::write(&path, "").unwrap();
+    let file = Target::File {
+        path,
+        root: folder.path().to_owned(),
+    };
+    let (mut session, _) = session();
+    session.load(file.clone());
+    assert_eq!(session.resume_target(), Some(file.clone()));
+    for suffix in ["?page=2", "#/settings"] {
+        arrive(&mut session, &format!("{}{suffix}", file.address()));
+        assert_eq!(session.resume_target(), None);
+    }
+}
+
+#[test]
+fn a_link_in_a_page_resumes_at_its_own_address_without_granting_a_file() {
+    let (mut session, _) = session();
+    session.load(web("https://example.com/"));
+    session.apply(at("https://example.com/other#part", false), &marks());
+    assert_eq!(
+        session.resume_target(),
+        Some(web("https://example.com/other#part"))
+    );
+    for url in [
+        "file:///not-a-grant",
+        "blob:https://example.com/data",
+        "javascript:bad()",
+    ] {
+        session.apply(at(url, false), &marks());
+        assert_eq!(session.resume_target(), None);
+    }
+}

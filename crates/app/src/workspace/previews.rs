@@ -95,6 +95,7 @@ impl Workspace {
         owner: Owner,
         path: &str,
         url: String,
+        source: (Backend, tern_protocol::attachments::CreateAssetUrlInput),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -116,7 +117,7 @@ impl Workspace {
                 return;
             };
             panel.update(cx, |panel, cx| {
-                panel.set_served(path, &url);
+                panel.set_served(path, &url, Some(source));
                 let page = Target::Web(url);
                 if on_screen {
                     panel.show(page, Reopen::Load, window, cx);
@@ -226,11 +227,11 @@ impl Workspace {
         let surroundings = self.preview_surroundings();
         let backend = self.backend().cloned();
         for (id, panel, _) in &self.panel.previews {
-            let shown = on_screen && !covered && active == Some(PanelTab::Preview(*id));
+            let selected = on_screen && active == Some(PanelTab::Preview(*id));
             let (surroundings, backend) = (surroundings.clone(), backend.clone());
             panel.update(cx, |panel, cx| {
                 panel.set_surroundings(surroundings, backend, cx);
-                panel.set_shown(shown, cx);
+                panel.set_visibility(selected, covered, cx);
             });
         }
     }

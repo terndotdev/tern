@@ -189,6 +189,9 @@ pub enum HostEvent {
     Dialog(Dialog),
     /// The page a load asked for came in place of the one before it.
     Committed,
+    /// A document request cannot be repeated by opening its address.
+    /// The browser alone owns its history entry, including any form data.
+    NonGet,
     /// A page did not load. A load that another replaced is no failure.
     Failed { url: String, failure: Failure },
     /// The page asked for a link only another app opens, such as

@@ -26,7 +26,7 @@ impl PreviewPanel {
             .icon(Icon::new(IconName::ArrowLeft).size_3p5())
             .disabled(!navigation.can_go_back)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.session.borrow_mut().go_back();
+                this.travel(false);
                 cx.notify();
             }))
             .tooltip(t.back);
@@ -36,7 +36,7 @@ impl PreviewPanel {
             .icon(Icon::new(IconName::ArrowRight).size_3p5())
             .disabled(!navigation.can_go_forward)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.session.borrow_mut().go_forward();
+                this.travel(true);
                 cx.notify();
             }))
             .tooltip(t.forward);
@@ -53,11 +53,12 @@ impl PreviewPanel {
                 .size_3p5(),
             )
             .disabled(blank)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 if loading {
+                    this.idle.cancel_restore();
                     this.session.borrow_mut().stop();
                 } else {
-                    this.reload(cx);
+                    this.reload(window, cx);
                 }
                 cx.notify();
             }))

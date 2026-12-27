@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::automation::{self, Ask};
 use tern_preview::page::Theme;
-use tern_preview_view::panel::PreviewPanel;
+use tern_preview_view::panel::{AgentUse, PreviewPanel};
 use tern_preview_view::render::render;
 use tern_protocol::attachments::CreateAssetUrlInput;
 use tern_protocol::preview_automation::{
@@ -43,6 +43,10 @@ enum Done {
 }
 
 type Doing = Task<Result<Done, String>>;
+
+/// Keep the browser through the final status read, including when another
+/// request for the same tab finishes first.
+type Started = (Option<u64>, Doing, Option<AgentUse>);
 
 /// The browser tab a request is about, and what it has to work with.
 #[derive(Clone, Copy)]
@@ -194,7 +198,7 @@ impl Workspace {
         operation: Operation,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<(Option<u64>, Doing), String> {
+    ) -> Result<Started, String> {
         let Asked {
             thread,
             tab: asked,
@@ -205,7 +209,12 @@ impl Workspace {
         let served_at = served.map(|(_, url)| url);
         let done = || Task::ready(Ok(Done::Seen));
         let (address, readiness, tab) = match operation {
-            Operation::Status => return Ok((found, done())),
+            Operation::Status => {
+                let activity = found
+                    .and_then(|tab| self.thread_preview(thread, tab))
+                    .map(|panel| panel.update(cx, |panel, cx| panel.agent_use(window, cx)));
+                return Ok((found, done(), activity));
+            }
             Operation::Render {
                 html,
                 width,
@@ -226,7 +235,7 @@ impl Workspace {
                         .map(Done::Value)
                         .map_err(|error| error.to_string())
                 });
-                return Ok((None, doing));
+                return Ok((None, doing, None));
             }
             Operation::Open {
                 address,
@@ -256,26 +265,32 @@ impl Workspace {
                     this.close_panel_tab(&closed, cx);
                 });
                 cx.notify();
-                return Ok((None, done()));
+                return Ok((None, done(), None));
             }
             operation => {
                 let tab = found.ok_or(NO_TAB)?;
                 self.note_agents_tab(thread, Some(tab));
                 let panel = self.thread_preview(thread, tab).ok_or(NO_TAB)?;
-                let doing = panel.update(cx, |panel, cx| in_tab(panel, operation, deadline, cx));
-                return Ok((Some(tab), doing));
+                let (doing, activity) = panel.update(cx, |panel, cx| {
+                    let activity = panel.agent_use(window, cx);
+                    (in_tab(panel, operation, deadline, cx), activity)
+                });
+                return Ok((Some(tab), doing, Some(activity)));
             }
         };
         self.note_agents_tab(thread, Some(tab));
         let panel = self.thread_preview(thread, tab).ok_or(NO_TAB)?;
-        let loaded = panel.update(cx, |panel, cx| {
+        let backend = self.backend().cloned();
+        let (loaded, activity) = panel.update(cx, |panel, cx| {
             if let Some((path, url)) = served {
-                panel.set_served(path, url);
+                let input = CreateAssetUrlInput::workspace_file(thread.as_str(), path);
+                panel.set_served(path, url, backend.map(|backend| (backend, input)));
             }
-            panel.agent_navigate(address, readiness, deadline, window, cx)
+            let load = panel.agent_navigate(address, readiness, deadline, window, cx);
+            (load, panel.agent_use(window, cx))
         });
         let doing = cx.background_spawn(async move { loaded.await.map(|()| Done::Seen) });
-        Ok((Some(tab), doing))
+        Ok((Some(tab), doing, Some(activity)))
     }
 
     /// What `address` opens here, for `thread` of the server on screen. A
@@ -519,7 +534,7 @@ async fn carry_out(
             .map(|url| (path, url)),
         None => None,
     };
-    let (tab, doing) = window
+    let (tab, doing, _activity) = window
         .update(cx, |_, window, cx| {
             this.update(cx, |this, cx| {
                 // The window may have gone to another server while this one answered.
