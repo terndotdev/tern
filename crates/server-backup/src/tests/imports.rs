@@ -9,15 +9,15 @@ use super::*;
 use crate::pending;
 
 impl Computer {
-    fn read(&self, path: &str) -> String {
+    pub(super) fn read(&self, path: &str) -> String {
         fs::read_to_string(self.home.join(path)).unwrap()
     }
 
-    fn json(&self, path: &str) -> Value {
+    pub(super) fn json(&self, path: &str) -> Value {
         serde_json::from_str(&self.read(&format!("{}/{path}", self.folders.data))).unwrap()
     }
 
-    fn text(&self, sql: &str) -> String {
+    pub(super) fn text(&self, sql: &str) -> String {
         self.database()
             .query_row(sql, [], |row| row.get(0))
             .unwrap()
@@ -31,12 +31,12 @@ impl Computer {
     }
 
     /// The server starts, taking in what is staged.
-    fn start(&self) -> BackupLastImport {
+    pub(super) fn start(&self) -> BackupLastImport {
         drop(pending::open(&self.base, &self.base.join("userdata")).unwrap());
         self.backup.last_import()
     }
 
-    fn inspect(&self, path: &str) -> Result<BackupPreview, Failure> {
+    pub(super) fn inspect(&self, path: &str) -> Result<BackupPreview, Failure> {
         self.backup.inspect(&BackupInspectInput {
             path: path.to_owned(),
             folders: self.folders.clone(),
@@ -44,7 +44,7 @@ impl Computer {
     }
 
     /// Everything in the home folder but what an import keeps for itself.
-    fn everything(&self) -> Vec<(String, Vec<u8>)> {
+    pub(super) fn everything(&self) -> Vec<(String, Vec<u8>)> {
         let mut found = Vec::new();
         let mut folders = vec![self.home.clone()];
         while let Some(folder) = folders.pop() {
@@ -100,7 +100,7 @@ fn rows(path: &Path) -> String {
 }
 
 /// Says which files differ rather than what is in them.
-fn same(now: &[(String, Vec<u8>)], before: &[(String, Vec<u8>)]) {
+pub(super) fn same(now: &[(String, Vec<u8>)], before: &[(String, Vec<u8>)]) {
     let names = |files: &[(String, Vec<u8>)]| -> Vec<String> {
         files.iter().map(|(name, _)| name.clone()).collect()
     };
@@ -110,7 +110,7 @@ fn same(now: &[(String, Vec<u8>)], before: &[(String, Vec<u8>)]) {
     }
 }
 
-fn everything_of(preview: &BackupPreview) -> BackupImportInput {
+pub(super) fn everything_of(preview: &BackupPreview) -> BackupImportInput {
     let replaces = preview
         .agents
         .iter()
@@ -377,7 +377,7 @@ fn threads_at_work_stop_an_import() {
 }
 
 /// A staged import on bo's computer, with threads of its own there.
-fn staged() -> (Computer, Vec<(String, Vec<u8>)>) {
+pub(super) fn staged() -> (Computer, Vec<(String, Vec<u8>)>) {
     let exported = als();
     let file = exported.export("a.tern-backup").unwrap();
     let bo = computer("bo", "tern");
@@ -418,7 +418,7 @@ fn an_import_waits_until_the_server_before_it_closed_the_database() {
     assert_eq!(last, Ok("last".to_owned()));
 }
 
-fn edit_plan(computer: &Computer, edit: impl FnOnce(&mut Value)) {
+pub(super) fn edit_plan(computer: &Computer, edit: impl FnOnce(&mut Value)) {
     let path = computer.base.join("import-pending.json");
     let mut plan: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     edit(&mut plan);
