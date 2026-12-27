@@ -2,6 +2,9 @@
 //! the Claude accounts, a thread's mode controls, and the notice above the
 //! composer when its provider cannot run. `docs/l10n.md` governs how it reads.
 
+mod local_acp;
+pub use local_acp::LocalAcp;
+
 use gpui_kit::App;
 use tern_core::usage_pace::Standing;
 use tern_l10n::{Locale, by_platform, mac_or};
@@ -58,6 +61,7 @@ pub fn choice_name_in(locale: Locale, option: &str, id: &str, label: &str) -> St
 }
 
 pub struct Text {
+    pub local_acp: LocalAcp,
     /// What the notice above the composer says is wrong with its provider.
     pub provider_notice_title: fn(NoticeKind, &str) -> String,
     /// What to do about it, when the server gives no reason of its own.
@@ -304,6 +308,7 @@ pub struct ProviderStrings {
 }
 
 static EN: Text = Text {
+    local_acp: local_acp::EN,
     provider_notice_title: |kind, provider| match kind {
         NoticeKind::SignedOut => format!("{provider} is signed out"),
         NoticeKind::NotInstalled => format!("{provider} is not installed"),
@@ -629,6 +634,7 @@ static EN: Text = Text {
 };
 
 static KO: Text = Text {
+    local_acp: local_acp::KO,
     provider_notice_title: |kind, provider| match kind {
         NoticeKind::SignedOut => format!("{provider} 로그인이 필요해요"),
         NoticeKind::NotInstalled => format!("{provider} CLI가 설치되어 있지 않아요"),

@@ -1396,7 +1396,8 @@ impl Render for SettingsPage {
                         .pb_24()
                         // The section's title and what it holds, as Orca
                         // heads a group of settings.
-                        .when(!provider_detail, |this| {
+                        // Providers places its add menu beside the help text.
+                        .when(section != Section::Providers, |this| {
                             this.child(
                                 v_flex()
                                     .gap_1()

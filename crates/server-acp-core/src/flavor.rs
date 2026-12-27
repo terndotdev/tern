@@ -36,6 +36,24 @@ pub struct LocalInstance {
     pub custom_models: Vec<String>,
 }
 
+impl LocalInstance {
+    /// A saved ACP command names the exact executable the user approved. Never
+    /// search PATH or append an extension when starting it.
+    pub fn executable(path: &str) -> Option<PathBuf> {
+        let path = PathBuf::from(path.trim());
+        // Looking up a UNC path can itself authenticate to a different machine.
+        if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+            && !matches!(
+                prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+            )
+        {
+            return None;
+        }
+        (path.is_absolute() && tern_server_paths::programs::runnable(&path)).then_some(path)
+    }
+}
+
 /// A driver whose instances run on a flavor of its own.
 pub trait FlavorDriver: Send + Sync + 'static {
     /// The instance `entry` (a `providerInstances` value of the settings, secrets materialized)

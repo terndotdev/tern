@@ -290,3 +290,128 @@ async fn only_a_driver_that_runs_terns_hooks_says_it_receives_them() {
     );
     registry.close();
 }
+
+#[tokio::test]
+async fn probes_an_omp_style_stdio_agent_with_its_saved_arguments_and_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = tern_server_stand_ins::write(
+        dir.path(),
+        "omp",
+        r#"#!/usr/bin/env python3
+import json, os, sys
+assert sys.argv[1:] == ["acp"]
+assert os.environ["ACP_PROFILE"] == "test profile"
+open("started", "a").close()
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    if request["method"] == "initialize":
+        result = {"protocolVersion": 1, "agentInfo": {"name": "stand-in", "version": "1.2.3"},
+                  "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
+    elif request["method"] == "session/new":
+        result = {"sessionId": "test", "models": {"currentModelId": "fast",
+                  "availableModels": [{"modelId": "fast", "name": "Fast"},
+                                      {"modelId": "deep", "name": "Deep"}]}}
+    else:
+        raise AssertionError(request["method"])
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"#,
+    )
+    .unwrap();
+    let entry = json!({
+        "driver":"acpRegistry", "displayName":"Oh My Pi", "enabled":false,
+        "config":{"source":"local", "commandPath":agent, "commandArgs":["acp"]},
+        "environment":[{"name":"ACP_PROFILE","value":"test profile"}]
+    });
+
+    let offline = dir.path().join("offline");
+    std::fs::rename(&agent, &offline).unwrap();
+    let mut settings = json!({"providerInstances":{"acp_test":entry}});
+    let mut host = host(dir.path(), &settings).unwrap();
+    Arc::get_mut(&mut host).unwrap().environment =
+        Arc::new(|| HashMap::from([("PATH".into(), std::env::var("PATH").unwrap())]));
+    let driver = crate::drivers::acp_registry::AcpRegistryDriver {
+        cwd: dir.path().into(),
+    };
+    let registry = Registry::new(host, vec![Arc::new(driver)]);
+    registry.start().await;
+    assert!(registry.instance("acp_test").is_none());
+    std::fs::rename(&offline, &agent).unwrap();
+    let list = registry.refresh_instance("acp_test").await;
+    assert_eq!(row(&list, "acp_test").unwrap()["installed"], true);
+    assert_eq!(row(&list, "acp_test").unwrap()["status"], "disabled");
+    assert!(!dir.path().join("started").exists());
+    settings["providerInstances"]["acp_test"]["enabled"] = json!(true);
+    registry.reconcile(&settings, false, &[]).await;
+    let list = registry.refresh_instance("acp_test").await;
+    let snapshot = row(&list, "acp_test").unwrap();
+    assert_eq!(snapshot["status"], "ready");
+    assert_eq!(snapshot["displayName"], "Oh My Pi");
+    assert_eq!(snapshot["version"], "1.2.3");
+    assert_eq!(snapshot["nativeSessions"]["canResume"], true);
+    assert_eq!(snapshot["models"][0]["slug"], "fast");
+    assert_eq!(snapshot["models"][0]["isDefault"], true);
+    assert_eq!(snapshot["models"][1]["slug"], "deep");
+    registry.reconcile(&json!({}), false, &[]).await;
+    assert!(row(&registry.current(), "acp_test").is_none());
+    registry.close();
+}
+
+#[tokio::test]
+async fn local_acp_edits_keep_replace_and_remove_a_secret_without_returning_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), &json!({})).unwrap();
+    let store = &host.settings;
+    let change = |operation: &str, entry: &Value| {
+        json!({
+            "patch": {}, "providerInstanceMutation": {
+                "operation": operation, "instanceId":"acp_demo", "instance":entry
+            }
+        })
+    };
+    let variable = |value: &str| json!([{"name":"PROFILE","value":value,"sensitive":true}]);
+    let mut entry = json!({
+        "driver":"acpRegistry","enabled":false,
+        "config":{"source":"local","commandPath":std::env::current_exe().unwrap(),"commandArgs":["acp"]},
+        "environment":variable("FAKE_ACP_ONLY_1")
+    });
+    let check = |expected: &str| {
+        let saved = store.current();
+        let client = store.for_client(&saved);
+        assert!(
+            !std::fs::read_to_string(store.path())
+                .unwrap()
+                .contains("FAKE_ACP_ONLY")
+        );
+        assert!(!client.to_string().contains("FAKE_ACP_ONLY"));
+        let shown = &client["providerInstances"]["acp_demo"];
+        assert_eq!(shown["environment"][0]["valueRedacted"], true);
+        assert!(
+            host.settings()["providerInstances"]["acp_demo"]["environment"][0]["value"] == expected
+        );
+        shown.clone()
+    };
+    store.update(&change("create", &entry)).await.unwrap();
+    let error = store.update(&change("create", &entry)).await.unwrap_err();
+    assert!(!error.to_string().contains("FAKE_ACP_ONLY"));
+    entry = check("FAKE_ACP_ONLY_1");
+    entry["displayName"] = json!("Renamed");
+    store.update(&change("upsert", &entry)).await.unwrap();
+    entry = check("FAKE_ACP_ONLY_1");
+    entry["environment"] = variable("FAKE_ACP_ONLY_2");
+    store.update(&change("upsert", &entry)).await.unwrap();
+    entry = check("FAKE_ACP_ONLY_2");
+    entry["environment"] = json!([]);
+    store.update(&change("upsert", &entry)).await.unwrap();
+    assert!(
+        std::fs::read_dir(dir.path().join("userdata/secrets"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        host.settings()["providerInstances"]["acp_demo"]["environment"],
+        json!([])
+    );
+}

@@ -543,7 +543,7 @@ fn saved_chatgpt_selection_is_bound_to_the_row_and_keeps_the_active_account_on_f
     init(cx);
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut view = ProvidersView::new(window, cx);
-        view.navigation.service = Some(Service::Codex);
+        view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
         view
     });
     cx.simulate_resize(size(px(960.), px(1000.)));
@@ -708,7 +708,7 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
     init(cx);
     let (_, visual) = cx.add_window_view(|window, cx| {
         let mut view = ProvidersView::new(window, cx);
-        view.navigation.service = Some(Service::Codex);
+        view.navigation.page = Some(super::navigation::Page::BuiltIn(Service::Codex));
         view
     });
     visual.simulate_resize(size(px(680.), px(1100.)));
@@ -741,4 +741,152 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
     visual.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(CHATGPT_USAGE_URL));
     cx.update(|cx| assert!(cx.global::<Writes>().0.borrow().is_empty()));
+}
+
+#[gpui_kit::test]
+fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    use serde_json::json;
+
+    init(cx);
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "test".into(),
+        local: true,
+        connected: true,
+        providers: Some(Vec::new()),
+        ..Default::default()
+    };
+    for id in ["first", "second"] {
+        state.saved.insert(
+            id.into(),
+            json!({
+                "driver":"acpRegistry", "displayName":"Oh My Pi", "enabled":false,
+                "config":{"source":"local","commandPath":"/fake/omp"}
+            }),
+        );
+    }
+    publish_overview(visual, &state);
+    let click = |visual: &mut gpui_kit::VisualTestContext, id: &'static str| {
+        let at =
+            visual.update(|window, _| find(window, &[], &id.into()).unwrap().bounds().center());
+        visual.simulate_click(at, Default::default());
+        visual.run_until_parked();
+    };
+    visual.update(|window, _| {
+        let first = find(window, &[], &"local-agent-first".into()).unwrap();
+        let row = find(window, &[], &"local-agent-second".into()).unwrap();
+        let built_in = find(window, &[], &"accounts-claudeAgent".into()).unwrap();
+        assert!(built_in.bounds().origin.y < first.bounds().origin.y);
+        assert!(first.bounds().origin.y < row.bounds().origin.y);
+        assert!(find(window, &[], &"acp-add".into()).is_some());
+        assert_eq!(row.role(), Some(gpui_kit::Role::Button));
+        assert!(row.label().unwrap().starts_with("Oh My Pi. "));
+        assert!(find(window, &[], &"acp-edit-second".into()).is_none());
+    });
+    click(visual, "local-agent-second");
+    visual.update(|window, _| {
+        assert!(find(window, &[], &"acp-edit-second".into()).is_some());
+        assert!(find(window, &[], &"acp-edit-first".into()).is_none());
+        assert!(find(window, &[], &"acp-add".into()).is_none());
+    });
+    click(visual, "back-to-providers");
+    click(visual, "local-agent-first");
+    state.saved.remove("first");
+    publish_overview(visual, &state);
+    visual.update(|window, _| {
+        assert!(find(window, &[], &"local-agent-second".into()).is_some());
+        assert!(find(window, &[], &"local-agent-first".into()).is_none());
+    });
+    click(visual, "local-agent-second");
+    state.local = false;
+    publish_overview(visual, &state);
+    visual.update(|window, _| {
+        assert!(find(window, &[], &"local-agent-second".into()).is_none());
+        assert!(find(window, &[], &"acp-edit-second".into()).is_none());
+        assert!(find(window, &[], &"accounts-codex".into()).is_some());
+        assert!(find(window, &[], &"acp-add".into()).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) {
+    use crate::prefs::AccountOrderPrefs;
+    use gpui_kit::base::test_support::find;
+    use serde_json::json;
+
+    init(cx);
+    cx.update(|cx| {
+        cx.set_global(AccountOrderPrefs {
+            orders: Default::default(),
+            save: |orders, cx| {
+                cx.global_mut::<AccountOrderPrefs>().orders = orders.into();
+                Ok(())
+            },
+        })
+    });
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "test".into(),
+        local: true,
+        connected: true,
+        providers: Some(Vec::new()),
+        ..Default::default()
+    };
+    let agent = json!({
+        "driver":"acpRegistry","displayName":"Same name","enabled":false,
+        "config":{"source":"local","commandPath":"/fake/omp"}
+    });
+    state
+        .saved
+        .insert("codex".into(), json!({"driver":"codex"}));
+    state.saved.insert(
+        "remote".into(),
+        json!({"driver":"acpRegistry","config":{"source":"registry"}}),
+    );
+    state.saved.insert("z".into(), agent.clone());
+    let grip = "reorder-acpRegistry/local-z";
+    publish_overview(visual, &state);
+    assert!(visual.debug_bounds(grip).is_none());
+    state.saved.insert("a".into(), agent.clone());
+    publish_overview(visual, &state);
+    let point = visual.debug_bounds(grip).unwrap().center();
+    assert!(
+        visual
+            .debug_bounds("reorder-acpRegistry/local-codex")
+            .is_none()
+    );
+    let check = |visual: &mut gpui_kit::VisualTestContext, expected: &[&str]| {
+        visual.update(|window, cx| {
+            let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+            assert_eq!(super::order::local_agents(state, cx), expected);
+            assert!(find(window, &[], &"back-to-providers".into()).is_none());
+            assert!(cx.global::<Writes>().0.borrow().is_empty());
+        });
+    };
+    visual.simulate_click(point, Default::default());
+    visual.simulate_keystrokes("up");
+    check(visual, &["z", "a"]);
+    visual.simulate_keystrokes("down down");
+    check(visual, &["a", "z"]);
+    visual.simulate_keystrokes("up");
+    check(visual, &["z", "a"]);
+    visual.simulate_keystrokes("down");
+    check(visual, &["a", "z"]);
+    state.saved["z"]["displayName"] = json!("Renamed");
+    state.saved.insert("new".into(), agent);
+    publish_overview(visual, &state);
+    check(visual, &["a", "z", "new"]);
+    state.origin = "another".into();
+    publish_overview(visual, &state);
+    check(visual, &["z", "a", "new"]);
+    state.origin = "test".into();
+    state.saved.shift_remove("z");
+    publish_overview(visual, &state);
+    check(visual, &["a", "new"]);
+    state.local = false;
+    publish_overview(visual, &state);
+    check(visual, &[]);
 }

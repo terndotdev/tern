@@ -2,10 +2,10 @@
 //! plain ACP command, such as the dev Replay agent the harnesses configure. Until its first
 //! check its status is the command's, read without starting it; a check starts the agent and
 //! lists what its test session advertises (`tern_server_acp_adapter::probe`). Agents from the ACP
-//! registry and commands that are not an absolute path to a file are listed as unavailable.
+//! registry and commands that are not an absolute path to an executable are listed as unavailable.
 
 use std::any::Any;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -54,11 +54,6 @@ impl Driver for AcpRegistryDriver {
             display_name: input.display_name.clone(),
             accent_color: input.accent_color.clone(),
             enabled: input.enabled,
-            command: input.config["commandPath"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_owned(),
             auth_method_id: input.config["authMethodId"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -151,7 +146,6 @@ struct LocalCheck {
     display_name: Option<String>,
     accent_color: Option<String>,
     enabled: bool,
-    command: String,
     /// The sign-in method the instance chose (`authMethodId`).
     auth_method_id: Option<String>,
     custom_models: Vec<CustomModel>,
@@ -164,7 +158,7 @@ struct LocalCheck {
 impl LocalCheck {
     /// The status the command alone tells, before the agent is checked or when it cannot be.
     fn snapshot(&self) -> Value {
-        let installed = Path::new(&self.command).is_file();
+        let installed = refusal(&self.entry).is_none();
         let mut snapshot = json!({
             "instanceId": self.id, "driver": DRIVER,
             "continuation": { "groupKey": format!("{DRIVER}:instance:{}", self.id) },
@@ -186,7 +180,7 @@ impl LocalCheck {
             snapshot["accentColor"] = json!(color);
         }
         if !installed {
-            snapshot["message"] = json!("The local ACP agent's command is missing.");
+            snapshot["message"] = json!("The local ACP agent's command is missing or cannot run.");
         }
         snapshot
     }

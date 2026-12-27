@@ -147,6 +147,7 @@ fn driver<'a>(state: &'a ProvidersState, id: &str) -> Option<&'a Option<String>>
 
 #[derive(Clone)]
 pub struct AccountServer {
+    local_only: bool,
     connection: Rc<()>,
     row: Option<(String, Option<Rc<()>>)>,
     pub(crate) method: Option<AuthMethod>,
@@ -156,6 +157,7 @@ pub struct AccountServer {
 impl AccountServer {
     pub(crate) fn new(state: &ProvidersState, instance: Option<&str>) -> Self {
         Self {
+            local_only: false,
             connection: state.scope.connection.clone(),
             method: None,
             sign_out: None,
@@ -163,9 +165,18 @@ impl AccountServer {
         }
     }
 
+    /// A local command must never follow a switch to a remote server.
+    pub(crate) fn local_agent(state: &ProvidersState, id: Option<&str>) -> Self {
+        Self {
+            local_only: true,
+            ..Self::new(state, id)
+        }
+    }
+
     pub fn current<'a>(&self, cx: &'a App) -> Option<&'a ProvidersState> {
         let state = cx.try_global::<ProvidersShown>()?.0.as_ref()?;
-        if !state.connected
+        if (self.local_only && !state.local)
+            || !state.connected
             || state.providers.is_none()
             || !Rc::ptr_eq(&self.connection, &state.scope.connection)
             || state.session.as_ref().is_some_and(|s| !s.is_connected())
@@ -243,6 +254,7 @@ impl AccountServer {
 
 pub enum AccountRequest {
     Add(String, serde_json::Value),
+    Update(String, serde_json::Value),
     Remove(String),
     Setup(SetupCall),
     Select(AuthSelectAccountInput, SavedAccount),

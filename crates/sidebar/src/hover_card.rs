@@ -168,16 +168,18 @@ pub fn handed_off_from(thread: &ThreadShell, providers: &[ServerProvider]) -> Ve
 
 /// Whether the card names the agent's instance beside the model: when
 /// another enabled instance runs on the same driver, so the model alone
-/// would not tell them apart.
+/// would not tell them apart. ACP programs have no identifying logo, so
+/// their name accompanies the model even for a single instance.
 pub fn names_instance(provider: &ServerProvider, providers: &[ServerProvider]) -> bool {
     let Some(driver) = provider.driver.as_deref() else {
         return false;
     };
-    providers
-        .iter()
-        .filter(|other| other.enabled && other.driver.as_deref() == Some(driver))
-        .count()
-        > 1
+    driver == "acpRegistry"
+        || providers
+            .iter()
+            .filter(|other| other.enabled && other.driver.as_deref() == Some(driver))
+            .count()
+            > 1
 }
 
 /// How the latest run of a thread ended, when it failed.
@@ -349,6 +351,15 @@ mod tests {
         assert_eq!(drivers, [Some("codex"), None]);
         assert_eq!(driver(&thread, &providers), Some("claudeAgent"));
         assert_eq!(driver(&unlisted, &providers), None);
+    }
+
+    #[test]
+    fn the_thread_names_even_a_single_local_acp_program() {
+        let agent = provider("acp_one", "acpRegistry", "Oh My Pi", true);
+        let row = thread(json!({"providerInstanceId":"acp_one"}));
+        let providers = std::slice::from_ref(&agent);
+        assert_eq!(driver(&row, providers), Some("acpRegistry"));
+        assert!(names_instance(&agent, providers));
     }
 
     #[test]

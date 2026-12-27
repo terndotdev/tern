@@ -5,9 +5,10 @@
 //! Ported from `providerStatus.ts`, the rows `ProviderSettingsPanel.tsx`
 //! builds, `ProviderAuthenticationSection.tsx`, `ProviderSetupSection.tsx`
 //! and `CodexSetupSection.logic.ts` in
-//! `upstream/apps/web/src/components/settings`. tern shows three services
-//! only: Codex, Claude Code and Google, which runs as upstream's Antigravity
-//! driver over ACP.
+//! `upstream/apps/web/src/components/settings`. The built-in services are
+//! Codex, Claude Code and Google. Local ACP agents live in [`local_acp`].
+
+pub mod local_acp;
 
 use std::path::{Path, PathBuf, is_separator};
 

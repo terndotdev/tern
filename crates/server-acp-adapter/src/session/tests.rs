@@ -651,3 +651,66 @@ async fn instructions_ride_only_on_the_first_prompt() {
         json!([{ "type": "text", "text": "next" }])
     );
 }
+
+#[tokio::test]
+async fn omp_free_text_reaches_the_companion_field_in_a_resumed_session() {
+    let mut opening = Opening::start(
+        super::open_tests::input(Some("s1")),
+        Arc::new(Generic),
+        host(),
+    );
+    let initialize = opening.agent.expect("initialize").await.unwrap();
+    assert!(initialize["params"]["clientCapabilities"]["elicitation"]["form"].is_object());
+    opening
+        .agent
+        .answer(
+            &initialize,
+            json!({
+                "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": {"resume":{}} }
+            }),
+        )
+        .await
+        .unwrap();
+    let resume = opening.agent.expect("session/resume").await.unwrap();
+    assert_eq!(resume["params"]["sessionId"], "s1");
+    opening.agent.answer(&resume, json!({})).await.unwrap();
+    let mut harness = opening.opened().await;
+    let (prompt, _) = start(&mut harness, "pick a database", "full-access").await;
+    harness
+        .agent
+        .send(json!({
+            "jsonrpc":"2.0", "id":7, "method":"elicitation/create",
+            "params":{"mode":"form", "sessionId":"s1", "message":"Database?",
+                "requestedSchema":{"type":"object","properties":{
+                    "q0":{"type":"string","title":"Database?", "oneOf":[
+                        {"const":"Postgres","title":"Postgres"},{"const":"MySQL","title":"MySQL"}]},
+                    "q0__other":{"type":"string","title":"Other (type your own)"}
+                }}
+            }
+        }))
+        .await
+        .unwrap();
+    let request = harness.next("runtime_request.updated").await;
+    assert_eq!(request["runtimeRequest"]["kind"], "user_input");
+    let session = harness.runtime.session.clone();
+    let answered = tokio::spawn(async move {
+        session
+            .respond(json!({
+                "requestId": request["runtimeRequest"]["id"], "answers": {"q0":"SQLite"}
+            }))
+            .await
+    });
+    let answer = harness.agent.next().await.unwrap();
+    assert_eq!(answer["id"], 7);
+    assert_eq!(
+        answer["result"],
+        json!({"action":"accept","content":{"q0__other":"SQLite"}})
+    );
+    answered.await.unwrap().unwrap();
+    harness
+        .agent
+        .answer(&prompt, json!({"stopReason":"end_turn"}))
+        .await
+        .unwrap();
+    assert_eq!(harness.next("turn.terminal").await["status"], "completed");
+}
