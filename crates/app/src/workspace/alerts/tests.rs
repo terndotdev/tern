@@ -23,6 +23,8 @@ use crate::workspace::test_support::{
     self, SERVER, fake_server, open_window, receive_workflows, thread,
 };
 
+mod unseen;
+
 const OTHER: &str = "wss://other.invalid";
 /// The alert about a question of `run-1`, asked once the app runs.
 const ASKED: &str = "wss://other.invalid#workflow#run-1#question:question-2";

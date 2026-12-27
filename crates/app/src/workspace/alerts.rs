@@ -1,8 +1,10 @@
 //! Tells the user of what a server's threads, its coordinators' workers and its
 //! workflow runs came to: which alert is about what, where the user is as it
-//! bears on it, and what a click on one opens (`docs/notifications.md`).
+//! bears on it, which alerts they saw, and what a click on one opens
+//! (`docs/notifications.md`).
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use tern_notifications::present::Focus;
 use tern_notifications::workflows::News;
@@ -15,6 +17,11 @@ use super::*;
 
 #[cfg(test)]
 mod tests;
+
+/// How long the window is in front before the user has seen what it shows. A
+/// click on a notification can bring it forward a moment before it opens what
+/// the notification is about, and what showed until then went unseen.
+const SEEN_AFTER: Duration = Duration::from_millis(300);
 
 /// Names what an alert of `server` is about among every server's.
 fn key(server: &ServerKey, about: &About) -> String {
@@ -35,7 +42,8 @@ impl Workspace {
     }
 
     /// Tells of the threads of the server at `from` that finished or came to
-    /// need the user since the last time.
+    /// need the user since the last time, and puts away the alerts of those the
+    /// user has dealt with.
     pub(super) fn tell_of_threads(
         &mut self,
         from: &ServerKey,
@@ -45,7 +53,10 @@ impl Workspace {
         let Some(server) = self.servers.get_mut(from) else {
             return;
         };
-        let alerts = server.notifier.observe(&server.shell, now);
+        let news = News {
+            settled: server.notifier.dealt_with(&server.shell),
+            alerts: server.notifier.observe(&server.shell, now),
+        };
         // A completion it held back is due even when no thread changes.
         server.notifier_timer = server.notifier.due().map(|due| {
             let from = from.clone();
@@ -58,7 +69,7 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| this.tell_of_threads(&from, now, cx));
             })
         });
-        self.tell(from, &alerts, cx);
+        self.take_news(from, &news, cx);
     }
 
     /// Tells of what the workflow runs of the server at `from` need of the
@@ -130,6 +141,87 @@ impl Workspace {
             };
             Focus::of(app_in_front, window_active, shown)
         }
+    }
+
+    /// What the window shows that alerts can be about, whichever window has the
+    /// focus: the open thread, the open workflow run, or every thread of the
+    /// open coordinator. Nothing while the settings or a page are over them.
+    pub(super) fn on_screen(&self) -> Vec<DismissToasts> {
+        if self.settings.is_some() || self.usage.is_some() {
+            return Vec::new();
+        }
+        if let Some(run) = self.shown_workflow_run() {
+            return vec![DismissToasts::Run(run.key())];
+        }
+        if let (Some(graph), Some(server)) = (self.shown_graph(), self.servers.active_key()) {
+            let threads = graph.threads().map(|row| row.thread_id.clone());
+            return threads
+                .map(|thread| ServerThread::new(server.clone(), thread))
+                .map(|thread| DismissToasts::Alert(thread.key()))
+                .collect();
+        }
+        let thread = self.thread_key().filter(|_| self.shows_thread());
+        thread
+            .map(|thread| DismissToasts::Alert(thread.key()))
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether the open thread shows, with nothing over it or in its place.
+    pub(super) fn shows_thread(&self) -> bool {
+        let covered = self.settings.is_some() || self.usage.is_some();
+        !covered && !self.page_shows() && self.draft.is_none()
+    }
+
+    /// Takes in that the window shows `shown`. The toasts about it go. So do its
+    /// notifications, with their dots and their places in the count, and the
+    /// thread's server hears of the visit, but only while the user is in the
+    /// window.
+    pub(super) fn see(&mut self, shown: &[DismissToasts], cx: &mut Context<Self>) {
+        for shown in shown {
+            toast::forget(shown.clone(), cx);
+        }
+        if !self.window_active {
+            return;
+        }
+        let seen = |key: &str| shown.iter().any(|shown| shown.matches(key));
+        notify::forget(|key| seen(key) || self.shows_nowhere(key), cx);
+        self.track_visit(cx);
+    }
+
+    /// Takes in what the window shows once the user came back to it.
+    pub(super) fn see_on_return(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEEN_AFTER).await;
+            // The window may have closed meanwhile.
+            let _ = this.update(cx, |this, cx| {
+                let shown = this.on_screen();
+                this.see(&shown, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Whether nothing in tern lists what the alert of `key` is about: a run,
+    /// or a worker the thread lists leave out, of a server whose workflows are
+    /// off. Only its notification led there, so the alert goes once the user is
+    /// back, or it would count for good.
+    fn shows_nowhere(&self, key: &str) -> bool {
+        let server = match (ServerRun::from_key(key), ServerThread::from_key(key)) {
+            (Some(run), _) => run.server,
+            (None, Some(thread)) => {
+                let shell = self.servers.get(&thread.server).map(|server| &server.shell);
+                let mut rows = shell.into_iter().flat_map(|shell| &shell.threads);
+                if rows.any(|row| row.id == thread.id) {
+                    return false;
+                }
+                thread.server
+            }
+            (None, None) => return false,
+        };
+        let config = self.servers.get(&server);
+        let config = config.and_then(|server| server.config.as_ref());
+        !config.is_some_and(|config| config.settings.workflows_enabled)
     }
 
     /// The run that is open on the Workflows page, while that shows.

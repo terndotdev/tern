@@ -9,7 +9,7 @@ use tern_backend::{Backend, CoordinationEvent, Event};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_notifications::mode::NotificationMode;
-use tern_notifications_view::toast;
+use tern_notifications_view::{testing, toast};
 use tern_protocol::coordination::{
     CoordinationAsk, CoordinationAskKind, CoordinationGraph, CoordinationItem, CoordinationOrigin,
     CoordinationStatus,
@@ -22,7 +22,9 @@ use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window, thread};
+use crate::workspace::test_support::{
+    self, SERVER, fake_server, open_window, thread, turn_workflows,
+};
 use crate::workspace::workflows::WorkspaceHost;
 
 const OTHER: &str = "wss://other.invalid";
@@ -251,4 +253,37 @@ fn open_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| host.open_run(None, cx));
     ask(&workspace, SERVER, 2, cx);
     assert!(shows(cx));
+}
+
+#[test]
+fn what_a_worker_asked_counts_until_its_coordinator_shows() {
+    run("counted_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn counted_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_notifying_window(cx);
+    coordinate(&workspace, SERVER, cx);
+    cx.update(|_, cx| {
+        turn_workflows(true, &workspace, cx);
+        testing::accept_all(cx);
+        prefs::set_notification_mode(NotificationMode::Notifications, cx);
+    });
+    let unseen = |cx: &mut VisualTestContext| cx.update(|_, cx| testing::unseen(cx));
+    cx.deactivate_window();
+    ask(&workspace, SERVER, 1, cx);
+    assert_eq!(unseen(cx), 1);
+
+    // No thread list has the worker, and the page with the coordinators does.
+    cx.update(|window, cx| {
+        window.activate_window();
+        workspace.update(cx, |this, cx| this.open_workflows(window, cx));
+    });
+    draw(cx);
+    assert_eq!(unseen(cx), 1);
+    let host = WorkspaceHost(workspace.downgrade());
+    cx.update(|_, cx| host.open_graph(ThreadId("a".into()), cx));
+    draw(cx);
+    assert_eq!(unseen(cx), 0);
 }

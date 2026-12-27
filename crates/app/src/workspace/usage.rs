@@ -46,6 +46,21 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the page for the thread under it that was opened from outside the
+    /// window, once the window is free: a click in it can lead here.
+    pub(super) fn uncover_thread(&mut self, cx: &mut Context<Self>) {
+        if self.usage.is_none() {
+            return;
+        }
+        let (window, workspace) = (self.window, cx.weak_entity());
+        cx.defer(move |cx| {
+            // The window may have closed meanwhile.
+            let _ = window.update(cx, |_, window, cx| {
+                workspace.update(cx, |this, cx| this.close_usage(window, cx))
+            });
+        });
+    }
+
     /// Reads the server at `key` again on the page, as when it connects
     /// or its settings change, or takes in a server added or removed.
     pub(super) fn refresh_usage(&self, key: &ServerKey, cx: &mut App) {

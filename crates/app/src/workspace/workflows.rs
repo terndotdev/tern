@@ -463,8 +463,15 @@ impl Host for WorkspaceHost {
     }
 
     fn open_graph(&self, coordinator: ThreadId, cx: &mut App) {
-        self.update(cx, |workspace, _| workspace.follow_workflow_run(None));
-        self.change(cx, |server| server.coordination.open(Some(coordinator)));
+        self.update(cx, |workspace, cx| {
+            workspace.follow_workflow_run(None);
+            if let Some(server) = workspace.servers.active_mut() {
+                server.coordination.open(Some(coordinator));
+            }
+            workspace.draw_workflows(cx);
+            // The alerts about its workers have been seen.
+            cx.notify();
+        });
     }
 
     fn pick_step(&self, step: Option<String>, cx: &mut App) {

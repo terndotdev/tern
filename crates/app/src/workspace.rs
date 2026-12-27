@@ -594,15 +594,13 @@ impl Workspace {
         // device's frames, a terminal's output or any other view drawing
         // again does not lay its rows out again. It draws the workspace's
         // composer controls, so it draws again whenever the workspace does.
-        let mut previous_route = None;
+        let mut previously_shown = Vec::new();
         let thread_view_follows = cx.observe_self(move |this, cx| {
             this.thread_view.update(cx, |_, cx| cx.notify());
-            let route = this.toast_route();
-            if route != previous_route {
-                if let Some(shown) = &route {
-                    toast::forget(shown.clone(), cx);
-                }
-                previous_route = route;
+            let shown = this.on_screen();
+            if shown != previously_shown {
+                this.see(&shown, cx);
+                previously_shown = shown;
             }
         });
         // The sidebar's dots.
@@ -623,13 +621,10 @@ impl Workspace {
                 if !was_active {
                     composition::keep_left_behind(window, cx);
                 }
-                // Back in tern, the user sees for themselves, and may have
-                // changed in System Settings whether tern may notify.
-                tern_notifications_view::notify::clear(cx);
+                // Back in tern, the user may have changed in System Settings
+                // whether tern may notify.
                 tern_notifications_view::notify::refresh_permission(cx);
-                if let Some(shown) = this.toast_route() {
-                    toast::forget(shown, cx);
-                }
+                this.see_on_return(cx);
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
                 if prefs::get(cx).sidebar.shows_branches() {
@@ -1390,9 +1385,19 @@ impl Workspace {
     }
 
     /// Opens the thread or the workflow run a clicked notification names, on
-    /// its server, if that still has it. Old macOS notifications named only
-    /// the thread.
+    /// its server, if that still has it. The click answers the notification,
+    /// also where the desktop does not bring tern to the front.
     pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
+        let opened = self.open_named(identifier, cx);
+        if opened {
+            tern_notifications_view::notify::forget(|key| key == identifier, cx);
+            self.uncover_thread(cx);
+        }
+        opened
+    }
+
+    /// Old macOS notifications named only the thread.
+    fn open_named(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
         if let Some(run) = ServerRun::from_key(identifier) {
             return self.open_notified_run(run, cx);
         }
@@ -1486,8 +1491,13 @@ impl Workspace {
     }
 
     /// Records on the server that the user sees the selected thread, as its
-    /// row changes.
+    /// row changes. While they do not, as with another app in front or a page
+    /// over it, nothing is recorded, as with upstream's `viewingAtom`.
+    /// [`Self::see`] catches up.
     fn track_visit(&mut self, cx: &mut Context<Self>) {
+        if !self.window_active || !self.shows_thread() {
+            return;
+        }
         let Some(thread) = self.selected_thread().cloned() else {
             return;
         };
@@ -1669,21 +1679,6 @@ impl Workspace {
         self.focus_before_settings = None;
         self.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
-    }
-
-    /// The toasts about what the user has opened, a thread or a workflow run,
-    /// regardless of which window has focus.
-    fn toast_route(&self) -> Option<DismissToasts> {
-        if self.settings.is_some() || self.usage.is_some() {
-            return None;
-        }
-        if let Some(run) = self.shown_workflow_run() {
-            return Some(DismissToasts::Run(run.key()));
-        }
-        if self.page_shows() || self.draft.is_some() {
-            return None;
-        }
-        Some(DismissToasts::Alert(self.thread_key()?.key()))
     }
 
     fn selected_thread(&self) -> Option<&ThreadShell> {
