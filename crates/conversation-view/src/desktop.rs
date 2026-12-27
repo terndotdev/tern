@@ -14,9 +14,14 @@ use tokio::runtime::{Builder, Runtime};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use tokio::{io::AsyncReadExt as _, process::Command};
 
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::{open_browser, open_image};
+
 /// Whether tern knows how to find the user's browser on this platform, to
 /// open a file in it ([`open_browser`]).
-pub(crate) const FINDS_BROWSER: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+pub(crate) const FINDS_BROWSER: bool = cfg!(any(target_os = "macos", target_os = "linux", windows));
 
 pub(crate) fn launch(
     window: AnyWindowHandle,
@@ -166,17 +171,16 @@ pub(crate) async fn open_image(path: &Path) -> io::Result<()> {
     handoff(&mut image_command(path)?).await
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) async fn open_browser(_: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub(crate) async fn open_image(_: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-// The tests check the macOS and Linux launchers; Windows has none yet (#1220).
 #[cfg(test)]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tests {
