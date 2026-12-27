@@ -243,12 +243,11 @@ impl Workspace {
                 tern_providers_view::email::text_with(notice, self.notice_email.as_deref())
             }),
             error: self.error.as_ref().map(|error| error.says(cx)),
-            update: tern_updater_view::sidebar_button(updater::phase(cx), cx, updater::act).map(
-                |button| footer::Update {
+            update: tern_updater_view::sidebar_button(updater::phase(cx), false, cx, updater::act)
+                .map(|button| footer::Update {
                     button,
                     callout: None,
-                },
-            ),
+                }),
         }
     }
 }

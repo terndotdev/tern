@@ -1,6 +1,7 @@
 //! The version row and the sidebar's update button in each state the update
-//! can be in, on made-up releases: `cargo run -p tern-updater-view --example
-//! updater`. Nothing is checked or downloaded; the buttons do nothing.
+//! can be in, and what the callout over the button says, on made-up releases:
+//! `cargo run -p tern-updater-view --example updater`. Nothing is checked or
+//! downloaded; the buttons do nothing.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_ui::text;
 use tern_updater::{CheckError, Failure, FetchError, Phase, Release, Unavailable, Version};
+use tern_updater_view::updater::Offer;
 
 const RUNNING: &str = "1.20261219.1";
 
@@ -70,7 +72,7 @@ impl Render for Example {
                 .border_1()
                 .border_color(theme.sidebar_border)
                 .children(
-                    tern_updater_view::sidebar_button(&phase, cx, |_, _| {})
+                    tern_updater_view::sidebar_button(&phase, false, cx, |_, _| {})
                         .map(|button| div().ml_auto().child(button)),
                 );
             h_flex()
@@ -79,12 +81,29 @@ impl Render for Example {
                 .child(div().flex_1().min_w_0().child(row))
                 .child(footer)
         });
+        // In the app the sidebar's footer draws the card and puts it over the
+        // button.
+        let callouts = [false, true].map(|downloaded| {
+            let offer = Offer {
+                version: release().version,
+                downloaded,
+            };
+            div()
+                .max_w(px(252.))
+                .rounded(px(tern_ui::look::RADIUS_LG))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .child(tern_updater_view::callout(offer, cx, |_, _| {}))
+        });
         v_flex()
             .size_full()
             .p_6()
+            .gap_6()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(v_flex().w(px(900.)).children(rows))
+            .child(h_flex().gap_6().children(callouts))
     }
 }
 
@@ -98,7 +117,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(960.), px(600.)),
+                    size(px(960.), px(680.)),
                     cx,
                 ))),
                 ..Default::default()

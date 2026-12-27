@@ -14,10 +14,13 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use tern_updater::openpgp::{self, PublicKey};
 use tern_updater::{
-    Action, Asset, Check, Failure, InstallError, Phase, Release, Unavailable, Version, Web,
+    Action, Asset, Check, Failure, Http, InstallError, Phase, Release, Unavailable, Version, Web,
 };
 
 use crate::{Asked, confirm_install};
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 /// Where the update stands, for every window.
 pub struct Updater {
@@ -25,10 +28,23 @@ pub struct Updater {
     /// The bundle tern runs from, once it is known to update itself.
     installation: Option<(PathBuf, Asset)>,
     save: fn(&mut App),
-    http: Arc<Web>,
+    http: Arc<dyn Http>,
+    /// The release whose callout the person answered, by closing it or by
+    /// taking its step, here or in the settings. It stays away until tern
+    /// quits, whatever a timed check finds again.
+    answered: Option<Version>,
 }
 
 impl Global for Updater {}
+
+/// A release that waits for the person's next step, as the callout over the
+/// sidebar's button tells of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offer {
+    pub version: Version,
+    /// Whether it is downloaded, so what is left is to restart.
+    pub downloaded: bool,
+}
 
 /// What the settings and the sidebar show: not looked yet before
 /// [`init`], as in a test's window.
@@ -36,6 +52,35 @@ pub fn phase(cx: &App) -> &Phase {
     static NOT_STARTED: Phase = Phase::Idle;
     cx.try_global::<Updater>()
         .map_or(&NOT_STARTED, |updater| &updater.phase)
+}
+
+/// What the callout over the sidebar's button tells of now: the release a
+/// check found or a download left ready, until the person answers it.
+pub fn offer(cx: &App) -> Option<Offer> {
+    let updater = cx.try_global::<Updater>()?;
+    let (release, downloaded) = match &updater.phase {
+        Phase::Available(release) => (release, false),
+        Phase::Ready { release, .. } => (release, true),
+        _ => return None,
+    };
+    let version = release.version;
+    (updater.answered != Some(version)).then_some(Offer {
+        version,
+        downloaded,
+    })
+}
+
+/// Puts the callout away until a newer release is out. The sidebar's button
+/// stays.
+pub fn dismiss_offer(_: &mut Window, cx: &mut App) {
+    if let Some(offer) = offer(cx) {
+        answer(offer.version, cx);
+    }
+}
+
+fn answer(version: Version, cx: &mut App) {
+    cx.global_mut::<Updater>().answered = Some(version);
+    cx.refresh_windows();
 }
 
 /// The version tern runs.
@@ -56,6 +101,7 @@ pub fn init(save: fn(&mut App), cx: &mut App) {
         installation: None,
         save,
         http: Arc::new(Web::new(&user_agent)),
+        answered: None,
     });
     cx.spawn(async move |cx| {
         // codesign reads the whole app to check its signature, so off the
@@ -123,6 +169,9 @@ pub fn act(window: &mut Window, cx: &mut App) {
         return;
     }
     let phase = phase(cx).clone();
+    if let Some(release) = phase.release() {
+        answer(release.version, cx);
+    }
     match phase.action() {
         Action::Check => check(cx),
         Action::Download => {
@@ -360,7 +409,8 @@ mod tests {
     use gpui_kit::{App, AppContext as _, Empty, Global, TestAppContext};
     use tern_updater::{Action, Asset, Failure, InstallError, Phase, Release, Version, Web};
 
-    use super::{Updater, act, after_save, bundle_installed, phase};
+    use super::testing::{downloaded, downloading, found, put};
+    use super::{Updater, act, after_save, bundle_installed, dismiss_offer, offer, phase};
 
     fn ready(asset: Asset, save: fn(&mut App)) -> Updater {
         Updater {
@@ -376,6 +426,7 @@ mod tests {
             installation: Some((PathBuf::new(), asset)),
             save,
             http: Arc::new(Web::new("fixture")),
+            answered: None,
         }
     }
 
@@ -448,6 +499,64 @@ mod tests {
             assert_eq!(phase(cx), &Phase::Installed { release });
             assert_eq!(phase(cx).action(), Action::None);
             assert_eq!(cx.global::<Prompts>().0, 2);
+        });
+    }
+
+    /// Which release the callout tells of, and whether it is downloaded.
+    fn told(cx: &App) -> Option<(u64, bool)> {
+        offer(cx).map(|offer| (offer.version.count, offer.downloaded))
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_callout_stays_away_until_a_newer_release(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+        cx.update(|window, cx| {
+            assert_eq!(told(cx), None);
+            put(Phase::Checking, cx);
+            assert_eq!(told(cx), None);
+            // The check at launch finds a release.
+            found(0, cx);
+            assert_eq!(told(cx), Some((0, false)));
+            // Nobody answered, so a timed check brings it back.
+            put(Phase::Checking, cx);
+            assert_eq!(told(cx), None);
+            found(0, cx);
+            assert_eq!(told(cx), Some((0, false)));
+
+            dismiss_offer(window, cx);
+            assert_eq!(told(cx), None);
+            // The button still offers it.
+            assert_eq!(phase(cx).action(), Action::Download);
+            put(Phase::Checking, cx);
+            found(0, cx);
+            assert_eq!(told(cx), None);
+            found(1, cx);
+            assert_eq!(told(cx), Some((1, false)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn taking_the_updates_step_answers_the_callout(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
+        cx.update(|window, cx| {
+            found(0, cx);
+            downloading(0, cx);
+            assert_eq!(told(cx), None);
+            downloaded(0, cx);
+            assert_eq!(told(cx), Some((0, true)));
+            // It asks before tern restarts.
+            act(window, cx);
+            assert_eq!(told(cx), None);
+        });
+        cx.run_until_parked();
+        // "Later" keeps the download, and the button.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(phase(cx).action(), Action::Install);
+            assert_eq!(told(cx), None);
         });
     }
 }
