@@ -388,6 +388,71 @@ async fn a_query_that_exits_fails_its_turn_but_a_stop_interrupts_it() {
     assert_eq!(events.last().unwrap()["status"], "interrupted");
 }
 
+/// Claude Code's exit when it does not have the session it was told to resume.
+fn conversation_not_found() -> QueryEnd {
+    QueryEnd {
+        error: Some(QueryFailure {
+            message: "Claude Code process exited with code 1".into(),
+            error_class: Some("process_exited_nonzero".into()),
+            telemetry_message: Some("Claude Code process exited with code 1".into()),
+        }),
+        stderr: Some("No conversation found with session ID: native-1".into()),
+    }
+}
+
+/// The next turn cannot resume the thread as the failed one left it, so the server hands it over.
+async fn starts_anew(harness: &Harness, provider_thread: &Value) -> bool {
+    let input = json!({ "providerThread": provider_thread });
+    harness.session.resume_thread(input).await.is_err()
+}
+
+#[tokio::test]
+async fn a_conversation_gone_before_the_turn_opens_says_so_and_is_not_resumed_again() {
+    let harness = harness();
+    harness
+        .sdk
+        .end_next_query(conversation_not_found())
+        .unwrap();
+    let mut input = turn_input("a1", "go on");
+    input["nativeThreadHasTurns"] = json!(true);
+    let error = harness.session.start_turn(input.clone()).await.unwrap_err();
+    let start = harness.sdk.query(0).unwrap().start().unwrap();
+    assert_eq!(start.options["resume"], "native-1");
+    let data = error.data().unwrap();
+    assert_eq!(data["_tag"], "ProviderAdapterTurnStartError");
+    let cause = &data["cause"]["cause"];
+    assert_eq!(cause["_tag"], "ClaudeConversationNotFoundError", "{data}");
+    let message = data["providerFailure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not find this conversation"),
+        "{message}"
+    );
+    assert!(starts_anew(&harness, &input["providerThread"]).await);
+}
+
+#[tokio::test]
+async fn a_conversation_gone_during_the_turn_breaks_the_thread() {
+    let mut harness = harness();
+    let mut input = turn_input("a1", "go on");
+    input["nativeThreadHasTurns"] = json!(true);
+    harness.session.start_turn(input).await.unwrap();
+    let query = harness.sdk.query(0).unwrap();
+    query.end(conversation_not_found()).unwrap();
+    let events = until_terminal(&mut harness.events).await;
+    let terminal = events.last().unwrap();
+    assert_eq!(terminal["status"], "failed");
+    assert_eq!(terminal["threadDisposition"], "broken");
+    let message = terminal["failure"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not find this conversation"),
+        "{message}"
+    );
+    let threads = of_type(&events, "provider_thread.updated");
+    let thread = &threads.last().unwrap()["providerThread"];
+    assert_eq!(thread["status"], "error");
+    assert!(starts_anew(&harness, thread).await);
+}
+
 #[tokio::test]
 async fn an_interrupt_for_an_older_turn_serializes_with_start_and_leaves_the_current_query_open() {
     let mut harness = harness();

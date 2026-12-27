@@ -287,7 +287,8 @@ impl Session {
         )))
     }
 
-    /// `resumeThread`: a session whose transcript holds no conversation fails, so the server
+    /// `resumeThread`: a session whose transcript holds no conversation fails, and so does one of
+    /// a thread that broke or that a backup file brought from another computer, so the server
     /// starts a fresh one and hands the thread over.
     pub(crate) async fn resume_thread(&self, input: Value) -> Result<Value, AdapterError> {
         let provider_thread = &input["providerThread"];
@@ -295,11 +296,7 @@ impl Session {
             .as_str()
             .map(str::to_owned);
         let resumed = match &native_thread_id {
-            Some(native_thread_id) => self.check_resumable(
-                provider_thread,
-                native_thread_id,
-                input["importedNativeSession"] == true,
-            ),
+            Some(native_thread_id) => self.check_resumable(provider_thread, native_thread_id),
             None => Ok(()),
         };
         if let Err(cause) = resumed {
@@ -339,8 +336,15 @@ impl Session {
         &self,
         provider_thread: &Value,
         native_thread_id: &str,
-        imported: bool,
     ) -> Result<(), Box<adapter_error::Tagged>> {
+        // Whatever its transcript says: Claude Code only finds a session from the folder it ran
+        // in, so a transcript that came here from the other computer may still not open.
+        if provider_thread["status"] == "error" {
+            return Err(Box::new(adapter_error::protocol(
+                DRIVER,
+                "The native session history is unusable.",
+            )));
+        }
         if let Some(title) = provider_thread["nativeMetadata"]["title"].as_str() {
             self.lock()
                 .applied_session_titles
@@ -361,8 +365,7 @@ impl Session {
         }
         let transcript =
             transcript_state(&self.projects_dir(), native_thread_id).unwrap_or(Transcript::Missing);
-        // Opening a missing imported session would start an empty one under its id.
-        if transcript == Transcript::Empty || (transcript == Transcript::Missing && imported) {
+        if transcript == Transcript::Empty {
             return Err(Box::new(adapter_error::protocol(
                 DRIVER,
                 format!("Claude session {native_thread_id} has no conversation to resume."),

@@ -160,12 +160,17 @@ impl Session {
         thread.insert("lastRunOrdinal".into(), run_ordinal.clone());
         let (tasks, pending) = Self::pending_background_tasks(state, &turn.native_thread_id);
         thread.insert("pendingBackgroundTasks".into(), json!(tasks));
+        // Claude Code no longer has the session: the next turn starts a fresh one with the thread
+        // handed over, where resuming this one would fail every time.
+        let gone = state
+            .missing_native_threads
+            .contains(&turn.native_thread_id);
         thread.insert(
             "status".into(),
-            json!(if status == TurnEnd::Completed {
-                "active"
-            } else {
-                "idle"
+            json!(match status {
+                _ if gone => "error",
+                TurnEnd::Completed => "active",
+                _ => "idle",
             }),
         );
         thread.insert("updatedAt".into(), json!(completed_at));
@@ -189,7 +194,7 @@ impl Session {
                 .and_then(|retry| retry.retry.as_object().cloned()),
             retry_started_at: failed_retry.map(|retry| retry.started_at),
             reason: None,
-            thread_disposition: "reusable".into(),
+            thread_disposition: if gone { "broken" } else { "reusable" }.into(),
             prompt_dropped: None,
             child_turns_continue: None,
             retained_runtime_request_ids: None,
