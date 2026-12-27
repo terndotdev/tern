@@ -370,6 +370,11 @@ impl Workflows {
         &self.standing
     }
 
+    /// The environment the runs are of, once the server said which it is.
+    pub fn environment(&self) -> Option<&str> {
+        self.environment.as_deref()
+    }
+
     /// Whether the server said which runs it has, if any.
     pub fn has_runs(&self) -> bool {
         self.runs.is_some()

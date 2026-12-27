@@ -16,6 +16,8 @@
 //! - [`state::library`] is the workflows there are to start runs from, and
 //!   what the user reads of one before they approve it. [`state::schedules`]
 //!   is what starts them by itself.
+//! - [`sidebar`] is what the app's sidebar lists of the runs, with the threads
+//!   their steps work in.
 //! - [`server`] asks the server: for the run that is open, for the runs again
 //!   or for older ones, for a workflow, for a plan, and to carry out a
 //!   [`Command`].
@@ -36,6 +38,7 @@ pub mod layout;
 pub mod names;
 pub mod older;
 pub mod server;
+pub mod sidebar;
 pub mod state;
 pub mod steps;
 pub mod viewport;

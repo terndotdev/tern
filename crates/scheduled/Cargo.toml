@@ -15,7 +15,7 @@ part = "logic"
 [features]
 # Fakes of a server's scheduled tasks and workflow runs, for other crates'
 # tests and examples.
-testing = []
+testing = ["tern-core/testing"]
 
 [dependencies]
 jiff.workspace = true
@@ -31,6 +31,7 @@ uuid.workspace = true
 [dev-dependencies]
 # The workflow calls' tests play a server on a real socket.
 futures-util.workspace = true
+tern-core = { workspace = true, features = ["testing"] }
 tokio-tungstenite.workspace = true
 
 [lints]
