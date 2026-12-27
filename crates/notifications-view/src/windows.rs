@@ -306,6 +306,8 @@ mod tests {
         assert!(xml.contains("&lt;action/&gt;"));
         assert!(xml.contains("&quot; &amp; 열기"));
         assert_eq!(xml.matches("<action ").count(), 1);
+        assert_eq!(xml.matches("<audio ").count(), 1);
+        assert!(xml.contains(r#"<audio silent="true"/>"#));
         assert!(!xml.contains('\0'));
     }
 }

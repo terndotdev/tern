@@ -10,7 +10,7 @@
 use gpui_kit::{App, Global, Window};
 use tern_notifications::badge::Badge;
 use tern_notifications::mode::Sound;
-use tern_notifications::present::{Focus, presentation};
+use tern_notifications::present::{Focus, Presentation, presentation};
 use tern_notifications::{About, Alert, AlertKind};
 
 use crate::text::{self, Text};
@@ -65,7 +65,17 @@ pub(crate) fn record_delivery(delivery: DesktopDelivery, cx: &mut App) {
 }
 
 /// Whether tern can play its own notification sounds.
-pub const SOUND_AVAILABLE: bool = cfg!(target_os = "macos");
+pub const SOUND_AVAILABLE: bool = cfg!(any(target_os = "macos", target_os = "linux", windows));
+
+pub(crate) fn sound_available(cx: &App) -> bool {
+    #[cfg(any(target_os = "linux", windows))]
+    return crate::playback::available(cx);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = cx;
+        SOUND_AVAILABLE
+    }
+}
 
 /// Accepted desktop alerts. The sidebar observes the same set as the app icon.
 #[derive(Default)]
@@ -144,14 +154,27 @@ pub fn show(
     for alert in alerts {
         let key = key(&alert.about);
         let shown = presentation(mode, mutes::is_muted(&key, cx), focus(&alert.about));
-        if shown.sound {
-            play(Sound::of(alert.kind));
-        }
-        if !shown.banner {
-            continue;
-        }
-        let open = open_label(&alert.about, t);
-        deliver(key, title(alert.kind, t), &alert.body, open, cx);
+        dispatch(shown, alert.kind, cx, play, |cx| {
+            let open = open_label(&alert.about, t);
+            deliver(key, title(alert.kind, t), &alert.body, open, cx);
+        });
+    }
+}
+
+/// The banner always requests silence. A failed sound must never cancel
+/// the banner or cause a second attempt through the desktop.
+fn dispatch(
+    shown: Presentation,
+    kind: AlertKind,
+    cx: &mut App,
+    play: impl FnOnce(Sound, &mut App),
+    banner: impl FnOnce(&mut App),
+) {
+    if shown.sound {
+        play(Sound::of(kind), cx);
+    }
+    if shown.banner {
+        banner(cx);
     }
 }
 
@@ -171,12 +194,15 @@ pub fn app_in_front(cx: &App) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn play(sound: Sound) {
+fn play(sound: Sound, _cx: &mut App) {
     crate::sound::play(sound);
 }
 
-#[cfg(not(target_os = "macos"))]
-fn play(_sound: Sound) {}
+#[cfg(any(target_os = "linux", windows))]
+use crate::playback::play;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn play(_sound: Sound, _cx: &mut App) {}
 
 /// Dropping a task cancels a banner while the permission prompt is open.
 #[cfg(target_os = "macos")]
@@ -351,12 +377,47 @@ pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
 
+    #[gpui_kit::test]
+    fn each_eligible_alert_has_one_app_sound_and_an_independent_banner(cx: &mut TestAppContext) {
+        use tern_notifications::mode::NotificationMode;
+
+        cx.update(|cx| {
+            for (kind, sound) in [
+                (AlertKind::Completed, Sound::Completion),
+                (AlertKind::Approval, Sound::Input),
+                (AlertKind::Input, Sound::Input),
+            ] {
+                for mode in NotificationMode::ALL {
+                    for muted in [false, true] {
+                        for focus in [Focus::OnThread, Focus::Elsewhere, Focus::Away] {
+                            let mut sounds = Vec::new();
+                            let mut banners = 0;
+                            dispatch(
+                                presentation(mode, muted, focus),
+                                kind,
+                                cx,
+                                |clip, _| sounds.push(clip),
+                                |_| banners += 1,
+                            );
+                            let audible = mode.has_sound() && !muted && focus != Focus::OnThread;
+                            let visible =
+                                mode.has_notifications() && !muted && focus == Focus::Away;
+                            assert_eq!(sounds.as_slice(), audible.then_some(sound).as_slice());
+                            assert_eq!(banners, usize::from(visible));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
     #[gpui_kit::test]
     fn delivery_recovers_after_the_desktop_accepts_an_alert(cx: &mut TestAppContext) {
         cx.update(|cx| {

@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound on macOS and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -47,7 +47,9 @@ The notification mode in Settings, Notifications picks a sound, a desktop banner
 - Upstream plays the sound wherever the user is and shows a desktop notification only while none of its windows has focus. The last row is tern's own: the user watches that thread finish or ask, so a sound or banner about it only repeats what is on screen. "Showing that thread" means the thread is open on the active server, with no settings page, archive or new thread's draft in front of it.
 - "tern is in front" is the app, not one window: a screen popped out into a window of its own, a sheet or a panel in front counts too (`Focus::of`). With one of those active the thread in the main window may be covered, so its sound still plays.
 - macOS asks tern before it shows each notification, and tern answers with none while it is in front. This catches a notification handed to macOS just as the user came back, and those that waited for the user's answer about notifications (see Permission).
-- The sound comes from tern (`NSSound`), not from the notification, so it plays even where macOS does not allow notifications.
+- tern plays its own sound and asks the desktop for a silent banner. Completion has its own sound. Approval and input share the other sound with failures, limits and workflow alerts. A burst of the same sound plays once while the clip is playing.
+- macOS uses `NSSound` and Windows uses `PlaySoundW`. Linux tries `pw-play`, `paplay` and `aplay` in that order in `/usr/bin`, skipping missing programs. Once a player starts, even a failure can mean part of the sound played, so tern never starts a second player for that alert.
+- Sound works independently of banner permission. If playback fails on Linux or Windows, Settings marks sound unavailable until a later alert plays successfully. Banner delivery continues.
 
 ## In-app notifications
 
@@ -63,7 +65,7 @@ The alert of a workflow run is a toast of the same kind, which stays until it is
 
 ## Linux banners
 
-- Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner. Linux does not yet play tern's notification sounds.
+- Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner.
 - Desktops that support notification actions can open the thread on its server. On Wayland the desktop supplies an activation token when it allows the window to take focus. Without a token, the thread opens in tern without raising the window. With no action support the banner still shows the alert.
 - A visit clears the affected banners, even if a delivery reply is still in flight. Changing notification mode clears all banners.
 - Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. If the launcher restarts, the next successful banner for an unseen thread restores the count, even for a thread already counted. Banners work independently of launcher support.
