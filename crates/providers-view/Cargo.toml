@@ -23,7 +23,7 @@ tern-providers.workspace = true
 tern-providers-interface.workspace = true
 tern-l10n.workspace = true
 tern-ui.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

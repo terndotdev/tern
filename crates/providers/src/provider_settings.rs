@@ -814,6 +814,15 @@ pub fn account(
         } else {
             AccountAction::SignIn
         });
+        // The existing agy signs in here as well as in a terminal. Never
+        // offer a local command for a managed profile or an active flow.
+        if cli_login
+            && !signed_in
+            && service == Service::Google
+            && provider.setup_mode.as_deref() == Some("existing")
+        {
+            actions.push(AccountAction::RunLogin);
+        }
     }
     let can_logout = provider_auth
         .and_then(|auth| auth.can_logout)
@@ -2639,7 +2648,9 @@ mod tests {
         let google = |extra: Value| provider("antigravity", "antigravity", extra);
         let (_, existing) = google_to_add_in(GoogleMode::Existing);
         let own = json!({ "canAuthenticate": true, "canInstall": false });
-        let signs_in = google(json!({ "setupMode": "existing", "setup": own }));
+        let signs_in = google(
+            json!({ "setupMode": "existing", "setup": own, "auth":{"status":"unauthenticated"} }),
+        );
         // The server's default, with nothing saved, and the mode the user chose.
         assert!(runs_own_agy(None, Some(&signs_in)));
         assert!(runs_own_agy(Some(&existing), Some(&signs_in)));
@@ -2647,16 +2658,26 @@ mod tests {
         let terminal = json!({ "canAuthenticate": false, "canInstall": false });
         let older = google(json!({ "setup": terminal }));
         assert!(runs_own_agy(Some(&existing), Some(&older)));
-        let ignores = google(json!({ "setup": server_setup() }));
+        let ignores =
+            google(json!({ "setup": server_setup(), "auth":{"status":"unauthenticated"} }));
         assert!(!runs_own_agy(Some(&existing), Some(&ignores)));
         assert!(!runs_own_agy(None, Some(&ignores)));
+        let idle = auth(json!({}));
+        let local = account(Service::Google, &signs_in, Some(&idle), true, true);
+        assert_eq!(
+            local.actions,
+            [AccountAction::SignIn, AccountAction::RunLogin]
+        );
+        let remote = account(Service::Google, &signs_in, Some(&idle), true, false);
+        assert_eq!(remote.actions, [AccountAction::SignIn]);
+        let managed = account(Service::Google, &ignores, Some(&idle), true, true);
+        assert_eq!(managed.actions, [AccountAction::SignIn]);
         // The user's own CLI signs in here, and signs out in agy itself.
         let mut signed_in = signs_in.clone();
         signed_in.auth = serde_json::from_value(
             json!({ "status": "authenticated", "email": "me@example.com", "canLogout": false }),
         )
         .unwrap();
-        let idle = auth(json!({}));
         let row = account(Service::Google, &signed_in, Some(&idle), true, true);
         assert_eq!(actions(&row), vec![AccountAction::ChangeAccount]);
     }

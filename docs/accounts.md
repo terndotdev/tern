@@ -117,9 +117,9 @@ The default Antigravity instance on the server the desktop app starts uses the u
 
 - tern never starts this by itself. It has no sign-out for the user's CLI, and `/logout` in a thread is an ordinary message there. Sign out in agy.
 - Cancelling it, or letting it expire after five minutes, ends agy before it has a code, so the previous sign-in stays. A wrong code fails the sign-in, and the card offers to start again.
-- agy also opens the link in a browser on the server's computer. On macOS and Linux, tern puts an `open` and an `xdg-open` that do nothing first on that process's `PATH`, since the person may be using tern from another computer or a phone. On Windows, agy opens the page through a system program that tern does not replace, so the page opens on the server's computer as well. Either page works.
-- tern does not set `SSH_CONNECTION` for this, as it does for a managed profile. Older agy versions then keep the sign-in out of the macOS Keychain, where the user's CLI looks for it.
-- If agy signs in but tern cannot find the stored sign-in, the card says so and suggests the managed runtime. That is so on Windows, whose Credential Manager tern does not read yet (#1538).
+- On macOS and Linux, tern puts private `open` and `xdg-open` helpers first on agy's search path during sign-in. They leave opening the page to the client. On Windows, where the system opens the link directly, tern sets an SSH connection hint for the login process to request the same handoff. It leaves the CLI's storage flags unchanged. Older versions can choose file storage when given this hint.
+- On Windows the status check reads the Unified or legacy agy entry in Credential Manager. Both file and system-store changes are checked while a client is watching provider status. When the CLI switches accounts or signs out, the card drops the previous account's models and limits.
+- For a local Codex or Antigravity CLI, **Sign In in Terminal** opens the configured program with `login` or `acp --login`. Finish or cancel in that terminal. If no terminal is available, run the command shown on the card and refresh. A remote connection never starts a local sign-in command.
 
 **Managed sign-ins.** Use Antigravity CLI 1.5.30 or newer. tern rejects older, unrecognized and known incompatible versions. It asks agy to store the sign-in under the profile’s `antigravity-acp` directory. Usage checks use a temporary CLI home and skip ambiguous or unrecognized credentials.
 
