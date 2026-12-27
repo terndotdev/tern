@@ -3,7 +3,7 @@
 //! [`tern_providers::claude_sdk`]'s; this holds what a conversation sends,
 //! asks, and sends it or gives it back with the reason.
 
-use tern_protocol::command::LaunchThread;
+use tern_protocol::command::{LaunchThread, started_subagent_message, started_subagent_thread};
 
 use super::threads;
 use super::*;
@@ -16,9 +16,9 @@ use tern_providers_view::text::t as providers_text;
 
 /// A message waiting for the SDK.
 pub(super) struct Wait {
-    /// The conversation that sent it, which takes it back if it cannot go.
-    view: WeakEntity<ThreadView>,
     message: MessageId,
+    /// The thread it goes to, or starts.
+    thread: ThreadId,
     send: Held,
 }
 
@@ -33,17 +33,16 @@ enum Held {
 }
 
 impl Workspace {
-    /// Holds `event`, a message from `view`, when it goes to a Claude
-    /// instance of the active server that has no SDK, and asks to install
-    /// it unless an install is under way. Returns whether it held it.
+    /// Holds `event`, a message, when it goes to a Claude instance of the
+    /// active server that has no SDK, and asks to install it unless an
+    /// install is under way. Returns whether it held it.
     pub(super) fn hold_for_claude_sdk(
         &mut self,
-        view: &Entity<ThreadView>,
         event: &ThreadViewEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let (instance, message, send) = match event {
+        let (instance, message, thread, send) = match event {
             ThreadViewEvent::Send(command, images, before) => {
                 let Command::MessageDispatch {
                     thread_id,
@@ -59,6 +58,7 @@ impl Workspace {
                 (
                     instance,
                     message_id.clone(),
+                    thread_id.clone(),
                     Held::Send(Box::new(command.clone()), images.clone(), before.clone()),
                 )
             }
@@ -76,6 +76,7 @@ impl Workspace {
                 (
                     instance_of(&launch.model_selection),
                     message.clone(),
+                    thread.clone(),
                     Held::Launch(Box::new(launch), images.clone()),
                 )
             }
@@ -97,7 +98,8 @@ impl Workspace {
                 let instance = instance_of(model_selection);
                 (
                     instance,
-                    tern_protocol::command::started_subagent_message(command),
+                    started_subagent_message(command),
+                    started_subagent_thread(command),
                     Held::Send(Box::new(start), Vec::new(), Vec::new()),
                 )
             }
@@ -119,8 +121,8 @@ impl Workspace {
             self.note_starting_subagent(parent, command);
         }
         let wait = Wait {
-            view: view.downgrade(),
             message,
+            thread,
             send,
         };
         self.claude_sdk_waits
@@ -267,7 +269,7 @@ impl Workspace {
                     None => providers_text(cx).providers.claude_sdk_send_waits.into(),
                 };
                 for wait in waits {
-                    give_back(&wait, reason.clone(), cx);
+                    self.send_refused(server, &wait.message, &wait.thread, reason.clone(), cx);
                 }
             }
         }
@@ -282,14 +284,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         for wait in self.claude_sdk_waits.take_server(server) {
-            give_back(&wait, reason.clone(), cx);
+            self.send_refused(server, &wait.message, &wait.thread, reason.clone(), cx);
         }
     }
 
     /// Sends a message that waited for the SDK, as it would have gone.
-    fn send_after_claude_sdk(&mut self, server: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
-        let Some(server) = self.servers.get(server) else {
-            give_back(&wait, t(cx).not_connected.into(), cx);
+    fn send_after_claude_sdk(&mut self, key: &ServerKey, wait: Wait, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.get(key) else {
+            let reason = t(cx).not_connected.to_owned();
+            self.send_refused(key, &wait.message, &wait.thread, reason, cx);
             return;
         };
         match wait.send {
@@ -304,11 +307,4 @@ impl Workspace {
 /// The provider instance a model selection names.
 fn instance_of(model: &ModelSelection) -> Option<String> {
     model.0.get("instanceId")?.as_str().map(str::to_owned)
-}
-
-/// Gives a message back to the conversation that sent it.
-fn give_back(wait: &Wait, reason: String, cx: &mut App) {
-    let _ = wait
-        .view
-        .update(cx, |view, cx| view.send_failed(&wait.message, reason, cx));
 }

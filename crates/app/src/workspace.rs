@@ -19,7 +19,7 @@ use tern_conversation::file_links::LinkItem;
 use tern_conversation::file_links::{self, OpenWith};
 use tern_conversation::file_open::{self, MediaKind};
 use tern_conversation_view::text::t as conversation_text;
-use tern_core::command::Attempt;
+use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
@@ -104,6 +104,7 @@ mod dialogs;
 mod docker;
 mod docks;
 mod events;
+mod failures;
 mod file_saves;
 mod files;
 mod find;
@@ -439,8 +440,9 @@ pub struct Workspace {
     /// The mirror of another Mac app's window, while its tab is open.
     #[cfg(target_os = "macos")]
     mac_app: Option<Entity<tern_devices_view::mac_app_panel::MacAppPanel>>,
-    /// The thread whose work a new thread is starting to carry on.
-    moving_from: Option<ThreadId>,
+    /// The thread whose work a new thread is starting to carry on, and the
+    /// new one's first message.
+    moving_from: Option<(ThreadId, MessageId)>,
     /// What the server found in messages, and the query it ran.
     message_search: Option<(String, Vec<ThreadSearchMatch>)>,
     /// Waits for typing to pause before searching messages.
@@ -930,7 +932,7 @@ impl Workspace {
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
             | ThreadViewEvent::StartSubagent { .. }
-                if this.hold_for_claude_sdk(view, event, window, cx) => {}
+                if this.hold_for_claude_sdk(event, window, cx) => {}
             ThreadViewEvent::Send(command, images, before) => {
                 if let Some(backend) = this.backend() {
                     backend.dispatch_after(before.clone(), command.clone(), images.clone());
@@ -1783,8 +1785,8 @@ impl Render for Workspace {
                 self.refocus_terminal(place, window, cx);
             }
         }
-        let show_listing = self.settings.is_none() && self.listing.is_some();
-        let tools = (show_workspace || (show_listing && self.listing_panel_shown()))
+        let tools = self
+            .tool_panel_has_room()
             .then(|| self.render_tool_panel(window, cx))
             .flatten();
         let drawer = (show_workspace && self.selected_thread().is_some())
@@ -2256,11 +2258,17 @@ pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App)
 struct Failure {
     attempt: Attempt,
     reason: SharedString,
+    /// The server that refused it, unless it is the one on screen.
+    server: Option<SharedString>,
 }
 
 impl Failure {
     fn says(&self, cx: &App) -> String {
-        tern_composer_view::text::t(cx).failed(self.attempt, &self.reason)
+        let failed = tern_composer_view::text::t(cx).failed(self.attempt, &self.reason);
+        match &self.server {
+            Some(server) => format!("{server}: {failed}"),
+            None => failed,
+        }
     }
 }
 
@@ -2270,6 +2278,7 @@ impl From<SharedString> for Failure {
         Self {
             attempt: Attempt::Action,
             reason,
+            server: None,
         }
     }
 }

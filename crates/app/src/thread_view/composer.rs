@@ -245,7 +245,12 @@ impl ThreadView {
         reason: String,
         cx: &mut Context<Self>,
     ) {
-        self.command_error = Some((Attempt::Message, reason.into()));
+        self.take_side_chat_back(draft, cx);
+        self.say_failure(Attempt::Message, reason.into(), cx);
+    }
+
+    /// Gives a `/side` question back, as [`Self::side_chat_failed`] does.
+    pub fn take_side_chat_back(&mut self, draft: SideChatDraft, cx: &mut Context<Self>) {
         let SideChatDraft {
             place,
             typed,
@@ -346,6 +351,7 @@ impl ThreadView {
         };
         if self.held.move_to(place, cx) {
             self.attach_error = None;
+            self.command_error = None;
             cx.notify();
         }
     }

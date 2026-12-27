@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
-use tern_core::command::Attempt;
+use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::{Outgoing, context_records};
 use tern_core::transport::{self, ReachError};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription};
@@ -36,7 +36,7 @@ use tern_protocol::attachments::{
 };
 use tern_protocol::command::{
     Command, ContextRecord, DISPATCH_COMMAND, DispatchResult, LAUNCH_THREAD, LaunchResult,
-    LaunchThread, MessageContext,
+    LaunchThread, MessageContext, started_subagent_message, started_subagent_thread,
 };
 use tern_protocol::diff::{GET_TURN_DIFF, GetTurnDiffInput, TurnDiff};
 use tern_protocol::git::{ActionProgressEvent, GIT_RUN_STACKED_ACTION, RunStackedActionInput};
@@ -139,10 +139,11 @@ pub enum Event {
     /// itself is still up.
     ThreadClosed(ThreadId, String),
     /// The server refused a request that was not a message, with what it was
-    /// meant to do and the reason.
-    CommandFailed(Attempt, String),
-    /// A message, or the thread it starts, was not sent, with the reason.
-    SendFailed(MessageId, String),
+    /// meant to do, for which thread, and the reason.
+    CommandFailed(Refused, String),
+    /// A message was not sent to its thread, or to the one it starts, with
+    /// the reason.
+    SendFailed(MessageId, ThreadId, String),
     /// The server started this thread.
     Launched(ThreadId),
     /// What the server can run, sent first on each connection.
@@ -1468,9 +1469,10 @@ async fn session(
                             .await;
                         let event = match result {
                             Ok(settings) => Event::Settings(settings),
-                            Err(error) => {
-                                Event::CommandFailed(Attempt::Change, error.to_string())
-                            }
+                            Err(error) => Event::CommandFailed(
+                                Refused::request(Attempt::Change, None),
+                                error.to_string(),
+                            ),
                         };
                         let _ = events.send(event);
                     });
@@ -1658,10 +1660,9 @@ async fn session(
                             // The item is gone, and so is its row.
                             Ok(GetTurnItemResult { item: None }) => {}
                             Err(error) => {
-                                let _ = events.send(Event::CommandFailed(
-                                    Attempt::Action,
-                                    error.to_string(),
-                                ));
+                                let refused = Refused::request(Attempt::Action, Some(thread));
+                                let _ =
+                                    events.send(Event::CommandFailed(refused, error.to_string()));
                             }
                         }
                     });
@@ -1681,8 +1682,9 @@ async fn session(
                             .call::<serde_json::Value>(PROJECTS_MUTATE, mutation)
                             .await;
                         if let Err(error) = result {
+                            let refused = Refused::request(attempt, None);
                             let _ =
-                                events.send(Event::CommandFailed(attempt, error.to_string()));
+                                events.send(Event::CommandFailed(refused, error.to_string()));
                         }
                     });
                 }
@@ -1692,6 +1694,7 @@ async fn session(
                     let endpoint = endpoint.clone();
                     tokio::spawn(async move {
                         let message = launch.initial_message.message_id.clone();
+                        let thread = launch.thread_id.clone();
                         let stored = persist(&connection, &endpoint, images).await;
                         match stored {
                             Ok((stored, records)) => {
@@ -1700,7 +1703,7 @@ async fn session(
                                 add_records(&mut message.context, records);
                             }
                             Err(error) => {
-                                let _ = events.send(Event::SendFailed(message, error));
+                                let _ = events.send(Event::SendFailed(message, thread, error));
                                 return;
                             }
                         }
@@ -1709,7 +1712,7 @@ async fn session(
                             .await
                         {
                             Ok(result) => Event::Launched(result.thread_id),
-                            Err(error) => Event::SendFailed(message, error.to_string()),
+                            Err(error) => Event::SendFailed(message, thread, error.to_string()),
                         };
                         let _ = events.send(event);
                     });
@@ -1723,17 +1726,24 @@ async fn session(
                         // A message that does not go says so by its id, so
                         // the composer can take it back.
                         let message = match &command {
-                            Command::MessageDispatch { message_id, .. } => Some(message_id.clone()),
+                            Command::MessageDispatch {
+                                message_id,
+                                thread_id,
+                                ..
+                            } => Some((message_id.clone(), thread_id.clone())),
                             // A new subagent's first message, under the id its command names.
-                            Command::SubagentStart { command_id, .. } => Some(
-                                tern_protocol::command::started_subagent_message(command_id),
-                            ),
+                            Command::SubagentStart { command_id, .. } => Some((
+                                started_subagent_message(command_id),
+                                started_subagent_thread(command_id),
+                            )),
                             _ => None,
                         };
-                        let attempt = Attempt::of(&command);
+                        let refused = Refused::of(&command);
                         let failed = |error: String| match &message {
-                            Some(message) => Event::SendFailed(message.clone(), error),
-                            None => Event::CommandFailed(attempt, error),
+                            Some((message, thread)) => {
+                                Event::SendFailed(message.clone(), thread.clone(), error)
+                            }
+                            None => Event::CommandFailed(refused.clone(), error),
                         };
                         if let Command::MessageDispatch {
                             attachments,
@@ -1774,6 +1784,7 @@ async fn session(
                     let connection = connection.clone();
                     let events = events.clone();
                     let endpoint = endpoint.clone();
+                    let refused = Refused::of(&command);
                     tokio::spawn(async move {
                         if let Command::RuntimeRequestRespond {
                             attachments_by_question_id,
@@ -1791,8 +1802,7 @@ async fn session(
                                     }
                                     Ok(_) => {}
                                     Err(error) => {
-                                        let _ = events
-                                            .send(Event::CommandFailed(Attempt::Action, error));
+                                        let _ = events.send(Event::CommandFailed(refused, error));
                                         return;
                                     }
                                 }
@@ -1805,8 +1815,8 @@ async fn session(
                             .call::<DispatchResult>(DISPATCH_COMMAND, command)
                             .await;
                         if let Err(error) = result {
-                            let _ = events
-                                .send(Event::CommandFailed(Attempt::Action, error.to_string()));
+                            let _ =
+                                events.send(Event::CommandFailed(refused, error.to_string()));
                         }
                     });
                 }

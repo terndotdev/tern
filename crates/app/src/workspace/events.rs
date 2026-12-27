@@ -360,6 +360,15 @@ impl Workspace {
                 self.limits_refreshed(from, result, active, cx);
                 return;
             }
+            // What a server refused shows whichever is on screen.
+            Event::SendFailed(message, thread, reason) => {
+                self.send_refused(from, &message, &thread, reason, cx);
+                return;
+            }
+            Event::CommandFailed(refused, reason) => {
+                self.command_refused(from, refused, reason, cx);
+                return;
+            }
             // The rest is about what the window works on, which is the
             // active server's. Another server's is out of date.
             _ if !active => return,
@@ -485,7 +494,9 @@ impl Workspace {
             Event::CheckedOut(result) => self.checked_out(result, cx),
             Event::Launched(thread) if self.moving_from.is_some() => {
                 // The work goes on in the new thread, so the old one is done.
-                if let (Some(source), Some(backend)) = (self.moving_from.take(), self.backend()) {
+                if let (Some((source, _)), Some(backend)) =
+                    (self.moving_from.take(), self.backend())
+                {
                     backend.dispatch(sidebar_command::settle_thread(source));
                 }
                 self.launched = Some(thread);
@@ -509,38 +520,9 @@ impl Workspace {
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::Feature(_)
-            | Event::Entries { .. } => {
-                return;
-            }
-            Event::SendFailed(message, reason) => {
-                self.subagent_refused(&message);
-                // The thread view takes back a message it showed; any other,
-                // such as a move's, fails as any command does.
-                let shown = self.thread_view.update(cx, |view, cx| {
-                    view.send_failed(&message, reason.clone(), cx)
-                }) || self.side_view.update(cx, |view, cx| {
-                    view.send_failed(&message, reason.clone(), cx)
-                });
-                if !shown {
-                    self.moving_from = None;
-                    self.error = Some(reason.clone().into());
-                    cx.notify();
-                }
-                return;
-            }
-            Event::CommandFailed(attempt, reason) => {
-                // A move whose new thread failed to start leaves the old one as it was.
-                self.moving_from = None;
-                // So does a side chat whose fork failed, whose question goes
-                // back to its composer.
-                self.side_chat_refused(reason.clone(), cx);
-                self.error = Some(Failure {
-                    attempt,
-                    reason: reason.clone().into(),
-                });
-                cx.notify();
-                self.thread_view
-                    .update(cx, |view, cx| view.command_failed(attempt, reason, cx));
+            | Event::Entries { .. }
+            | Event::SendFailed(..)
+            | Event::CommandFailed(..) => {
                 return;
             }
         }

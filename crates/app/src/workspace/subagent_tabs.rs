@@ -71,7 +71,7 @@ impl Workspace {
     /// The tab whose conversation the one beside the thread shows: the
     /// tab of the thread it has open, or the new subagent's while it starts
     /// one of the thread on screen.
-    fn beside_shown(&self, cx: &App) -> Option<PanelTab> {
+    pub(super) fn beside_shown(&self, cx: &App) -> Option<PanelTab> {
         let view = self.side_view.read(cx);
         if let Some(thread) = view.open_thread() {
             return self
