@@ -16,9 +16,9 @@ use super::{PAGE, View, has_picture, has_web_view, host, pages_with, pixels, win
 use crate::frame::{FrameEvent, PageFrame, Picture};
 
 /// A frame of [`View`]'s over a fake web view, and what its page says.
-struct Page {
+pub(super) struct Page {
     frame: Entity<PageFrame>,
-    calls: Calls,
+    pub(super) calls: Calls,
     events: mpsc::UnboundedSender<HostEvent>,
     news: Rc<RefCell<Vec<Value>>>,
     /// How tall the page is.
@@ -58,7 +58,7 @@ impl Page {
         }
     }
 
-    fn say(&self, news: impl IntoIterator<Item = Value>, cx: &mut VisualTestContext) {
+    pub(super) fn say(&self, news: impl IntoIterator<Item = Value>, cx: &mut VisualTestContext) {
         self.news.borrow_mut().extend(news);
         // The page is listened to from when it comes.
         let _ = self.events.send(HostEvent::Committed);
@@ -66,7 +66,7 @@ impl Page {
     }
 
     /// The page is `height` tall now.
-    fn measure(&self, height: f32, cx: &mut VisualTestContext) {
+    pub(super) fn measure(&self, height: f32, cx: &mut VisualTestContext) {
         self.height.set(height);
         let measured = json!({ "height": height, "width": f32::from(PAGE.width) });
         self.say([json!({ "height": measured })], cx);
@@ -172,9 +172,14 @@ fn a_page_that_does_not_settle_in_time_gets_a_web_view(cx: &mut TestAppContext) 
 /// The page `one` in a web view of its own, `picture` in its place until then.
 fn opened(picture: bool, cx: &mut TestAppContext) -> (Entity<View>, Page, &mut VisualTestContext) {
     let (view, cx) = window(&["one"], cx);
+    let page = reach(&view, picture, cx);
+    (view, page, cx)
+}
+
+pub(super) fn reach(view: &Entity<View>, picture: bool, cx: &mut VisualTestContext) -> Page {
     let before = cx.update(|_, cx| Picture::test(pixels(2, 2), PAGE, cx));
     let page = Page::new(
-        &view,
+        view,
         |frame| match picture {
             true => frame.stands_in(before),
             false => frame,
@@ -193,7 +198,7 @@ fn opened(picture: bool, cx: &mut TestAppContext) -> (Entity<View>, Page, &mut V
         cx.notify();
     });
     cx.run_until_parked();
-    (view, page, cx)
+    page
 }
 
 fn is_shown(page: &Page, cx: &mut VisualTestContext) -> bool {

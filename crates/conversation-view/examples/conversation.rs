@@ -271,12 +271,11 @@ impl rows::Host for Example {
         div().into_any_element()
     }
 
-    /// The page's place with its title, as a page is drawn in a web view of
-    /// the app's.
+    /// The page's place with its attachment, as a page is drawn in a web view
+    /// of the app's.
     fn render_page(
         &self,
-        _: &SharedString,
-        title: &SharedString,
+        attachment: &SharedString,
         height: f32,
         _: &Entity<Self>,
         cx: &App,
@@ -289,7 +288,7 @@ impl rows::Host for Example {
             .border_1()
             .border_color(theme.border)
             .text_color(theme.muted_foreground)
-            .child(title.clone())
+            .child(attachment.clone())
             .into_any_element()
     }
 }

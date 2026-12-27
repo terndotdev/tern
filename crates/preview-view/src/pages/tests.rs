@@ -14,6 +14,7 @@ use super::{Host, Live, PICTURES, PageRow, Pages, to_make_room};
 use crate::frame::{PageFrame, Picture};
 
 mod settling;
+mod waiting;
 
 #[test]
 fn the_page_farthest_out_of_view_makes_room() {
@@ -85,7 +86,7 @@ impl Render for View {
         let rows = Scroller::new("pages", self.pages.scroller.clone(), move |at, _, cx| {
             let pages = &view.read(cx).pages;
             let row = &pages.rows[at];
-            pages.render_page(&row.attachment, &row.title, row.height, &view, cx)
+            pages.render_page(&row.attachment, row.height, &view, cx)
         });
         let painter = (self.paints)
             .then(|| self.pages.render_painter(&cx.entity(), cx))

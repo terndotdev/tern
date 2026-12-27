@@ -12,6 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_preview_view::frame::{FrameEvent, PageFrame};
 use tern_preview_view::host::Shows;
+use tern_preview_view::placeholder::Placeholder;
 use tern_ui::text;
 
 struct Example {
@@ -50,6 +51,9 @@ impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let words = |text: &'static str| div().px_4().py_6().child(text);
+        let waits = Placeholder::new("page").outlined();
+        let waits = PageFrame::placeholder(&self.frame, waits, cx);
+        let page = div().relative().child(self.frame.clone()).children(waits);
         div()
             .id("conversation")
             .size_full()
@@ -61,7 +65,7 @@ impl Render for Example {
                 v_flex()
                     .w_full()
                     .child(words("Above the page. Scroll down past it."))
-                    .child(div().w_full().px_1().child(self.frame.clone()))
+                    .child(div().w_full().px_1().child(page))
                     .child(words(
                         "Under the page. Nothing of it should be cut off above.",
                     )),
