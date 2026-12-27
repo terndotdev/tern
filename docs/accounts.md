@@ -107,11 +107,11 @@ A Claude Code process keeps the config folder it started with. So `tern-server`'
 
 ### Google accounts (Antigravity)
 
-The default Google instance on the server the desktop app starts uses the user's own `agy` profile (`existing` mode, normally `~/.gemini`). A remote server defaults to `managed` mode. Both respect a previously saved mode.
+The default Antigravity instance on the server the desktop app starts uses the user's own `agy` profile (`existing` mode, normally `~/.gemini`). A remote server defaults to `managed` mode. Both respect a previously saved mode.
 
 **My agy CLI on Linux.** To check the sign-in, tern looks for one unlocked agy entry in the desktop's Secret Service. If the keyring is locked, unlock it yourself and refresh the account. The check never asks to unlock it. If the lookup fails or takes more than five seconds, tern checks the CLI and ACP token files under `GEMINI_HOME`. With `TERN_KEYCHAIN=off` or `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, the check goes straight to the files. A Unified or ACP file with a recognizable sign-in can identify the account, but tern does not copy it for a usage check.
 
-**Add Google account** creates a managed instance on the selected server. Sign in with `agy` from its card. Each managed instance has its own `GEMINI_HOME` under `<state>/providers/antigravity/<key>` on that server.
+**Add Antigravity account** creates a managed instance on the selected server. Sign in with `agy` from its card. Each managed instance has its own `GEMINI_HOME` under `<state>/providers/antigravity/<key>` on that server.
 
 **Signing in to your own CLI.** The card of an `existing` instance signs in too. tern runs `agy acp --login` with the user's own `agy` and environment, shows the Google link and passes the pasted code on. The sign-in goes where agy itself keeps it, so a terminal has it as well, and a sign-in made in a terminal shows in tern. Instances that use the user's CLI share that one sign-in, so only one of them can change it at a time.
 
@@ -129,7 +129,7 @@ The version check assumes agy honors the file storage option. If a CLI reports a
 
 **Verification scope.** On Linux x86-64, two isolated sign-ins to the same Google account and one to another account with agy 1.6.2 produced matching and different email addresses as expected. The CLI supplied a tier name for only one of the accounts. Duplicate handling, logout and removal were tested with a stand-in for agy. These checks do not establish Unified credential compatibility or behavior on macOS or Windows.
 
-**Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Google instance that ran the conversation. On a long thread, where tern holds only the recent turns, the newest message tells which instance that is. If tern cannot verify the switch, it leaves the selection alone.
+**Switching.** Choose the instance in the model picker. Claude's automatic switching rules do not apply. The picker asks before switching away from the Antigravity instance that ran the conversation. On a long thread, where tern holds only the recent turns, the newest message tells which instance that is. If tern cannot verify the switch, it leaves the selection alone.
 
 - The next message starts a new session. The thread keeps its history, but the new session receives neither earlier messages nor a summary.
 - If you pick Work and return to Personal before sending anything, you keep the Personal session. If you send a message with Work first, switching back starts a new Personal session on the next send.
