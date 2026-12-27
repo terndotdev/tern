@@ -1,5 +1,8 @@
 use super::Readings;
 
+#[cfg(windows)]
+mod windows;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn load_per_cpu() -> Option<f64> {
     let load = sysinfo::System::load_average().ok()?.one;
@@ -42,21 +45,35 @@ pub(in crate::own::resources) async fn read() -> Readings {
     command
         .args(["-n", "kern.memorystatus_vm_pressure_level"])
         .kill_on_drop(true);
-    let mac_memory = tokio::time::timeout(Duration::from_secs(1), command.output())
+    let memory_level = tokio::time::timeout(Duration::from_secs(1), command.output())
         .await
         .ok()
         .and_then(Result::ok)
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|text| text.trim().parse().ok());
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .map(|level| match level {
+            4.. => super::Level::Severe,
+            2.. => super::Level::Elevated,
+            _ => super::Level::None,
+        });
     Readings {
-        mac_memory,
+        memory_level,
         load_per_cpu: load_per_cpu(),
         ..Readings::default()
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+pub(in crate::own::resources) async fn read() -> Readings {
+    let snapshot = tokio::task::spawn_blocking(windows::snapshot).await.ok();
+    Readings {
+        snapshot,
+        ..Readings::default()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(in crate::own::resources) async fn read() -> Readings {
     Readings::default()
 }
