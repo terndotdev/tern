@@ -46,8 +46,8 @@ const REACHES: Duration = Duration::from_millis(300);
 /// How long the reader is away from a page with a web view before the page
 /// gives it back.
 const LEAVES: Duration = Duration::from_secs(1);
-/// How long the painter waits for a page to be drawn before it leaves the
-/// page to a web view of its own.
+/// How long the painter waits for a page to settle before it leaves the page
+/// to a web view of its own, which shows it as it comes.
 const PAINTS: Duration = Duration::from_secs(5);
 
 /// The view of the conversation the pages show in.
@@ -92,6 +92,9 @@ pub struct Pages {
     painter: Option<Painter>,
     /// The last picture of each page, which shows in the page's place.
     pictures: Vec<(SharedString, Picture)>,
+    /// The pages pictured before they settled, whose scripts may have drawn
+    /// more of them since. The painter pictures them again.
+    unsettled: HashSet<SharedString>,
     /// The pages whose picture went as the pictures took too much. They are
     /// pictured again once they are in view, not before: one that takes more
     /// than there is room for would go again each time.
@@ -133,8 +136,8 @@ struct Live {
 struct Painter {
     frame: Entity<PageFrame>,
     _told: Subscription,
-    /// The page it pictures now, and since when.
-    page: Option<(SharedString, Instant)>,
+    /// The page it pictures now, and what ends that after [`PAINTS`].
+    page: Option<(SharedString, Task<()>)>,
 }
 
 enum Load {
@@ -154,6 +157,7 @@ impl Pages {
             frames: Vec::new(),
             painter: None,
             pictures: Vec::new(),
+            unsettled: HashSet::new(),
             crowded: HashSet::new(),
             unpictured: HashSet::new(),
             width: Rc::default(),
@@ -206,6 +210,7 @@ impl Pages {
         self.frames.retain(|live| shown.contains(&live.page));
         self.unpictured.retain(|id| shown.contains(id));
         self.pictures.retain(|(id, _)| shown.contains(id));
+        self.unsettled.retain(|id| shown.contains(id));
         self.crowded.retain(|id| shown.contains(id));
         if (self.reaching.as_ref()).is_some_and(|(id, _)| !shown.contains(id)) {
             self.reaching = None;
@@ -278,32 +283,54 @@ impl Pages {
             .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
     }
 
-    /// The page the painter pictures, unless it is free for another: one
-    /// that takes longer than [`PAINTS`] is left to a web view of its own.
-    fn painting(&mut self) -> Option<&SharedString> {
-        let painter = self.painter.as_mut()?;
-        if let Some((page, _)) = painter.page.take_if(|(_, since)| since.elapsed() > PAINTS) {
-            self.unpictured.insert(page);
-        }
+    /// The page the painter pictures, unless it is free for another.
+    fn painting(&self) -> Option<&SharedString> {
         let painter = self.painter.as_ref()?;
         painter.page.as_ref().map(|(page, _)| page)
     }
 
-    /// The pages without a picture that the painter can take, by their row
-    /// and height: none while the conversation moves or the painter is busy.
+    /// Leaves the page the painter is on to a web view of its own. A picture
+    /// of it from before, at another size or half drawn, no longer stands in
+    /// for it.
+    fn give_up_painting(&mut self) {
+        let painting = self
+            .painter
+            .as_mut()
+            .and_then(|painter| painter.page.take());
+        if let Some((page, _)) = painting {
+            self.pictures.retain(|(id, _)| *id != page);
+            self.unsettled.remove(&page);
+            self.unpictured.insert(page);
+        }
+    }
+
+    /// Whether the painter only waits for a page that shows its picture
+    /// already to settle.
+    fn is_waiting(&self, cx: &App) -> bool {
+        self.painting()
+            .is_some_and(|page| self.unsettled.contains(page) && self.picture(page, cx).is_some())
+    }
+
+    /// The pages the painter can take, by their row and height: those without
+    /// a picture and those pictured before they settled. None while the
+    /// conversation moves or the painter is busy. While it waits for a page to
+    /// settle, only the pages in view without a picture, which show nothing.
     fn to_paint(&self, cx: &App) -> impl Iterator<Item = (usize, SharedString, f32)> {
-        let busy = self.is_moving()
-            || (self.painter.as_ref()).is_some_and(|painter| {
-                (painter.page.as_ref()).is_some_and(|(_, since)| since.elapsed() <= PAINTS)
-            });
+        let waiting = self.is_waiting(cx);
+        let busy = self.is_moving() || self.painting().is_some() && !waiting;
         self.rows
             .iter()
             .filter(move |row| {
+                let page = &row.attachment;
+                let pictured = self.picture(page, cx).is_some();
                 !busy
-                    && matches!(self.loads.get(&row.attachment), Some(Load::Ready(_)))
-                    && self.live(&row.attachment).is_none()
-                    && !self.unpictured.contains(&row.attachment)
-                    && self.picture(&row.attachment, cx).is_none()
+                    && matches!(self.loads.get(page), Some(Load::Ready(_)))
+                    && self.live(page).is_none()
+                    && !self.unpictured.contains(page)
+                    && match waiting {
+                        true => !pictured && self.in_view(page, cx),
+                        false => !pictured || self.unsettled.contains(page),
+                    }
             })
             .map(|row| {
                 let height = self.height(&row.attachment, row.height);
@@ -311,8 +338,9 @@ impl Pages {
             })
     }
 
-    /// Has the painter picture the next page without a picture: one in view,
-    /// or else the one nearest to it while the pictures have room.
+    /// Has the painter picture the next page: one in view, or else the one
+    /// nearest to it while the pictures have room. Those without a picture go
+    /// ahead of those pictured before they settled.
     fn paint_next<V: Host>(&mut self, window: &mut Window, cx: &mut Context<V>) {
         let scroller = self.scroller.read(cx);
         let here = scroller.reading_row().unwrap_or(scroller.item_count());
@@ -321,8 +349,15 @@ impl Pages {
             .to_paint(cx)
             .map(|(at, page, height)| (self.in_view(&page, cx), at, page, height))
             .filter(|(in_view, _, page, _)| *in_view || roomy && !self.crowded.contains(page))
-            .min_by_key(|(in_view, at, ..)| (!in_view, at.abs_diff(here)));
+            .min_by_key(|(in_view, at, page, _)| {
+                let pictured = self.picture(page, cx).is_some();
+                (!in_view, pictured, at.abs_diff(here))
+            });
         if let Some((_, _, page, height)) = next {
+            // The page it waits for keeps its picture, and its turn comes again.
+            if let Some(painter) = &mut self.painter {
+                painter.page = None;
+            }
             self.paint_page(page, height, window, cx);
         }
     }
@@ -342,7 +377,14 @@ impl Pages {
             return;
         };
         let html = html.clone();
-        let painting = Some((page, Instant::now()));
+        let late = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(PAINTS).await;
+            let _ = view.update(cx, |view, cx| {
+                view.pages().give_up_painting();
+                cx.notify();
+            });
+        });
+        let painting = Some((page, late));
         match &mut self.painter {
             Some(painter) => {
                 painter.page = painting;
@@ -371,39 +413,40 @@ impl Pages {
         let Some(painter) = &mut self.painter else {
             return;
         };
-        match event {
-            FrameEvent::Pictured(picture) => {
-                match (painter.page.take(), picture) {
-                    (Some((page, _)), Some(picture)) => {
-                        self.keep_picture(page, picture.clone(), cx)
-                    }
-                    (Some((page, _)), None) => {
-                        // A picture of it from before, at another size, no
-                        // longer stands in for it: it gets a web view.
-                        self.pictures.retain(|(id, _)| *id != page);
-                        self.unpictured.insert(page);
-                    }
-                    (None, _) => {}
+        let page = painter.page.as_ref().map(|(page, _)| page.clone());
+        match (event, page) {
+            (FrameEvent::Pictured(Some(picture)), Some(page)) => {
+                // Until the page has settled its scripts may still draw it: the
+                // picture shows meanwhile, and the painter waits for another.
+                let settled = painter.frame.read(cx).is_settled();
+                if settled {
+                    painter.page = None;
+                }
+                self.keep_picture(page.clone(), picture.clone(), cx);
+                if !settled {
+                    self.unsettled.insert(page);
                 }
                 cx.notify();
             }
-            FrameEvent::Resized => {
-                if let Some((page, _)) = painter.page.clone() {
-                    let height = painter.frame.read(cx).page_height();
-                    self.page_resized(&page, height, cx);
-                }
+            (FrameEvent::Pictured(None), Some(_)) => {
+                self.give_up_painting();
+                cx.notify();
             }
-            FrameEvent::Wheel(by) => self
+            (FrameEvent::Resized, Some(page)) => {
+                let height = painter.frame.read(cx).page_height();
+                self.page_resized(&page, height, cx);
+            }
+            (FrameEvent::Wheel(by), _) => self
                 .scroller
                 .update(cx, |scroller, cx| scroller.scroll_by(-*by, cx)),
-            FrameEvent::Open(_) | FrameEvent::Expand => {}
+            _ => {}
         }
     }
 
     /// The painter, laid out as a page in the conversation is, where its web
     /// view shows only a line a pixel tall at the top of the conversation,
     /// under the theme's background. It asks for the next page once a frame
-    /// is drawn while it is free.
+    /// is drawn while there is one it can take.
     pub fn render_painter<V: Host>(&self, view: &Entity<V>, cx: &App) -> Option<AnyElement> {
         // Until a row was laid out, the painter does not know how wide to be.
         let width = self.width.get()?;
@@ -609,11 +652,13 @@ impl Pages {
             }
             let frame = live.frame.read(cx);
             // The page says where the pointer is once it moves on it; until
-            // then, the window does.
+            // then, the window does. One that has not settled would be
+            // pictured half drawn.
             let here = frame.is_over()
                 || frame.is_pressed()
                 || frame.has_focus(window, cx)
                 || !frame.is_shown()
+                || !frame.is_settled()
                 || self.pointer_on_page(&live.page, window, cx);
             let live = &mut self.frames[at];
             if here {
@@ -687,11 +732,12 @@ impl Pages {
         cx.notify();
     }
 
-    /// Keeps `picture` of a page that let its web view go. Past [`PICTURES`],
-    /// those of the pages farthest from the reader go. Those in view stay
-    /// whatever they take: each would be pictured again at once.
+    /// Keeps `picture` of a page that had settled. Past [`PICTURES`], those of
+    /// the pages farthest from the reader go. Those in view stay whatever they
+    /// take: each would be pictured again at once.
     fn keep_picture(&mut self, page: SharedString, picture: Picture, cx: &App) {
         self.pictures.retain(|(id, _)| *id != page);
+        self.unsettled.remove(&page);
         self.crowded.remove(&page);
         self.pictures.push((page, picture));
         let scroller = self.scroller.read(cx);

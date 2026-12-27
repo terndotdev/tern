@@ -65,6 +65,9 @@ pub enum News {
     /// The page is read whole and its scripts ran, so it hears what the reader
     /// does.
     Ready,
+    /// The page is loaded, and its scripts are done drawing it as far as it
+    /// shows. It says so once.
+    Settled,
 }
 
 /// How tall a page is, as laid out at a width, both in CSS pixels.

@@ -188,6 +188,8 @@ pub struct PageFrame {
     wheel: SharedWheel,
     /// Whether the page's scripts ran, so it hears what the reader does.
     ready: bool,
+    /// Whether the page's scripts are done drawing it ([`News::Settled`]).
+    settled: bool,
     /// The press of the left button the window took for the page.
     press: Option<Press>,
     zoom: f32,
@@ -268,6 +270,7 @@ impl PageFrame {
             scrolls: false,
             wheel: SharedWheel::default(),
             ready: false,
+            settled: false,
             press: None,
             zoom: 1.,
             expands: false,
@@ -295,9 +298,11 @@ impl PageFrame {
         self
     }
 
-    /// Only pictures the page once it is drawn, with [`FrameEvent::Pictured`],
-    /// and never shows it: what shows in its place is the theme's background.
-    /// [`PageFrame::paint`] gives it the next page.
+    /// Only pictures the page, with [`FrameEvent::Pictured`], and never shows
+    /// it: what shows in its place is the theme's background. It pictures the
+    /// page once it is drawn, and again as its height changes and once it has
+    /// settled ([`PageFrame::is_settled`]). [`PageFrame::paint`] gives it the
+    /// next page.
     pub fn paints(mut self) -> Self {
         self.paints = true;
         self
@@ -309,7 +314,6 @@ impl PageFrame {
     pub fn paint(&mut self, html: Rc<str>, height: f32, cx: &mut Context<Self>) {
         self.html = html;
         self.height = height;
-        self.listening = None;
         self.picturing = None;
         self.wants_picture = false;
         self.picture_asked = None;
@@ -340,6 +344,12 @@ impl PageFrame {
     /// Whether the page shows.
     pub fn is_shown(&self) -> bool {
         matches!(self.state, State::Shown)
+    }
+
+    /// Whether the page's scripts are done drawing it. A picture of the page
+    /// from before may show it half drawn.
+    pub fn is_settled(&self) -> bool {
+        self.settled
     }
 
     /// Pictures the whole page as it shows now, once it is laid out as tall
@@ -465,8 +475,12 @@ impl PageFrame {
 
     /// The last picture of the whole page as it was drawn: taken once it was
     /// drawn, each time it came to rest, and as it moved. Nothing when the
-    /// last one held only the part of the page around the view.
+    /// last one held only the part of the page around the view, or before the
+    /// page has settled.
     pub fn picture(&self) -> Option<Picture> {
+        if !self.settled {
+            return None;
+        }
         let (place, image) = self.cover.last()?;
         // Its place is the part a still held, which is all of the page only
         // where it starts at the top and is as tall as the page is now.
@@ -504,7 +518,9 @@ impl PageFrame {
         self.showing.clear();
         // The page loaded anew measures itself anew, and does not scroll.
         (self.measured, self.scrolls) = (None, false);
-        self.ready = false;
+        (self.ready, self.settled) = (false, false);
+        // What the page before it still had to say is not of this one.
+        self.listening = None;
         self.wheel.borrow_mut().answers(false);
         let mut view = self.view.borrow_mut();
         view.share_wheel(Some(self.wheel.clone()));
@@ -589,6 +605,17 @@ impl PageFrame {
                 self.ready = true;
                 self.wheel.borrow_mut().answers(true);
             }
+            News::Settled => {
+                self.settled = true;
+                // The pictures so far may show the page half drawn: one that
+                // paints takes another, and the one a page that shows covers
+                // itself with is taken again.
+                if self.paints {
+                    (self.picturing, self.wants_picture) = (None, false);
+                }
+                self.cover.wanted = true;
+                self.follow_height(cx);
+            }
             News::Wheel(took) => {
                 let left = self.wheel.borrow_mut().answered(took);
                 if let Some(by) = left {
@@ -610,6 +637,9 @@ impl PageFrame {
         else {
             return;
         };
+        if self.is_half_drawn(height) {
+            return;
+        }
         // The page is drawn: it shows itself once that is on screen.
         if matches!(self.state, State::Loading) && self.showing.is_empty() {
             self.show_when_presented(cx);
@@ -630,6 +660,18 @@ impl PageFrame {
             cx.emit(FrameEvent::Resized);
         }
         cx.notify();
+    }
+
+    /// Whether a page `height` CSS pixels tall is still to be drawn by its
+    /// scripts, going by the picture that stands in for it: that one shows it
+    /// settled. Shown now, a diagram would go back to its source for a moment,
+    /// and the rows below would move twice.
+    fn is_half_drawn(&self, height: f32) -> bool {
+        let (Some(picture), Some(placed)) = (&self.stand_in, self.placed) else {
+            return false;
+        };
+        let fits = |height: f32| picture.fits_size(size(placed.size.width, px(height * self.zoom)));
+        matches!(self.state, State::Loading) && !self.settled && fits(self.tall()) && !fits(height)
     }
 
     /// Shows the page in place of what stood in for it, once its web view

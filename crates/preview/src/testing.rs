@@ -115,8 +115,15 @@ impl WebView for FakeWebView {
         let _ = answer.send(said);
     }
 
-    fn still(&mut self, part: Frame, _: Answer<Still>) {
+    /// Gives all of the part asked for, in one pixel.
+    fn still(&mut self, part: Frame, answer: Answer<Still>) {
         self.record(format!("still {part:?}"));
+        let _ = answer.send(Ok(Still {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+            part,
+        }));
     }
 
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
