@@ -100,6 +100,8 @@ pub struct ProvidersView {
     credentials_for: Option<String>,
     /// The external terminal found on this computer, if any.
     launcher: Option<login::Terminal>,
+    /// A local terminal can outlive the connection that opened it.
+    logins: HashMap<String, login::Attempt>,
     /// What the user types into a sign-in's terminal.
     terminal: Entity<InputState>,
     /// Instances with a step on its way, whose controls wait for it.
@@ -174,6 +176,7 @@ impl ProvidersView {
         .detach();
         let mut view = Self {
             launcher: None,
+            logins: HashMap::new(),
             paths,
             filled: Default::default(),
             checks: Default::default(),
@@ -289,6 +292,7 @@ impl ProvidersView {
         let Some(answer) = answer else {
             return;
         };
+        self.logins.remove(&instance);
         self.busy.insert(instance.clone());
         self.errors.remove(&instance);
         cx.notify();
@@ -692,7 +696,12 @@ impl ProvidersView {
         let driver = driver_of(state, &id, service);
         let enabled = settings::is_enabled(saved, &driver);
         let setup = state.setup.get(&id).cloned().unwrap_or_default();
-        let busy = self.busy.contains(&id) || !state.connected;
+        if provider.and_then(account_usage::signed_in).is_some() {
+            self.logins.remove(&id);
+        }
+        let busy = self.busy.contains(&id)
+            || self.logins.get(&id).is_some_and(login::Attempt::pending)
+            || !state.connected;
         let handle = reorder.as_ref().map(|row| row.handle(&title, cx));
         let theme = cx.theme();
         let pt = pt(cx);
@@ -1049,7 +1058,11 @@ impl ProvidersView {
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
-        let error = self.errors.get(&id).cloned();
+        let error = self
+            .errors
+            .get(&id)
+            .cloned()
+            .or_else(|| self.logins.get(&id)?.error.clone());
         let theme = cx.theme();
         let card = v_flex()
             .w_full()
@@ -2137,6 +2150,8 @@ fn driver_mark(driver: &str, cx: &App) -> AnyElement {
 
 impl Render for ProvidersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.logins
+            .retain(|_, attempt| attempt.server.current(cx).is_some());
         let state = shown(cx);
         self.render_navigation(state.as_ref(), window, cx)
     }

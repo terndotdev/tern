@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use tern_core::{cli, dirs};
@@ -10,7 +11,7 @@ use tokio::process::Command;
 
 use super::{
     AccountAction, AccountServer, CodexMode, Context, ProvidersState, ProvidersView,
-    ServerProvider, Service, host, pt, settings,
+    ServerProvider, Service, SharedString, host, pt, settings,
 };
 
 pub(super) fn offered(
@@ -27,6 +28,17 @@ pub(super) fn offered(
         Service::Claude => true, // Uses the server's embedded terminal.
         Service::Codex => terminal && settings::codex_mode(saved) == CodexMode::Existing,
         Service::Google => terminal && settings::runs_own_agy(saved, Some(provider)),
+    }
+}
+
+pub(super) struct Attempt {
+    pub(super) server: Rc<AccountServer>,
+    pub(super) error: Option<SharedString>,
+}
+
+impl Attempt {
+    pub(super) fn pending(&self) -> bool {
+        self.error.is_none()
     }
 }
 
@@ -50,6 +62,7 @@ impl ProvidersView {
         let enabled = settings::is_enabled(saved, service.driver());
         let local = offered(state, service, provider, self.launcher.is_some());
         if self.busy.contains(id)
+            || self.logins.get(id).is_some_and(Attempt::pending)
             || !settings::account(service, provider, auth, enabled, local)
                 .actions
                 .contains(&AccountAction::RunLogin)
@@ -66,9 +79,15 @@ impl ProvidersView {
         let binary = settings::run_binary(saved, Some(provider));
         let manual =
             settings::login_command(service, binary.as_deref(), state.shell).unwrap_or_default();
-        let server = server.clone();
+        let server = Rc::new(server.clone());
         let id = id.to_owned();
-        self.busy.insert(id.clone());
+        self.logins.insert(
+            id.clone(),
+            Attempt {
+                server: server.clone(),
+                error: None,
+            },
+        );
         self.errors.remove(&id);
         cx.notify();
         // A terminal may stay attached until the person finishes. Keep the
@@ -88,18 +107,23 @@ impl ProvidersView {
         cx.spawn(async move |this, cx| {
             let launched = result.await.unwrap_or(false);
             let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&id);
-                cx.notify();
-                if server.current(cx).is_none() {
+                if server.current(cx).is_none()
+                    || !this
+                        .logins
+                        .get(&id)
+                        .is_some_and(|attempt| Rc::ptr_eq(&attempt.server, &server))
+                {
                     return;
                 }
+                cx.notify();
                 if launched {
+                    this.logins.remove(&id);
                     host::refresh_provider(id.clone(), settings::card_refresh(service, id), cx);
                 } else {
                     let words = pt(cx);
                     let hint = (words.sign_in_with_cli)(&manual);
-                    this.errors
-                        .insert(id, format!("{} {hint}", words.terminal_failed).into());
+                    let error = Some(format!("{} {hint}", words.terminal_failed).into());
+                    this.logins.insert(id, Attempt { server, error });
                 }
             });
         })
