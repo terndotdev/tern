@@ -9,6 +9,8 @@
 
 mod history;
 
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 use std::time::SystemTime;
 
 use tern_protocol::preview_automation::{Dialog, Screenshot};
@@ -18,7 +20,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, FindBar, Marks};
-use crate::host::{Detail, Edit, Frame, HostEvent, Navigation, WebView};
+use crate::host::{Detail, Edit, FileRequest, Frame, HostEvent, Navigation, WebView};
 use crate::reopen::{Reopen, place, same_page};
 
 /// Whether the web view can take calls.
@@ -96,6 +98,8 @@ pub struct Session {
     failure: Option<(String, Failure)>,
     /// What the page waits on, and runs no script until it is answered.
     dialog: Option<Dialog>,
+    /// The files the page asks for, until they are picked or it is left.
+    files: Option<Rc<FileRequest>>,
     find: FindBar,
     /// The page moved on since the find bar searched it, so it searches
     /// again once the page loads.
@@ -122,6 +126,7 @@ impl Session {
             viewport: (None, 1.),
             failure: None,
             dialog: None,
+            files: None,
             find: FindBar::default(),
             search_again: false,
         }
@@ -227,8 +232,10 @@ impl Session {
                 self.sync_visible();
             }
             HostEvent::Dialog(dialog) => self.dialog = Some(dialog),
+            HostEvent::Files(request) => self.files = Some(request),
             HostEvent::NonGet => self.history.keep_native(),
             HostEvent::Committed => {
+                self.files = None;
                 if self.landing == Landing::Pending {
                     let url = self.navigation.url.clone();
                     self.landing = url.map_or(Landing::Nowhere, Landing::At);
@@ -244,6 +251,7 @@ impl Session {
             }
             HostEvent::Failed { url, failure } => {
                 self.answer_dialog(false, None);
+                self.files = None;
                 self.failure = Some((url, failure));
                 self.document = false;
                 self.navigation.loading = false;
@@ -410,6 +418,23 @@ impl Session {
             self.view.answer_dialog(accept, text);
         }
         waited
+    }
+
+    /// Whether the page waits for files to be picked. Unlike with a dialog, its
+    /// scripts still run.
+    pub fn asks_for_files(&self) -> bool {
+        self.files.is_some()
+    }
+
+    /// Hands the page the `files` picked for `request`, none when the user
+    /// canceled. A page that was left since, or asked again, gets nothing.
+    pub fn answer_files(&mut self, request: &Weak<FileRequest>, files: &[PathBuf]) {
+        let open = self
+            .files
+            .take_if(|open| std::ptr::eq(Rc::as_ptr(open), request.as_ptr()));
+        if let Some(open) = open {
+            open.answer(files);
+        }
     }
 
     /// Gives the page a size of its own ([`WebView::set_viewport`]).

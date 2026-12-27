@@ -14,6 +14,7 @@
 mod automation;
 mod chrome;
 mod dialog;
+mod files;
 mod find_bar;
 mod idle;
 mod servers;
@@ -140,7 +141,8 @@ pub struct PreviewPanel {
     focus: FocusHandle,
     address: Entity<InputState>,
     address_focused: bool,
-    /// Why what was typed opened nothing.
+    /// Why what was typed opened nothing, or the system's panel for the files
+    /// the page asked for did not open.
     address_error: Option<String>,
     find_input: Entity<InputState>,
     /// The page's dialog as last drawn, and what a prompt of it is answered.
@@ -467,6 +469,9 @@ impl PreviewPanel {
         }
         if event == HostEvent::Committed {
             self.watch_edits();
+        }
+        if let HostEvent::Files(request) = &event {
+            self.pick_files(request, cx);
         }
         let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
         let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));

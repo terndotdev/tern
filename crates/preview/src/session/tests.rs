@@ -1,6 +1,6 @@
 use super::*;
 use crate::find::Found;
-use crate::testing::{Calls, FakeWebView};
+use crate::testing::{Calls, FakeWebView, Heard, asks_for_files};
 
 fn marks() -> Marks {
     Marks {
@@ -301,6 +301,53 @@ fn a_page_is_answered_once_and_never_left_waiting() {
         ["dialog false None", "load http://localhost:2/"]
     );
     assert_eq!(session.dialog(), None);
+}
+
+#[test]
+fn a_page_hears_once_of_the_files_it_asks_for() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    session.load(web("http://localhost:1/"));
+    let heard = Heard::default();
+    let asks = |session: &mut Session| {
+        let request = asks_for_files(&heard);
+        let picking = Rc::downgrade(&request);
+        session.apply(HostEvent::Files(request), &marks());
+        picking
+    };
+    let (picked, nothing) = (vec![PathBuf::from("/a.txt")], Vec::new());
+
+    // Picked, and canceled the next time.
+    for files in [&picked, &nothing] {
+        let picking = asks(&mut session);
+        // A move within the page leaves it there.
+        session.apply(at("http://localhost:1/#part", false), &marks());
+        assert!(session.asks_for_files());
+        session.answer_files(&picking, files);
+        session.answer_files(&picking, &picked);
+        assert!(!session.asks_for_files());
+        assert_eq!(heard.take(), std::slice::from_ref(files));
+    }
+
+    // What is picked for a page that was left goes nowhere.
+    for left in [HostEvent::Committed, failed("http://localhost:1/")] {
+        let picking = asks(&mut session);
+        session.apply(left, &marks());
+        assert!(!session.asks_for_files());
+        session.answer_files(&picking, &picked);
+        assert_eq!(heard.take(), std::slice::from_ref(&nothing));
+    }
+
+    // Asked again before the first was picked.
+    let (first, second) = (asks(&mut session), asks(&mut session));
+    session.answer_files(&first, &picked);
+    session.answer_files(&second, &picked);
+    assert_eq!(heard.take(), [nothing.clone(), picked]);
+
+    // The tab closes.
+    asks(&mut session);
+    drop(session);
+    assert_eq!(heard.take(), [nothing]);
 }
 
 #[test]

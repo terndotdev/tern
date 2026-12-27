@@ -6,12 +6,13 @@ use std::rc::Rc;
 use gtk::gio;
 use gtk::prelude::*;
 use tern_preview::failure::Failure;
-use tern_preview::host::{HostEvent, HostEvents, Navigation};
+use tern_preview::host::{FileRequest, HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide, decide_staying};
 use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
-    LoadEvent, NavigationPolicyDecision, NetworkError, PolicyDecision, PolicyDecisionType,
-    PolicyError, ResponsePolicyDecision, ScriptDialog, ScriptDialogType, WebView, prelude::*,
+    FileChooserRequest, LoadEvent, NavigationPolicyDecision, NetworkError, PolicyDecision,
+    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ScriptDialog, ScriptDialogType,
+    WebView, prelude::*,
 };
 
 use super::files::Files;
@@ -82,6 +83,13 @@ impl State {
         });
         let asked = state.clone();
         view.connect_script_dialog(move |_, dialog| asked.ask(dialog));
+        // WebKit's own chooser would open on the display tern draws the page
+        // from, where nobody sees it.
+        let chooser = state.clone();
+        view.connect_run_file_chooser(move |_, request| {
+            chooser.choose(request);
+            true
+        });
         // The preview has no UI to grant native resources.
         view.connect_permission_request(|_, request| {
             request.deny();
@@ -129,6 +137,22 @@ impl State {
             _ => {}
         }
         dialog.close();
+    }
+
+    fn choose(&self, request: &FileChooserRequest) {
+        let page = request.clone();
+        // WebKitGTK does not say that the page wants a folder
+        // (`webkitdirectory`), so files are picked there too.
+        let request = FileRequest::new(request.selects_multiple(), false, move |files| {
+            // WebKitGTK takes a path as text.
+            let files: Vec<_> = files.iter().filter_map(|file| file.to_str()).collect();
+            if files.is_empty() {
+                page.cancel();
+            } else {
+                page.select_files(&files);
+            }
+        });
+        let _ = self.events.send(HostEvent::Files(Rc::new(request)));
     }
 
     pub(super) fn next_find(&self) -> u64 {

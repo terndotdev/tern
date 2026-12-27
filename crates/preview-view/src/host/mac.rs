@@ -19,6 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::time::Instant;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -35,22 +36,22 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
+    NSArray, NSBundle, NSDictionary, NSError, NSKeyValueObservingOptions, NSNumber,
     NSObjectNSKeyValueObserverRegistration, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
     NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKSnapshotConfiguration, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore, WKWindowFeatures,
+    WKNavigationDelegate, WKOpenPanelParameters, WKSnapshotConfiguration, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
 use tern_preview::find::{self, Find, Marks};
 use tern_preview::host::{
-    Answer, Detail, Does, Edit, Frame, HostEvent, HostEvents, Keys, Navigation, PICTURE, Pointer,
-    Still, WebView,
+    Answer, Detail, Does, Edit, FileRequest, Frame, HostEvent, HostEvents, Keys, Navigation,
+    PICTURE, Pointer, Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
@@ -264,6 +265,32 @@ define_class!(
             answer: &DynBlock<dyn Fn(*mut NSString)>,
         ) {
             self.ask(DialogKind::Prompt, message, default_text, Waiting::Prompt(answer.copy()));
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(
+            &self,
+            _web_view: &WKWebView,
+            parameters: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            answer: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            // SAFETY: WKOpenPanelParameters properties, read on the main
+            // thread WebKit calls this on.
+            let (multiple, folders) =
+                unsafe { (parameters.allowsMultipleSelection(), parameters.allowsDirectories()) };
+            // WebKit raises unless it hears exactly once, which the request
+            // sees to.
+            let answer = answer.copy();
+            let request = FileRequest::new(multiple, folders, move |files| {
+                let files: Vec<_> = files.iter().filter_map(NSURL::from_file_path).collect();
+                let files = (!files.is_empty()).then(|| NSArray::from_retained_slice(&files));
+                let files = files.as_deref().map_or(std::ptr::null_mut(), |files| {
+                    std::ptr::from_ref(files).cast_mut()
+                });
+                answer.call((files,));
+            });
+            let _ = self.ivars().events.send(HostEvent::Files(Rc::new(request)));
         }
     }
 
@@ -503,6 +530,15 @@ pub fn page_view(shows: Shows, mtm: MainThreadMarker) -> Retained<WKWebView> {
     // SAFETY: a new configuration, on the main thread.
     let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
     PageView::new(&configuration, shows, mtm).into_super()
+}
+
+/// What answers a page as its tab does, reporting to `events`. A web view does
+/// not keep it.
+pub fn page_delegate(
+    events: HostEvents,
+    mtm: MainThreadMarker,
+) -> Retained<ProtocolObject<dyn WKUIDelegate>> {
+    ProtocolObject::from_retained(Delegate::new(events, mtm))
 }
 
 impl MacWebView {

@@ -14,6 +14,11 @@
 //! [`crate::session::Session`] holds what the tab asks until then. One
 //! that is ready at once, as `WKWebView` is, reports it as it starts.
 
+use std::cell::Cell;
+use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
@@ -174,6 +179,58 @@ pub enum Detail {
 /// The longest side of a picture a model reads, in pixels.
 pub const PICTURE: u32 = 1_280;
 
+/// A page's request for files, from an `<input type="file">`. The web view
+/// hears exactly once what was picked. A request that is dropped, as when the
+/// page is left or the tab closes, tells it that nothing was.
+pub struct FileRequest {
+    /// Whether more than one may be picked.
+    pub multiple: bool,
+    /// Whether a folder is picked instead of files.
+    pub folders: bool,
+    answer: Cell<Option<Picked>>,
+}
+
+/// What the web view does with the files that were picked, or with none.
+type Picked = Box<dyn FnOnce(&[PathBuf])>;
+
+impl FileRequest {
+    pub fn new(multiple: bool, folders: bool, answer: impl FnOnce(&[PathBuf]) + 'static) -> Self {
+        Self {
+            multiple,
+            folders,
+            answer: Cell::new(Some(Box::new(answer))),
+        }
+    }
+
+    /// Hands the page `files`, or tells it that nothing was picked.
+    pub fn answer(&self, files: &[PathBuf]) {
+        if let Some(answer) = self.answer.take() {
+            answer(files);
+        }
+    }
+}
+
+impl Drop for FileRequest {
+    fn drop(&mut self) {
+        self.answer(&[]);
+    }
+}
+
+impl PartialEq for FileRequest {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl fmt::Debug for FileRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileRequest")
+            .field("multiple", &self.multiple)
+            .field("folders", &self.folders)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a web view reports, on the UI thread, in the order it happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HostEvent {
@@ -187,6 +244,8 @@ pub enum HostEvent {
     Navigation(Navigation),
     /// The page waits for an answer ([`WebView::answer_dialog`]).
     Dialog(Dialog),
+    /// The page asks for files. It goes on meanwhile.
+    Files(Rc<FileRequest>),
     /// The page a load asked for came in place of the one before it.
     Committed,
     /// A document request cannot be repeated by opening its address.

@@ -7,7 +7,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_preview::address::Target;
 use tern_preview::host::HostEvent;
 use tern_preview::reopen::Reopen;
-use tern_preview::testing::{Calls, FakeWebView};
+use tern_preview::testing::{Calls, FakeWebView, Heard, asks_for_files};
 use tern_protocol::preview_automation::Readiness;
 
 use super::PreviewPanel;
@@ -210,6 +210,42 @@ fn a_signed_pages_relative_link_or_anchor_keeps_its_browser(cx: &mut TestAppCont
         cx.run_until_parked();
         assert_eq!(std::rc::Rc::strong_count(&calls), 2);
     }
+}
+
+#[gpui_kit::test]
+fn only_the_user_picks_the_files_a_page_asks_for(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    let heard = Heard::default();
+    let script = panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.receive(HostEvent::Files(asks_for_files(&heard)), window, cx);
+        // An agent goes on in the tab, and has nothing there to answer.
+        assert_eq!(panel.state().dialog, None);
+        assert!(!panel.answer_dialog(true, Some("/etc/passwd".into()), cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        panel.agent_evaluate("1".into(), false, deadline, cx)
+    });
+    cx.run_until_parked();
+    let mut poll = PollContext::from_waker(Waker::noop());
+    assert!(pin!(script).poll(&mut poll).is_ready());
+
+    // The tab keeps its page behind the others while the system's panel shows.
+    cx.executor().advance_clock(super::idle::IDLE * 2);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    assert!(heard.borrow().is_empty());
+
+    let picked = vec![std::path::PathBuf::from("/a.txt")];
+    cx.simulate_path_prompt_response(|asked| {
+        assert!(asked.files && asked.multiple && !asked.directories);
+        Some(picked.clone())
+    });
+    cx.run_until_parked();
+    assert_eq!(heard.take(), [picked]);
+    cx.executor().advance_clock(super::idle::IDLE);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 1);
 }
 
 #[gpui_kit::test]
