@@ -27,7 +27,7 @@ use tern_l10n::Locale;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::Notifier;
 use tern_notifications::present::DismissToasts;
-use tern_notifications_view::toast;
+use tern_notifications_view::{notify, toast};
 use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
@@ -478,6 +478,8 @@ pub struct Workspace {
     /// the conversation is cached and draws the workspace's composer
     /// controls.
     _thread_view_follows: Subscription,
+    /// Desktop delivery can finish after the shell update drew the sidebar.
+    _unseen_changes: Subscription,
     /// The language drawn last, to see when the setting changes it.
     locale: Locale,
     _language_changes: Subscription,
@@ -593,13 +595,15 @@ impl Workspace {
         // device's frames, a terminal's output or any other view drawing
         // again does not lay its rows out again. It draws the workspace's
         // composer controls, so it draws again whenever the workspace does.
-        let mut previous_route = None;
+        let unseen_changes = cx.observe_global::<notify::Unseen>(|_, cx| cx.notify());
+        let mut previous_route = Vec::new();
         let thread_view_follows = cx.observe_self(move |this, cx| {
             this.thread_view.update(cx, |_, cx| cx.notify());
-            let route = this.toast_route();
+            let route = this.shown_alerts();
             if route != previous_route {
-                if let Some(shown) = &route {
-                    toast::forget(shown.clone(), cx);
+                if this.window_active {
+                    this.track_visit(cx);
+                    alerts::dismiss(&route, cx);
                 }
                 previous_route = route;
             }
@@ -619,13 +623,10 @@ impl Workspace {
                 if !was_active {
                     composition::keep_left_behind(window, cx);
                 }
-                // Back in tern, the user sees for themselves, and may have
-                // changed in System Settings whether tern may notify.
-                tern_notifications_view::notify::seen(cx);
-                tern_notifications_view::notify::refresh_permission(cx);
-                if let Some(shown) = this.toast_route() {
-                    toast::forget(shown, cx);
-                }
+                // Coming back reveals only the destination on screen.
+                notify::refresh_permission(cx);
+                this.track_visit(cx);
+                alerts::dismiss(&this.shown_alerts(), cx);
                 // Work outside tern, such as a commit in a terminal, shows on return.
                 this.refresh_git();
                 if prefs::get(cx).sidebar.shows_branches() {
@@ -796,6 +797,7 @@ impl Workspace {
             side_chat_asked: None,
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
+            _unseen_changes: unseen_changes,
             locale,
             _language_changes: language_changes,
             window_active: window.is_window_active(),
@@ -1310,9 +1312,7 @@ impl Workspace {
         self.refresh_usage(key, cx);
         let reason = t(cx).not_connected.to_owned();
         self.drop_claude_sdk_waits(key, reason, cx);
-        let threads = format!("{}#", key.0);
-        tern_notifications_view::notify::forget(|counted| counted.starts_with(&threads), cx);
-        toast::forget(DismissToasts::Server(key.0.clone()), cx);
+        alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
         self.sidebar_epoch += 1;
         if active {
             if let Some(next) = self.servers.active_key() {
@@ -1407,9 +1407,19 @@ impl Workspace {
         if !listed {
             return self.open_unlisted_worker(thread, cx);
         }
-        // The settings make way for it.
-        self.settings = None;
-        self.select_on(thread, cx);
+        // A server switch may wait for the user to save edits or be
+        // cancelled. Only the successful switch consumes the notification.
+        self.switch_server(
+            thread.server,
+            move |this, cx| {
+                if this.shell().threads.iter().any(|row| row.id == thread.id) {
+                    this.settings = None;
+                    this.select(Some(thread.id), cx);
+                    this.opened_alert(cx);
+                }
+            },
+            cx,
+        );
         true
     }
 
@@ -1483,6 +1493,10 @@ impl Workspace {
     /// Records on the server that the user sees the selected thread, as its
     /// row changes.
     fn track_visit(&mut self, cx: &mut Context<Self>) {
+        // A background shell update or a timer behind a page isn't a visit.
+        if !self.window_active || !self.shows_conversation() {
+            return;
+        }
         let Some(thread) = self.selected_thread().cloned() else {
             return;
         };
@@ -1664,21 +1678,6 @@ impl Workspace {
         self.focus_before_settings = None;
         self.focus_handle.focus(window, cx);
         self.select_on(ServerThread::new(server, link.thread), cx);
-    }
-
-    /// The toasts about what the user has opened, a thread or a workflow run,
-    /// regardless of which window has focus.
-    fn toast_route(&self) -> Option<DismissToasts> {
-        if self.settings.is_some() || self.usage.is_some() {
-            return None;
-        }
-        if let Some(run) = self.shown_workflow_run() {
-            return Some(DismissToasts::Run(run.key()));
-        }
-        if self.page_shows() || self.draft.is_some() {
-            return None;
-        }
-        Some(DismissToasts::Alert(self.thread_key()?.key()))
     }
 
     fn selected_thread(&self) -> Option<&ThreadShell> {

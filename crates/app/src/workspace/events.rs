@@ -64,6 +64,7 @@ impl Workspace {
                     self.side_view.update(cx, ThreadView::reset);
                 }
                 if !connected {
+                    alerts::dismiss(&[DismissToasts::Server(from.0.clone())], cx);
                     server.usage_prompt = None;
                     server.limits_timer = None;
                     server.notifier.pause();

@@ -2,12 +2,9 @@
 //! workflow runs came to: which alert is about what, where the user is as it
 //! bears on it, and what a click on one opens (`docs/notifications.md`).
 
-use std::collections::HashSet;
-
 use tern_notifications::present::Focus;
 use tern_notifications::workflows::News;
 use tern_notifications::{About, Alert};
-use tern_notifications_view::notify;
 use tern_scheduled::coordination::Graph;
 use tern_scheduled::workflows::Filter;
 
@@ -24,12 +21,84 @@ fn key(server: &ServerKey, about: &About) -> String {
     }
 }
 
+/// Retire the same destinations from desktop delivery, the badge and toasts.
+pub(super) fn dismiss(routes: &[DismissToasts], cx: &mut App) {
+    if routes.is_empty() {
+        return;
+    }
+    notify::forget(|key| routes.iter().any(|route| route.matches(key)), cx);
+    for route in routes {
+        toast::forget(route.clone(), cx);
+    }
+}
+
 impl Workspace {
+    pub(super) fn shows_conversation(&self) -> bool {
+        self.settings.is_none()
+            && self.usage.is_none()
+            && !self.page_shows()
+            && self.draft.is_none()
+    }
+
+    /// What a visit reveals. A run shows all its needs and a coordinator
+    /// shows its workers, even the ones the thread list leaves out.
+    pub(super) fn shown_alerts(&self) -> Vec<DismissToasts> {
+        if self.settings.is_some() || self.usage.is_some() {
+            return Vec::new();
+        }
+        if let Some(run) = self.shown_workflow_run() {
+            return vec![DismissToasts::Run(run.key())];
+        }
+        if let Some(graph) = self.shown_graph()
+            && let Some(server) = self.servers.active_key()
+        {
+            return graph
+                .threads()
+                .map(|row| {
+                    DismissToasts::Alert(
+                        ServerThread::new(server.clone(), row.thread_id.clone()).key(),
+                    )
+                })
+                .collect();
+        }
+        if self.shows_conversation()
+            && let Some(thread) = self.thread_key()
+        {
+            return vec![DismissToasts::Alert(thread.key())];
+        }
+        Vec::new()
+    }
+
+    /// An explicit notification click counts even when the compositor
+    /// can't raise the window. A rejected or cancelled open never gets here.
+    pub(super) fn opened_alert(&self, cx: &mut Context<Self>) {
+        if self.usage.is_some() {
+            // A desktop action can arrive while Usage covers the window.
+            let (window, workspace, selected) = (self.window, cx.weak_entity(), self.thread_key());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        if this.thread_key() == selected {
+                            this.close_usage(window, cx);
+                            dismiss(&this.shown_alerts(), cx);
+                        }
+                    })
+                });
+            });
+        } else {
+            dismiss(&self.shown_alerts(), cx);
+        }
+        cx.notify();
+    }
+
     /// Shows `alerts` of the server at `from`, as the settings and where the
     /// user is say.
     pub(super) fn tell(&self, from: &ServerKey, alerts: &[Alert], cx: &mut App) {
+        if alerts.is_empty() {
+            return;
+        }
         let key = |about: &About| key(from, about);
-        let focus = self.focus_on(self.servers.is_active(from), cx);
+        let focus = self.focus_on(from, cx);
         notify::show(alerts, key, &focus, cx);
         toast::show(alerts, key, focus, self.usage.is_some(), cx);
     }
@@ -45,7 +114,7 @@ impl Workspace {
         let Some(server) = self.servers.get_mut(from) else {
             return;
         };
-        let alerts = server.notifier.observe(&server.shell, now);
+        let news = server.notifier.news(&server.shell, now);
         // A completion it held back is due even when no thread changes.
         server.notifier_timer = server.notifier.due().map(|due| {
             let from = from.clone();
@@ -58,7 +127,7 @@ impl Workspace {
                 let _ = this.update(cx, |this, cx| this.tell_of_threads(&from, now, cx));
             })
         });
-        self.tell(from, &alerts, cx);
+        self.take_news(from, &news, cx);
     }
 
     /// Tells of what the workflow runs of the server at `from` need of the
@@ -93,42 +162,27 @@ impl Workspace {
     }
 
     fn take_news(&self, from: &ServerKey, news: &News, cx: &mut App) {
-        let settled: Vec<String> = news.settled.iter().map(|about| key(from, about)).collect();
-        if !settled.is_empty() {
-            notify::forget(|shown| settled.iter().any(|settled| settled == shown), cx);
-            for settled in settled {
-                toast::forget(DismissToasts::Alert(settled), cx);
-            }
-        }
+        let settled: Vec<_> = news
+            .settled
+            .iter()
+            .map(|about| DismissToasts::Alert(key(from, about)))
+            .collect();
+        dismiss(&settled, cx);
         self.tell(from, &news.alerts, cx);
     }
 
-    /// Where the user is as it bears on a thread or a workflow run of a
-    /// server, the active one when `active`: a notification's sound and banner
-    /// follow it. Any window of tern in front, not only this one, means the
-    /// user is in tern.
-    fn focus_on(&self, active: bool, cx: &App) -> impl Fn(&About) -> Focus + use<> {
+    /// Suppress new alerts for exactly the destinations a visit clears.
+    fn focus_on<'a>(&self, from: &'a ServerKey, cx: &App) -> impl Fn(&About) -> Focus + use<'a> {
         let app_in_front = notify::app_in_front(cx);
         let window_active = self.window_active;
-        // The thread on screen: not one behind the settings, a page or a new
-        // thread's draft.
-        let thread =
-            (active && self.settings.is_none() && !self.page_shows() && self.draft.is_none())
-                .then(|| self.selected.clone())
-                .flatten();
-        let page = active && self.settings.is_none() && self.usage.is_none();
-        let run = page.then(|| self.shown_workflow_run()).flatten();
-        // The open coordinator shows what each of its threads does and asks.
-        let graph: HashSet<ThreadId> = match page.then(|| self.shown_graph()).flatten() {
-            Some(graph) => graph.threads().map(|row| row.thread_id.clone()).collect(),
-            None => HashSet::new(),
-        };
+        let routes = self.shown_alerts();
         move |about| {
-            let shown = match about {
-                About::Thread(about) => thread.as_ref() == Some(about) || graph.contains(about),
-                About::Run(about, _) => run.as_ref().is_some_and(|run| run.id == *about),
-            };
-            Focus::of(app_in_front, window_active, shown)
+            let key = key(from, about);
+            Focus::of(
+                app_in_front,
+                window_active,
+                routes.iter().any(|route| route.matches(&key)),
+            )
         }
     }
 
@@ -170,8 +224,14 @@ impl Workspace {
             // The window may have closed meanwhile.
             let _ = window.update(cx, |_, window, cx| {
                 workspace.update(cx, |this, cx| {
-                    if this.servers.is_active(&run.server) {
+                    if this.servers.is_active(&run.server)
+                        && this
+                            .servers
+                            .active()
+                            .is_some_and(|server| server.workflows.run(&run.id).is_some())
+                    {
                         this.open_workflow_run(run.id, window, cx);
+                        this.opened_alert(cx);
                     }
                 })
             });

@@ -469,7 +469,7 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
             .unwrap_or(false)
     };
     // Linux and Windows invalidate dismissed banners. Resolve the click
-    // before focusing the window, since focusing also clears its banners.
+    // before focusing the window, since focus can retire the visible alert.
     let open_before_focus = cfg!(any(target_os = "linux", windows));
     if open_before_focus && (!click.is_current() || !open(cx)) {
         return;

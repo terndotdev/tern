@@ -21,12 +21,14 @@ impl Workspace {
         let Some((title, parent)) = self.unlisted_worker(&thread) else {
             return false;
         };
-        // The settings make way for it.
-        self.settings = None;
         let ServerThread { server, id } = thread;
         self.switch_server(
             server,
-            move |this, cx| this.select_unlisted(id, title, parent, cx),
+            move |this, cx| {
+                this.settings = None;
+                this.select_unlisted(id, title, parent, cx);
+                this.opened_alert(cx);
+            },
             cx,
         );
         true

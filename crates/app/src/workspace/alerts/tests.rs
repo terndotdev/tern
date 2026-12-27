@@ -10,7 +10,7 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_notifications::mode::NotificationMode;
-use tern_notifications_view::toast;
+use tern_notifications_view::{notify, toast};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId};
 use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
 use tern_protocol::workflow::WorkflowRunsSnapshot;
@@ -217,4 +217,100 @@ fn waited_in_scratch(cx: &mut TestAppContext) {
     assert!(!told(cx));
     draw(cx);
     assert!(told(cx));
+}
+
+#[test]
+fn activation_and_clicks_consume_only_the_alerts_the_user_opens() {
+    run("visits_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn visits_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    const A: &str = "wss://fake.invalid#a";
+    const B: &str = "wss://fake.invalid#b";
+    const ELSEWHERE: &str = "wss://other.invalid#b";
+    const OTHER_NEED: &str = "wss://other.invalid#workflow#run-1#question:another";
+    const OTHER_RUN: &str = "wss://other.invalid#workflow#run-10#question:another";
+    let unseen = |key, cx: &mut VisualTestContext| cx.update(|_, cx| notify::unseen(key, cx));
+    cx.deactivate_window();
+    draw(cx);
+    cx.update(|_, cx| {
+        for key in [A, B, ELSEWHERE, ASKED, OTHER_NEED, OTHER_RUN] {
+            notify::delivered(key, cx);
+        }
+    });
+    draw(cx);
+    assert!(unseen(A, cx), "the inactive selection isn't seen");
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    assert!(!unseen(A, cx));
+    assert!(unseen(B, cx));
+    assert!(unseen(ASKED, cx));
+
+    workspace.update(cx, |this, cx| {
+        assert!(
+            !this.open_notified(ELSEWHERE, cx),
+            "the thread isn't listed"
+        );
+        this.select(Some(ThreadId("b".into())), cx);
+    });
+    draw(cx);
+    assert!(!unseen(B, cx));
+    assert!(unseen(ELSEWHERE, cx), "a rejected click retains its badge");
+
+    cx.deactivate_window();
+    draw(cx);
+    workspace.update(cx, |this, cx| {
+        notify::delivered(A, cx);
+        assert!(this.open_notified(A, cx));
+    });
+    draw(cx);
+    assert!(!unseen(A, cx), "a click counts without window activation");
+    workspace.update(cx, |this, cx| assert!(this.open_notified(ASKED, cx)));
+    draw(cx);
+    assert!(!unseen(ASKED, cx));
+    assert!(!unseen(OTHER_NEED, cx));
+    assert!(unseen(OTHER_RUN, cx));
+    assert!(unseen(ELSEWHERE, cx));
+}
+
+#[test]
+fn a_covered_thread_stays_unseen_until_revealed_and_disconnect_is_scoped() {
+    run("covered_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn covered_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let key = format!("{SERVER}#a");
+    cx.update(|window, cx| workspace.update(cx, |this, cx| this.toggle_usage(window, cx)));
+    draw(cx);
+    cx.deactivate_window();
+    draw(cx);
+    cx.update(|window, cx| {
+        notify::delivered(&key, cx);
+        notify::delivered(ASKED, cx);
+        window.activate_window();
+    });
+    draw(cx);
+    cx.update(|window, cx| {
+        assert!(notify::unseen(&key, cx));
+        workspace.update(cx, |this, cx| this.close_usage(window, cx));
+    });
+    draw(cx);
+    workspace.update(cx, |this, cx| {
+        assert!(!notify::unseen(&key, cx));
+        assert!(notify::unseen(ASKED, cx));
+        notify::delivered(&format!("{SERVER}#b"), cx);
+        this.receive(
+            &ServerKey(OTHER.into()),
+            Event::Status(ConnectionStatus::Disconnected("gone".into())),
+            cx,
+        );
+        assert!(!notify::unseen(ASKED, cx));
+        assert!(notify::unseen(&format!("{SERVER}#b"), cx));
+    });
 }

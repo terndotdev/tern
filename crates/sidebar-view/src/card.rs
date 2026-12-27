@@ -177,13 +177,14 @@ pub struct Card<'a> {
 /// A thread's card: the lines its row layout gives, as a shelf card when
 /// `working`.
 pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
-    card_with_pressure(card, None, cx)
+    card_with_pressure(card, None, false, cx)
 }
 
 /// A thread card with a pressure mark at the end of its first line.
 pub fn card_with_pressure(
     card: Card<'_>,
     pressure: Option<SharedString>,
+    unseen: bool,
     cx: &App,
 ) -> Stateful<Div> {
     let Card {
@@ -308,6 +309,8 @@ pub fn card_with_pressure(
                 .min_w_0()
                 .gap_1p5()
                 .items_center()
+                // Independent of the configured items and the status chip.
+                .when(index == 0 && unseen, |this| this.child(dot(theme.info)))
                 .when(pin_first, |this| {
                     this.child(
                         Icon::empty()
@@ -450,5 +453,5 @@ fn time_chip(thread: &ThreadShell, now: Timestamp, locale: Locale, cx: &App) -> 
 }
 
 fn dot(color: Hsla) -> impl IntoElement {
-    div().size_2().rounded_full().bg(color)
+    div().flex_none().size_2().rounded_full().bg(color)
 }
