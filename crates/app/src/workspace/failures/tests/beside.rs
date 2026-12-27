@@ -451,3 +451,30 @@ fn new_subagent_in_scratch(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[test]
+fn a_message_that_was_refused_leaves_the_approvals_it_declined_to_answer() {
+    run("beside::declined_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn declined_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_with_children(cx);
+    let (main, side) = workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("child"), cx);
+        (this.thread_view.clone(), this.side_view.clone())
+    });
+    for view in [&main, &side] {
+        view.update(cx, |view, cx| {
+            view.respond(an_approval(), ApprovalDecision::Decline, cx)
+        });
+    }
+    let message = send_from(&side, &workspace, "Do this instead", cx);
+    workspace.update(cx, |this, cx| {
+        refuse_message(this, message, "child", cx);
+        assert!(!side.read(cx).responding(&an_approval()));
+        assert!(main.read(cx).responding(&an_approval()));
+    });
+}
