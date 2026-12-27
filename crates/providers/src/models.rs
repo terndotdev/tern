@@ -397,6 +397,44 @@ mod tests {
     }
 
     #[test]
+    fn local_agents_share_model_names_without_sharing_instance_selection_or_usage() {
+        let mut config = config();
+        for (id, name) in [("acp_one", "Oh My Pi"), ("acp_two", "Review")] {
+            config.providers.push(
+                serde_json::from_value(json!({
+                    "instanceId":id,"driver":"acpRegistry","displayName":name,
+                    "enabled":true,"installed":true,"status":"ready",
+                    "models":[{"slug":"fast","name":"Fast"}],
+                    "usageLimits":{"checkedAt":"2026-12-01T12:00:00Z","windows":[]}
+                }))
+                .unwrap(),
+            );
+        }
+        let local = |config: &ServerConfig| {
+            choices(config)
+                .into_iter()
+                .filter(|choice| choice.driver.as_deref() == Some("acpRegistry"))
+                .map(|choice| (choice.instance_id, choice.provider))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            local(&config),
+            [
+                ("acp_one".into(), "Oh My Pi".into()),
+                ("acp_two".into(), "Review".into())
+            ]
+        );
+        config.providers.last_mut().unwrap().enabled = false;
+        assert_eq!(local(&config), [("acp_one".into(), "Oh My Pi".into())]);
+        let limits = crate::usage_limits::providers(&config.providers);
+        assert_eq!(limits.len(), 1);
+        assert_eq!(
+            (limits[0].instance_id, limits[0].name),
+            ("acp_one", "Oh My Pi")
+        );
+    }
+
+    #[test]
     fn the_users_order_goes_first_and_hidden_models_go() {
         let mut config = config();
         config.settings.provider_model_preferences = serde_json::from_value(json!({
