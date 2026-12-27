@@ -132,8 +132,8 @@ impl Workspace {
                 // Any server's thread can notify, as its row changes.
                 self.tell_of_threads(from, Timestamp::now(), cx);
                 self.claude_runs_changed(from, cx);
-                if let Some(present) = present {
-                    self.drop_players_of_gone_threads(from, &present);
+                if let Some(present) = &present {
+                    self.drop_players_of_gone_threads(from, present);
                 }
                 if active {
                     if changed && project_change {
@@ -176,6 +176,10 @@ impl Workspace {
                     if changed {
                         self.drop_gone_panels(cx);
                     }
+                }
+                // Once a gone thread is off the screen.
+                if let Some(present) = &present {
+                    self.drop_gone_panel_sizes(from, present, cx);
                 }
                 cx.notify();
                 return;

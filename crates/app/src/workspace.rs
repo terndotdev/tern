@@ -2054,7 +2054,7 @@ impl Render for Workspace {
                             },
                         ))
                         .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
-                            panel_docks::end_drag(this, *drag, window, cx)
+                            panel_docks::end_drag(this, drag, window, cx)
                         }))
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {
