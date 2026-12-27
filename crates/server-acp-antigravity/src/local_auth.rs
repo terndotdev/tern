@@ -40,6 +40,19 @@ pub struct LocalAuth {
     pub stored: Option<String>,
 }
 
+impl LocalAuth {
+    /// Token renewal alone does not change the account. Unified and ACP stores
+    /// can identify it by email even when they cannot supply a usage key.
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.authenticated == other.authenticated
+            && match (&self.email, &other.email) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None, None) => self.account_key == other.account_key,
+                _ => false,
+            }
+    }
+}
+
 fn non_empty(value: &Value) -> Option<String> {
     value
         .as_str()
@@ -156,6 +169,16 @@ mod tests {
 
     const FILE: &str =
         r#"{"token":{"access_token":"fake-file"},"id_token_email":"file@example.invalid"}"#;
+
+    #[test]
+    fn account_changes_ignore_renewal_but_include_switches_and_sign_out() {
+        let first = parse_stored_token(FILE).unwrap();
+        let renewed = parse_stored_token(&FILE.replace("fake-file", "fake-renewed")).unwrap();
+        let second = parse_stored_token(&FILE.replace("file@", "other@")).unwrap();
+        assert!(first.same_account(&renewed));
+        assert!(!first.same_account(&second));
+        assert!(!first.same_account(&LocalAuth::default()));
+    }
 
     #[tokio::test]
     async fn existing_sign_in_checks_each_store_but_only_copies_the_cli_token_for_usage() {

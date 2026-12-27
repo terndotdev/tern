@@ -162,3 +162,69 @@ async fn instances_on_the_users_agy_share_its_sign_in_and_managed_ones_do_not() 
         binding("one", "existing").await
     );
 }
+
+/// A client that leaves Settings open gets changes through the ordinary
+/// snapshot subscription, without asking for a manual provider refresh.
+#[tokio::test]
+async fn follows_external_account_switch_and_sign_out_in_either_store() {
+    for system_store in [false, true] {
+        let store = Arc::new(Mutex::new(None::<String>));
+        let reader: KeychainReader = Arc::new({
+            let store = store.clone();
+            move || std::future::ready(lock(&store).clone()).boxed()
+        });
+        // This agy accepts the simulated system store without a CLI token file.
+        let script = FAKE_AGY
+            .replace("if method in (", "if False and method in (")
+            .replace(
+                "if not os.path.exists(os.path.join(home, \"no-tier\")):",
+                "if False:",
+            );
+        let fixture = Fixture::with_store(&script, &json!({}), system_store.then_some(reader));
+        let path = token(&fixture);
+        let switch = |email: Option<&str>| {
+            let record = email.map(|email| {
+                json!({
+                    "token": {"refresh_token": "fake"}, "id_token_email": email
+                })
+                .to_string()
+            });
+            if system_store {
+                *lock(&store) = record;
+                assert!(!path.exists());
+            } else if let Some(record) = record {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, record).unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+        };
+        fixture.host.background.report("fixture", 1, &json!({
+            "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+            "scopes": [{"type": "provider-status"}],
+        })).unwrap();
+        let instance = existing(&fixture).await;
+        let snapshot = instance.snapshot();
+        switch(Some("first@example.invalid"));
+        snapshot.start();
+        let loaded = async |email: &str| {
+            until(snapshot, |row| {
+                row["auth"]["email"] == email
+                    && !model_slugs(row).is_empty()
+                    && row["usageLimits"]["windows"].is_array()
+            })
+            .await;
+        };
+        loaded("first@example.invalid").await;
+        switch(Some("second@example.invalid"));
+        loaded("second@example.invalid").await;
+        switch(None);
+        let out = until(snapshot, |row| row["auth"]["status"] == "unauthenticated").await;
+        assert!(out["auth"].get("email").is_none());
+        assert!(out.get("usageLimits").is_none());
+        assert!(model_slugs(&out).is_empty());
+        assert_eq!(fixture.count("acp:session/new"), 2);
+        instance.close();
+        snapshot.close();
+    }
+}
