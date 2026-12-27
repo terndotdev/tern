@@ -707,7 +707,7 @@ impl ManagedInstaller {
 /// `versions/.install-*`, made writable and removed once the install ends.
 struct Staging {
     managed: PathBuf,
-    directory: Option<tempfile::TempDir>,
+    directory: tempfile::TempDir,
 }
 
 impl Staging {
@@ -715,25 +715,17 @@ impl Staging {
         let directory = tempfile::Builder::new()
             .prefix(".install-")
             .tempdir_in(versions)?;
-        Ok(Self {
-            managed,
-            directory: Some(directory),
-        })
+        Ok(Self { managed, directory })
     }
 
     fn path(&self) -> &Path {
-        self.directory
-            .as_ref()
-            .map_or(Path::new(""), tempfile::TempDir::path)
+        self.directory.path()
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Some(directory) = self.directory.take() {
-            files::unlock_tree(&self.managed, directory.path());
-            drop(directory);
-        }
+        files::unlock_tree(&self.managed, self.path());
     }
 }
 
