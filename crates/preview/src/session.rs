@@ -7,6 +7,8 @@
 //! failure in its place. The empty tab, a failure and the platform's want
 //! of a web view are drawn by the tab itself.
 
+mod history;
+
 use std::time::SystemTime;
 
 use tern_protocol::preview_automation::{Dialog, Screenshot};
@@ -81,6 +83,7 @@ pub struct Session {
     /// What the tab loaded last, from the address bar or a local server.
     target: Option<Target>,
     navigation: Navigation,
+    history: history::History,
     /// The page the last load asked for came.
     committed: bool,
     landing: Landing,
@@ -111,6 +114,7 @@ impl Session {
             visible: None,
             target: None,
             navigation: Navigation::default(),
+            history: history::History::default(),
             committed: false,
             landing: Landing::Nowhere,
             written: None,
@@ -121,6 +125,37 @@ impl Session {
             find: FindBar::default(),
             search_again: false,
         }
+    }
+
+    /// Disconnects a hidden browser. Keep the address, title and last
+    /// landing for tab matching while no document is attached.
+    pub fn replace_view(&mut self, view: Box<dyn WebView>) {
+        self.view = view;
+        self.readiness = Readiness::Starting;
+        self.pending.clear();
+        self.visible = None;
+        self.committed = false;
+        self.history.discard();
+        self.navigation.loading = false;
+        self.find.found = None;
+        self.search_again = self.find.open && !self.find.query.is_empty();
+    }
+
+    /// A new signed address for the same file replaces the old link.
+    pub fn renew(&mut self, target: Target) {
+        self.target = Some(target.clone());
+        self.landing = Landing::Pending;
+        self.resume(target);
+    }
+
+    /// Reload the page where the user left it. Keep the original requested
+    /// address as well, so a link which redirected still finds this tab.
+    pub fn resume(&mut self, target: Target) {
+        self.document = false;
+        self.failure = None;
+        self.written = written(&target);
+        self.call(Call::Load(target));
+        self.sync_visible();
     }
 
     /// Takes what the web view reported. Returns a link the page asked
@@ -137,6 +172,9 @@ impl Session {
                 }
                 if let Some(frame) = self.frame {
                     self.view.set_frame(frame);
+                }
+                if self.viewport.0.is_some() {
+                    self.view.set_viewport(self.viewport.0, self.viewport.1);
                 }
                 let mut focus = false;
                 for call in std::mem::take(&mut self.pending) {
@@ -170,6 +208,14 @@ impl Session {
                     self.failure = None;
                 }
                 self.navigation = navigation;
+                if !self.navigation.loading
+                    && self.document
+                    && self.failure.is_none()
+                    && let Some(page) = self.resume_target()
+                {
+                    self.history.visit(page);
+                }
+                self.history.buttons(&mut self.navigation);
                 if !self.navigation.loading && self.document {
                     self.leave_load();
                 }
@@ -188,6 +234,12 @@ impl Session {
                 }
                 self.committed = true;
                 self.document = true;
+                if !self.navigation.loading
+                    && let Some(page) = self.resume_target()
+                {
+                    self.history.visit(page);
+                    self.history.buttons(&mut self.navigation);
+                }
             }
             HostEvent::Failed { url, failure } => {
                 self.answer_dialog(false, None);
@@ -213,6 +265,7 @@ impl Session {
 
     /// Loads `target`, from the address bar or a local server.
     pub fn load(&mut self, target: Target) {
+        self.history.new_load();
         self.target = Some(target.clone());
         self.failure = None;
         self.committed = false;
@@ -370,22 +423,6 @@ impl Session {
     /// How large the page is drawn, against its own size.
     pub fn scale(&self) -> f64 {
         self.viewport.1
-    }
-
-    pub fn go_back(&mut self) {
-        if self.navigation.can_go_back {
-            self.failure = None;
-            self.leave_load();
-            self.call(Call::Back);
-        }
-    }
-
-    pub fn go_forward(&mut self) {
-        if self.navigation.can_go_forward {
-            self.failure = None;
-            self.leave_load();
-            self.call(Call::Forward);
-        }
     }
 
     /// Loads the page again. After a failure it tries the address that

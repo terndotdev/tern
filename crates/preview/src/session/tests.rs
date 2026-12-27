@@ -544,3 +544,66 @@ fn a_file_written_since_it_was_read_is_read_again() {
     session.reload();
     assert_eq!(session.reopens(&report), Some(Reopen::Show));
 }
+
+#[test]
+fn restoring_the_landed_page_keeps_the_original_link_and_history() {
+    let (mut session, _) = session();
+    session.apply(HostEvent::Ready, &marks());
+    let first = web("https://example.com/one");
+    let asked = web("https://example.com/two");
+    let landed = web("https://example.com/redirected");
+    for (target, page) in [(&first, &first), (&asked, &landed)] {
+        session.load(target.clone());
+        session.apply(at(&page.address(), true), &marks());
+        session.apply(HostEvent::Committed, &marks());
+        session.apply(at(&page.address(), false), &marks());
+    }
+    session.set_dark(true);
+    session.set_viewport(Some((640, 480)), 0.5);
+    let (view, calls) = FakeWebView::new();
+    session.replace_view(Box::new(view));
+    assert_eq!(session.reopens(&asked), Some(Reopen::Show));
+    assert_eq!(session.resume_target(), Some(landed.clone()));
+    session.resume(landed.clone());
+    assert_eq!(session.progress(), Progress::Idle);
+    session.apply(HostEvent::Ready, &marks());
+    assert_eq!(
+        taken(&calls),
+        [
+            "dark true",
+            "viewport Some((640, 480)) 0.5",
+            "load https://example.com/redirected",
+            "visible false"
+        ]
+    );
+    session.apply(at(&landed.address(), true), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    session.apply(at(&landed.address(), false), &marks());
+    assert_eq!(session.reopens(&asked), Some(Reopen::Show));
+    assert!(session.navigation().can_go_back);
+    session.go_back();
+    assert_eq!(taken(&calls), ["load https://example.com/one"]);
+    session.apply(at(&first.address(), false), &marks());
+    assert!(session.navigation().can_go_forward);
+    session.go_forward();
+    assert_eq!(taken(&calls), ["load https://example.com/redirected"]);
+}
+
+#[test]
+fn a_link_in_a_page_resumes_at_its_own_address_without_granting_a_file() {
+    let (mut session, _) = session();
+    session.load(web("https://example.com/"));
+    session.apply(at("https://example.com/other#part", false), &marks());
+    assert_eq!(
+        session.resume_target(),
+        Some(web("https://example.com/other#part"))
+    );
+    for url in [
+        "file:///not-a-grant",
+        "blob:https://example.com/data",
+        "javascript:bad()",
+    ] {
+        session.apply(at(url, false), &marks());
+        assert_eq!(session.resume_target(), None);
+    }
+}
