@@ -450,3 +450,5 @@ fn a_tab_shows_a_spinner_only_until_its_first_page_comes(cx: &mut TestAppContext
         assert_eq!(cx.debug_bounds("page-loading").is_some(), shows);
     }
 }
+
+mod overlay;

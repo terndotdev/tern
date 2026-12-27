@@ -14,8 +14,7 @@ use crate::text::t;
 const WIDTH: Pixels = px(400.);
 
 impl PreviewPanel {
-    /// The card, in front of the page where the window draws tern over it and
-    /// a row above the page elsewhere.
+    /// The card sits over the page without changing its viewport.
     pub(super) fn render_dialog(
         &mut self,
         window: &mut Window,
@@ -24,12 +23,29 @@ impl PreviewPanel {
         let asked = self.session.borrow().dialog().cloned();
         if asked != self.dialog {
             self.dialog.clone_from(&asked);
+            self.sync_overlay(cx);
             let value = asked
                 .as_ref()
                 .map(|dialog| dialog.default_value.clone())
                 .unwrap_or_default();
             self.dialog_input
                 .update(cx, |input, cx| input.set_value(value, window, cx));
+            if self.overlay.is_some()
+                && self.shown
+                && self.focus.is_focused(window)
+                && asked
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.kind == DialogKind::Prompt)
+            {
+                cx.on_next_frame(window, |this, window, cx| {
+                    if this.shown
+                        && this.focus.is_focused(window)
+                        && this.session.borrow().dialog().is_some()
+                    {
+                        window.focus(&this.dialog_input.focus_handle(cx), cx);
+                    }
+                });
+            }
         }
         let dialog = asked?;
         let t = t(cx);
@@ -94,17 +110,15 @@ impl PreviewPanel {
                     ),
             );
         let place = h_flex().justify_center().p_3();
-        Some(if crate::host::COMPOSITED {
+        Some(
             place
                 .absolute()
                 .top_0()
                 .left_0()
                 .right_0()
                 .child(card.shadow_lg())
-                .into_any_element()
-        } else {
-            place.flex_none().child(card).into_any_element()
-        })
+                .into_any_element(),
+        )
     }
 
     /// Answers the page's dialog. Says whether there was one.
@@ -118,6 +132,10 @@ impl PreviewPanel {
             .session
             .borrow_mut()
             .answer_dialog(accept, text.as_deref());
+        if answered && !self.idle.selected {
+            // An agent can answer after the panel left the window.
+            self.sync_overlay(cx);
+        }
         self.start_idle_timer(cx);
         cx.notify();
         answered
