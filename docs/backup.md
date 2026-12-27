@@ -26,7 +26,7 @@ Each of these is named to the user after an export, by its path or its setting a
 
 What was said in a thread, or by an agent in a workflow, goes along as it is, a key someone pasted into a message too, so the file is worth as much care as tern's own folder.
 
-Usage caches, logs, worktrees and the folders of threads without a project stay without a word.
+Usage caches, logs, worktrees and the folders of threads without a project stay without a word. So does [what workflows may do without a person](workflow-definitions.md#what-runs-without-a-person), which is kept beside the secrets: another computer starts with the strict defaults.
 
 ## The file
 
