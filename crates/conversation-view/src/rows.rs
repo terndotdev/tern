@@ -226,6 +226,10 @@ pub fn sent_prompts(rows: &[Row]) -> Vec<SharedString> {
         .collect()
 }
 
+/// The least room at each side of the conversation's rows and the composer,
+/// which the message rail's marks stand in while the pane is narrow.
+pub const GUTTER: Rems = rems(1.5);
+
 /// What the list of rows draws.
 pub struct List {
     pub rows: Rc<[Row]>,

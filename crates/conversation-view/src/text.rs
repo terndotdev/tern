@@ -566,7 +566,7 @@ pub static EN: Text = Text {
     other_approval: ("Approval", "Request"),
     rail_previous_question: "Previous question",
     setting_message_rail: "Show message rail",
-    setting_message_rail_help: "When there’s room on the left, hover to preview questions and click to jump to them.",
+    setting_message_rail_help: "Hover over the marks on the left to preview questions, and click to jump to them.",
     setting_message_rail_keywords: "navigation marks answer scroll minimap",
     setting_chat_width: "Chat width",
     setting_chat_width_help: "How wide messages and the composer can grow on large windows.",

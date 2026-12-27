@@ -410,6 +410,7 @@ pub struct Scroller {
     state: Entity<ScrollerState>,
     renderer: RowRenderer,
     estimate: Option<Box<RowEstimate>>,
+    gutter: Rems,
     style: StyleRefinement,
     jump_button_label: SharedString,
 }
@@ -424,6 +425,7 @@ impl Scroller {
             id: id.into(),
             state,
             estimate: None,
+            gutter: rems(0.75),
             renderer: Box::new(move |index, window, cx| {
                 renderer(index, window, cx).into_any_element()
             }),
@@ -439,6 +441,12 @@ impl Scroller {
         estimate: impl Fn(usize, Pixels) -> Pixels + 'static,
     ) -> Self {
         self.estimate = Some(Box::new(estimate));
+        self
+    }
+
+    /// The room at each side of the rows, 0.75rem unless set.
+    pub fn gutter(mut self, gutter: Rems) -> Self {
+        self.gutter = gutter;
         self
     }
 
@@ -488,9 +496,11 @@ impl RenderOnce for Scroller {
         let item_count = self.state.read(cx).item_count();
         // The room around the rows rides on the rows, so the list's extent
         // covers it and its end is the end of the last row.
+        let gutter = self.gutter;
         let list = bottom_anchored::bottom_anchored_list(
             self.state.clone(),
             self.estimate,
+            gutter,
             move |index, window, cx| {
                 div()
                     .w_full()
@@ -500,7 +510,7 @@ impl RenderOnce for Scroller {
                         div()
                             .w_full()
                             .min_w_0()
-                            .px_3()
+                            .px(gutter)
                             .child(renderer(index, window, cx)),
                     )
                     .into_any_element()

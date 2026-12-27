@@ -7,12 +7,14 @@ use super::{ScrollbarMoves, ScrollerState};
 pub(super) fn bottom_anchored_list(
     state: Entity<ScrollerState>,
     estimate: Option<Box<super::RowEstimate>>,
+    gutter: Rems,
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             state.update(cx, |state, _| {
-                state.row_width = (bounds.size.width - window.rem_size() * 1.5).max(px(0.));
+                let gutters = gutter.to_pixels(window.rem_size()) * 2.;
+                state.row_width = (bounds.size.width - gutters).max(px(0.));
             });
             let scroller = state.read(cx);
             let list_state = scroller.list_state.clone();

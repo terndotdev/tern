@@ -40,7 +40,7 @@ use tern_conversation_view::conversation::{self, Conversation, finding};
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
-pub(crate) use tern_conversation_view::rows::in_lane;
+pub(crate) use tern_conversation_view::rows::{GUTTER, in_lane};
 use tern_conversation_view::steps::{self, Need};
 use tern_conversation_view::{
     answers, approvals, message_menu, older, turns, user_messages, viewer,
@@ -564,6 +564,12 @@ impl ThreadView {
         }
     }
 
+    /// The list of the open thread's rows.
+    #[cfg(test)]
+    pub fn scroller(&self) -> &Entity<tern_ui::scroller::ScrollerState> {
+        self.conversation.scroller()
+    }
+
     /// The cell the composer's place is kept in, read as it is laid out.
     pub fn composer_cell(&self) -> Rc<std::cell::Cell<Bounds<Pixels>>> {
         self.composer_bounds.clone()
@@ -830,18 +836,20 @@ impl Render for ThreadView {
                     .child(body)
                     .children(self.render_find_bar(window, cx)),
             )
-            .children(
-                self.conversation
-                    .closed
-                    .clone()
-                    .map(|reason| blank::closed_line(reason, width, cx)),
-            )
-            // The conversation's rows sit in the list's 12px gutters, so the
-            // composer keeps the same room and its edges line up with theirs.
+            .children(self.conversation.closed.clone().map(|reason| {
+                let line = blank::closed_line(reason, width, cx);
+                if self.side_pane {
+                    line
+                } else {
+                    line.px(GUTTER)
+                }
+            }))
+            // The composer keeps the room the conversation's rows have at
+            // their sides, so its edges line up with theirs.
             .child(
                 div()
                     .flex_none()
-                    .px_3()
+                    .px(conversation::Host::gutter(self))
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
             .children(

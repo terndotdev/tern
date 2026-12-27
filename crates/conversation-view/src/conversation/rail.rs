@@ -14,6 +14,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 use tern_ui::scroller::ScrollerState;
 
+use crate::rows::GUTTER;
 use crate::text::t;
 
 use super::{Conversation, Host, Row};
@@ -21,6 +22,9 @@ use super::{Conversation, Host, Row};
 const STRIP: Pixels = px(28.);
 const MARK_INSET: Pixels = px(2.);
 const REST_LENGTH: f32 = 8.;
+const LONGEST: f32 = 24.;
+/// From one mark to the next, while all of them fit.
+const STEP: Pixels = px(8.);
 const GAP: Pixels = px(10.);
 const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
@@ -32,6 +36,9 @@ pub(super) struct Rail {
     /// Rebuilt on splices only, never on a scroll or a streaming text update.
     questions: Vec<usize>,
     by_id: HashMap<SharedString, usize>,
+    /// How far the first mark was from the middle of the pane's height as
+    /// the marks were drawn last. Unset, they stand around the middle.
+    top: Option<Pixels>,
     hover: Option<Hover>,
     selection: Option<Selection>,
     motion: Motion,
@@ -52,7 +59,13 @@ struct Hover {
 }
 
 impl Rail {
-    pub(super) fn dismiss(&mut self) {
+    /// Has the marks of the thread that opens next around the middle.
+    pub(super) fn reset(&mut self) {
+        self.dismiss();
+        self.top = None;
+    }
+
+    fn dismiss(&mut self) {
         self.hover = None;
         self.selection = None;
         self.motion = Motion::default();
@@ -60,7 +73,7 @@ impl Rail {
 
     pub(super) fn read(&mut self, rows: &[Row]) {
         self.questions.clear();
-        self.by_id.clear();
+        let before = std::mem::take(&mut self.by_id);
         for (index, row) in rows.iter().enumerate() {
             if let Row::Message {
                 author: Author::User,
@@ -72,6 +85,14 @@ impl Rail {
                 self.questions.push(index);
             }
         }
+        // The marks on screen stay where they are, as those of older history
+        // join above them and those of new questions below.
+        self.top = self.top.and_then(|top| {
+            before.iter().find_map(|(id, &was)| {
+                let now = *self.by_id.get(id)?;
+                Some(top + STEP * (was as f32 - now as f32))
+            })
+        });
         if self
             .hover
             .as_ref()
@@ -169,24 +190,45 @@ struct Layout {
     top: Pixels,
     step: Pixels,
     marks: usize,
+    /// How wide the strip is, which ends before the text.
+    width: Pixels,
 }
 
 impl Layout {
-    fn new(area: Size<Pixels>, width: Option<Pixels>, count: usize) -> Option<Self> {
-        let margin = (area.width - width?) / 2.;
-        // Leave the sidebar handle clear. Reserve both buttons even when
-        // hidden so entering the rail never moves a mark.
+    /// `gutter` is the least room at each side of the text, and `held` where
+    /// the first mark stays, from the middle of the pane's height.
+    fn new(
+        area: Size<Pixels>,
+        width: Option<Pixels>,
+        gutter: Rems,
+        rem: Pixels,
+        count: usize,
+        held: Option<Pixels>,
+    ) -> Option<Self> {
+        let least = gutter.to_pixels(rem);
+        let margin = width.map_or(least, |w| ((area.width - w) / 2.).max(least));
+        let narrow = margin < STRIP + GAP + px(10.);
+        // Reserve both buttons even when hidden so entering the rail never
+        // moves a mark.
         let room = area.height - BUTTON * 2. - px(8.);
-        if count < 2 || margin < STRIP + GAP + px(10.) || room < px(10.) {
+        if count < 2 || narrow && gutter != GUTTER || room < px(10.) {
             return None;
         }
         let marks = count.min((room / px(5.)) as usize);
-        let step = (room / marks as f32).min(px(8.));
+        let step = (room / marks as f32).min(STEP);
+        let half = step * marks as f32 / 2.;
+        let slack = (room / 2. - half).max(px(0.));
+        let first = held.map_or(-half, |top| top.clamp(-half - slack, slack - half));
+        // At the narrowest a mark rests midway between the pane's side and
+        // the text.
+        let midway = (least - px(REST_LENGTH)) / 2. - MARK_INSET;
+        let left = (margin - STRIP - GAP).max(midway);
         Some(Self {
-            left: margin - STRIP - GAP,
-            top: (area.height - step * marks as f32) / 2.,
+            left,
+            top: area.height / 2. + first,
             step,
             marks,
+            width: STRIP.min(margin - left),
         })
     }
 
@@ -213,14 +255,14 @@ impl Layout {
     fn strip(self) -> Bounds<Pixels> {
         Bounds::new(
             point(self.left, self.top),
-            size(STRIP, self.step * self.marks as f32),
+            size(self.width, self.step * self.marks as f32),
         )
     }
 
     fn card(self, y: Pixels, height: Pixels) -> Bounds<Pixels> {
         let h = px(106.).min(height - px(6.));
         let top = (y - h / 2.).clamp(px(3.), height - h - px(3.));
-        Bounds::new(point(self.left + STRIP, top), size(CARD_WIDTH, h))
+        Bounds::new(point(self.left + self.width, top), size(CARD_WIDTH, h))
     }
 }
 
@@ -256,7 +298,7 @@ struct Motion {
 impl Motion {
     fn length(&self, mark: usize, now: Instant) -> f32 {
         let target = match self.center.map(|i| i.abs_diff(mark)) {
-            Some(0) => 24.,
+            Some(0) => LONGEST,
             Some(1) => 16.,
             Some(2) => 10.,
             _ => REST_LENGTH,
@@ -290,6 +332,9 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
         move |bounds, (), window, cx| {
             let now = Instant::now();
             let theme = cx.theme();
+            // A narrow strip has less room to grow in.
+            let longest = (bounds.size.width - MARK_INSET - px(2.)).min(px(LONGEST));
+            let growth = (longest - px(REST_LENGTH)) / (LONGEST - REST_LENGTH);
             for mark in 0..layout.marks {
                 let group = layout.group(mark, count);
                 let color = if motion.center == Some(mark) {
@@ -300,9 +345,10 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
                     theme.muted_foreground.opacity(0.45)
                 };
                 let y = bounds.top() + layout.step * (mark as f32 + 0.5) - px(1.);
+                let grown = motion.length(mark, now) - REST_LENGTH;
                 let dash = Bounds::new(
                     point(bounds.left() + MARK_INSET, y.round()),
-                    size(px(motion.length(mark, now)), px(2.)),
+                    size(px(REST_LENGTH) + growth * grown, px(2.)),
                 );
                 window.paint_quad(fill(dash, color).corner_radii(px(1.)));
             }
@@ -317,13 +363,17 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
 pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl IntoElement {
     div().absolute().inset_0().child(in_room(cx.processor(
         move |view, area: Bounds<Pixels>, window, cx| {
+            let (gutter, rem) = (view.gutter(), window.rem_size());
             let conversation = view.conversation_mut();
             let rail = &mut conversation.rail;
             let count = rail.questions.len();
-            let Some(layout) = Layout::new(area.size, width, count) else {
-                rail.dismiss();
+            let Some(layout) = Layout::new(area.size, width, gutter, rem, count, rail.top) else {
+                rail.reset();
                 return div();
             };
+            // Closer together, the marks fill the room and have no place of
+            // their own to keep.
+            rail.top = (layout.step == STEP).then(|| layout.top - area.size.height / 2.);
             let state = conversation.scroller.read(cx);
             let top = state.logical_scroll_top();
             rail.moved(top);
@@ -357,7 +407,7 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
             } else {
                 rail.motion.follow(center, layout.marks, Instant::now());
             }
-            let buttons = controls(conversation, area, layout, lit, window.rem_size(), cx);
+            let buttons = controls(conversation, area, layout, lit, rem, cx);
             let mut body = div().size_full().child(buttons);
             if let Some(h) = &conversation.rail.hover {
                 let card = layout.card(h.y, area.size.height);
@@ -417,7 +467,7 @@ fn controls<V: Host>(
     let strip = div()
         .id("rail-marks")
         .ml(overhang)
-        .w(STRIP)
+        .w(layout.width)
         .h(layout.strip().size.height)
         .flex_none()
         .cursor_pointer()
@@ -465,7 +515,7 @@ fn controls<V: Host>(
         .absolute()
         .left(layout.left - overhang)
         .top(layout.top - BUTTON)
-        .w(STRIP + overhang)
+        .w(layout.width + overhang)
         .child(arrow(
             "rail-previous",
             Lucide::ChevronUp,
@@ -619,8 +669,10 @@ fn preview<V: Host>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, MARK_INSET, Motion, button_overhang, visible};
-    use gpui_kit::{Bounds, Pixels, point, px, size};
+    use super::{
+        ARROW_WIDTH, GUTTER, Layout, MARK_INSET, Motion, REST_LENGTH, button_overhang, visible,
+    };
+    use gpui_kit::{Bounds, Pixels, point, px, rems, size};
     use std::time::{Duration, Instant};
 
     fn rect(top: f32, height: f32) -> Bounds<Pixels> {
@@ -661,13 +713,19 @@ mod tests {
 
     #[test]
     fn the_rail_needs_two_questions_and_room_and_groups_without_omissions() {
-        let width = Some(px(736.));
+        let layout = |width: f32, height: f32, gutter, count| {
+            let area = size(px(width), px(height));
+            Layout::new(area, Some(px(736.)), gutter, px(16.), count, None)
+        };
         let area = size(px(832.), px(400.));
-        assert!(Layout::new(area, width, 1).is_none());
-        assert!(Layout::new(area, None, 2).is_none());
-        assert!(Layout::new(size(px(831.), px(400.)), width, 2).is_none());
+        assert!(layout(832., 400., GUTTER, 1).is_none());
+        assert!(layout(832., 65., GUTTER, 2).is_none());
+        // Where the gutter is narrower, only a wide margin has it.
+        assert!(layout(831., 400., GUTTER, 2).is_some());
+        assert!(layout(831., 400., rems(0.75), 2).is_none());
+        assert!(layout(832., 400., rems(0.75), 2).is_some());
         for n in [2, 26, 27, 300, 1000] {
-            let layout = Layout::new(area, width, n).unwrap();
+            let layout = layout(832., 400., GUTTER, n).unwrap();
             assert_eq!(
                 layout.top * 2. + layout.step * layout.marks as f32,
                 area.height
@@ -688,6 +746,26 @@ mod tests {
             }
             let all = (0..layout.marks).flat_map(|mark| layout.group(mark, n));
             assert!(all.eq(0..n));
+        }
+    }
+
+    #[test]
+    fn the_rail_ends_before_the_text_in_any_margin() {
+        for rem in [12., 16., 20.] {
+            for margin in [0., 24., 30., 47., 48., 200.] {
+                let (area, rem) = (size(px(736. + margin * 2.), px(400.)), px(rem));
+                let layout = Layout::new(area, Some(px(736.)), GUTTER, rem, 9, None).unwrap();
+                let text = px(margin).max(GUTTER.to_pixels(rem));
+                assert!(layout.left + layout.width <= text);
+                let arrow = layout.left - button_overhang(rem);
+                assert!(arrow > px(0.) && arrow + ARROW_WIDTH.to_pixels(rem) < text);
+                // A mark at rest keeps clear of the pane's side and the text.
+                let mark = layout.left + MARK_INSET;
+                assert!(mark >= px(5.) && text - mark - px(REST_LENGTH) >= px(5.));
+                if margin >= 48. {
+                    assert_eq!((layout.width, text - layout.left), (px(28.), px(38.)));
+                }
+            }
         }
     }
 

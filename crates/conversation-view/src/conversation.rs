@@ -41,6 +41,12 @@ pub trait Host: chip_text::Host {
     /// Whether the thread works, or a message just sent is about to make it.
     fn working(&self) -> bool;
 
+    /// The least room at each side of the rows. [`rows::GUTTER`] has room
+    /// for the message rail too.
+    fn gutter(&self) -> Rems {
+        rows::GUTTER
+    }
+
     /// Reads the rows again, with [`Conversation::read`], and loads what
     /// they newly show.
     fn set_rows(&mut self, cx: &mut Context<Self>);
@@ -153,7 +159,7 @@ impl Conversation {
     /// are read again.
     pub fn reset(&mut self) {
         self.thread = Thread::default();
-        self.rail.dismiss();
+        self.rail.reset();
         self.closed = None;
         self.retrying = None;
         self.expanded = Rc::default();
@@ -449,6 +455,7 @@ pub fn body<V: Host + rows::Host + older::Host>(
         },
         cx.weak_entity(),
     )
+    .gutter(view.gutter())
     .size_full();
     div()
         .relative()

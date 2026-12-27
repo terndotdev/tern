@@ -145,6 +145,29 @@ fn a_thread_on_one_page_asks_for_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppContext) {
+    let (view, _, _subscription, cx) = thread(cx, prompts("newest", 0..5, 0), None);
+    for (side_pane, room) in [(false, 24.), (true, 12.)] {
+        view.update(cx, |view, cx| {
+            view.side_pane = side_pane;
+            cx.notify();
+        });
+        // Until the column is as wide as it grows, and at each side of it.
+        for (width, room) in [(500., room), (720., room), (784., 24.), (1000., 132.)] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            let (composer, rows) = view.read_with(cx, |view, cx| {
+                let rows = view.scroller().read(cx).row_width();
+                (view.composer_cell().get(), rows.min(px(736.)))
+            });
+            assert_eq!(composer.left(), px(room), "{width} wide");
+            assert_eq!(composer.right(), px(width - room));
+            assert_eq!(composer.size.width, rows);
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..1, 0), Some("c1"));
     assert_eq!(*asked.borrow(), ["c1"]);

@@ -59,7 +59,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::thread_view::{
-    CommandCatalog, ComposerParts, SideChatDraft, ThreadView, ThreadViewEvent,
+    CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
+    column_width, in_lane,
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
@@ -2332,7 +2333,7 @@ enum Target {
 /// `content` in the column the composer is in, as far in from the
 /// conversation's sides as the composer is.
 fn in_column(content: AnyElement, cx: &App) -> Div {
-    crate::thread_view::in_lane(content, crate::thread_view::column_width(cx))
+    in_lane(content, column_width(cx)).px(GUTTER)
 }
 
 /// The shell of the active server among `servers`, apart from the rest of
