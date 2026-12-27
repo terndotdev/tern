@@ -32,6 +32,7 @@ mod course;
 pub(super) mod text;
 
 pub(super) use card::{aside, complaint, tinted};
+pub use course::failure_note;
 pub(super) use course::{cancel_button, confirm_cancel, course, failure_card, pause_button};
 
 /// How much [`Decisions`] shows of the open run.

@@ -39,7 +39,7 @@ use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
-use tern_scheduled::workflows::state::library::Browsing;
+use tern_scheduled::workflows::state::library::{Browsing, Library};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
@@ -48,6 +48,7 @@ use tern_ui::room::in_room;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
 use question::Decisions;
+pub use question::failure_note;
 use rows::{Move, Rows};
 use said::Said;
 use schedules::SchedulesPane;
@@ -380,6 +381,28 @@ impl WorkflowsPage {
 
     pub fn shows_inspector(&self) -> bool {
         self.panel.shows()
+    }
+
+    /// Whether the page says of `command` what came of it, while it is on
+    /// screen: it does with what is open where it is.
+    pub fn tells_of(&self, command: &Command, workflows: &Workflows, cx: &App) -> bool {
+        match self.section(Some(workflows)) {
+            Section::Runs => {
+                let open = workflows.open_run().map(OpenRun::id);
+                open.is_some() && command.run() == open
+            }
+            Section::Library => {
+                let open = workflows.library().and_then(Library::open);
+                let open = open.and_then(|open| workflows.entry(open.workflow()));
+                let open = open.as_ref().map(library::name);
+                open.is_some() && command.definition() == open
+            }
+            Section::Schedules => {
+                let open = self.schedules.read(cx).opened(workflows);
+                let open = open.map(|trigger| &trigger.trigger_id);
+                open.is_some() && command.trigger() == open
+            }
+        }
     }
 
     /// Opens the inspector or puts it away, as the user asked.

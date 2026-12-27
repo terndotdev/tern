@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
@@ -19,6 +20,7 @@ use tern_ui::look::{self, Lucide};
 use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
+use crate::workflows::library::text::t as library;
 use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
 use crate::workflows::{Host, agents, names, on_this_server};
@@ -183,6 +185,28 @@ fn said_of(sent: &Sent, refused: Option<&str>, cx: &App) -> Option<(&'static str
         _ => (text.failed)(sent.command()),
     };
     Some((heading, cause))
+}
+
+/// What [`failure_card`] says of the command `sent`, for over the window: what
+/// a menu asked for may be about nothing that is on screen. It stays until the
+/// user puts it away. `server` is where it was sent when that is not the one on
+/// screen. `None` for what no menu has, which the page tells of when it shows.
+pub fn failure_note(sent: &Sent, server: Option<&str>, cx: &App) -> Option<Notification> {
+    let failure = sent.failure()?;
+    let refused = match sent.command() {
+        Command::Pause(_) | Command::Resume(_) | Command::Cancel(_) => None,
+        Command::SwitchTrigger(_) | Command::DeleteTrigger(_) => None,
+        Command::RemoveDefinition(_) => library(cx).refused(failure),
+        _ => return None,
+    };
+    let unsure = matches!(failure, Failure::Unanswered).then_some(t(cx).may_show_there);
+    let (heading, cause) = said_of(sent, refused.or(unsure), cx)?;
+    let heading = match server {
+        Some(server) => format!("{server}: {heading}"),
+        None => heading.to_owned(),
+    };
+    let note = Notification::error(cause).title(heading).autohide(false);
+    Some(note.delivery(NotificationDelivery::InApp))
 }
 
 /// That the command `sent` came to nothing, or may have, and why

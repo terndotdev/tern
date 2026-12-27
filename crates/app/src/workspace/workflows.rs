@@ -19,8 +19,9 @@ use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, names, server};
-use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
+use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, failure_note};
 use tern_scheduled_view::{step_bar, thread_panel};
+use tern_sidebar_view::footer::Shown;
 
 use super::*;
 
@@ -265,12 +266,15 @@ impl Workspace {
         let Some(server) = self.servers.get_mut(&key) else {
             return;
         };
-        let answer = decide(&mut server.workflows)
-            .and_then(|command| server::send(&mut server.workflows, &server.backend, command));
+        let sent = decide(&mut server.workflows).and_then(|command| {
+            let sent = command.clone();
+            let answer = server::send(&mut server.workflows, &server.backend, command)?;
+            Some((sent, answer))
+        });
         // What was decided shows also when nothing was sent, as a reason that
         // is missing.
         self.draw_workflows(cx);
-        let Some(answer) = answer else {
+        let Some((sent, answer)) = sent else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -279,6 +283,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 if let Some(server) = this.servers.get_mut(&key) {
                     server.workflows.finish(answer);
+                    this.say_workflow_failure(&key, &sent, cx);
                     this.tell_of_workflows(&key, cx);
                     this.draw_workflows(cx);
                     // The thread panel says how the thread's run stands.
@@ -287,6 +292,36 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Says over the window that `command`, sent to the server at `key`, came to
+    /// nothing, if it did. Not when the page is on what it was about, which tells
+    /// of it there, nor there later once it was said.
+    fn say_workflow_failure(&mut self, key: &ServerKey, command: &Command, cx: &mut Context<Self>) {
+        let Some(server) = self.servers.get(key) else {
+            return;
+        };
+        let active = self.servers.is_active(key);
+        let page = self.workflows.as_ref();
+        let page = page.filter(|_| active && self.shown() == Shown::Workflows);
+        if page.is_some_and(|page| page.read(cx).tells_of(command, &server.workflows, cx)) {
+            return;
+        }
+        let name = (!active).then(|| self.server_name(key)).flatten();
+        let mut sent = server.workflows.commands().iter();
+        let said = sent
+            .find(|sent| sent.command() == command)
+            .and_then(|sent| Some((sent.id(), failure_note(sent, name.as_deref(), cx)?)));
+        let Some((id, note)) = said else {
+            return;
+        };
+        if let Some(server) = self.servers.get_mut(key) {
+            server.workflows.dismiss(id);
+        }
+        // The window goes with the workspace.
+        let _ = self.window.update(cx, |_, window, cx| {
+            window.push_notification(note, cx);
+        });
     }
 
     /// Sends `command` to the active server for a form, and answers with what

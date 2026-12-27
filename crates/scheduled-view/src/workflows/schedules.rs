@@ -162,7 +162,7 @@ impl SchedulesPane {
     }
 
     /// The schedule that is open, unless it was deleted since.
-    fn opened<'a>(&self, workflows: &'a Workflows) -> Option<&'a WorkflowTrigger> {
+    pub(super) fn opened<'a>(&self, workflows: &'a Workflows) -> Option<&'a WorkflowTrigger> {
         workflows.trigger(self.open.as_ref()?)
     }
 
