@@ -31,6 +31,42 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Takes in that `message` did not go. The conversation that sent it takes
+    /// it back. Any other, such as a move's, fails as any command does.
+    pub(super) fn send_refused(
+        &mut self,
+        message: &MessageId,
+        reason: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.subagent_refused(message);
+        let reason = SharedString::from(reason);
+        let sender = [&self.thread_view, &self.side_view]
+            .into_iter()
+            .find_map(|view| {
+                let attempt = view.update(cx, |view, cx| view.take_back(message, cx))?;
+                Some((view.clone(), attempt))
+            });
+        let Some((sender, attempt)) = sender else {
+            self.moving_from = None;
+            self.error = Some(reason.into());
+            cx.notify();
+            return;
+        };
+        let on_screen = if sender == self.thread_view {
+            self.conversation_says_failures(cx)
+        } else {
+            // It stays with the tab beside the thread until that shows again.
+            self.beside_shown(cx).is_some()
+        };
+        if on_screen {
+            sender.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
+        } else {
+            self.error = Some(Failure { attempt, reason });
+            cx.notify();
+        }
+    }
+
     /// Whether the thread's conversation is where the user reads what failed.
     /// It is while it is on screen. With the sidebar put away it also is while
     /// something hides it, since the footer would not be there to read when

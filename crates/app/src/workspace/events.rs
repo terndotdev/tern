@@ -512,19 +512,7 @@ impl Workspace {
                 return;
             }
             Event::SendFailed(message, reason) => {
-                self.subagent_refused(&message);
-                // The thread view takes back a message it showed; any other,
-                // such as a move's, fails as any command does.
-                let shown = self.thread_view.update(cx, |view, cx| {
-                    view.send_failed(&message, reason.clone(), cx)
-                }) || self.side_view.update(cx, |view, cx| {
-                    view.send_failed(&message, reason.clone(), cx)
-                });
-                if !shown {
-                    self.moving_from = None;
-                    self.error = Some(reason.clone().into());
-                    cx.notify();
-                }
+                self.send_refused(&message, reason, cx);
                 return;
             }
             Event::CommandFailed(attempt, reason) => {

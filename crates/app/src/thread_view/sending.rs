@@ -133,15 +133,25 @@ impl ThreadView {
         images::hand_over(&self.sent_images, handoffs);
     }
 
-    /// Takes back a message the server did not take, says why, and gives
-    /// what it held back to its composer, unless something was typed there
-    /// since. Returns whether the message was one sent here.
+    /// Takes back a message the server did not take, as [`Self::take_back`]
+    /// does, and says why. Returns whether the message was one sent here.
     pub fn send_failed(
         &mut self,
         message: &MessageId,
         reason: String,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(attempt) = self.take_back(message, cx) else {
+            return false;
+        };
+        self.say_failure(attempt, reason.into(), cx);
+        true
+    }
+
+    /// Takes back a message the server did not take, and gives what it held
+    /// back to its composer, unless something was typed there since. Returns
+    /// what sending it was meant to do, or `None` for one not sent here.
+    pub fn take_back(&mut self, message: &MessageId, cx: &mut Context<Self>) -> Option<Attempt> {
         // A retry the server refused offers itself again.
         if self
             .conversation
@@ -149,14 +159,11 @@ impl ThreadView {
             .is_some_and(|run| *message == command::restart_continuation_message(run))
         {
             self.conversation.end_retry();
-            self.command_error = Some((Attempt::Action, reason.into()));
             self.set_rows(cx);
             cx.notify();
-            return true;
+            return Some(Attempt::Action);
         }
-        let Some(sent) = self.outbox.fail(message) else {
-            return false;
-        };
+        let sent = self.outbox.fail(message)?;
         {
             let mut images = self.sent_images.borrow_mut();
             for attachment in &sent.attachments {
@@ -166,12 +173,11 @@ impl ThreadView {
         if self.launching.as_ref() == Some(&sent.thread) {
             self.launching = None;
         }
-        self.command_error = Some((Attempt::Message, reason.into()));
         let Restore { place, draft } = sent.restore;
         self.held.give_back(place, draft, cx);
         self.set_rows(cx);
         cx.notify();
-        true
+        Some(Attempt::Message)
     }
 }
 

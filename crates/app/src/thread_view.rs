@@ -607,6 +607,12 @@ impl ThreadView {
         cx.notify();
     }
 
+    /// Says above the composer that `attempt` failed, and why.
+    pub fn say_failure(&mut self, attempt: Attempt, reason: SharedString, cx: &mut Context<Self>) {
+        self.command_error = Some((attempt, reason));
+        cx.notify();
+    }
+
     /// Takes what last failed off the composer, to be said elsewhere while
     /// the conversation is not on screen.
     pub fn take_failure(&mut self, cx: &mut Context<Self>) -> Option<(Attempt, SharedString)> {

@@ -2,17 +2,19 @@
 //! conversation, or the sidebar's footer while no conversation is on screen.
 
 use gpui_kit::{App, Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window};
-use tern_backend::Event;
+use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::turns::Host as _;
 use tern_core::command::Attempt;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::PanelMode;
-use tern_protocol::ids::{ProjectId, ThreadId};
+use tern_protocol::command::Command;
+use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use crate::prefs;
+use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
@@ -82,6 +84,40 @@ fn refuse(this: &mut Workspace, from: &str, attempt: Attempt, cx: &mut Context<W
 fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     cx.run_until_parked();
+}
+
+/// Sends `text` from the thread's conversation, and gives the id of the
+/// message that went.
+fn send(workspace: &Entity<Workspace>, text: &str, cx: &mut VisualTestContext) -> MessageId {
+    let view = workspace.read_with(cx, |this, _| this.thread_view.clone());
+    send_from(&view, workspace, text, cx)
+}
+
+/// As [`send`], from `view`.
+fn send_from(
+    view: &Entity<ThreadView>,
+    workspace: &Entity<Workspace>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) -> MessageId {
+    let (backend, mut sent) = Backend::record_dispatches();
+    workspace.update(cx, |this, _| {
+        this.servers.active_mut().unwrap().backend = backend;
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.fill_draft(text.into(), window, cx));
+    });
+    draw(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.send_clicked(Modifiers::default(), window, cx)
+        });
+    });
+    cx.run_until_parked();
+    let Some(Command::MessageDispatch { message_id, .. }) = sent().pop() else {
+        panic!("the message goes to the server");
+    };
+    message_id
 }
 
 #[test]
@@ -331,5 +367,92 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
                 this.select(None, cx);
             });
         });
+    }
+}
+
+#[test]
+fn a_message_that_did_not_go_comes_back_and_says_why_once() {
+    run("message_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn message_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let refuse_send = |this: &mut Workspace, message: MessageId, cx: &mut Context<Workspace>| {
+        let refused = Event::SendFailed(message, REFUSED.into());
+        this.receive(&server(SERVER), refused, cx);
+    };
+    // One no conversation sent, such as a move's, is the footer's.
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(Some(id("a")), cx);
+            this.moving_from = Some(id("b"));
+            refuse_send(this, MessageId("a move's".into()), cx);
+            assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
+            assert_eq!(this.moving_from, None);
+            this.dismiss_error(cx);
+        });
+    });
+
+    let message = send(&workspace, "First", cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            refuse_send(this, message, cx);
+            assert_eq!(this.thread_view.read(cx).typed(cx), "First");
+            assert_eq!(said(this, cx), Said::in_conversation(Attempt::Message, cx));
+        });
+    });
+
+    // Its thread is gone from the screen before the answer comes.
+    draw(cx);
+    let message = send(&workspace, "Second", cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.select(None, cx);
+            refuse_send(this, message, cx);
+            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+            this.select(Some(id("a")), cx);
+            assert!(this.thread_view.read(cx).typed(cx).contains("Second"));
+            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+        });
+    });
+}
+
+#[test]
+fn a_message_from_beside_the_thread_says_why_there_while_its_tab_is_open() {
+    run("beside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn beside_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let tab = PanelTab::Subagent(id("child"));
+    let beside = workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("child"), cx);
+        this.side_view.clone()
+    });
+    for closed in [false, true] {
+        let message = send_from(&beside, &workspace, "Look again", cx);
+        cx.update(|_, cx| {
+            workspace.update(cx, |this, cx| {
+                if closed {
+                    this.close_panel_tab(&tab, cx);
+                }
+                let refused = Event::SendFailed(message, REFUSED.into());
+                this.receive(&server(SERVER), refused, cx);
+                let expected = if closed {
+                    Said::in_footer(Attempt::Message, cx)
+                } else {
+                    Said::NOWHERE
+                };
+                // The thread's conversation never says it as its own.
+                assert_eq!(said(this, cx), expected);
+                assert_eq!(this.side_view.read(cx).failure().is_some(), !closed);
+            });
+        });
+        draw(cx);
     }
 }
