@@ -1,6 +1,4 @@
 pub struct LocalAcp {
-    pub heading: &'static str,
-    pub intro: &'static str,
     pub add: &'static str,
     pub omp: &'static str,
     pub edit: &'static str,
@@ -29,8 +27,6 @@ pub struct LocalAcp {
 }
 
 pub const EN: LocalAcp = LocalAcp {
-    heading: "Local ACP agents",
-    intro: "Connect an ACP program installed on this computer.",
     add: "Add agent",
     omp: "Set up omp",
     edit: "Edit agent",
@@ -59,8 +55,6 @@ pub const EN: LocalAcp = LocalAcp {
 };
 
 pub const KO: LocalAcp = LocalAcp {
-    heading: "로컬 ACP 에이전트",
-    intro: "이 컴퓨터에 설치한 ACP 프로그램을 연결해요.",
     add: "에이전트 추가",
     omp: "omp 설정",
     edit: "에이전트 편집",

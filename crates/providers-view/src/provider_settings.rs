@@ -2127,6 +2127,10 @@ impl ProvidersView {
 
 /// A service's mark, in a tile at the start of its card.
 fn mark(service: Service, cx: &App) -> AnyElement {
+    driver_mark(service.driver(), cx)
+}
+
+fn driver_mark(driver: &str, cx: &App) -> AnyElement {
     div()
         .flex_none()
         .size(px(32.))
@@ -2135,17 +2139,14 @@ fn mark(service: Service, cx: &App) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(provider_icon(Some(service.driver()), 18., cx))
+        .child(provider_icon(Some(driver), 18., cx))
         .into_any_element()
 }
 
 impl Render for ProvidersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = shown(cx);
-        match self.navigation.service {
-            Some(service) => self.render_account_page(service, state.as_ref(), window, cx),
-            None => self.render_overview(state.as_ref(), window, cx),
-        }
+        self.render_navigation(state.as_ref(), window, cx)
     }
 }
 

@@ -11,11 +11,7 @@ fn words(cx: &App) -> &'static crate::text::LocalAcp {
     &t(cx).local_acp
 }
 
-pub(super) fn section(
-    view: &ProvidersView,
-    state: &ProvidersState,
-    cx: &mut Context<ProvidersView>,
-) -> AnyElement {
+pub(super) fn add_controls(state: &ProvidersState, cx: &mut Context<ProvidersView>) -> AnyElement {
     let text = words(cx);
     let add = |omp, label: &'static str| {
         let server = AccountServer::local_agent(state, None);
@@ -27,36 +23,31 @@ pub(super) fn section(
                 open(server.clone(), None, omp, false, window, cx);
             })
     };
-    v_flex()
-        .mt_2()
-        .gap_3()
-        .child(
-            h_flex()
-                .gap_2()
-                .flex_wrap()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(div().text_sm().font_medium().child(text.heading))
-                        .child(help_text(text.intro, cx)),
-                )
-                .child(add(true, text.omp))
-                .child(add(false, text.add).icon(Lucide::Plus)),
-        )
-        .children(
-            state
-                .saved
-                .iter()
-                .filter(|(_, entry)| acp::local(entry))
-                .map(|(id, entry)| agent(view, state, id, entry, cx))
-                .collect::<Vec<_>>(),
-        )
+    h_flex()
+        .justify_end()
+        .gap_2()
+        .flex_wrap()
+        .child(add(true, text.omp))
+        .child(add(false, text.add).icon(Lucide::Plus))
         .into_any_element()
 }
 
-fn agent(
+pub(super) fn status(
+    provider: Option<&ServerProvider>,
+    enabled: bool,
+    cx: &App,
+) -> (&'static str, Tone) {
+    if enabled && provider.is_some_and(|p| !p.installed) {
+        (words(cx).invalid_path, Tone::Error)
+    } else {
+        (
+            navigation::status_text(settings::status(provider, enabled), pt(cx)),
+            settings::tone(provider, enabled),
+        )
+    }
+}
+
+pub(super) fn agent(
     view: &ProvidersView,
     state: &ProvidersState,
     id: &str,
@@ -124,12 +115,7 @@ fn agent(
                 }
             }
         });
-    let unavailable = enabled && provider.is_some_and(|p| !p.installed);
-    let status = if unavailable {
-        words(cx).invalid_path
-    } else {
-        navigation::status_text(settings::status(provider, enabled), pt(cx))
-    };
+    let (status, tone) = status(provider, enabled, cx);
     saved_account_list(cx)
         .child(
             h_flex()
@@ -137,7 +123,7 @@ fn agent(
                 .px_4()
                 .py_3()
                 .gap_2()
-                .child(provider_icon(Some("acpRegistry"), 18., cx))
+                .child(driver_mark("acpRegistry", cx))
                 .child(
                     v_flex()
                         .flex_1()
@@ -155,14 +141,7 @@ fn agent(
                                 .gap_1p5()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(navigation::status_dot(
-                                    if unavailable {
-                                        Tone::Error
-                                    } else {
-                                        settings::tone(provider, enabled)
-                                    },
-                                    cx,
-                                ))
+                                .child(navigation::status_dot(tone, cx))
                                 .child(status),
                         ),
                 )

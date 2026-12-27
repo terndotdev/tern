@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::Sizable as _;
+use settings::local_acp as acp;
 use tern_ui::look::SkeletonShape::{Card, Line};
 
 /// The enclosing Settings page uses this to reset its detail scroll position.
@@ -8,15 +9,46 @@ pub struct AccountPageChanged;
 impl EventEmitter<AccountPageChanged> for ProvidersView {}
 
 pub(super) struct AccountNavigation {
-    pub(super) service: Option<Service>,
+    pub(super) page: Option<Page>,
+    local: HashMap<String, FocusHandle>,
     overview: [FocusHandle; 3],
     back: FocusHandle,
+}
+
+#[derive(Clone)]
+pub(super) enum Page {
+    BuiltIn(Service),
+    Local { id: String, origin: String },
+}
+
+impl Page {
+    fn entry<'a>(
+        &self,
+        state: Option<&'a ProvidersState>,
+    ) -> Option<(&'a ProvidersState, &'a Value)> {
+        let Self::Local { id, origin } = self else {
+            return None;
+        };
+        let state = state
+            .filter(|s| s.local && s.connected && s.providers.is_some() && &s.origin == origin)?;
+        let entry = state.saved.get(id).filter(|entry| acp::local(entry))?;
+        Some((state, entry))
+    }
+}
+
+struct Summary {
+    page: Page,
+    name: String,
+    status: &'static str,
+    tone: Tone,
+    count: Option<String>,
 }
 
 impl AccountNavigation {
     pub(super) fn new(cx: &App) -> Self {
         Self {
-            service: None,
+            page: None,
+            local: HashMap::new(),
             overview: Service::ALL.map(|_| cx.focus_handle()),
             back: cx.focus_handle(),
         }
@@ -157,46 +189,69 @@ fn provider_card_skeleton(cx: &App) -> Stateful<Div> {
 
 impl ProvidersView {
     pub fn account_page_open(&self) -> bool {
-        self.navigation.service.is_some()
+        self.navigation.page.is_some()
     }
 
     pub fn show_claude_accounts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_account_page(Service::Claude, window, cx);
+        self.open_account_page(Page::BuiltIn(Service::Claude), window, cx);
     }
 
     pub fn reset_account_page(&mut self, cx: &mut Context<Self>) {
-        if self.navigation.service.take().is_some() {
+        if self.navigation.page.take().is_some() {
             cx.emit(AccountPageChanged);
             cx.notify();
         }
     }
 
     pub fn back_to_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(service) = self.navigation.service else {
+        let Some(page) = self.navigation.page.as_ref() else {
             return false;
         };
+        let state = cx.try_global::<ProvidersShown>().and_then(|s| s.0.as_ref());
+        let focus = match page {
+            Page::BuiltIn(service) if state.is_some_and(|s| s.providers.is_some()) => {
+                &self.navigation.overview[slot(*service)]
+            }
+            Page::Local { id, .. } if page.entry(state).is_some() => &self.navigation.local[id],
+            _ => &self.navigation.overview[slot(Service::Claude)],
+        };
+        focus.focus(window, cx);
         self.reset_account_page(cx);
-        if service != Service::Claude && shown(cx).is_none_or(|state| state.providers.is_none()) {
-            self.navigation.overview[slot(Service::Claude)].focus(window, cx);
-        } else {
-            self.navigation.overview[slot(service)].focus(window, cx);
-        }
         true
     }
 
-    fn open_account_page(&mut self, service: Service, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigation.service = Some(service);
+    fn open_account_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.page = Some(page);
         self.navigation.back.focus(window, cx);
         cx.emit(AccountPageChanged);
         cx.notify();
     }
 
-    pub(super) fn render_overview(
-        &self,
+    pub(super) fn render_navigation(
+        &mut self,
         state: Option<&ProvidersState>,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(page) = &self.navigation.page {
+            match page {
+                Page::BuiltIn(service) => {
+                    return self.render_account_page(*service, state, window, cx);
+                }
+                Page::Local { id, .. } => {
+                    if let Some((state, entry)) = page.entry(state) {
+                        return self.detail(
+                            acp::label(entry).to_owned(),
+                            [local_acp::agent(self, state, id, entry, cx)],
+                            window,
+                            cx,
+                        );
+                    }
+                    // Removed agents and connections that have changed no longer have a detail page.
+                    self.back_to_overview(window, cx);
+                }
+            }
+        }
         let known = state.is_some_and(|state| state.providers.is_some());
         let pending = awaiting_providers(state);
         let services: &[Service] = if known || pending {
@@ -204,6 +259,40 @@ impl ProvidersView {
         } else {
             &[Service::Claude]
         };
+        let local = state.filter(|state| known && state.connected && state.local);
+        self.navigation
+            .local
+            .retain(|id, _| local.is_some_and(|s| s.saved.get(id).is_some_and(acp::local)));
+        let mut agents = Vec::new();
+        if let Some(state) = local {
+            for (id, entry) in state.saved.iter().filter(|(_, entry)| acp::local(entry)) {
+                self.navigation
+                    .local
+                    .entry(id.clone())
+                    .or_insert_with(|| cx.focus_handle());
+                let provider =
+                    settings::provider(state.providers.as_deref().unwrap_or_default(), id);
+                let enabled = acp::enabled(entry);
+                let (status, tone) = local_acp::status(provider, enabled, cx);
+                let count = provider
+                    .filter(|p| enabled && p.installed && !p.models.is_empty())
+                    .map(|p| (pt(cx).model_count)(p.models.len()));
+                agents.push(self.overview_button(
+                    Summary {
+                        page: Page::Local {
+                            id: id.clone(),
+                            origin: state.origin.clone(),
+                        },
+                        name: acp::label(entry).to_owned(),
+                        status,
+                        tone,
+                        count,
+                    },
+                    window,
+                    cx,
+                ));
+            }
+        }
         v_flex()
             .w_full()
             .gap_3()
@@ -220,11 +309,8 @@ impl ProvidersView {
                     _ => self.summary_row(service, state, window, cx),
                 }
             }))
-            .children(
-                state
-                    .filter(|state| known && state.connected && state.local)
-                    .map(|state| local_acp::section(self, state, cx)),
-            )
+            .children(agents)
+            .children(local.map(|state| local_acp::add_controls(state, cx)))
             .into_any_element()
     }
 
@@ -236,7 +322,6 @@ impl ProvidersView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pt = pt(cx);
-        let theme = cx.theme();
         let providers = state.and_then(|state| state.providers.as_deref());
         let instances = state.map_or_else(Vec::new, |state| {
             provider_accounts::instances(service, providers.unwrap_or_default(), &state.saved)
@@ -267,12 +352,53 @@ impl ProvidersView {
         };
         let count = account_count(service, state, &instances, claude_count);
         let count = (count > 0).then(|| (pt.accounts_count)(count));
-        let mut label = format!("{}. {status}", (pt.account_page_title)(name(service)));
+        self.overview_button(
+            Summary {
+                page: Page::BuiltIn(service),
+                name: name(service).into(),
+                status,
+                tone,
+                count,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn overview_button(
+        &self,
+        summary: Summary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Summary {
+            page,
+            name,
+            status,
+            tone,
+            count,
+        } = summary;
+        let theme = cx.theme();
+        let (key, driver, focus, title) = match &page {
+            Page::BuiltIn(service) => (
+                format!("accounts-{}", service.driver()),
+                service.driver(),
+                &self.navigation.overview[slot(*service)],
+                (pt(cx).account_page_title)(&name),
+            ),
+            Page::Local { id, .. } => (
+                format!("local-agent-{id}"),
+                "acpRegistry",
+                &self.navigation.local[id],
+                name.clone(),
+            ),
+        };
+        let mut label = format!("{title}. {status}");
         if let Some(count) = &count {
             label.push_str(". ");
             label.push_str(count);
         }
-        Button::new(SharedString::from(format!("accounts-{}", service.driver())))
+        Button::new(SharedString::from(key))
             .ghost()
             .with_size(px(64.))
             .rounded(px(look::RADIUS_XL))
@@ -282,22 +408,22 @@ impl ProvidersView {
             .border_1()
             .border_color(theme.border)
             .accessibility_label(label)
-            .track_focus(&self.navigation.overview[slot(service)])
+            .track_focus(focus)
             .focus_ring(focus_visible(window))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_account_page(service, window, cx);
+                this.open_account_page(page.clone(), window, cx);
             }))
             .child(
                 h_flex()
                     .w_full()
                     .gap_3()
-                    .child(mark(service, cx))
+                    .child(driver_mark(driver, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_sm().font_semibold().child(name(service)))
+                            .child(div().text_sm().font_semibold().truncate().child(name))
                             .child(
                                 h_flex()
                                     .min_w_0()
@@ -324,34 +450,13 @@ impl ProvidersView {
             .into_any_element()
     }
 
-    pub(super) fn render_account_page(
+    fn render_account_page(
         &mut self,
         service: Service,
         state: Option<&ProvidersState>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pt = pt(cx);
-        let header = h_flex()
-            .gap_2()
-            .child(
-                look::icon_button(
-                    "back-to-providers",
-                    Lucide::ChevronLeft,
-                    pt.back_to_providers,
-                )
-                .track_focus(&self.navigation.back)
-                .focus_ring(focus_visible(window))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.back_to_overview(window, cx);
-                })),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .child((pt.account_page_title)(name(service))),
-            );
         let cards = match state.and_then(|state| Some((state, state.providers.as_deref()?))) {
             Some((state, providers)) => {
                 let instances = provider_accounts::instances(service, providers, &state.saved);
@@ -385,6 +490,44 @@ impl ProvidersView {
             }
             None => vec![disconnected(cx).into_any_element()],
         };
+        self.detail(
+            (pt(cx).account_page_title)(name(service)),
+            cards,
+            window,
+            cx,
+        )
+    }
+
+    fn detail(
+        &self,
+        title: String,
+        cards: impl IntoIterator<Item = AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pt = pt(cx);
+        let header = h_flex()
+            .gap_2()
+            .child(
+                look::icon_button(
+                    "back-to-providers",
+                    Lucide::ChevronLeft,
+                    pt.back_to_providers,
+                )
+                .track_focus(&self.navigation.back)
+                .focus_ring(focus_visible(window))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.back_to_overview(window, cx);
+                })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .min_w_0()
+                    .truncate()
+                    .child(title),
+            );
         v_flex()
             .w_full()
             .gap_4()
