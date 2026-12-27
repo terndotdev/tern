@@ -227,11 +227,11 @@ impl Workspace {
         let surroundings = self.preview_surroundings();
         let backend = self.backend().cloned();
         for (id, panel, _) in &self.panel.previews {
-            let shown = on_screen && !covered && active == Some(PanelTab::Preview(*id));
+            let selected = on_screen && active == Some(PanelTab::Preview(*id));
             let (surroundings, backend) = (surroundings.clone(), backend.clone());
             panel.update(cx, |panel, cx| {
                 panel.set_surroundings(surroundings, backend, cx);
-                panel.set_shown(shown, cx);
+                panel.set_visibility(selected, covered, cx);
             });
         }
     }

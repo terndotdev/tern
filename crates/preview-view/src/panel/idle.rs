@@ -16,6 +16,7 @@ const CHECK_PAGE: Duration = Duration::from_millis(300);
 #[derive(Default)]
 pub(super) struct Idle {
     timer: Option<Task<()>>,
+    pub(super) selected: bool,
     users: usize,
     scroll: Option<(f64, f64)>,
     parked: Option<Target>,
@@ -70,11 +71,11 @@ impl PreviewPanel {
             cx.background_executor().timer(IDLE).await;
             let Ok((target, check)) = this.update(cx, |this, _| {
                 let mut session = this.session.borrow_mut();
-                let check = (!session.is_blank()
-                    && session.failure().is_none()
-                    && session.dialog().is_none())
-                .then(|| session.evaluate(include_str!("idle.js"), World::Tern));
-                (session.resume_target(), check)
+                let target = this.restorable(&session);
+                let check =
+                    (target.is_some() && session.failure().is_none() && session.dialog().is_none())
+                        .then(|| session.evaluate(include_str!("idle.js"), World::Tern));
+                (target, check)
             }) else {
                 return;
             };
@@ -97,7 +98,7 @@ impl PreviewPanel {
                 // Only a clean document answers with a position. Keep edits
                 // and err on the side of keeping a page that did not answer.
                 if (needs_answer && scroll.is_none())
-                    || this.session.borrow().resume_target() != target
+                    || this.restorable(&this.session.borrow()) != target
                 {
                     this.start_idle_timer(cx);
                     return;
@@ -110,9 +111,23 @@ impl PreviewPanel {
         }));
     }
 
+    fn restorable(&self, session: &Session) -> Option<Target> {
+        let target = session.resume_target()?;
+        // Only the original file has a resource we can ask the server to
+        // sign again. Keep its anchors and relative pages in their browser.
+        if let Some((_, served)) = &self.served
+            && let Target::Web(url) = &target
+            && url::Url::parse(url).is_ok_and(|url| url.path().starts_with("/api/assets/"))
+            && (served != &target || self.idle.source.is_none())
+        {
+            return None;
+        }
+        Some(target)
+    }
+
     fn can_discard(&self) -> bool {
         let session = self.session.borrow();
-        !self.shown
+        !self.idle.selected
             && self.idle.users == 0
             && self.events.is_some()
             && session.dialog().is_none()

@@ -185,6 +185,55 @@ fn agent_open_reports_a_startup_deadline_or_a_closed_tab(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_signed_pages_relative_link_or_anchor_keeps_its_browser(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    let site = "https://example.invalid/api/assets/fixture/";
+    let original = format!("{site}index.html");
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_served("index.html", &original, None);
+        panel.open(Target::Web(original), window, cx);
+    });
+    for page in ["index.html#part", "other.html"] {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.receive(
+                HostEvent::Navigation(tern_preview::host::Navigation {
+                    url: Some(format!("{site}{page}")),
+                    ..Default::default()
+                }),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(super::idle::IDLE);
+        cx.run_until_parked();
+        assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    }
+}
+
+#[gpui_kit::test]
+fn covering_the_selected_page_does_not_start_its_idle_period(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.set_shown(true, cx);
+        panel.set_visibility(true, true, cx);
+        assert!(!panel.shown);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::idle::IDLE * 2);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    panel.update_in(cx, |panel, _, cx| panel.set_shown(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::idle::IDLE);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 1);
+}
+
+#[gpui_kit::test]
 fn hidden_tab_waits_for_every_agent_and_a_full_idle_period(cx: &mut TestAppContext) {
     init(cx);
     let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));

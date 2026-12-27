@@ -1,6 +1,12 @@
 // Run in tern's isolated world. No field value leaves the document.
 // Compare with the defaults now so a reset form can be discarded again.
 function edited(doc) {
+  // A rich editor has no reliable default to compare against. Leave its
+  // document alone, including editors in open shadow trees.
+  if (doc.designMode === "on") return true;
+  for (const element of doc.querySelectorAll("*")) {
+    if (element.isContentEditable || (element.shadowRoot && edited(element.shadowRoot))) return true;
+  }
   for (const field of doc.querySelectorAll("input, textarea, select")) {
     switch (field.type) {
       case "checkbox":
@@ -23,7 +29,7 @@ function edited(doc) {
       case "color":
       case "range": {
         // The browser supplies a value even with no value attribute.
-        const initial = doc.createElement("input");
+        const initial = field.ownerDocument.createElement("input");
         initial.type = field.type;
         initial.min = field.min;
         initial.max = field.max;

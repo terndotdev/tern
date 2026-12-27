@@ -324,9 +324,16 @@ impl PreviewPanel {
     /// Whether the tab shows with nothing of tern's over it. The page hides
     /// while it does not.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if shown == self.shown {
+        self.set_visibility(shown, false, cx);
+    }
+
+    /// A menu can hide a native surface without putting away its tab.
+    pub fn set_visibility(&mut self, selected: bool, covered: bool, cx: &mut Context<Self>) {
+        let shown = selected && !covered;
+        if selected == self.idle.selected && shown == self.shown {
             return;
         }
+        self.idle.selected = selected;
         self.shown = shown;
         self.schedule_discard(cx);
         self.session.borrow_mut().set_shown(shown);
