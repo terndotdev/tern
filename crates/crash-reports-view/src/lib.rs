@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::*;
@@ -185,7 +186,6 @@ fn open(folder: PathBuf, reports: Vec<Report>, window: &mut Window, cx: &mut App
             .w(px(600.))
             .footer(
                 DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t.close))
                     .child(
                         Button::new("crash-report-copy")
                             .outline()
@@ -204,15 +204,30 @@ fn open(folder: PathBuf, reports: Vec<Report>, window: &mut Window, cx: &mut App
                             .primary()
                             .label(t.open_issue)
                             .debug_selector(|| "crash-report-issue".into())
-                            .on_click(move |_, _, cx| {
-                                if let Some(report) = filed.read(cx).report() {
-                                    let url = report.issue_url();
-                                    cx.open_url(&url);
+                            .on_click(move |_, window, cx| {
+                                if let Some(report) = filed.read(cx).report().cloned() {
+                                    file(&report, window, cx);
                                 }
                             }),
                     ),
             )
     });
+}
+
+/// Opens a new GitHub issue about `report` in the browser. Its address has no
+/// room for the whole report, so that goes to the clipboard first, for the user
+/// to paste where the issue asks for it.
+fn file(report: &Report, window: &mut Window, cx: &mut App) {
+    struct Filed;
+
+    cx.write_to_clipboard(ClipboardItem::new_string(report.details()));
+    let t = t(cx);
+    let note = Notification::success(t.paste_into_issue)
+        .title(t.copied)
+        .id::<Filed>()
+        .delivery(NotificationDelivery::InApp);
+    window.push_notification(note, cx);
+    cx.open_url(&report.issue_url());
 }
 
 /// Why the run ended, for the user.

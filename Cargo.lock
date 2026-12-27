@@ -9222,6 +9222,7 @@ dependencies = [
  "tempfile",
  "tern-core",
  "tern-crash-reports",
+ "tern-l10n",
  "tern-ui",
 ]
 
