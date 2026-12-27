@@ -300,7 +300,7 @@ impl Session {
     }
 
     /// `closeLiveQueryForNativeThread`: the live query on `native_thread_id` closes, so its
-    /// session files stop changing. One that does not exit in time is let go as if it had.
+    /// session files stop changing. One that does not exit in time is killed.
     async fn close_live_query_for(&self, native_thread_id: &str) {
         let closing = {
             let mut state = self.lock();
@@ -324,18 +324,19 @@ impl Session {
         let Some((number, control, mut closed)) = closing else {
             return;
         };
-        let _ = control.close(false).await;
-        if tokio::time::timeout(CLOSE_TIMEOUT, closed.wait_for(|closed| *closed))
-            .await
-            .is_ok()
-        {
+        let exited = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            let _ = control.close(false).await;
+            let _ = closed.wait_for(|closed| *closed).await;
+        })
+        .await;
+        if exited.is_ok() {
             return;
         }
         tracing::warn!(
             native_thread_id,
-            "Claude's query did not exit before the rollback or fork"
+            "Claude's query did not exit before the rollback or fork; killing its CLI"
         );
-        self.query_ended(number, &crate::pipe::QueryEnd::default());
+        self.kill_query(number).await;
     }
 
     /// `rollbackThread`: the thread goes back to a turn. Claude's session resumes at that

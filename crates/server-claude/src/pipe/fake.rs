@@ -20,11 +20,21 @@ pub enum Sent {
     Close { kill: bool },
 }
 
+/// What a query that hangs still reacts to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hang {
+    /// Its CLI answers no control and does not close when asked to, until it is killed.
+    UntilKilled,
+    /// Not even a kill ends it, as when Node hangs too.
+    Forever,
+}
+
 struct FakeQueryState {
     start: QueryStart,
     callbacks: Arc<dyn QueryCallbacks>,
     events: Option<mpsc::UnboundedSender<QueryEvent>>,
     sent: Vec<Sent>,
+    hang: Option<Hang>,
 }
 
 #[derive(Default)]
@@ -242,6 +252,11 @@ impl FakeQuery {
         })
     }
 
+    /// The query hangs from now on.
+    pub fn hang(&self, hang: Hang) -> Result<(), SdkError> {
+        self.with(|query| query.hang = Some(hang))
+    }
+
     /// Its callbacks, to ask what the SDK would.
     pub fn callbacks(&self) -> Result<Arc<dyn QueryCallbacks>, SdkError> {
         self.with(|query| query.callbacks.clone())
@@ -261,9 +276,12 @@ impl FakeControl {
                 Some((_, query))
                     if query.events.is_some() || matches!(sent, Sent::Close { .. }) =>
                 {
-                    if matches!(sent, Sent::Close { .. })
-                        && let Some(events) = query.events.take()
-                    {
+                    let ends = match (&sent, query.hang) {
+                        (Sent::Close { .. }, None) => true,
+                        (Sent::Close { kill }, Some(Hang::UntilKilled)) => *kill,
+                        _ => false,
+                    };
+                    if ends && let Some(events) = query.events.take() {
                         let _ = events.send(QueryEvent::Ended(QueryEnd::default()));
                     }
                     query.sent.push(sent);
@@ -274,6 +292,12 @@ impl FakeControl {
         };
         self.sdk.changed.notify_waiters();
         recorded
+    }
+
+    fn hang(&self) -> Option<Hang> {
+        let state = self.sdk.state().ok()?;
+        let (_, query) = state.queries.iter().find(|(id, _)| *id == self.id)?;
+        query.hang
     }
 }
 
@@ -304,7 +328,11 @@ impl QueryControl for FakeControl {
                 .cloned()
                 .unwrap_or(Ok(Value::Null))
         });
+        let hangs = self.hang().is_some();
         Box::pin(async move {
+            if hangs {
+                return std::future::pending().await;
+            }
             // Node answers later, once what the query reported before is read.
             tokio::task::yield_now().await;
             answer
@@ -313,7 +341,11 @@ impl QueryControl for FakeControl {
 
     fn close(&self, kill: bool) -> SdkAnswer<()> {
         let recorded = self.record(Sent::Close { kill });
+        let hangs = self.hang() == Some(Hang::Forever);
         Box::pin(async move {
+            if hangs {
+                return std::future::pending().await;
+            }
             match recorded {
                 Err(SdkError::NotRunning) => Ok(()),
                 outcome => outcome,
@@ -342,6 +374,7 @@ impl ClaudeSdk for FakeSdk {
                         callbacks,
                         events,
                         sent: Vec::new(),
+                        hang: None,
                     },
                 ));
                 Ok(Query {

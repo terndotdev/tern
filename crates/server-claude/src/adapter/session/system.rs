@@ -19,10 +19,7 @@ use super::text::native_ref;
 use super::{Session, now};
 use crate::adapter::instance::DRIVER;
 use crate::adapter::{goals, result};
-use crate::pipe::{Control, QueryEnd};
-
-/// `CLAUDE_STOP_CONFIRM_TIMEOUT_MS`.
-const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::pipe::Control;
 
 /// How long a result waits for Claude to say which MCP servers need a sign-in.
 const MCP_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -212,12 +209,11 @@ impl Session {
         wait.abort_handle()
     }
 
-    /// `failStalledTurn`: tells Claude to stop, and settles the turn as failed without it if
-    /// Claude does not confirm.
+    /// `failStalledTurn`: stops Claude, which ends the turn as failed even when Claude does not
+    /// confirm it.
     async fn fail_stalled_turn(&self, provider_turn_id: &str, stall: Stall) {
-        let (input, number) = {
+        let input = {
             let mut state = self.lock();
-            let number = state.live.as_ref().map(|live| live.number);
             let Some(turn) = state
                 .active_turn
                 .as_mut()
@@ -251,47 +247,15 @@ impl Session {
                 }),
             };
             turn.retry_budget_failure = Some(failure);
-            let input = json!({
+            json!({
                 "providerThread": turn.input["providerThread"],
                 "providerTurnId": provider_turn_id,
-            });
-            (input, number)
+            })
         };
-        match tokio::time::timeout(STOP_CONFIRM_TIMEOUT, self.interrupt_turn(input)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => {
-                tracing::warn!(provider_turn_id, %error, "Claude did not take the stop for a stalled turn");
-            }
-            Err(_) => {
-                tracing::warn!(
-                    provider_turn_id,
-                    "Claude did not confirm the stop for a stalled turn"
-                );
-            }
+        // The turn holds its failure from here on, whatever frame ends the stall meanwhile.
+        if let Err(error) = self.interrupt_turn(input).await {
+            tracing::warn!(provider_turn_id, %error, "a stalled turn was not stopped");
         }
-        let Some(number) = number else {
-            return;
-        };
-        let control = {
-            let mut state = self.lock();
-            // Once the stop went out, a frame that ends the stall must not skip settling.
-            let still_active = state
-                .active_turn
-                .as_ref()
-                .is_some_and(|turn| turn.provider_turn_id == provider_turn_id);
-            let Some(live) = state
-                .live
-                .as_mut()
-                .filter(|live| still_active && live.number == number)
-            else {
-                return;
-            };
-            live.stopping = true;
-            live.control.clone()
-        };
-        // Claude did not confirm the stop: settle the turn without it.
-        let _ = tokio::time::timeout(STOP_CONFIRM_TIMEOUT, control.close(false)).await;
-        self.query_ended(number, &QueryEnd::default());
     }
 
     /// `completeProviderRetry`: Claude answered again, so its retry recovered.

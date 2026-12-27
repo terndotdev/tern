@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 use tern_server_provider::AdapterError;
 use tern_server_provider::adapter_error::{self, Cause, Tagged};
+use tern_server_provider::error::RunningTurn;
 use tern_server_provider::event::ProviderEvent;
 use tern_server_provider::ids;
 use tern_server_provider::instructions::orchestration::keeps_native_subagents;
@@ -32,7 +33,8 @@ use crate::query::settings::SettingsReader;
 /// `CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL`.
 const QUERY_ENDED_BEFORE_TURN: &str = "Claude provider query ended before the turn could start.";
 
-/// `CLAUDE_STOP_CONFIRM_TIMEOUT_MS`: how long a Stop waits for Claude to exit.
+/// `CLAUDE_STOP_CONFIRM_TIMEOUT_MS`: how long a Stop waits for Claude to take the interrupt, and
+/// then to exit, before its CLI is killed.
 const STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What `start_turn` failed with: a tagged error or the query runner's.
@@ -137,14 +139,13 @@ impl Session {
         {
             let mut state = self.lock();
             if let Some(active) = &state.active_turn {
-                return Err(adapter_error::protocol_with(
+                return Err(adapter_error::previous_turn_active(
                     DRIVER,
                     format!(
                         "Claude provider turn {} is still active.",
                         active.provider_turn_id
                     ),
-                    Some("previous_turn_active"),
-                    None,
+                    &RunningTurn::started_with(&active.provider_turn_id, &active.input),
                 )
                 .into());
             }
@@ -854,7 +855,9 @@ impl Session {
     }
 
     /// `interruptTurn`: Claude is told to stop and its query closed; the turn ends as
-    /// interrupted once the query's frames end.
+    /// interrupted once the query's frames end. A CLI that does not confirm the Stop in time is
+    /// killed, and the turn ends without it, where upstream leaves the turn open: an open turn
+    /// would refuse every later one.
     pub(crate) async fn interrupt_turn(&self, input: Value) -> Result<Value, AdapterError> {
         let require_active = input["requireActiveTurn"] == true;
         // Keep Start from reusing this query between the turn ID check and the interrupt.
@@ -875,7 +878,7 @@ impl Session {
             adapter_error::interrupt(DRIVER, &provider_thread_id, &provider_turn_id, &cause)
                 .into_adapter_error()
         };
-        let (control, mut closed) = {
+        let (number, control, mut closed) = {
             let mut state = self.lock();
             let active = state
                 .active_turn
@@ -889,7 +892,7 @@ impl Session {
                 match state.live.as_mut() {
                     Some(live) if Some(live.native_thread_id.as_str()) == native => {
                         live.stopping = true;
-                        (live.control.clone(), live.closed.clone())
+                        (live.number, live.control.clone(), live.closed.clone())
                     }
                     _ => return Ok(Value::Null),
                 }
@@ -906,42 +909,44 @@ impl Session {
                         format!("Claude provider turn {provider_turn_id} is not the active turn."),
                     )));
                 }
-                let pair = (live.control.clone(), live.closed.clone());
+                let live = (live.number, live.control.clone(), live.closed.clone());
                 if let Some(turn) = state.active_turn.as_mut() {
                     turn.interrupted = true;
                 }
-                pair
+                live
             }
         };
-        if !*closed.borrow() {
-            // Teardown can close the CLI between the check and the write.
-            if let Ok(Err(error)) =
-                tokio::time::timeout(STOP_CONFIRM_TIMEOUT, control.control(Control::Interrupt))
-                    .await
+        let answered = tokio::time::timeout(STOP_CONFIRM_TIMEOUT, async {
+            if *closed.borrow() {
+                return;
+            }
+            // Teardown can close the CLI between the check and the write. One that refuses the
+            // interrupt can still close.
+            if let Err(error) = control.control(Control::Interrupt).await
                 && !*closed.borrow()
             {
-                return Err(fail(adapter_error::protocol(
-                    DRIVER,
-                    format!("Claude did not take the interrupt: {error}"),
-                )));
+                tracing::warn!(provider_turn_id, %error, "Claude did not take the interrupt");
             }
-            let _ = control.close(false).await;
+        })
+        .await
+        .is_ok();
+        let confirmed = answered
+            && tokio::time::timeout(STOP_CONFIRM_TIMEOUT, async {
+                if !*closed.borrow() {
+                    let _ = control.close(false).await;
+                }
+                let _ = closed.wait_for(|closed| *closed).await;
+            })
+            .await
+            .is_ok();
+        if !confirmed {
+            tracing::warn!(
+                provider_turn_id,
+                "Claude did not confirm the Stop in time; killing its CLI"
+            );
+            self.kill_query(number).await;
         }
-        let confirmed =
-            tokio::time::timeout(STOP_CONFIRM_TIMEOUT, closed.wait_for(|closed| *closed)).await;
-        if confirmed.is_ok() {
-            return Ok(Value::Null);
-        }
-        // The turn stays open: Claude may still be working, and the user decides whether to
-        // force stop it.
-        tracing::warn!(provider_turn_id, "Claude did not confirm the Stop in time");
-        Err(adapter_error::interrupt_timeout(
-            DRIVER,
-            &provider_thread_id,
-            &provider_turn_id,
-            STOP_CONFIRM_TIMEOUT.as_millis() as u64,
-        )
-        .into_adapter_error())
+        Ok(Value::Null)
     }
 }
 
