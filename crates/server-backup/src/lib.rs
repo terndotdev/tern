@@ -10,6 +10,7 @@ mod archive;
 mod chats;
 mod export;
 mod import;
+mod missing;
 pub mod pending;
 mod places;
 mod relocate;

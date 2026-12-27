@@ -14,6 +14,7 @@ use tern_protocol::backup::{
 use tern_server_store::baseline;
 
 use crate::archive::{self, Entry, Manifest};
+use crate::missing::Here;
 use crate::pending::{self, BACKUPS, IMPORTS, Plan};
 use crate::places::{ATTACHMENTS, AgentFolder, DATABASE, Part, SETTINGS, WORKFLOWS};
 use crate::relocate;
@@ -264,7 +265,7 @@ impl Backup {
             match section {
                 BackupSection::App => {
                     let server_too = sections.contains(&BackupSection::Server);
-                    ready_app(opened, &remap, &ready, server_too, &mut plan)?;
+                    ready_app(opened, &remap, &self.here()?, &ready, server_too, &mut plan)?;
                 }
                 BackupSection::Server => self.ready_settings(opened, &remap, &ready, &mut plan)?,
                 BackupSection::Chats => self.ready_chats(opened, &remap, &ready, &mut plan)?,
@@ -275,6 +276,13 @@ impl Backup {
         Ok(BackupStaged {
             import_id: opened.id.clone(),
             backup: plan.backup().display().to_string(),
+        })
+    }
+
+    fn here(&self) -> Result<Here<'_>, Failure> {
+        Ok(Here {
+            home: self.home()?,
+            style: Style::HERE,
         })
     }
 
@@ -290,7 +298,7 @@ impl Backup {
         let stored: Value = serde_json::from_slice(&text).map_err(damaged(SETTINGS))?;
         let mut settings = secrets::settings(&stored, &mut Vec::new());
         remap.json(&mut settings);
-        forget_missing_programs(&mut settings);
+        self.here()?.forget_missing(&mut settings);
         let from = write(ready, SETTINGS, settings.to_string().as_bytes())?;
         plan.put(Some(from), self.state().join("settings.json"), SETTINGS);
         // As they are, since their approvals are for exactly this text.
@@ -374,6 +382,7 @@ impl Backup {
 fn ready_app(
     opened: &Opened,
     remap: &Remap,
+    here: &Here<'_>,
     ready: &Path,
     server_too: bool,
     plan: &mut Plan,
@@ -393,7 +402,7 @@ fn ready_app(
         })?;
         remap.json(&mut value);
         if path == crate::places::APP_SETTINGS {
-            app::forget_missing_tools(&mut value);
+            app::forget_missing_tools(&mut value, here);
         }
         if path == crate::places::APP_ACCOUNTS {
             let here = fs::read(&to).ok();
@@ -444,23 +453,6 @@ fn shared_folder(before: &Path, after: &Path) -> Result<(), Failure> {
         }
     }
     Ok(())
-}
-
-/// Forgets the agents' programs that are not where the settings say, so tern looks for them.
-fn forget_missing_programs(settings: &mut Value) {
-    let instances = settings.get_mut("providerInstances");
-    let Some(instances) = instances.and_then(Value::as_object_mut) else {
-        return;
-    };
-    for instance in instances.values_mut() {
-        if let Some(config) = instance.get_mut("config").and_then(Value::as_object_mut) {
-            config.retain(|name, value| {
-                let path = value.as_str().map(Path::new);
-                name != "binaryPath"
-                    || !path.is_some_and(|path| path.is_absolute() && !path.exists())
-            });
-        }
-    }
 }
 
 /// The commands the file has tern and the agents run, as they will be here: hooks, MCP servers
