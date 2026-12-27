@@ -132,26 +132,21 @@ pub fn ensure_input(
     input
 }
 
-/// What the session is sent to load a native conversation again (`resumeThread`). One that broke,
-/// or that a backup file brought from another computer, may be nowhere here. Claude is told to
-/// check, since it would start an empty conversation under the same id instead of failing, and
-/// only a failure hands the thread's own history over.
+/// What the session is sent to load a native conversation again (`resumeThread`). Every adapter
+/// refuses a provider thread whose status is `error`: its conversation broke, or a backup file
+/// brought it from another computer. Only that refusal hands the thread's own history over.
 pub fn resume_input(
     thread_id: &str,
     provider_thread: &Map<String, Value>,
     model_selection: &Value,
     runtime_policy: &Value,
 ) -> Value {
-    let mut input = json!({
+    json!({
         "providerThread": provider_thread,
         "threadId": thread_id,
         "modelSelection": model_selection,
         "runtimePolicy": runtime_policy,
-    });
-    if provider_thread.get("status") == Some(&json!("error")) {
-        input["importedNativeSession"] = json!(true);
-    }
-    input
+    })
 }
 
 /// The provider thread a native fork made, which must name its native conversation.
@@ -666,6 +661,19 @@ pub fn outcome_unknown(value: &Value) -> bool {
     value.get("cause").is_some_and(outcome_unknown)
 }
 
+/// Whether a turn that did not start, for the adapter's `error`, leaves its native conversation
+/// behind, so the next one starts a fresh one. The provider may no longer have it, as when Claude
+/// Code has deleted an old transcript. And one a recovery opened for this very turn (`recovered`)
+/// may never have come to be, and holds nothing to lose, unless the provider only refused the
+/// prompt (`refusedBeforePrompt`).
+pub fn abandons_conversation(error: Option<&Value>, recovered: bool) -> bool {
+    fn lost(error: &Value) -> bool {
+        error["_tag"] == "ClaudeConversationNotFoundError" || error.get("cause").is_some_and(lost)
+    }
+    let refused = error.is_some_and(|error| error["refusedBeforePrompt"] == true);
+    error.is_some_and(lost) || (recovered && !refused)
+}
+
 /// What the running transition reads: the starting run's records, the provider thread the
 /// session loaded and the session it runs on.
 #[derive(Debug, Clone, Copy)]
@@ -1166,13 +1174,15 @@ pub fn turn_operation(
 }
 
 /// The `turn.terminal` a running run's stream gets when its turn did not start: a failed turn
-/// whose failure is written when the run settles.
+/// whose failure is written when the run settles. With `broken`, no later turn goes on in the
+/// native conversation: the next one hands the thread's history to a fresh one.
 pub fn failed_start_terminal(
     driver: &str,
     provider_thread_id: &str,
     provider_turn_id: &str,
     provider_turn_ordinal: i64,
     failure: Value,
+    broken: bool,
 ) -> Value {
     json!({
         "type": "turn.terminal",
@@ -1181,7 +1191,7 @@ pub fn failed_start_terminal(
         "providerThreadId": provider_thread_id,
         "providerTurnId": provider_turn_id,
         "failureItemOrdinal": provider_turn_ordinal * 100 + 1,
-        "threadDisposition": "reusable",
+        "threadDisposition": if broken { "broken" } else { "reusable" },
         "failure": failure,
         "failureItemPersisted": false,
     })
