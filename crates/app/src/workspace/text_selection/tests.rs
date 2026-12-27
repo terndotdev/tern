@@ -4,8 +4,8 @@
 use gpui_kit::base::TextSelection;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Background, Bounds, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
-    TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+    Background, Bounds, Context, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use serde_json::json;
 use tern_backend::Event;
@@ -47,41 +47,47 @@ fn open_answer<'a>(
     let text = format!("{above}![The picture](<{path}>)\n\n{under}");
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(1200.), px(800.)));
-    cx.update(|_, cx| {
-        // The viewer's own keys, Escape among them.
-        crate::thread_view::init(cx);
-        workspace.update(cx, |this, cx| {
-            let thread = ThreadId("a".into());
-            this.select(Some(thread.clone()), cx);
-            let snapshot = serde_json::from_value(json!({
-                "kind": "snapshot", "snapshotSequence": 0,
-                "projection": {
-                    "thread": { "id": "a" },
-                    "runs": [], "messages": [], "attempts": [],
-                    "runtimeRequests": [], "turnItems": [],
-                    "visibleTurnItems": [{
-                        "position": 0, "visibility": "local",
-                        "sourceThreadId": "a", "sourceItemId": "answer",
-                        "item": {
-                            "id": "answer", "threadId": "a", "ordinal": 0,
-                            "status": "completed", "type": "assistant_message",
-                            "messageId": "answer", "text": text
-                        }
-                    }]
-                }
-            }))
-            .unwrap();
-            this.receive(
-                &ServerKey(SERVER.into()),
-                Event::Thread(thread, snapshot),
-                cx,
-            );
-        })
+    // The viewer's own keys, Escape among them.
+    cx.update(|_, cx| crate::thread_view::init(cx));
+    workspace.update(cx, |this, cx| {
+        this.select(Some(ThreadId("a".into())), cx);
+        answer(this, "a", &[text], cx);
     });
     for _ in 0..3 {
         draw(cx);
     }
     (workspace, cx)
+}
+
+/// Has the server send the thread `id`, with an answer for each of `texts`.
+fn answer(this: &mut Workspace, id: &str, texts: &[String], cx: &mut Context<Workspace>) {
+    let items: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(position, text)| {
+            let answer = format!("{id}-answer-{position}");
+            json!({
+                "position": position, "visibility": "local",
+                "sourceThreadId": id, "sourceItemId": answer,
+                "item": {
+                    "id": answer, "threadId": id, "ordinal": position,
+                    "status": "completed", "type": "assistant_message",
+                    "messageId": answer, "text": text
+                }
+            })
+        })
+        .collect();
+    let snapshot = serde_json::from_value(json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": id },
+            "runs": [], "messages": [], "attempts": [],
+            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": items
+        }
+    }))
+    .unwrap();
+    let thread = Event::Thread(ThreadId(id.into()), snapshot);
+    this.receive(&ServerKey(SERVER.into()), thread, cx);
 }
 
 /// Where the answer's image shows.
