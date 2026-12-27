@@ -10,6 +10,9 @@ use gpui_kit::*;
 
 use crate::look::{self, Lucide};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 const SHOWN_FOR: Duration = Duration::from_millis(1_750);
 
 fn copied(cx: &App) -> &'static str {
@@ -114,6 +117,8 @@ impl RenderOnce for CopyButton {
         button
             .when(self.labeled, |button| button.label(self.label))
             .on_click(move |event, window, cx| {
+                #[cfg(target_os = "linux")]
+                linux::cancel_pending(cx);
                 (self.copy)(event, window, cx);
                 state.update(cx, Confirmation::show);
             })
@@ -122,19 +127,34 @@ impl RenderOnce for CopyButton {
 
 /// Confirms a copy after its menu has closed.
 pub fn copy_from_menu(item: ClipboardItem, window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cancel_pending(cx);
+        if cx.graphical_environment().is_some()
+            && matches!(item.entries(), [ClipboardEntry::Image(_)])
+        {
+            linux::copy(item, window, cx);
+            return;
+        }
+    }
+    cx.write_to_clipboard(item);
+    feedback(true, window, cx);
+}
+
+fn feedback(success: bool, window: &mut Window, cx: &mut App) {
     struct Copied;
 
-    // GPUI keeps copied images inside the app on Linux. Its external clipboard
-    // advertises text, so an image may not be available to paste elsewhere.
-    let image_only_on_linux =
-        cfg!(target_os = "linux") && matches!(item.entries(), [ClipboardEntry::Image(_)]);
-    cx.write_to_clipboard(item);
-    if image_only_on_linux {
-        return;
+    let note = if success {
+        Notification::success(copied(cx))
+    } else {
+        Notification::error(crate::text::pick(
+            cx,
+            "Couldn’t copy the image. Try saving it to a file.",
+            "이미지를 복사하지 못했어요. 파일로 저장해 보세요.",
+        ))
     }
-    let note = Notification::success(copied(cx))
-        .id::<Copied>()
-        .delivery(NotificationDelivery::InApp);
+    .id::<Copied>()
+    .delivery(NotificationDelivery::InApp);
     window.push_notification(note, cx);
 }
 

@@ -72,9 +72,7 @@ fn copy_button_writes_its_text_for_each_activation(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn menu_confirmation_tracks_clipboard_support_and_replaces_the_previous_toast(
-    cx: &mut TestAppContext,
-) {
+fn menu_confirmation_replaces_the_previous_toast(cx: &mut TestAppContext) {
     struct Empty;
 
     impl Render for Empty {
@@ -93,10 +91,7 @@ fn menu_confirmation_tracks_clipboard_support_and_replaces_the_previous_toast(
         let item = ClipboardItem::new_image(&image);
         copy_from_menu(item.clone(), window, cx);
         assert_eq!(cx.read_from_clipboard().unwrap().entries(), item.entries());
-        assert_eq!(
-            window.notifications(cx).len(),
-            usize::from(!cfg!(target_os = "linux"))
-        );
+        assert_eq!(window.notifications(cx).len(), 1);
 
         for text in ["src/main.rs", "README.md"] {
             copy_from_menu(ClipboardItem::new_string(text.into()), window, cx);
