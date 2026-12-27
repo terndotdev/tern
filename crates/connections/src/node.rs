@@ -170,6 +170,38 @@ pub enum NodeError {
     TooOld(String),
 }
 
+/// A Node that runs tern's server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub path: PathBuf,
+    /// As `node --version` prints it.
+    pub version: String,
+}
+
+/// Why there is no Node to run tern's server with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoNode {
+    /// The user chose none, and there is none where tern looks.
+    NotFound,
+    /// The one at this path does not do.
+    Unfit(PathBuf, NodeError),
+}
+
+/// The Node to run tern's server with: the `chosen` path, else the first one
+/// found. A chosen path that does not do is never passed over for another.
+/// Blocks.
+pub fn find(chosen: Option<&str>) -> Result<Found, NoNode> {
+    let path = match chosen {
+        Some(chosen) => chosen_path(chosen),
+        None => locate(None),
+    }
+    .ok_or(NoNode::NotFound)?;
+    match check(&path) {
+        Ok(version) => Ok(Found { path, version }),
+        Err(error) => Err(NoNode::Unfit(path, error)),
+    }
+}
+
 /// Checks the Node at `path` with `node --version`, and returns its version.
 pub fn check(path: &Path) -> Result<String, NodeError> {
     if !is_executable(path) {
@@ -320,6 +352,15 @@ mod tests {
         );
         assert_eq!(places[0], Some(0));
         assert_eq!(place(&nvm.join(r"v9.0.0\node.exe")), None);
+    }
+
+    #[test]
+    fn a_chosen_node_that_does_not_do_is_not_passed_over_for_another() {
+        let chosen = std::env::temp_dir().join("tern-no-such-node");
+        assert_eq!(
+            find(chosen.to_str()),
+            Err(NoNode::Unfit(chosen, NodeError::Check(CheckError::Missing)))
+        );
     }
 
     #[test]
