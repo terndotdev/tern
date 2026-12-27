@@ -262,11 +262,13 @@ fn glyphs(word: &str) -> Vec<String> {
 /// Whether the model picker marks `driver`'s instance with its account's
 /// initials, as upstream's `shouldShowInstanceBadge`: when another of the
 /// instances listed, given by their drivers, runs on the same driver.
+/// Local ACP programs share a generic icon even when only one is set up.
 pub fn shows_badge<'a>(
     driver: Option<&str>,
     listed: impl IntoIterator<Item = Option<&'a str>>,
 ) -> bool {
-    driver.is_some() && listed.into_iter().filter(|other| *other == driver).count() > 1
+    driver == Some("acpRegistry")
+        || (driver.is_some() && listed.into_iter().filter(|other| *other == driver).count() > 1)
 }
 
 #[cfg(test)]
@@ -486,8 +488,9 @@ mod tests {
     }
 
     #[test]
-    fn a_badge_only_when_an_agent_has_two_accounts() {
+    fn a_badge_identifies_an_acp_program_or_one_of_several_accounts() {
         let listed = [Some("codex"), Some("codex"), Some("claudeAgent")];
+        assert!(shows_badge(Some("acpRegistry"), [Some("acpRegistry")]));
         assert!(shows_badge(Some("codex"), listed));
         assert!(!shows_badge(Some("claudeAgent"), listed));
         assert!(!shows_badge(None, [None, None]));
