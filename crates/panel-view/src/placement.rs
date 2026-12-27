@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+pub mod sizes;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Dock {
     #[default]
@@ -173,14 +175,7 @@ impl PanelLayouts {
     pub fn read(value: &Value) -> Self {
         let key = |key: &str| value.get(key).and_then(Value::as_str);
         let extent = |key: &str, surface: Surface, dock: Dock| {
-            value
-                .get(key)
-                .and_then(Value::as_u64)
-                .and_then(|value| u16::try_from(value).ok())
-                .filter(|value| {
-                    (surface.min_extent(dock)..=Surface::max_extent(dock)).contains(value)
-                })
-                .unwrap_or_else(|| surface.default_extent(dock))
+            saved_extent(value, key, surface, dock).unwrap_or_else(|| surface.default_extent(dock))
         };
         let mut layouts = Self {
             tools: PanelLayout {
@@ -190,7 +185,8 @@ impl PanelLayouts {
                 mode: key("panelMode")
                     .and_then(PanelMode::from_key)
                     .unwrap_or_default(),
-                // Keep using the width key written by earlier versions.
+                // The size where the user did not give it one of its own
+                // ([`sizes`]), under the keys of earlier versions.
                 width: extent("panelWidth", Surface::Tools, Dock::Right),
                 height: extent("panelHeight", Surface::Tools, Dock::Bottom),
             },
@@ -227,6 +223,15 @@ impl PanelLayouts {
             .map(|(key, value)| (key.to_owned(), value)),
         );
     }
+}
+
+/// The extent `value` has at `key`, if `surface` can have it at `dock`.
+fn saved_extent(value: &Value, key: &str, surface: Surface, dock: Dock) -> Option<u16> {
+    value
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|value| (surface.min_extent(dock)..=Surface::max_extent(dock)).contains(value))
 }
 
 #[cfg(test)]
