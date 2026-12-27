@@ -85,6 +85,7 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
 pub(super) struct LinuxWebView {
     surface: Rc<page::Surface>,
     state: Rc<signals::State>,
+    shows: Shows,
     _pump: Rc<()>,
 }
 
@@ -134,6 +135,7 @@ impl LinuxWebView {
             Self {
                 surface,
                 state,
+                shows,
                 _pump: pump,
             },
             page,
@@ -219,8 +221,16 @@ impl WebView for LinuxWebView {
         );
     }
 
-    // The tab gives the page its room, so the zoom alone makes it the size.
-    fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
+        // WebKitGTK applies the desktop text DPI as an additional zoom.
+        // Only an explicit CSS viewport needs to cancel it. Leave pages
+        // that fill their tab at the user's preferred scale.
+        let scale = if size.is_some() && self.shows == Shows::Tab {
+            let dpi = gtk::Settings::default().map_or(-1, |settings| settings.gtk_xft_dpi());
+            css_scale(scale, dpi)
+        } else {
+            scale
+        };
         self.surface.set_viewport_scale(scale);
     }
 
@@ -301,5 +311,26 @@ impl WebView for LinuxWebView {
             Edit::Paste => "Paste",
             Edit::SelectAll => "SelectAll",
         });
+    }
+}
+
+/// GTK reports DPI in units of 1/1024, or -1 if unset.
+fn css_scale(scale: f64, dpi: i32) -> f64 {
+    if dpi > 0 {
+        scale * (96. * 1024.) / f64::from(dpi)
+    } else {
+        scale
+    }
+}
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::css_scale;
+    #[test]
+    fn an_explicit_viewport_compensates_for_gtk_text_dpi() {
+        assert_eq!(css_scale(1., -1), 1.);
+        assert_eq!(css_scale(1., 96 * 1024), 1.);
+        assert_eq!(css_scale(1., 120 * 1024), 0.8);
+        assert_eq!(css_scale(0.5, 192 * 1024), 0.25);
     }
 }
