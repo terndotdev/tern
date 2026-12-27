@@ -117,7 +117,7 @@ static KO: Text = Text {
     mode_notifications: "알림만",
     mode_sound: "소리만",
     mode_notifications_and_sound: "알림과 소리",
-    sound_unavailable: |mode| format!("{mode} (소리 지원 안 함)"),
+    sound_unavailable: |mode| format!("{mode} (소리 재생 불가)"),
     desktop_delivery_unavailable: if cfg!(windows) {
         "데스크톱 알림을 보내지 못했어요. Windows 설정의 시스템 > 알림을 확인하세요. 다음 알림이 오면 다시 시도해요."
     } else {

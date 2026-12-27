@@ -60,6 +60,7 @@ pub fn row(item: Item, cx: &App) -> AnyElement {
             } else {
                 help
             };
+            let sound_available = notify::sound_available(cx);
             let control = look::picker(
                 "notifications",
                 NotificationMode::ALL
@@ -72,11 +73,7 @@ pub fn row(item: Item, cx: &App) -> AnyElement {
                                 n.mode_notifications_and_sound
                             }
                         };
-                        let label = if !notify::SOUND_AVAILABLE
-                            && matches!(
-                                mode,
-                                NotificationMode::Sound | NotificationMode::NotificationsAndSound
-                            ) {
+                        let label = if !sound_available && mode.has_sound() {
                             (n.sound_unavailable)(label).into()
                         } else {
                             label.into()

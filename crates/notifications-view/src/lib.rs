@@ -13,6 +13,8 @@ mod linux;
 mod linux_activation;
 pub mod mutes;
 pub mod notify;
+#[cfg(any(target_os = "linux", windows))]
+mod playback;
 pub mod prefs;
 pub mod settings;
 #[cfg(target_os = "macos")]
