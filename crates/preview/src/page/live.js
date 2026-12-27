@@ -72,6 +72,44 @@ window.__ternPage ??= (() => {
   }
   document.fonts?.addEventListener("loadingdone", measure);
   setInterval(measure, AGAIN);
+  // A page is measured before its scripts are done with it: a library still
+  // comes from the web, then draws diagrams in place of their source, or a
+  // chart grows to its values. The page has settled once it is loaded, nothing
+  // in it changed for a while and no animation is left to end. One that never
+  // keeps still has settled MOST after it loaded.
+  const STILL = 200;
+  // For one whose scripts load more, whose next file may be on its way, or that
+  // draw on a canvas, which changes nothing that shows here.
+  const LONGER = 1000;
+  const MOST = 3000;
+  let changed = performance.now();
+  let loaded = 0;
+  let files = 0;
+  const changes = new MutationObserver(() => (changed = performance.now()));
+  changes.observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+  const moves = () =>
+    document
+      .getAnimations()
+      .some((at) => at.playState === "running" && at.effect?.getComputedTiming().endTime !== Infinity);
+  const quiet = () => {
+    if (!document.scripts.length) return 0;
+    return files || document.querySelector("canvas") ? LONGER : STILL;
+  };
+  const settle = () => {
+    const now = performance.now();
+    const came = performance.getEntriesByType("resource").length;
+    if (came !== files) changed = now;
+    files = came;
+    if (document.readyState !== "complete") return;
+    loaded ||= now;
+    if (now - loaded < MOST && (now - changed < quiet() || moves())) return;
+    clearInterval(settling);
+    changes.disconnect();
+    // The height it settled at goes ahead.
+    measure();
+    say("settled");
+  };
+  const settling = setInterval(settle, 50);
   for (const type of ["click", "auxclick"]) {
     addEventListener(type, (event) => {
       // Only what the reader clicked: a script cannot make a trusted event.

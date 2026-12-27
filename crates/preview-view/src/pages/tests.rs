@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 use super::{Host, Live, PICTURES, PageRow, Pages, to_make_room};
 use crate::frame::{PageFrame, Picture};
 
+mod settling;
+
 #[test]
 fn the_page_farthest_out_of_view_makes_room() {
     // Coming to row 10 from below: the page far below goes, not the one
@@ -44,6 +46,8 @@ fn a_page_no_row_shows_goes_first() {
 /// A view that holds pages.
 struct View {
     pages: Pages,
+    /// Whether it draws the painter, as the conversation does.
+    paints: bool,
 }
 
 /// The pages asked for since the last look.
@@ -83,16 +87,21 @@ impl Render for View {
             let row = &pages.rows[at];
             pages.render_page(&row.attachment, &row.title, row.height, &view, cx)
         });
+        let painter = (self.paints)
+            .then(|| self.pages.render_painter(&cx.entity(), cx))
+            .flatten();
         div()
             .size_full()
             .child(other)
             .child(rows.w_full().h(px(440.)))
+            .children(painter)
     }
 }
 
 fn view(cx: &mut TestAppContext) -> Entity<View> {
     cx.new(|cx| View {
         pages: Pages::new(cx.new(|cx| ScrollerState::new(0, cx))),
+        paints: false,
     })
 }
 
@@ -165,6 +174,7 @@ fn window<'a>(
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(|_, cx| View {
         pages: Pages::new(cx.new(|cx| ScrollerState::new(0, cx))),
+        paints: false,
     });
     cx.simulate_resize(size(px(640.), px(480.)));
     show(&view, shown, cx);
@@ -213,6 +223,15 @@ fn keep(
     cx.run_until_parked();
 }
 
+fn host(web_view: FakeWebView) -> crate::host::Host {
+    crate::host::Host {
+        web_view: Box::new(web_view),
+        page: None,
+        #[cfg(target_os = "linux")]
+        raster: None,
+    }
+}
+
 /// Gives `page` a web view, which the reader has left and which was asked for
 /// a picture. `before` stands in for the page until it is drawn.
 fn leave(
@@ -222,12 +241,7 @@ fn leave(
     cx: &mut VisualTestContext,
 ) {
     view.update_in(cx, |view, window, cx| {
-        let host = crate::host::Host {
-            web_view: Box::new(FakeWebView::new().0),
-            page: None,
-            #[cfg(target_os = "linux")]
-            raster: None,
-        };
+        let host = host(FakeWebView::new().0);
         let (_, events) = mpsc::unbounded_channel();
         let before = Picture::test(before, PAGE, cx);
         let frame = cx
