@@ -123,6 +123,9 @@ pub trait Host: menus::Host {
     /// Whether a thread of the active server is on screen, or picked while
     /// several are.
     fn is_selected(&self, thread: &ThreadId) -> bool;
+    /// Whether a thread of the server has a notification the user has not
+    /// seen.
+    fn is_unseen(&self, server: &Self::Server, thread: &ThreadId, cx: &App) -> bool;
     /// What a thread of the active server costs the machine, while that is a
     /// lot.
     fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString>;
@@ -582,6 +585,7 @@ fn thread_row<H: Host>(
             working: place.working,
             lines: place.lines,
             selected: active && host.is_selected(id),
+            unseen: host.is_unseen(server, id, cx),
         },
         active.then(|| host.pressure_of(id)).flatten(),
         cx,

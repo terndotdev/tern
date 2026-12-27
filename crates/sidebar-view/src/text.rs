@@ -81,6 +81,9 @@ pub struct Text {
     pub status_limited: &'static str,
     pub status_failed: &'static str,
     pub status_done: &'static str,
+    /// What a screen reader says of the dot of a thread whose notification the
+    /// user has not seen.
+    pub unseen_notification: &'static str,
     /// How long work has gone on, beside the working status.
     pub elapsed: fn(Elapsed) -> String,
     /// How long ago a thread was active.
@@ -256,6 +259,7 @@ static EN: Text = Text {
     status_limited: "Limited",
     status_failed: "Failed",
     status_done: "Done",
+    unseen_notification: "New notification",
     elapsed: |elapsed| match elapsed {
         Elapsed::Seconds(seconds) => format!("{seconds}s"),
         Elapsed::Minutes(minutes) => format!("{minutes}m"),
@@ -454,6 +458,7 @@ static KO: Text = Text {
     status_limited: "한도 도달",
     status_failed: "실패",
     status_done: "완료",
+    unseen_notification: "확인하지 않은 알림",
     elapsed: |elapsed| match elapsed {
         Elapsed::Seconds(seconds) => format!("{seconds}초"),
         Elapsed::Minutes(minutes) => format!("{minutes}분"),

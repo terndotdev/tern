@@ -478,6 +478,7 @@ pub struct Workspace {
     /// the conversation is cached and draws the workspace's composer
     /// controls.
     _thread_view_follows: Subscription,
+    _unseen_changes: Subscription,
     /// The language drawn last, to see when the setting changes it.
     locale: Locale,
     _language_changes: Subscription,
@@ -604,6 +605,9 @@ impl Workspace {
                 previous_route = route;
             }
         });
+        // The sidebar's dots.
+        let unseen_changes =
+            cx.observe_global::<tern_notifications_view::notify::Unseen>(|_, cx| cx.notify());
         let window_activation = cx.observe_window_activation(window, |this, window, cx| {
             let was_active = this.window_active;
             this.window_active = window.is_window_active();
@@ -796,6 +800,7 @@ impl Workspace {
             side_chat_asked: None,
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
+            _unseen_changes: unseen_changes,
             locale,
             _language_changes: language_changes,
             window_active: window.is_window_active(),

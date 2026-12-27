@@ -45,6 +45,10 @@ const LINE_HEIGHT: f32 = 20.;
 const LINE_GAP: f32 = 2.;
 const CARD_PADDING: f32 = 8.;
 
+/// The dot of a thread with an unseen notification, which fits in the margin a
+/// row's content leaves ([`ROW_INSET`]).
+const UNSEEN_DOT: f32 = 6.;
+
 /// What marks a project beside its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge<'a> {
@@ -172,6 +176,8 @@ pub struct Card<'a> {
     /// How many lines the card shows, which sets its height.
     pub lines: usize,
     pub selected: bool,
+    /// Whether the thread has a notification the user has not seen.
+    pub unseen: bool,
 }
 
 /// A thread's card: the lines its row layout gives, as a shelf card when
@@ -199,6 +205,7 @@ pub fn card_with_pressure(
         working,
         lines,
         selected,
+        unseen,
     } = card;
     let theme = cx.theme();
     let locale = text::locale(cx);
@@ -290,6 +297,10 @@ pub fn card_with_pressure(
             Item::Spacer => div().flex_1().into_any_element(),
         })
     };
+    let title_line = row_lines
+        .shown()
+        .position(|items| items.contains(&Item::Title))
+        .unwrap_or_default();
     let line_elements: Vec<AnyElement> = row_lines
         .shown()
         .enumerate()
@@ -308,6 +319,9 @@ pub fn card_with_pressure(
                 .min_w_0()
                 .gap_1p5()
                 .items_center()
+                .when(unseen && index == title_line, |this| {
+                    this.relative().child(unseen_dot(&id, locale, cx))
+                })
                 .when(pin_first, |this| {
                     this.child(
                         Icon::empty()
@@ -447,6 +461,23 @@ fn time_chip(thread: &ThreadShell, now: Timestamp, locale: Locale, cx: &App) -> 
                 .into_any_element()
         }
     }
+}
+
+/// Marks a thread whose notification the user has not seen, in the margin
+/// before its title. The status dots sit at the row's far end with their words,
+/// so the two do not read as one.
+fn unseen_dot(card: &SharedString, locale: Locale, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("unseen")
+        .debug_selector(|| format!("unseen-{card}"))
+        .role(Role::Image)
+        .aria_label(crate::text::text(locale).unseen_notification)
+        .absolute()
+        .left(px(-UNSEEN_DOT - (ROW_INSET - UNSEEN_DOT) / 2.))
+        .top(px((LINE_HEIGHT - UNSEEN_DOT) / 2.))
+        .size(px(UNSEEN_DOT))
+        .rounded_full()
+        .bg(cx.theme().info)
 }
 
 fn dot(color: Hsla) -> impl IntoElement {

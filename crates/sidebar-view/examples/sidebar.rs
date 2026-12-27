@@ -304,6 +304,12 @@ impl list::Host for Example {
         }
     }
 
+    /// Among them a thread with a status and one without.
+    fn is_unseen(&self, _: &Server, thread: &ThreadId, _: &App) -> bool {
+        let notified = matches!(thread.0.as_str(), "done" | "question" | "quiet");
+        notified && self.open.as_ref() != Some(thread)
+    }
+
     fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
         (thread.0 == "working").then(|| "Codex (2.1 GB, 180%)".into())
     }

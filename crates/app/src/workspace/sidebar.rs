@@ -348,6 +348,11 @@ impl list::Host for Workspace {
         }
     }
 
+    fn is_unseen(&self, server: &ServerKey, thread: &ThreadId, cx: &App) -> bool {
+        let thread = ServerThread::new(server.clone(), thread.clone());
+        tern_notifications_view::notify::is_unseen(&thread.key(), cx)
+    }
+
     fn pressure_of(&self, thread: &ThreadId) -> Option<SharedString> {
         self.thread_pressure(thread)
     }
