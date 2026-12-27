@@ -332,7 +332,7 @@ static EN: Text = Text {
     plan_tooltip: "Plan before acting",
     providers: ProviderStrings {
         section: "Providers",
-        section_help: "Sign in to Codex, Claude Code and Antigravity, choose the binaries they run, and keep Claude accounts",
+        section_help: "Connect agents and manage their accounts and launch settings",
         keywords: "provider providers agent agents ai codex openai chatgpt claude anthropic google gemini antigravity agy acp sign in login account install runtime binary path model",
         loading: "Loading providers…",
         disconnected: "Connect to a server to set up providers.",
@@ -656,7 +656,7 @@ static KO: Text = Text {
     plan_tooltip: "실행 전에 계획 세우기",
     providers: ProviderStrings {
         section: "에이전트",
-        section_help: "Codex, Claude Code, Antigravity에 로그인하고 실행 파일과 Claude 계정을 관리해요",
+        section_help: "에이전트를 연결하고 계정과 실행 설정을 관리해요",
         keywords: "에이전트 AI 서비스 프로바이더 코덱스 클로드 구글 제미나이 agy 로그인 계정 설치 런타임 실행 파일 경로 모델",
         loading: "에이전트를 불러오는 중…",
         disconnected: "서버에 연결하면 에이전트를 설정할 수 있어요.",
