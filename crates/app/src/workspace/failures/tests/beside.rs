@@ -1,6 +1,8 @@
 //! With another thread's conversation in a tab beside the one on screen, each
 //! says what was refused of its own thread, and none of the other's.
 
+use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
+
 use super::*;
 
 /// A tab beside `a` that shows the thread `child`, and what opens it.
@@ -476,5 +478,43 @@ fn declined_in_scratch(cx: &mut TestAppContext) {
         refuse_message(this, message, "child", cx);
         assert!(!side.read(cx).responding(&an_approval()));
         assert!(main.read(cx).responding(&an_approval()));
+    });
+}
+
+#[test]
+fn a_message_that_waited_for_the_claude_sdk_comes_back_to_its_own_conversation() {
+    run("beside::claude_sdk_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_with_children(cx);
+    let without_sdk = serde_json::json!({ "providers": [{
+        "instanceId": "codex", "displayName": "Claude", "driver": "claudeAgent",
+        "enabled": true, "installed": true, "status": "error",
+        "message": CLAUDE_SDK_MISSING,
+        "setup": { "canAuthenticate": true, "canInstall": true }, "models": [],
+    }] });
+    let without_sdk = serde_json::from_value(without_sdk).unwrap();
+    let (main, side) = workspace.update(cx, |this, cx| {
+        this.receive(&server(SERVER), Event::Config(without_sdk), cx);
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("child"), cx);
+        (this.thread_view.clone(), this.side_view.clone())
+    });
+    write(&main, "From the thread", cx);
+    write(&side, "From the tab", cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            // The install fails once the user went on to something else.
+            this.select(Some(id("b")), cx);
+            this.drop_claude_sdk_waits(&server(SERVER), REFUSED.into(), cx);
+            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+            this.select(Some(id("a")), cx);
+            assert_eq!(main.read(cx).typed(cx), "From the thread");
+            assert_eq!(side.read(cx).typed(cx), "From the tab");
+            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+        });
     });
 }

@@ -922,7 +922,7 @@ impl Workspace {
             ThreadViewEvent::Send(..)
             | ThreadViewEvent::StartThread(..)
             | ThreadViewEvent::StartSubagent { .. }
-                if this.hold_for_claude_sdk(view, event, window, cx) => {}
+                if this.hold_for_claude_sdk(event, window, cx) => {}
             ThreadViewEvent::Send(command, images, before) => {
                 if let Some(backend) = this.backend() {
                     backend.dispatch_after(before.clone(), command.clone(), images.clone());
