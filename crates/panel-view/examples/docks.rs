@@ -10,6 +10,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_panel_view::docks::{self, DockResize, Docks, Host, Shown};
+use tern_panel_view::placement::sizes::Beside;
 use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
 use tern_ui::look;
 use tern_ui::text;
@@ -66,6 +67,10 @@ impl Host for Example {
         &mut self.docks
     }
 
+    fn beside(&self) -> Beside {
+        Beside::Nothing
+    }
+
     fn panel_layouts(&self, _: &App) -> PanelLayouts {
         self.layouts
     }
@@ -86,6 +91,7 @@ impl Render for Example {
             tools: true,
             terminal: true,
             page: None,
+            beside: self.beside(),
         };
         let layout = self.docks.arrange(shown, 0., self.layouts, window, cx);
         let tools = self.pane("Tool panel", Surface::Tools, cx);
@@ -112,7 +118,7 @@ impl Render for Example {
                 }),
             )
             .on_drop(cx.listener(|this, drag: &DockResize, window, cx| {
-                docks::end_drag(this, *drag, window, cx)
+                docks::end_drag(this, drag, window, cx)
             }))
     }
 }

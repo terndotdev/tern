@@ -7,6 +7,7 @@
 //! [`Host`]: what they keep while tern runs ([`Docks`]), and the layout its
 //! settings keep between launches. How the space is shared is [`Layout`].
 
+use crate::placement::sizes::Beside;
 use crate::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,9 +26,11 @@ use layout::{DraggedExtent, Split};
 pub trait Host: Sized + 'static {
     fn docks(&self) -> &Docks;
     fn docks_mut(&mut self) -> &mut Docks;
-    /// How the panel and the drawer are set to show.
+    /// What the panel shows beside, which it has a size of its own for.
+    fn beside(&self) -> Beside;
+    /// How the panel and the drawer are set to show there.
     fn panel_layouts(&self, cx: &App) -> PanelLayouts;
-    /// Changes how they show, and keeps it for the next launch.
+    /// Changes how they show there, and keeps it for the next launch.
     fn change_panel_layouts(
         &mut self,
         change: impl FnOnce(&mut PanelLayouts),
@@ -40,6 +43,8 @@ pub trait Host: Sized + 'static {
 pub struct Docks {
     layout: Option<Layout>,
     dragged: Option<DraggedExtent>,
+    /// What the panel was beside when it was last laid out.
+    beside: Beside,
 }
 
 /// What there is to lay out beside the sidebar.
@@ -49,6 +54,8 @@ pub struct Shown {
     /// The least that a page keeps which shows in place of the conversation,
     /// such as the pull requests: [`LISTING_WIDTH`] or [`MAIN_WIDTH`].
     pub page: Option<f32>,
+    /// What the panel shows beside, as [`Host::beside`] says.
+    pub beside: Beside,
 }
 
 impl Docks {
@@ -62,9 +69,13 @@ impl Docks {
         window: &Window,
         cx: &App,
     ) -> Layout {
-        if !cx.has_active_drag() {
+        // An edge dragged beside another thread or page has no say here.
+        let moved = !self.beside.is_same(&shown.beside)
+            && (self.dragged).is_some_and(|drag| drag.surface == Surface::Tools);
+        if moved || !cx.has_active_drag() {
             self.dragged = None;
         }
+        self.beside = shown.beside;
         let layout = Layout::new(
             window.viewport_size(),
             sidebar,
@@ -231,7 +242,11 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
         Dock::Right => column_edge(id, dragging, cx).left(px(-3.)),
         Dock::Bottom => row_edge(id, dragging, cx),
     };
-    edge.on_drag(DockResize(split), |_, _, _, cx| cx.new(|_| NoDragImage))
+    let drag = DockResize {
+        split,
+        beside: host.beside(),
+    };
+    edge.on_drag(drag, |_, _, _, cx| cx.new(|_| NoDragImage))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.click_count() == 2 {
                 this.docks_mut().dragged = None;
@@ -252,17 +267,23 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
 
 /// Follows a dock's edge as it is dragged.
 pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &mut Context<H>) {
-    host.docks_mut().dragged = Some(event.drag(cx).at(event.event.position));
-    cx.notify();
+    let drag = event.drag(cx);
+    if drag.is_for(&host.beside()) {
+        host.docks_mut().dragged = Some(drag.at(event.event.position));
+        cx.notify();
+    }
 }
 
-/// Keeps the size a drag on a dock's edge left.
-pub fn end_drag<H: Host>(host: &mut H, drag: DockResize, window: &Window, cx: &mut Context<H>) {
+/// Keeps the size a drag on a dock's edge left. One that began beside another
+/// thread or page leaves every size as it was.
+pub fn end_drag<H: Host>(host: &mut H, drag: &DockResize, window: &Window, cx: &mut Context<H>) {
     host.docks_mut().dragged = None;
-    let end = drag.at(window.mouse_position());
-    host.change_panel_layouts(
-        |panels| panels.resize(end.surface, end.dock, end.extent),
-        cx,
-    );
+    if drag.is_for(&host.beside()) {
+        let end = drag.at(window.mouse_position());
+        host.change_panel_layouts(
+            |panels| panels.resize(end.surface, end.dock, end.extent),
+            cx,
+        );
+    }
     cx.notify();
 }

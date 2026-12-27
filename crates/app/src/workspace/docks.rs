@@ -2,10 +2,18 @@
 //! [`tern_panel_view::docks`] lays out, and where the keys go once one of
 //! them is put away.
 
+use std::collections::HashSet;
+
+use tern_core::panel::owners::Owner;
 use tern_panel_view::docks::{self, Docks, Host, Layout, Shown};
+use tern_panel_view::placement::sizes::{Beside, Page};
 use tern_panel_view::placement::{PanelLayouts, PanelMode};
+use tern_protocol::ids::ThreadId;
 
 use super::*;
+
+#[cfg(test)]
+mod tests;
 
 impl Workspace {
     pub(super) fn dock_hides_conversation(&self, cx: &App) -> bool {
@@ -38,6 +46,8 @@ impl Workspace {
         } else {
             self.sidebar_width(window, cx)
         };
+        let beside = self.beside();
+        let panels = prefs::panels_beside(&beside, cx);
         let shown = Shown {
             tools,
             terminal,
@@ -45,9 +55,62 @@ impl Workspace {
                 (Some(_), _) => Some(docks::LISTING_WIDTH),
                 (None, workflows) => workflows.as_ref().map(|_| docks::MAIN_WIDTH),
             },
+            beside,
         };
-        self.docks
-            .arrange(shown, sidebar, prefs::get(cx).panels, window, cx)
+        self.docks.arrange(shown, sidebar, panels, window, cx)
+    }
+
+    /// The thread on screen, or the new one, as the panel's sizes name it.
+    fn beside_thread(&self) -> Beside {
+        let Some(server) = self.servers.active_key() else {
+            return Beside::Nothing;
+        };
+        let server = server.origin().to_owned();
+        match self.panels.on_screen() {
+            Owner::Nothing => Beside::Nothing,
+            Owner::Thread(thread) => Beside::Thread {
+                server,
+                thread: thread.clone(),
+                opened_from: self.panel.opened_from.clone(),
+            },
+            Owner::Draft(project) => Beside::NewThread {
+                server,
+                project: project.clone(),
+            },
+        }
+    }
+
+    /// Drops the panel's sizes beside the threads and projects that are gone
+    /// from the server at `from`, which has the threads `present`.
+    pub(super) fn drop_gone_panel_sizes(
+        &self,
+        from: &ServerKey,
+        present: &HashSet<ThreadId>,
+        cx: &mut App,
+    ) {
+        let Some(server) = self.servers.get(from) else {
+            return;
+        };
+        let projects = &server.shell.projects;
+        // It can be one the thread list never had.
+        let on_screen = self.beside_thread();
+        let stays = |beside: &Beside| match beside {
+            Beside::Nothing | Beside::Page(_) => true,
+            Beside::Thread {
+                server,
+                thread,
+                opened_from,
+            } => {
+                server != from.origin()
+                    || present.contains(thread)
+                    || (opened_from.as_ref()).is_some_and(|parent| present.contains(parent))
+                    || beside.is_same(&on_screen)
+            }
+            Beside::NewThread { server, project } => {
+                server != from.origin() || projects.iter().any(|row| row.id == *project)
+            }
+        };
+        prefs::update_panel_sizes(|sizes| sizes.retain(stays), cx);
     }
 }
 
@@ -60,8 +123,19 @@ impl Host for Workspace {
         &mut self.docks
     }
 
+    fn beside(&self) -> Beside {
+        match (&self.listing, &self.workflows) {
+            (Some(listing), _) => Beside::Page(match listing.kind() {
+                listings::ListingKind::Pulls => Page::PullRequests,
+                listings::ListingKind::Issues => Page::Issues,
+            }),
+            (None, Some(_)) => Beside::Page(Page::Workflows),
+            (None, None) => self.beside_thread(),
+        }
+    }
+
     fn panel_layouts(&self, cx: &App) -> PanelLayouts {
-        prefs::get(cx).panels
+        prefs::panels_beside(&self.beside(), cx)
     }
 
     fn change_panel_layouts(
@@ -69,6 +143,6 @@ impl Host for Workspace {
         change: impl FnOnce(&mut PanelLayouts),
         cx: &mut Context<Self>,
     ) {
-        prefs::update_panels(change, cx);
+        prefs::update_panels_beside(&self.beside(), change, cx);
     }
 }

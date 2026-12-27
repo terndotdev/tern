@@ -25,6 +25,7 @@ use tern_l10n::Locale;
 use tern_listings::opening::OpenOn;
 use tern_notifications::mode::NotificationMode;
 use tern_panel_view::placement::PanelLayouts;
+use tern_panel_view::placement::sizes::{Beside, PanelSizes};
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
@@ -72,6 +73,9 @@ pub struct Prefs {
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
     pub panels: PanelLayouts,
+    /// The sizes the tool panel has beside single threads and pages, in
+    /// place of the one in `panels`.
+    pub panel_sizes: PanelSizes,
     /// Which of the panel's tools the user hid.
     pub panel_tools: ToolLayout,
     /// Whether the thread panel stays beside the conversation, where there
@@ -165,6 +169,7 @@ impl Default for Prefs {
             chat_diagrams: true,
             text_size: TextSize::default(),
             panels: PanelLayouts::default(),
+            panel_sizes: PanelSizes::default(),
             panel_tools: ToolLayout::default(),
             thread_panel_pinned: false,
             thread_sections: SectionChoices::default(),
@@ -372,6 +377,7 @@ fn parse(text: &str) -> Prefs {
             .and_then(TextSize::new)
             .unwrap_or_default(),
         panels: PanelLayouts::read(&value),
+        panel_sizes: PanelSizes::read(value.get("panelSizes")),
         panel_tools: ToolLayout::from_keys(strings(value.get("panelToolsHidden"))),
         thread_panel_pinned: value
             .get("threadPanelPinned")
@@ -571,6 +577,10 @@ fn written(prefs: &Prefs) -> String {
         object.insert(name.to_owned(), value);
     }
     prefs.panels.write(&mut object);
+    // Left out while every thread and page has the panel at one size.
+    if !prefs.panel_sizes.is_empty() {
+        object.insert("panelSizes".to_owned(), prefs.panel_sizes.write());
+    }
     prefs.sidebar.write(&mut object);
     object.insert(
         "sidebarCollapsedGroups".to_owned(),
@@ -846,13 +856,45 @@ pub fn set_text_size(choice: TextSize, cx: &mut App) {
     apply_text_size(cx);
 }
 
-/// Keeps the panel and drawer layout for the next launch.
+/// The panel and drawer layout, with the panel's size beside `beside`.
+pub fn panels_beside(beside: &Beside, cx: &App) -> PanelLayouts {
+    cx.try_global::<Prefs>()
+        .map(|prefs| prefs.panel_sizes.layouts(prefs.panels, beside))
+        .unwrap_or_default()
+}
+
+/// Keeps the panel and drawer layout for the next launch. What it changes
+/// holds beside every thread and page, so a new size goes to
+/// [`update_panels_beside`].
 pub fn update_panels(change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
-    let current = get(cx).panels;
-    let mut panels = current;
-    change(&mut panels);
-    if panels != current {
-        update(cx, |prefs| prefs.panels = panels);
+    update_panels_beside(&Beside::Nothing, change, cx);
+}
+
+/// Keeps the panel and drawer layout for the next launch, and a size it gives
+/// the panel only for beside `beside`.
+pub fn update_panels_beside(beside: &Beside, change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
+    let current = get(cx);
+    let (mut panels, mut sizes) = (current.panels, current.panel_sizes.clone());
+    sizes.change(&mut panels, beside, change);
+    if panels != current.panels || sizes != current.panel_sizes {
+        update(cx, |prefs| {
+            prefs.panels = panels;
+            prefs.panel_sizes = sizes;
+        });
+    }
+}
+
+/// Changes what the tool panel has a size of its own for, and keeps it for
+/// the next launch.
+pub fn update_panel_sizes(change: impl FnOnce(&mut PanelSizes), cx: &mut App) {
+    let current = cx
+        .try_global::<Prefs>()
+        .map(|prefs| prefs.panel_sizes.clone())
+        .unwrap_or_default();
+    let mut sizes = current.clone();
+    change(&mut sizes);
+    if sizes != current {
+        update(cx, |prefs| prefs.panel_sizes = sizes);
     }
 }
 
@@ -1287,6 +1329,10 @@ mod tests {
                 panels.move_to(Surface::Tools, Dock::Bottom);
                 panels
             },
+            panel_sizes: PanelSizes::read(Some(&json!([
+                {"page": "workflows", "width": 720},
+                {"server": "ws://127.0.0.1:3773", "thread": "thread-1", "height": 420},
+            ]))),
             panel_tools: ToolLayout::from_keys(["explorer"]),
             thread_panel_pinned: true,
             thread_sections: SectionChoices::from_keys(["tasks"], ["git"], ["limits"]),
@@ -1330,13 +1376,14 @@ mod tests {
         let text = written(&automatic);
         assert!(!text.contains("xcodePath"));
         assert_eq!(parse(&text), automatic);
-        // Going back to every default shortcut leaves none behind.
+        // Every default shortcut and one size of the panel leave none behind.
         let defaults = Prefs {
             keybindings: Overrides::default(),
+            panel_sizes: PanelSizes::default(),
             ..automatic
         };
         let text = written(&defaults);
-        assert!(!text.contains("keybindings"));
+        assert!(!text.contains("keybindings") && !text.contains("panelSizes"));
         assert_eq!(parse(&text), defaults);
     }
 

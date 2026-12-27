@@ -2,6 +2,7 @@
 //! sidebar: which docks where, how wide or high it is, and which fills the
 //! whole of it.
 
+use crate::placement::sizes::Beside;
 use crate::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use gpui_kit::{Pixels, Point, Size, px};
 use tern_ui::look;
@@ -89,8 +90,12 @@ pub(super) struct Split {
 }
 
 /// What a drag on a dock's edge carries.
-#[derive(Clone, Copy)]
-pub struct DockResize(pub(super) Split);
+#[derive(Clone)]
+pub struct DockResize {
+    pub(super) split: Split,
+    /// What the tool panel showed beside as the drag began.
+    pub(super) beside: Beside,
+}
 
 /// How wide or high a dock is while its edge is dragged.
 #[derive(Clone, Copy)]
@@ -101,9 +106,16 @@ pub(super) struct DraggedExtent {
 }
 
 impl DockResize {
+    /// Whether the drag still resizes what shows, now that the panel is
+    /// beside `beside`. The drawer has one size, while the panel's is only
+    /// for where the drag began.
+    pub(super) fn is_for(&self, beside: &Beside) -> bool {
+        self.split.surface == Surface::Terminal || self.beside.is_same(beside)
+    }
+
     /// The extent the dock has with its edge dragged to `position`.
-    pub(super) fn at(self, position: Point<Pixels>) -> DraggedExtent {
-        let split = self.0;
+    pub(super) fn at(&self, position: Point<Pixels>) -> DraggedExtent {
+        let split = self.split;
         let position = match split.dock {
             Dock::Right => position.x,
             Dock::Bottom => position.y,
@@ -234,7 +246,7 @@ mod tests {
     use gpui_kit::{point, px, size};
     use tern_ui::look;
 
-    use super::{Dock, DockResize, Layout, PanelLayouts, PanelMode, Surface};
+    use super::{Beside, Dock, DockResize, Layout, PanelLayouts, PanelMode, Surface};
 
     fn split_layout(width: f32, height: f32, prefs: PanelLayouts) -> Layout {
         Layout::new(
@@ -348,13 +360,14 @@ mod tests {
         panels.move_to(Surface::Tools, Dock::Bottom);
         let layout = split_layout(1200., 1250., panels);
         let drawer = layout.split(Surface::Terminal).unwrap();
-        let end = DockResize(drawer).at(point(px(800.), px(600.)));
+        let drag = DockResize {
+            split: drawer,
+            beside: Beside::Nothing,
+        };
+        let end = drag.at(point(px(800.), px(600.)));
         assert_eq!(end.surface, Surface::Terminal);
         assert_eq!(end.dock, Dock::Bottom);
         assert_eq!(end.extent, 290.);
-        assert_eq!(
-            DockResize(drawer).at(point(px(800.), px(20.))).extent,
-            drawer.max
-        );
+        assert_eq!(drag.at(point(px(800.), px(20.))).extent, drawer.max);
     }
 }

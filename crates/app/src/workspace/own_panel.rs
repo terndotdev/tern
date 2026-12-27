@@ -119,22 +119,12 @@ impl Workspace {
             // A page off the screen comes off the window.
             preview.update(cx, |preview, cx| preview.set_shown(false, cx));
         }
-        match self.panels.show(owner.clone(), &mut self.panel) {
-            Came::Started(project) => {
-                let was = Owner::Draft(project);
-                for read in &mut self.panel_reads {
-                    if read.owner == was {
-                        read.owner = owner.clone();
-                    }
-                }
-            }
+        let came = self.bring_panel(owner.clone(), cx);
+        if came == Came::New && open && self.panel_on_launch.is_some() {
             // The panel left open at the last quit opens on the first
             // thread on screen.
-            Came::New if open && self.panel_on_launch.is_some() => {
-                self.panel.tabs.toggle_collapsed();
-                self.panel.mode = self.panel_on_launch.unwrap_or_default();
-            }
-            Came::New | Came::Back | Came::Stayed => {}
+            self.panel.tabs.toggle_collapsed();
+            self.panel.mode = self.panel_on_launch.unwrap_or_default();
         }
         if owner != Owner::Nothing && self.panel_on_launch.take().is_some() {
             // The thread took the panel of the empty screen along.
@@ -156,6 +146,29 @@ impl Workspace {
         }
     }
 
+    /// Brings `owner`'s panel in place of the one on screen. A thread that a
+    /// new thread started as takes along the panel of that one, with the files
+    /// on their way to it and its size.
+    fn bring_panel(&mut self, owner: Owner, cx: &mut Context<Self>) -> Came {
+        let came = self.panels.show(owner.clone(), &mut self.panel);
+        if let (Came::Started(project), Owner::Thread(thread)) = (&came, &owner) {
+            let was = Owner::Draft(project.clone());
+            for read in &mut self.panel_reads {
+                if read.owner == was {
+                    read.owner = owner.clone();
+                }
+            }
+            if let Some(server) = self.servers.active_key() {
+                let (project, thread) = (project.clone(), thread.clone());
+                prefs::update_panel_sizes(
+                    |sizes| sizes.start(server.origin(), project, thread),
+                    cx,
+                );
+            }
+        }
+        came
+    }
+
     /// Runs `change` with `owner`'s panel in place of the one on screen,
     /// for what a thread asked for and got after the user left it. Nothing
     /// runs once the thread is gone.
@@ -169,9 +182,9 @@ impl Workspace {
         if owner == here {
             change(self, cx);
         } else if self.still_there(&owner) {
-            self.panels.show(owner, &mut self.panel);
+            self.bring_panel(owner, cx);
             change(self, cx);
-            self.panels.show(here, &mut self.panel);
+            self.bring_panel(here, cx);
         }
     }
 
