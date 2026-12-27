@@ -474,6 +474,7 @@ pub(super) fn decision(output: &Value) -> Option<WorkflowDecision> {
         choice: text(&output["choice"]),
         reason: text(&output["reason"]),
         by: text(&output["by"]["label"]),
+        automatic: false,
         at: text(&output["at"])?,
     })
 }

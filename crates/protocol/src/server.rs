@@ -213,6 +213,58 @@ pub enum PreventSleep {
     Always,
 }
 
+/// When a workflow asks a person before it publishes a pull request, from the
+/// strictest on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConfirmPublishing {
+    /// Each time.
+    #[default]
+    Always,
+    /// Each time but for a pull request that is a draft on GitHub.
+    ExceptDrafts,
+    Never,
+}
+
+impl ConfirmPublishing {
+    /// Whether a person confirms a pull request, which is a `draft` on GitHub
+    /// or not.
+    pub fn asks(self, draft: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::ExceptDrafts => !draft,
+            Self::Never => false,
+        }
+    }
+}
+
+/// How far a workflow that publishes something goes without a person. It is
+/// only ever about definitions a person approved: a draft of one starts
+/// nothing, whatever this says. What it leaves out is as strict as it can be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowAutonomy {
+    /// Whether agents start and resume one, within what their own threads may
+    /// do.
+    pub agents_start: bool,
+    /// Whether schedules and GitHub start one.
+    pub triggers_start: bool,
+    pub confirm_publishing: ConfirmPublishing,
+}
+
+/// What to change of the [`WorkflowAutonomy`]. A field left `None` stays as it
+/// is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowAutonomyPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triggers_start: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirm_publishing: Option<ConfirmPublishing>,
+}
+
 /// The server's settings. Only the ones tern shows are here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,6 +292,10 @@ pub struct ServerSettings {
     /// off they stay as they are.
     #[serde(default)]
     pub workflows_enabled: bool,
+    /// `None` on servers where only a person starts and confirms what
+    /// publishes something.
+    #[serde(default, deserialize_with = "crate::source_control::setting")]
+    pub workflow_autonomy: Option<WorkflowAutonomy>,
     /// Each provider instance's saved settings, by instance id, kept whole
     /// so a change to one field can send the rest back as they were.
     #[serde(default)]
@@ -414,6 +470,8 @@ pub struct SettingsPatch {
     pub enable_agent_mac_app_access: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflows_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_autonomy: Option<WorkflowAutonomyPatch>,
     /// Stars or unstars models. Each change says the state it wants, so two
     /// clients starring the same model do not undo each other.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -782,6 +840,50 @@ mod tests {
                     .unwrap()
                     .prevent_sleep,
                 Some(choice)
+            );
+        }
+    }
+
+    #[test]
+    fn workflows_publish_only_as_far_as_the_settings_say() {
+        let read = |value| {
+            let settings: ServerSettings = serde_json::from_value(value).unwrap();
+            settings.workflow_autonomy
+        };
+        // An older server has none, and what cannot be read allows nothing.
+        assert_eq!(read(json!({})), None);
+        let newer = json!({ "workflowAutonomy": { "confirmPublishing": "sometimes" } });
+        assert_eq!(read(newer), None);
+        let strict = read(json!({ "workflowAutonomy": {} })).unwrap();
+        assert_eq!(strict, WorkflowAutonomy::default());
+        assert!(!strict.agents_start && !strict.triggers_start);
+
+        for (confirm, wire, asks) in [
+            (ConfirmPublishing::Always, "always", [true, true]),
+            (
+                ConfirmPublishing::ExceptDrafts,
+                "exceptDrafts",
+                [false, true],
+            ),
+            (ConfirmPublishing::Never, "never", [false, false]),
+        ] {
+            let patch = SettingsPatch {
+                workflow_autonomy: Some(WorkflowAutonomyPatch {
+                    confirm_publishing: Some(confirm),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let sent = serde_json::to_value(patch).unwrap();
+            assert_eq!(
+                sent,
+                json!({ "workflowAutonomy": { "confirmPublishing": wire } })
+            );
+            let confirm = read(sent).unwrap().confirm_publishing;
+            assert_eq!(
+                [true, false].map(|draft| confirm.asks(draft)),
+                asks,
+                "{wire}"
             );
         }
     }

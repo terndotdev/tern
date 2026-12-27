@@ -146,7 +146,9 @@ pub enum WorkflowStartKind {
     /// [`START_WORKFLOW`].
     Manual,
     /// A [`WorkflowTrigger`]. The server refuses one all the same when a step
-    /// of the plan publishes something ([`WorkflowStepAccess::publishes`]).
+    /// of the plan publishes something ([`WorkflowStepAccess::publishes`]),
+    /// unless the user lets schedules start such workflows
+    /// ([`WorkflowAutonomy`](crate::server::WorkflowAutonomy)).
     Schedule,
     /// A [`WorkflowTrigger`] with a [`WorkflowGithubFilter`], under the same
     /// condition.
@@ -446,10 +448,12 @@ pub struct WorkflowStepAccess {
     /// the step and the worker's number.
     #[serde(default)]
     pub worktree: Option<String>,
-    /// Whether it may send something where others see it, so no schedule starts
-    /// its workflow. An agent's step does so without a person being asked
-    /// then. Work the server does itself comes right after a question whose
-    /// answer confirms what is sent, and otherwise only reads.
+    /// Whether it may send something where others see it, so a schedule or an
+    /// agent starts its workflow only when the user's settings let it
+    /// ([`WorkflowAutonomy`](crate::server::WorkflowAutonomy)). An agent's step
+    /// does so without a person being asked then. Work the server does itself
+    /// comes right after a question whose answer confirms what is sent, which
+    /// the same settings can answer, and otherwise only reads.
     pub publishes: bool,
 }
 
@@ -656,6 +660,10 @@ pub struct WorkflowDecision {
     /// The client that decided it, by name.
     #[serde(default)]
     pub by: Option<String>,
+    /// No person did: the server went on by itself, as the user's settings let
+    /// it ([`WorkflowAutonomy`](crate::server::WorkflowAutonomy)).
+    #[serde(default)]
+    pub automatic: bool,
     pub at: String,
 }
 

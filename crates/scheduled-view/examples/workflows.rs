@@ -180,6 +180,7 @@ impl Reply {
             choice: Some(choice.into()),
             reason,
             by,
+            automatic: false,
             at: Timestamp::now().to_string(),
         };
         let refused = |reason, message: &str, decision| {
