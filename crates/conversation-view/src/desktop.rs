@@ -1,6 +1,7 @@
 //! Desktop launchers run off the UI thread and report a failed handoff.
 
 use std::io;
+#[cfg(not(windows))]
 use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Stdio;
