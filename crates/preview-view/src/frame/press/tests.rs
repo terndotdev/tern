@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use tern_preview::host::HostEvent;
 use tern_preview::page::{Measured, News};
-use tern_preview::testing::{Calls, FakeWebView};
+use tern_preview::testing::{Calls, FakeWebView, Heard, asks_for_files};
 use tokio::sync::mpsc;
 
 use crate::frame::{FrameEvent, PageFrame};
@@ -147,6 +147,16 @@ fn a_page_that_did_not_load_forgets_the_press(cx: &mut TestAppContext) {
     });
     assert!(!view.read_with(cx, |view, cx| view.frame.read(cx).is_pressed()));
     assert!(pressed(&calls).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_page_in_the_conversation_gets_no_files(cx: &mut TestAppContext) {
+    let (view, _, cx) = loading(cx);
+    let heard = Heard::default();
+    let asks = HostEvent::Files(asks_for_files(&heard));
+    tell(&view, cx, |frame, cx| frame.receive(asks, cx));
+    assert!(!cx.did_prompt_for_paths());
+    assert_eq!(heard.take(), [Vec::<std::path::PathBuf>::new()]);
 }
 
 #[gpui_kit::test]

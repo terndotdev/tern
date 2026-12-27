@@ -2,12 +2,13 @@
 //! run without a platform's web view.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::address::Target;
 use crate::automation::World;
 use crate::find::{Find, Marks};
-use crate::host::{Answer, Detail, Edit, Frame, Pointer, Still, WebView};
+use crate::host::{Answer, Detail, Edit, FileRequest, Frame, Pointer, Still, WebView};
 use crate::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 
@@ -16,6 +17,17 @@ pub type Calls = Rc<RefCell<Vec<String>>>;
 
 /// The page of a [`FakeWebView`]: what it answers to a script.
 pub type Page = Box<dyn FnMut(&str, World) -> Result<String, String>>;
+
+/// What a page heard of the files it asked for, each time.
+pub type Heard = Rc<RefCell<Vec<Vec<PathBuf>>>>;
+
+/// A page's request for several files, whose answers go to `heard`.
+pub fn asks_for_files(heard: &Heard) -> Rc<FileRequest> {
+    let heard = heard.clone();
+    Rc::new(FileRequest::new(true, false, move |files| {
+        heard.borrow_mut().push(files.to_vec());
+    }))
+}
 
 /// Records every call into a shared list. A script runs in `page`, and is not
 /// recorded, since a wait runs it many times.
