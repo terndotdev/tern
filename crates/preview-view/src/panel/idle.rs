@@ -40,6 +40,14 @@ pub struct AgentUse {
 }
 
 impl PreviewPanel {
+    pub(super) fn watch_edits(&self) {
+        drop(
+            self.session
+                .borrow_mut()
+                .evaluate(include_str!("edits.js"), World::Tern),
+        );
+    }
+
     /// Keep this guard through the last read of the tab. Cancellation and
     /// errors release it too. Concurrent requests share the same browser.
     pub fn agent_use(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AgentUse {

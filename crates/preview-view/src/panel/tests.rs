@@ -303,8 +303,11 @@ fn keep_edits_until_the_page_reports_a_clean_form(cx: &mut TestAppContext) {
     init(cx);
     let (mut view, calls) = FakeWebView::new();
     let mut replies = [Ok("null".into()), Err("busy".into()), Ok("[0,0]".into())].into_iter();
-    view.page = Some(Box::new(move |_, world| {
+    view.page = Some(Box::new(move |script, world| {
         assert_eq!(world, tern_preview::automation::World::Tern);
+        if script == include_str!("edits.js") {
+            return Ok(String::new());
+        }
         replies.next().unwrap()
     }));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -382,6 +385,7 @@ fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppCont
         pin!(answer).poll(&mut PollContext::from_waker(Waker::noop())),
         Poll::Ready(Ok(720.into()))
     );
-    assert!(scripts.borrow()[0].starts_with("scrollTo(0, 720)"));
-    assert_eq!(scripts.borrow().len(), 2);
+    assert_eq!(scripts.borrow()[0], include_str!("edits.js"));
+    assert!(scripts.borrow()[1].starts_with("scrollTo(0, 720)"));
+    assert_eq!(scripts.borrow().len(), 3);
 }

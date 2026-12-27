@@ -465,6 +465,9 @@ impl PreviewPanel {
             window.focus(&self.focus, cx);
             return;
         }
+        if event == HostEvent::Committed {
+            self.watch_edits();
+        }
         let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
         let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));
         self.finish_restore();

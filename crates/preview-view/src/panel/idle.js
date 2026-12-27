@@ -1,5 +1,7 @@
 // Run in tern's isolated world. No field value leaves the document.
-// Compare with the defaults now so a reset form can be discarded again.
+// If the listener couldn't be installed, we can't rule out user edits.
+if (globalThis.ternHasEdits?.() !== false) return "null";
+// Also check for changes that didn't dispatch a trusted input event.
 function edited(doc) {
   // A rich editor has no reliable default to compare against. Leave its
   // document alone, including editors in open shadow trees.
