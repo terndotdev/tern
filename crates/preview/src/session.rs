@@ -600,6 +600,19 @@ impl Session {
         }
     }
 
+    /// Ask the live browser even when the setting matches the last one.
+    /// A previous request may have failed, or the browser may be new.
+    pub fn request_dark(&mut self, dark: bool) -> oneshot::Receiver<Result<(), String>> {
+        let (answer, result) = oneshot::channel();
+        if self.readiness == Readiness::Ready {
+            self.dark = Some(dark);
+            self.view.request_dark(dark, answer);
+        } else {
+            let _ = answer.send(Err("The tab is still starting.".to_owned()));
+        }
+        result
+    }
+
     /// Opens the find bar, keeping its query.
     pub fn open_find(&mut self) {
         self.find.open = true;

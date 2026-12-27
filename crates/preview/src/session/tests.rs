@@ -860,3 +860,21 @@ fn resize_while_waking_replaces_the_discarded_viewport_before_loading() {
         ]
     );
 }
+
+#[test]
+fn an_appearance_request_needs_a_live_view_and_survives_replacement() {
+    let (mut tab, calls) = session();
+    assert!(tab.request_dark(true).try_recv().unwrap().is_err());
+    tab.apply(HostEvent::Ready, &marks());
+    assert_eq!(taken(&calls), ["visible false"]);
+
+    tab.set_dark(false);
+    assert_eq!(tab.request_dark(true).try_recv(), Ok(Ok(())));
+    tab.set_dark(true);
+    assert_eq!(taken(&calls), ["dark false", "dark true"]);
+
+    let (view, replacement) = FakeWebView::new();
+    tab.replace_view(Box::new(view));
+    tab.apply(HostEvent::Ready, &marks());
+    assert_eq!(taken(&replacement), ["dark true", "visible false"]);
+}

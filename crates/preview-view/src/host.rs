@@ -21,9 +21,8 @@ pub(crate) use linux as raster;
 #[cfg(windows)]
 pub(crate) use windows::inline as raster;
 
-/// Private WebView2 controllers can select their own appearance even though
-/// the ordinary browser tabs share a profile.
-pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE || cfg!(windows);
+/// WebView2 uses a private profile for inline pages and media emulation for tabs.
+pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE;
 
 /// A WebView2 controller keeps the same private profile for its entire
 /// lifetime, including navigations to other attachments at PAGE_URL.
@@ -50,9 +49,9 @@ pub const COMPOSITED: bool = cfg!(any(target_os = "linux", target_os = "macos"))
 /// Each supported engine takes a frame even before its tab first shows.
 pub const SIZED_HIDDEN: bool = SUPPORTED;
 
-/// Each page can be light or dark by itself. WebKitGTK uses one app setting,
-/// and WebView2 sets the preference on the profile shared by the tabs.
-pub const PAGE_APPEARANCE: bool = cfg!(target_os = "macos");
+/// WebKitGTK reads page media queries from the default GTK display even
+/// when each view has its own display. Never use that setting for a tab.
+pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
 
 /// A tab's web view, and the handle that shows it in the window when the
 /// window holds it.

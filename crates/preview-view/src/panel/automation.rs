@@ -171,10 +171,12 @@ impl PreviewPanel {
         }
         self.set_viewport(viewport, cx);
         // Even a blank tab must have a working host to keep the setting.
+        let ready = wait_for_host(readiness, deadline, cx);
         if blank {
-            return wait_for_host(readiness, deadline, cx);
+            return ready;
         }
         cx.spawn(async move |this, cx| {
+            ready.await?;
             let Some((width, height)) = size else {
                 // The tab gives the page its room with the next frame.
                 cx.background_executor().timer(POLL).await;
@@ -277,21 +279,75 @@ impl PreviewPanel {
         })
     }
 
-    /// Gives the page an appearance of its own, where the web view has one.
+    /// Change only this tab and wait for the engine before reporting success.
     pub fn agent_set_color_scheme(
         &mut self,
         scheme: ColorScheme,
+        deadline: Instant,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
-            return Err("The browser engine on this platform uses one shared color scheme. This tab cannot use a separate appearance.".to_owned());
+    ) -> Task<Result<(), String>> {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
         }
-        self.set_color_scheme(scheme, cx);
-        Ok(())
+        if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
+            return Task::ready(Err(
+                "This browser shares its color scheme across tabs. A separate light or dark appearance is unavailable.".to_owned(),
+            ));
+        }
+        let ready = wait_for_host(readiness, deadline, cx);
+        if !crate::host::PAGE_APPEARANCE {
+            // System is already the only choice. Do not write a shared setting.
+            return ready;
+        }
+        if self.appearance_request.upgrade().is_some() {
+            return Task::ready(Err(
+                "This tab is still changing its appearance. Try again.".to_owned()
+            ));
+        }
+        let request = Rc::new(());
+        self.appearance_request = Rc::downgrade(&request);
+        let current = move |tab: &Self| {
+            tab.appearance_request
+                .ptr_eq(&Rc::downgrade(&request))
+                .then_some(())
+                .ok_or_else(|| "The tab's appearance was reset.".to_owned())
+        };
+        cx.spawn(async move |this, cx| {
+            ready.await?;
+            let answer = this
+                .update(cx, |this, cx| {
+                    current(this)?;
+                    this.dark = None;
+                    Ok::<_, String>(
+                        this.session
+                            .borrow_mut()
+                            .request_dark(page_dark(scheme, cx)),
+                    )
+                })
+                .map_err(|_| CLOSED)??;
+            let result = answered(answer, deadline, cx)
+                .await
+                .and_then(|result| result);
+            this.update(cx, |this, cx| {
+                current(this)?;
+                this.appearance_request = std::rc::Weak::new();
+                if result.is_ok() {
+                    this.color_scheme = scheme;
+                }
+                // Commit the accepted preference or restore the old one.
+                this.sync_appearance(cx);
+                cx.notify();
+                result
+            })
+            .map_err(|_| CLOSED)?
+        })
     }
 
-    pub fn set_color_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
-        self.color_scheme = scheme;
+    pub(super) fn reset_color_scheme(&mut self, cx: &mut Context<Self>) {
+        self.appearance_request = std::rc::Weak::new();
+        self.color_scheme = ColorScheme::System;
+        self.dark = None;
         self.sync_appearance(cx);
         cx.notify();
     }

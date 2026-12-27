@@ -660,12 +660,17 @@ impl WebView for WindowsWebView {
             .apply(self.native().raw().hwnd(), self.frame, card, radius, menu)
     }
 
-    // WebView2's preferred color scheme belongs to the shared profile.
-    // Only a private page can change it without affecting other pages.
     fn set_dark(&mut self, dark: bool) {
         if let Some(surface) = &self.state.inline {
+            // Only inline pages own a private profile.
             surface.set_dark(dark);
+        } else {
+            scripts::set_dark(&self.page(), dark, None);
         }
+    }
+
+    fn request_dark(&mut self, dark: bool, answer: Answer<()>) {
+        scripts::set_dark(&self.page(), dark, Some(answer));
     }
 
     fn load(&mut self, target: &Target) {

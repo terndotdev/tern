@@ -83,6 +83,12 @@ pub trait WebView {
     /// Draws pages that follow the system's appearance dark or light, as
     /// tern's theme is.
     fn set_dark(&mut self, dark: bool);
+    /// A tab override requested by an agent. Engines that apply the change
+    /// asynchronously answer only after they have accepted it.
+    fn request_dark(&mut self, dark: bool, answer: Answer<()>) {
+        self.set_dark(dark);
+        let _ = answer.send(Ok(()));
+    }
     /// Loads `target` in place of what shows.
     fn load(&mut self, target: &Target);
     /// Loads `html` as the page at [`crate::navigation::PAGE_URL`], which the web

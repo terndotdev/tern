@@ -57,7 +57,7 @@ impl PreviewPanel {
                         .label(t.reset_page)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.set_viewport(Viewport::Fill, cx);
-                            this.set_color_scheme(ColorScheme::System, cx);
+                            this.reset_color_scheme(cx);
                         })),
                 )
                 .into_any_element(),
