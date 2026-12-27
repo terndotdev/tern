@@ -454,7 +454,8 @@ impl Workspace {
         self.error = None;
         match relocate::move_thread(self.shell(), &thread, &project, self.environment()) {
             Some(launch) => {
-                self.moving_from = Some(thread);
+                let first = launch.initial_message.message_id.clone();
+                self.moving_from = Some((thread, first));
                 backend.launch(launch, Vec::new());
             }
             None => {

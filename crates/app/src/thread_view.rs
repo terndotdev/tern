@@ -593,9 +593,12 @@ impl ThreadView {
             .map(str::to_owned)
     }
 
-    /// Shows why the server refused the last command, `attempt`.
-    pub fn command_failed(&mut self, attempt: Attempt, reason: String, cx: &mut Context<Self>) {
-        self.command_error = Some((attempt, reason.into()));
+    /// Lets go of what waited here for a command of `thread` that the server
+    /// refused, if the view shows that thread.
+    pub fn command_refused(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
+        if self.open.as_ref() != Some(thread) {
+            return;
+        }
         self.stopping = false;
         if self.conversation.end_retry() {
             self.set_rows(cx);
@@ -611,14 +614,6 @@ impl ThreadView {
     pub fn say_failure(&mut self, attempt: Attempt, reason: SharedString, cx: &mut Context<Self>) {
         self.command_error = Some((attempt, reason));
         cx.notify();
-    }
-
-    /// Takes what last failed off the composer, to be said elsewhere while
-    /// the conversation is not on screen.
-    pub fn take_failure(&mut self, cx: &mut Context<Self>) -> Option<(Attempt, SharedString)> {
-        let failure = self.command_error.take()?;
-        cx.notify();
-        Some(failure)
     }
 
     /// What the composer says failed.

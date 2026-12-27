@@ -360,12 +360,12 @@ impl Workspace {
                 return;
             }
             // What a server refused shows whichever is on screen.
-            Event::SendFailed(message, _, reason) => {
-                self.send_refused(from, &message, reason, cx);
+            Event::SendFailed(message, thread, reason) => {
+                self.send_refused(from, &message, &thread, reason, cx);
                 return;
             }
             Event::CommandFailed(refused, reason) => {
-                self.command_refused(from, refused.attempt, reason, cx);
+                self.command_refused(from, refused, reason, cx);
                 return;
             }
             // The rest is about what the window works on, which is the
@@ -493,7 +493,9 @@ impl Workspace {
             Event::CheckedOut(result) => self.checked_out(result, cx),
             Event::Launched(thread) if self.moving_from.is_some() => {
                 // The work goes on in the new thread, so the old one is done.
-                if let (Some(source), Some(backend)) = (self.moving_from.take(), self.backend()) {
+                if let (Some((source, _)), Some(backend)) =
+                    (self.moving_from.take(), self.backend())
+                {
                     backend.dispatch(sidebar_command::settle_thread(source));
                 }
                 self.launched = Some(thread);

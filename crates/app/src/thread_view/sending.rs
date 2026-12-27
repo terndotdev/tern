@@ -141,7 +141,7 @@ impl ThreadView {
         reason: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(attempt) = self.take_back(message, cx) else {
+        let Some((attempt, _)) = self.take_back(message, cx) else {
             return false;
         };
         self.say_failure(attempt, reason.into(), cx);
@@ -150,8 +150,13 @@ impl ThreadView {
 
     /// Takes back a message the server did not take, and gives what it held
     /// back to its composer, unless something was typed there since. Returns
-    /// what sending it was meant to do, or `None` for one not sent here.
-    pub fn take_back(&mut self, message: &MessageId, cx: &mut Context<Self>) -> Option<Attempt> {
+    /// what sending it was meant to do, and whether that composer is the one
+    /// the view shows now, or `None` for one not sent here.
+    pub fn take_back(
+        &mut self,
+        message: &MessageId,
+        cx: &mut Context<Self>,
+    ) -> Option<(Attempt, bool)> {
         // A retry the server refused offers itself again.
         if self
             .conversation
@@ -161,7 +166,7 @@ impl ThreadView {
             self.conversation.end_retry();
             self.set_rows(cx);
             cx.notify();
-            return Some(Attempt::Action);
+            return Some((Attempt::Action, true));
         }
         let sent = self.outbox.fail(message)?;
         {
@@ -174,10 +179,11 @@ impl ThreadView {
             self.launching = None;
         }
         let Restore { place, draft } = sent.restore;
+        let shows = self.held.place() == Some(&place);
         self.held.give_back(place, draft, cx);
         self.set_rows(cx);
         cx.notify();
-        Some(Attempt::Message)
+        Some((Attempt::Message, shows))
     }
 }
 

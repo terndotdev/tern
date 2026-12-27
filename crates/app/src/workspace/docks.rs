@@ -23,6 +23,13 @@ impl Workspace {
         tools_fill || drawer_fill
     }
 
+    /// Whether the tool panel has a place on screen: beside the conversation,
+    /// or beside a page of pull requests or issues that opened it.
+    pub(super) fn tool_panel_has_room(&self) -> bool {
+        self.settings.is_none()
+            && (!self.page_shows() || (self.listing.is_some() && self.listing_panel_shown()))
+    }
+
     pub(super) fn focus_after_collapse(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(listing) = &self.listing {
             listing.focus(window, cx);

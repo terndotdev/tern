@@ -167,6 +167,11 @@ impl<M> SideChats<M> {
         self.starting.is_some()
     }
 
+    /// The side chat on its way, if there is one.
+    pub fn starting(&self) -> Option<&ThreadId> {
+        self.starting.as_ref().map(|starting| &starting.side)
+    }
+
     /// Gives up on the side chat on its way, as when its fork failed, and
     /// gives back the message it was to take, to put back where it was
     /// typed.

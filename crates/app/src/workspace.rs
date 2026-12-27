@@ -437,8 +437,9 @@ pub struct Workspace {
     /// The mirror of another Mac app's window, while its tab is open.
     #[cfg(target_os = "macos")]
     mac_app: Option<Entity<tern_devices_view::mac_app_panel::MacAppPanel>>,
-    /// The thread whose work a new thread is starting to carry on.
-    moving_from: Option<ThreadId>,
+    /// The thread whose work a new thread is starting to carry on, and the
+    /// new one's first message.
+    moving_from: Option<(ThreadId, MessageId)>,
     /// What the server found in messages, and the query it ran.
     message_search: Option<(String, Vec<ThreadSearchMatch>)>,
     /// Waits for typing to pause before searching messages.
@@ -1767,8 +1768,8 @@ impl Render for Workspace {
                 self.refocus_terminal(place, window, cx);
             }
         }
-        let show_listing = self.settings.is_none() && self.listing.is_some();
-        let tools = (show_workspace || (show_listing && self.listing_panel_shown()))
+        let tools = self
+            .tool_panel_has_room()
             .then(|| self.render_tool_panel(window, cx))
             .flatten();
         let drawer = (show_workspace && self.selected_thread().is_some())

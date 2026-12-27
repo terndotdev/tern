@@ -259,7 +259,7 @@ fn side_chat_in_scratch(cx: &mut TestAppContext) {
 
             // One the server refuses tells the agent why.
             let mut refused = this.start_agents_side_chat(id("a"), cx);
-            this.side_chat_refused("no".into(), cx);
+            this.side_chat_refused("no", cx);
             assert_eq!(refused.try_recv(), Ok(Err("no".to_owned())));
         });
     });

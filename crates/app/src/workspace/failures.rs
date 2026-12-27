@@ -1,6 +1,9 @@
-//! What a server refused, said in one place. The conversation says it while
-//! it is on screen, and the sidebar's footer while it is not. What belongs to
-//! no conversation, such as a Git step, is the footer's from the start.
+//! What a server refused, said in one place: the conversation of the thread
+//! it was for while that is on screen, in the main view or in a tab beside
+//! it, and the sidebar's footer while it is not. What belongs to no
+//! conversation, such as a Git step, is the footer's from the start.
+
+use tern_core::panel::PanelTab;
 
 use super::*;
 
@@ -8,109 +11,137 @@ use super::*;
 mod tests;
 
 impl Workspace {
-    /// Takes in that the server at `from` refused a command, `attempt`.
+    /// Takes in that the server at `from` refused a request.
     pub(super) fn command_refused(
         &mut self,
         from: &ServerKey,
-        attempt: Attempt,
+        refused: Refused,
         reason: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.servers.is_active(from) {
-            // Leaving that server ended what the refusal would end, and what
-            // is under way here is another server's.
-            self.say_in_footer(from, attempt, reason.into(), cx);
-            return;
+        let Refused {
+            attempt,
+            thread,
+            fork,
+        } = refused;
+        // Leaving a server ended what its refusals would end, and what is
+        // under way here is another server's.
+        if self.servers.is_active(from) {
+            // The question of a side chat whose fork failed goes back to its
+            // composer.
+            if let Some(fork) = &fork
+                && self.side_chats.starting() == Some(fork)
+            {
+                self.side_chat_refused(&reason, cx);
+            }
+            if let Some(thread) = &thread {
+                self.view_of(thread, cx)
+                    .update(cx, |view, cx| view.command_refused(thread, cx));
+            }
         }
-        // A move whose new thread failed to start leaves the old one as it was.
-        self.moving_from = None;
-        // So does a side chat whose fork failed, whose question goes back to
-        // its composer.
-        self.side_chat_refused(reason.clone(), cx);
-        self.thread_view
-            .update(cx, |view, cx| view.command_failed(attempt, reason, cx));
-        // Taken off the conversation, so that it is not news again once that is
-        // back on screen.
-        if !self.conversation_says_failures(cx)
-            && let Some((attempt, reason)) = self.thread_view.update(cx, ThreadView::take_failure)
-        {
-            self.say_in_footer(from, attempt, reason, cx);
-        }
-        cx.notify();
+        self.say_failure(from, thread.as_ref(), attempt, reason.into(), cx);
     }
 
-    /// Takes in that `message` did not go to the server at `from`. The
-    /// conversation that sent it takes it back, whichever server is on screen
-    /// by now. Any other, such as a move's, fails as any command does.
+    /// Takes in that `message` did not go to `thread` on the server at
+    /// `from`. The conversation that sent it takes it back, whichever thread
+    /// or server is on screen by now.
     pub(super) fn send_refused(
         &mut self,
         from: &ServerKey,
         message: &MessageId,
+        thread: &ThreadId,
         reason: String,
         cx: &mut Context<Self>,
     ) {
         self.subagent_refused(message);
-        let active = self.servers.is_active(from);
+        // A move whose new thread failed to start leaves the old one as it was.
+        self.moving_from.take_if(|(_, first)| first == message);
         let reason = SharedString::from(reason);
         let sender = [&self.thread_view, &self.side_view]
             .into_iter()
             .find_map(|view| {
-                let attempt = view.update(cx, |view, cx| view.take_back(message, cx))?;
-                Some((view.clone(), attempt))
+                let (attempt, shows) = view.update(cx, |view, cx| view.take_back(message, cx))?;
+                Some((shows.then(|| view.clone()), attempt))
             });
-        let Some((sender, attempt)) = sender else {
-            if active {
-                self.moving_from = None;
-            }
-            self.say_in_footer(from, Attempt::Action, reason, cx);
-            return;
-        };
-        let on_screen = if sender == self.thread_view {
-            self.conversation_says_failures(cx)
-        } else {
-            // It stays with the tab beside the thread until that shows again.
-            self.beside_shown(cx).is_some()
-        };
-        if active && on_screen {
-            sender.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
-        } else {
-            self.say_in_footer(from, attempt, reason, cx);
+        match sender {
+            Some((view, attempt)) => self.say_in(view, from, attempt, reason, cx),
+            // One that no composer sent, such as a Resume or a move's.
+            None => self.say_failure(from, Some(thread), Attempt::Action, reason, cx),
         }
     }
 
-    /// Whether the thread's conversation is where the user reads what failed.
-    /// It is while it is on screen. With the sidebar put away it also is while
-    /// something hides it, since the footer would not be there to read when
-    /// the user comes back.
-    fn conversation_says_failures(&self, cx: &App) -> bool {
-        // What `render_main` draws the conversation for.
-        let new_thread = self.draft.as_ref().is_some_and(|draft| {
-            let mut projects = self.shell().projects.iter();
-            projects.any(|project| &project.id == draft)
-        });
-        let open =
-            new_thread || self.selected_thread().is_some() || self.opened_subagent_title.is_some();
-        let hidden =
-            self.settings.is_some() || self.page_shows() || self.dock_hides_conversation(cx);
-        open && (!hidden || self.sidebar_hidden)
+    /// Says that `attempt` failed on the server at `from`, and why: in the
+    /// conversation of `thread`, or for what is no thread's, in the main
+    /// view's.
+    pub(super) fn say_failure(
+        &mut self,
+        from: &ServerKey,
+        thread: Option<&ThreadId>,
+        attempt: Attempt,
+        reason: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let view = match thread {
+            Some(thread) => {
+                let view = self.view_of(thread, cx);
+                let shows = view.read(cx).open_thread() == Some(thread);
+                shows.then_some(view)
+            }
+            None => Some(self.thread_view.clone()),
+        };
+        self.say_in(view, from, attempt, reason, cx);
     }
 
-    /// Has the footer say what the server at `from` refused, by the server's
-    /// name when it is not the one on screen.
-    fn say_in_footer(
+    /// Has `view` say what failed, or the footer when there is none or the
+    /// user does not read it there.
+    fn say_in(
         &mut self,
+        view: Option<Entity<ThreadView>>,
         from: &ServerKey,
         attempt: Attempt,
         reason: SharedString,
         cx: &mut Context<Self>,
     ) {
-        let elsewhere = !self.servers.is_active(from);
-        let server = elsewhere.then(|| self.server_name(from)).flatten();
+        let active = self.servers.is_active(from);
+        if let Some(view) = view.filter(|view| active && self.says_failures(view, cx)) {
+            view.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
+            return;
+        }
+        let server = (!active).then(|| self.server_name(from)).flatten();
         self.error = Some(Failure {
             attempt,
             reason,
             server: server.map(Into::into),
         });
         cx.notify();
+    }
+
+    /// Whether `view` is where the user reads what failed. It is while it is
+    /// on screen. With the sidebar put away it also is while something hides
+    /// it, since the footer would not be there to read when the user comes
+    /// back.
+    fn says_failures(&self, view: &Entity<ThreadView>, cx: &App) -> bool {
+        let (open, on_screen) = if *view == self.side_view {
+            let tab = self.beside_shown(cx).filter(
+                |tab| !matches!(tab, PanelTab::SideChat(side) if self.side_chat_gone(side)),
+            );
+            let on_screen = tab
+                .as_ref()
+                .is_some_and(|tab| self.tool_panel_has_room() && self.panel.tabs.is_active(tab));
+            (tab.is_some(), on_screen)
+        } else {
+            // What `render_main` draws the conversation for.
+            let new_thread = self.draft.as_ref().is_some_and(|draft| {
+                let mut projects = self.shell().projects.iter();
+                projects.any(|project| &project.id == draft)
+            });
+            let open = new_thread
+                || self.selected_thread().is_some()
+                || self.opened_subagent_title.is_some();
+            let hidden =
+                self.settings.is_some() || self.page_shows() || self.dock_hides_conversation(cx);
+            (open, !hidden)
+        };
+        open && (on_screen || self.sidebar_hidden)
     }
 }

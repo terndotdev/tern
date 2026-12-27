@@ -61,7 +61,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (side, fork) = side_chat::fork(parent.clone());
-        self.side_chats.begin(parent, side.clone(), draft);
+        self.side_chats.begin(parent.clone(), side.clone(), draft);
+        let server = self.servers.active_key().cloned();
         if let Some(backend) = self.backend() {
             backend.dispatch(fork);
         }
@@ -75,8 +76,13 @@ impl Workspace {
                 if let Some(backend) = this.backend() {
                     backend.dispatch(command::delete_thread_if_unused(side));
                 }
-                let reason = conversation_t(cx).side_chat_not_started.to_owned();
-                this.side_chat_refused(reason, cx);
+                let reason = conversation_t(cx).side_chat_not_started;
+                if this.side_chat_refused(reason, cx)
+                    && let Some(server) = server
+                {
+                    let attempt = Attempt::Message;
+                    this.say_failure(&server, Some(&parent), attempt, reason.into(), cx);
+                }
             });
         }));
     }
@@ -93,20 +99,29 @@ impl Workspace {
 
     /// Gives up on the side chat on its way, whose fork the server refused
     /// for `reason`, and gives its question back to the composer it came
-    /// from.
-    pub(super) fn side_chat_refused(&mut self, reason: String, cx: &mut Context<Self>) {
+    /// from. Returns whether it had one.
+    pub(super) fn side_chat_refused(&mut self, reason: &str, cx: &mut Context<Self>) -> bool {
         if !self.side_chats.is_starting() {
-            return;
+            return false;
         }
         self._side_chat_wait = None;
         if let Some(asked) = self.side_chat_asked.take() {
             // An agent that gave up waiting needs no answer.
-            let _ = asked.send(Err(reason.clone()));
+            let _ = asked.send(Err(reason.to_owned()));
         }
-        if let Some(draft) = self.side_chats.cancel_start() {
-            self.thread_view
-                .update(cx, |view, cx| view.side_chat_failed(draft, reason, cx));
-        }
+        let Some(draft) = self.side_chats.cancel_start() else {
+            return false;
+        };
+        self.thread_view
+            .update(cx, |view, cx| view.take_side_chat_back(draft, cx));
+        true
+    }
+
+    /// Whether the side chat `side` was deleted while its tab is open, which
+    /// then says so in place of its conversation.
+    pub(super) fn side_chat_gone(&self, side: &ThreadId) -> bool {
+        let shell = self.shell();
+        shell.synchronized && !shell.threads.iter().any(|row| &row.id == side)
     }
 
     /// Follows the shell and the thread on screen: a side chat on its way
@@ -163,7 +178,7 @@ impl Workspace {
     /// The side chat's tab.
     pub(super) fn render_side_chat(&self, side: &ThreadId, cx: &mut Context<Self>) -> AnyElement {
         let listed = self.shell().threads.iter().any(|row| &row.id == side);
-        let body = if !listed && self.shell().synchronized {
+        let body = if self.side_chat_gone(side) {
             Body::Deleted
         } else {
             Body::Conversation {

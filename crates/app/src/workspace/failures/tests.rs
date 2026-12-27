@@ -1,17 +1,20 @@
 //! What a server refused shows in one place that the user sees: the
-//! conversation, or the sidebar's footer while no conversation is on screen.
+//! conversation it was sent from, or the sidebar's footer while that is not on
+//! screen.
 
 use gpui_kit::{App, Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window};
 use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
+use tern_conversation_view::approvals::Host as _;
 use tern_conversation_view::turns::Host as _;
 use tern_core::Shell;
 use tern_core::command::{Attempt, Refused};
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::PanelMode;
 use tern_protocol::command::Command;
-use tern_protocol::ids::{MessageId, ProjectId, ThreadId};
+use tern_protocol::ids::{MessageId, ProjectId, RuntimeRequestId, ThreadId};
+use tern_protocol::thread::ApprovalDecision;
 use tern_sidebar_view::footer::{Host as _, Page};
 
 use crate::prefs;
@@ -20,6 +23,8 @@ use crate::workspace::test_support::{
     self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
 };
 use crate::workspace::{Links, Workspace, install_listings};
+
+mod beside;
 
 const OTHER: &str = "ws://other.invalid";
 const REFUSED: &str = "the server said no";
@@ -40,6 +45,8 @@ fn server(key: &str) -> ServerKey {
 #[derive(Debug, PartialEq)]
 struct Said {
     conversation: Option<String>,
+    /// The tab beside the conversation, that shows another thread's.
+    tab: Option<String>,
     footer: Option<String>,
 }
 
@@ -47,19 +54,27 @@ impl Said {
     fn in_conversation(attempt: Attempt, cx: &App) -> Self {
         Self {
             conversation: Some(words(attempt, cx)),
-            footer: None,
+            ..Self::NOWHERE
+        }
+    }
+
+    fn in_tab(attempt: Attempt, cx: &App) -> Self {
+        Self {
+            tab: Some(words(attempt, cx)),
+            ..Self::NOWHERE
         }
     }
 
     fn in_footer(attempt: Attempt, cx: &App) -> Self {
         Self {
-            conversation: None,
             footer: Some(words(attempt, cx)),
+            ..Self::NOWHERE
         }
     }
 
     const NOWHERE: Self = Self {
         conversation: None,
+        tab: None,
         footer: None,
     };
 }
@@ -70,17 +85,84 @@ fn words(attempt: Attempt, cx: &App) -> String {
 
 fn said(this: &Workspace, cx: &App) -> Said {
     let t = tern_composer_view::text::t(cx);
-    let conversation = this.thread_view.read(cx).failure();
+    let says = |view: &Entity<ThreadView>| {
+        let failure = view.read(cx).failure();
+        failure.map(|(attempt, reason)| t.failed(*attempt, reason))
+    };
     Said {
-        conversation: conversation.map(|(attempt, reason)| t.failed(*attempt, reason)),
+        conversation: says(&this.thread_view),
+        tab: says(&this.side_view),
         footer: this.error.as_ref().map(|error| error.says(cx)),
     }
 }
 
-/// Has the server at `from` refuse a command.
-fn refuse(this: &mut Workspace, from: &str, attempt: Attempt, cx: &mut Context<Workspace>) {
-    let refused = Event::CommandFailed(Refused::request(attempt, None), REFUSED.into());
-    this.receive(&server(from), refused, cx);
+/// Has the server on screen refuse what was `attempt`ed for `thread`, or for
+/// none.
+fn refuse(
+    this: &mut Workspace,
+    thread: Option<&str>,
+    attempt: Attempt,
+    cx: &mut Context<Workspace>,
+) {
+    let from = this.servers.active_key().unwrap().clone();
+    refuse_from(this, &from, Refused::request(attempt, thread.map(id)), cx);
+}
+
+fn refuse_from(
+    this: &mut Workspace,
+    from: &ServerKey,
+    refused: Refused,
+    cx: &mut Context<Workspace>,
+) {
+    this.receive(from, Event::CommandFailed(refused, REFUSED.into()), cx);
+}
+
+/// Has the server on screen refuse `message`, on its way to `thread`.
+fn refuse_message(
+    this: &mut Workspace,
+    message: MessageId,
+    thread: &str,
+    cx: &mut Context<Workspace>,
+) {
+    let from = this.servers.active_key().unwrap().clone();
+    this.receive(
+        &from,
+        Event::SendFailed(message, id(thread), REFUSED.into()),
+        cx,
+    );
+}
+
+fn an_approval() -> RuntimeRequestId {
+    RuntimeRequestId("approval".into())
+}
+
+/// Presses Stop and answers an approval in `view`, whose buttons then wait
+/// for the server.
+fn begin(view: &Entity<ThreadView>, cx: &mut Context<Workspace>) {
+    view.update(cx, |view, cx| {
+        view.stop(cx);
+        view.respond(an_approval(), ApprovalDecision::Accept, cx);
+    });
+}
+
+/// Whether what [`begin`] pressed still waits.
+fn waits(view: &Entity<ThreadView>, cx: &App) -> bool {
+    let view = view.read(cx);
+    let (stopping, responding) = (view.stopping(), view.responding(&an_approval()));
+    assert_eq!(stopping, responding, "one goes with the other");
+    stopping
+}
+
+/// Notes that `b` moves to another project, and gives the first message of
+/// the new thread it starts there.
+fn begin_move(this: &mut Workspace) -> MessageId {
+    let first = MessageId("the move's".into());
+    this.moving_from = Some((id("b"), first.clone()));
+    first
+}
+
+fn is_moving(this: &Workspace) -> bool {
+    this.moving_from.is_some()
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -106,9 +188,16 @@ fn send_from(
     workspace.update(cx, |this, _| {
         this.servers.active_mut().unwrap().backend = backend;
     });
-    cx.update(|window, cx| {
-        view.update(cx, |view, cx| view.fill_draft(text.into(), window, cx));
-    });
+    write(view, text, cx);
+    let Some(Command::MessageDispatch { message_id, .. }) = sent().pop() else {
+        panic!("the message goes to the server");
+    };
+    message_id
+}
+
+/// Types `text` in `view`'s composer and presses its send button.
+fn write(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+    fill(view, text, cx);
     draw(cx);
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
@@ -116,10 +205,13 @@ fn send_from(
         });
     });
     cx.run_until_parked();
-    let Some(Command::MessageDispatch { message_id, .. }) = sent().pop() else {
-        panic!("the message goes to the server");
-    };
-    message_id
+}
+
+/// Has `view`'s composer hold `text` alone.
+fn fill(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.fill_draft(text.into(), window, cx));
+    });
 }
 
 #[test]
@@ -132,28 +224,38 @@ fn a_conversation_on_screen_says_what_was_refused_and_the_footer_does_not() {
 fn on_screen_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     type Show = fn(&mut Workspace, &mut Context<Workspace>);
-    let conversations: [(&str, Show); 3] = [
-        ("a thread", |this, cx| this.select(Some(id("a")), cx)),
-        ("a new thread", |this, cx| {
-            this.new_thread(ProjectId("project".into()), cx)
-        }),
-        ("a subagent no list has", |this, cx| {
+    let conversations: [(Option<&str>, Show); 3] = [
+        (Some("a"), |this, cx| this.select(Some(id("a")), cx)),
+        // One no list has.
+        (Some("child"), |this, cx| {
             this.select_unlisted(id("child"), "Child".into(), Some(id("a")), cx)
+        }),
+        // A new thread has nothing to refuse of its own yet.
+        (None, |this, cx| {
+            this.new_thread(ProjectId("project".into()), cx)
         }),
     ];
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            for (name, show) in conversations {
+            for (thread, show) in conversations {
                 show(this, cx);
-                for attempt in [Attempt::Change, Attempt::Action] {
-                    refuse(this, SERVER, attempt, cx);
-                    assert_eq!(said(this, cx), Said::in_conversation(attempt, cx), "{name}");
+                // What is no thread's, such as a change to a project, shows
+                // there too.
+                for (refused, attempt) in [
+                    (thread, Attempt::Change),
+                    (None, Attempt::Action),
+                    (None, Attempt::Change),
+                    (thread, Attempt::Action),
+                ] {
+                    refuse(this, refused, attempt, cx);
+                    assert_eq!(said(this, cx), Said::in_conversation(attempt, cx));
                 }
             }
+            this.select(Some(id("a")), cx);
 
             // What the footer says of something else stays there.
             this.error = Some("a git step failed".into());
-            refuse(this, SERVER, Attempt::Change, cx);
+            refuse(this, Some("a"), Attempt::Change, cx);
             assert_eq!(
                 said(this, cx).conversation,
                 Some(words(Attempt::Change, cx))
@@ -233,16 +335,17 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             for (name, cover, uncover) in COVERS {
                 this.select(Some(id("a")), cx);
-                this.thread_view.update(cx, |view, cx| view.stop(cx));
+                let view = this.thread_view.clone();
+                begin(&view, cx);
                 cover(this, window, cx);
-                refuse(this, SERVER, Attempt::Action, cx);
+                refuse(this, Some("a"), Attempt::Action, cx);
                 assert_eq!(
                     said(this, cx),
                     Said::in_footer(Attempt::Action, cx),
                     "{name}"
                 );
                 // What the refusal ends is over all the same.
-                assert!(!this.thread_view.read(cx).stopping(), "{name}");
+                assert!(!waits(&view, cx), "{name}");
 
                 // Back on it, the conversation does not say it as news.
                 uncover(this, window, cx);
@@ -253,7 +356,7 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
                 );
                 this.dismiss_error(cx);
                 assert_eq!(said(this, cx), Said::NOWHERE, "{name}");
-                refuse(this, SERVER, Attempt::Action, cx);
+                refuse(this, Some("a"), Attempt::Action, cx);
                 assert_eq!(
                     said(this, cx),
                     Said::in_conversation(Attempt::Action, cx),
@@ -277,8 +380,11 @@ fn none_open_in_scratch(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             let in_footer = Said::in_footer(Attempt::Change, cx);
-            refuse(this, SERVER, Attempt::Change, cx);
-            assert_eq!(said(this, cx), in_footer);
+            for thread in [Some("a"), None] {
+                this.dismiss_error(cx);
+                refuse(this, thread, Attempt::Change, cx);
+                assert_eq!(said(this, cx), in_footer);
+            }
             // Neither a thread nor a new one opened next says it as its own.
             this.new_thread(ProjectId("project".into()), cx);
             assert_eq!(said(this, cx), in_footer);
@@ -303,7 +409,7 @@ fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
             for (name, cover, uncover) in COVERS {
                 this.select(Some(id("a")), cx);
                 cover(this, window, cx);
-                refuse(this, SERVER, Attempt::Action, cx);
+                refuse(this, Some("a"), Attempt::Action, cx);
                 uncover(this, window, cx);
                 assert_eq!(
                     said(this, cx),
@@ -313,10 +419,36 @@ fn sidebar_hidden_in_scratch(cx: &mut TestAppContext) {
                 this.select(None, cx);
             }
             // With none to go back to, the footer keeps it.
-            refuse(this, SERVER, Attempt::Action, cx);
+            refuse(this, Some("a"), Attempt::Action, cx);
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
         });
     });
+}
+
+const QUESTION: &str = "/side Is it so?";
+
+/// Opens the thread `a` and asks [`QUESTION`] there, and gives the fork the
+/// server is then asked for.
+fn ask_aside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Refused {
+    let (backend, mut sent) = Backend::record_dispatches();
+    let view = workspace.update(cx, |this, cx| {
+        this.servers.active_mut().unwrap().backend = backend;
+        this.select(Some(id("a")), cx);
+        this.thread_view.update(cx, |view, _| {
+            view.set_side_chat_support(Some(true));
+        });
+        this.thread_view.clone()
+    });
+    write(&view, QUESTION, cx);
+    workspace.read_with(cx, |this, cx| {
+        assert!(this.side_chats.is_starting());
+        assert_eq!(this.thread_view.read(cx).typed(cx), "");
+    });
+    let sent = sent();
+    let mut forks = sent
+        .iter()
+        .filter(|command| matches!(command, Command::ThreadFork { .. }));
+    Refused::of(forks.next().expect("the thread is forked"))
 }
 
 #[test]
@@ -329,36 +461,16 @@ fn a_side_chat_that_was_refused_is_said_once_too() {
 fn side_chat_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     for covered in [false, true] {
-        let view = workspace.update(cx, |this, cx| {
-            this.select(Some(id("a")), cx);
-            this.thread_view.update(cx, |view, _| {
-                view.set_side_chat_support(Some(true));
-            });
-            this.thread_view.clone()
-        });
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.fill_draft("/side Is it so?".into(), window, cx)
-            });
-        });
-        draw(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.send_clicked(Modifiers::default(), window, cx)
-            });
-        });
-        cx.run_until_parked();
+        let fork = ask_aside(&workspace, cx);
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| {
-                assert!(this.side_chats.is_starting());
-                assert_eq!(this.thread_view.read(cx).typed(cx), "");
                 if covered {
                     this.open_page(Page::Archive, window, cx);
                 }
-                refuse(this, SERVER, Attempt::Action, cx);
+                refuse_from(this, &server(SERVER), fork, cx);
                 assert!(!this.side_chats.is_starting());
                 // Its question is back either way.
-                assert_eq!(this.thread_view.read(cx).typed(cx), "/side Is it so?");
+                assert_eq!(this.thread_view.read(cx).typed(cx), QUESTION);
                 let expected = if covered {
                     Said::in_footer(Attempt::Action, cx)
                 } else {
@@ -381,18 +493,14 @@ fn a_message_that_did_not_go_comes_back_and_says_why_once() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn message_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
-    let refuse_send = |this: &mut Workspace, message: MessageId, cx: &mut Context<Workspace>| {
-        let refused = Event::SendFailed(message, id("a"), REFUSED.into());
-        this.receive(&server(SERVER), refused, cx);
-    };
     // One no conversation sent, such as a move's, is the footer's.
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             this.select(Some(id("a")), cx);
-            this.moving_from = Some(id("b"));
-            refuse_send(this, MessageId("a move's".into()), cx);
+            let message = begin_move(this);
+            refuse_message(this, message, "b, moved", cx);
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Action, cx));
-            assert_eq!(this.moving_from, None);
+            assert!(!is_moving(this));
             this.dismiss_error(cx);
         });
     });
@@ -400,62 +508,28 @@ fn message_in_scratch(cx: &mut TestAppContext) {
     let message = send(&workspace, "First", cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            refuse_send(this, message, cx);
+            refuse_message(this, message, "a", cx);
             assert_eq!(this.thread_view.read(cx).typed(cx), "First");
             assert_eq!(said(this, cx), Said::in_conversation(Attempt::Message, cx));
         });
     });
 
     // Its thread is gone from the screen before the answer comes.
-    draw(cx);
-    let message = send(&workspace, "Second", cx);
-    cx.update(|_, cx| {
-        workspace.update(cx, |this, cx| {
-            this.select(None, cx);
-            refuse_send(this, message, cx);
-            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
-            this.select(Some(id("a")), cx);
-            assert!(this.thread_view.read(cx).typed(cx).contains("Second"));
-            assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
-        });
-    });
-}
-
-#[test]
-fn a_message_from_beside_the_thread_says_why_there_while_its_tab_is_open() {
-    run("beside_in_scratch");
-}
-
-#[gpui_kit::test]
-#[ignore = "runs in the subprocess with a scratch home"]
-fn beside_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, cx) = open_window(cx);
-    let tab = PanelTab::Subagent(id("child"));
-    let beside = workspace.update(cx, |this, cx| {
-        this.select(Some(id("a")), cx);
-        this.open_subagent_tab(id("child"), cx);
-        this.side_view.clone()
-    });
-    for closed in [false, true] {
-        let message = send_from(&beside, &workspace, "Look again", cx);
+    for next in [None, Some("b")] {
+        draw(cx);
+        let text = format!("Then to {next:?}");
+        let message = send(&workspace, &text, cx);
         cx.update(|_, cx| {
             workspace.update(cx, |this, cx| {
-                if closed {
-                    this.close_panel_tab(&tab, cx);
-                }
-                let refused = Event::SendFailed(message, id("a"), REFUSED.into());
-                this.receive(&server(SERVER), refused, cx);
-                let expected = if closed {
-                    Said::in_footer(Attempt::Message, cx)
-                } else {
-                    Said::NOWHERE
-                };
-                // The thread's conversation never says it as its own.
-                assert_eq!(said(this, cx), expected);
-                assert_eq!(this.side_view.read(cx).failure().is_some(), !closed);
+                this.select(next.map(id), cx);
+                refuse_message(this, message, "a", cx);
+                assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+                this.select(Some(id("a")), cx);
+                assert!(this.thread_view.read(cx).typed(cx).contains(&text));
+                assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
+                this.dismiss_error(cx);
             });
         });
-        draw(cx);
     }
 }
 
@@ -485,23 +559,30 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             this.switch_to(&server(OTHER), cx);
             this.select(Some(id("theirs")), cx);
-            this.thread_view.update(cx, |view, cx| view.stop(cx));
-            this.moving_from = Some(id("theirs"));
+            // Two servers can name a thread alike.
+            this.open_subagent_tab(id("a"), cx);
+            begin(&this.thread_view.clone(), cx);
+            begin(&this.side_view.clone(), cx);
+            begin_move(this);
             let name = this.server_name(&server(SERVER)).unwrap();
             let of_home = |attempt, cx: &App| Said {
-                conversation: None,
                 footer: Some(format!("{name}: {}", words(attempt, cx))),
+                ..Said::NOWHERE
             };
 
-            refuse(this, SERVER, Attempt::Change, cx);
-            assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
-            // Nothing under way on the server on screen ends with it.
-            assert!(this.thread_view.read(cx).stopping());
-            assert_eq!(this.moving_from, Some(id("theirs")));
+            for thread in [Some("a"), Some("theirs"), None] {
+                let refused = Refused::request(Attempt::Change, thread.map(id));
+                refuse_from(this, &server(SERVER), refused, cx);
+                assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
+                // Nothing under way on the server on screen ends with it.
+                assert!(waits(&this.thread_view, cx));
+                assert!(waits(&this.side_view, cx));
+                assert!(is_moving(this));
+                this.dismiss_error(cx);
+            }
 
             // Nor does what the conversation says of its own server go.
-            refuse(this, OTHER, Attempt::Action, cx);
-            this.moving_from = Some(id("theirs"));
+            refuse(this, Some("theirs"), Attempt::Action, cx);
             let refused = Event::SendFailed(message, id("a"), REFUSED.into());
             this.receive(&server(SERVER), refused, cx);
             let expected = Said {
@@ -509,7 +590,7 @@ fn other_server_in_scratch(cx: &mut TestAppContext) {
                 ..of_home(Attempt::Message, cx)
             };
             assert_eq!(said(this, cx), expected);
-            assert_eq!(this.moving_from, Some(id("theirs")));
+            assert!(is_moving(this));
             assert_eq!(this.thread_view.read(cx).typed(cx), "");
 
             // The message waits in the composer it was written in.
