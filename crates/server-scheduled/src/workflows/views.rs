@@ -33,6 +33,7 @@ use tern_server_threads::turns::intake::model_selection;
 
 use super::agent::RUNTIME_MODE;
 use super::agents::{self, Agents, Lock};
+use super::autonomy;
 use super::definitions::{self, views::template};
 use super::engine::{Engine, Template, Templates};
 use super::plan::{Ask, Choice, Each, Plan, PlanStep, Target, Transition};
@@ -474,6 +475,7 @@ pub(super) fn decision(output: &Value) -> Option<WorkflowDecision> {
         choice: text(&output["choice"]),
         reason: text(&output["reason"]),
         by: text(&output["by"]["label"]),
+        automatic: autonomy::setting_of(output).is_some(),
         at: text(&output["at"])?,
     })
 }

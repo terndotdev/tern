@@ -2553,6 +2553,11 @@ type server::ConfigStreamEvent (read) = one of tagged by "type" {
   }
   "other" and any other
 }
+type server::ConfirmPublishing (read and written) = one of {
+  "always"
+  "exceptDrafts"
+  "never"
+}
 type server::EnvironmentCapabilities (read) = {
   sideChats?: bool
   newThreadDefaults?: bool
@@ -2728,6 +2733,7 @@ type server::ServerSettings (read) = {
   snoozeLimitedThreads?: bool
   enableAgentMacAppAccess?: bool
   workflowsEnabled?: bool
+  workflowAutonomy?: server::WorkflowAutonomy | null (read by `setting`)
   providerInstances?: map<string, json>
   favorites?: array<server::ModelFavorite> | null
   modelOptionsByModel?: json | null
@@ -2749,6 +2755,7 @@ type server::SettingsPatch (written) = {
   snoozeLimitedThreads?: bool
   enableAgentMacAppAccess?: bool
   workflowsEnabled?: bool
+  workflowAutonomy?: server::WorkflowAutonomyPatch
   setModelFavorites?: array<server::FavoriteChange>
   setModelOptions?: array<shell::ModelSelection>
   mcpServers?: map<string, mcp::McpServerConfig | null>
@@ -2768,6 +2775,22 @@ type server::ThreadEnvMode (read and written) = one of {
 type server::UpdateSettingsInput (written) = {
   patch: server::SettingsPatch
   providerInstanceMutation?: json
+}
+type server::WorkflowAutonomy (read and written) = {
+  agentsStart?: bool (as read)
+  agentsStart: bool (as written)
+  triggersStart?: bool (as read)
+  triggersStart: bool (as written)
+  confirmPublishing?: server::ConfirmPublishing (as read)
+  confirmPublishing: server::ConfirmPublishing (as written)
+}
+type server::WorkflowAutonomyPatch (read and written) = {
+  agentsStart?: bool | null (as read)
+  agentsStart?: bool (as written)
+  triggersStart?: bool | null (as read)
+  triggersStart?: bool (as written)
+  confirmPublishing?: server::ConfirmPublishing | null (as read)
+  confirmPublishing?: server::ConfirmPublishing (as written)
 }
 type shell::ArchivedShellSnapshot (read) = {
   threads: array<shell::ThreadShell>
@@ -4034,6 +4057,8 @@ type workflow::WorkflowDecision (read and written) = {
   reason: string | null (as written)
   by?: string | null (as read)
   by: string | null (as written)
+  automatic?: bool (as read)
+  automatic: bool (as written)
   at: string
 }
 type workflow::WorkflowDecisionOutcome (read and written) = one of {

@@ -6,7 +6,7 @@
 //!   version does not know is refused rather than left out of what a person approves.
 //! - One operation publishes something, a pull request, and stands for the steps that have a person
 //!   confirm exactly that first ([`builtin::pull_request`]). A definition cannot leave the question
-//!   out or answer it.
+//!   out or answer it. Only the user's settings can ([`super::super::autonomy`]).
 //! - An agent's prompt is fixed words. What the run was started with and what earlier steps
 //!   produced is quoted after them, each in a tag, so whoever approves a definition reads all that
 //!   an agent is told besides the material it works on. Characters that show nothing of what they
@@ -324,6 +324,9 @@ struct PullRequestPart {
     title: Value,
     body: Option<Value>,
     base: Option<Value>,
+    /// Whether a new one is opened as a draft.
+    #[serde(default)]
+    draft: bool,
     #[serde(skip)]
     unconfirmed: Option<Value>,
 }
@@ -1056,7 +1059,7 @@ impl Compiler<'_> {
             ("body", words(&pull.body)?),
             ("base", words(&pull.base)?),
         ];
-        let steps = builtin::pull_request(id, &pull.changes, words, next, unconfirmed);
+        let steps = builtin::pull_request(id, &pull.changes, words, pull.draft, next, unconfirmed);
         Ok(steps.into())
     }
 

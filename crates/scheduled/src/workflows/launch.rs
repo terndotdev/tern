@@ -15,6 +15,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde_json::{Map, Value, json};
 use tern_protocol::ids::{ProjectId, WorkflowTriggerId};
 use tern_protocol::scheduled_task::Schedule;
+use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowDefinitionContent, WorkflowDefinitionStatus, WorkflowErrorReason, WorkflowInputKind,
@@ -34,7 +35,7 @@ pub struct Startable {
     template: WorkflowTemplate,
     /// The access modes of the steps each input names the agent of.
     modes: HashMap<String, BTreeSet<String>>,
-    /// Whether an agent may push or post without asking.
+    /// Whether a step may send something where others see it.
     publishes: bool,
 }
 
@@ -45,8 +46,8 @@ pub enum Unready {
     Gone,
     /// The server has no project, or no agent it can run now.
     NeedsProject,
-    /// Only a person starts it: it takes no schedule, or an agent may push or
-    /// post without asking, which a person confirms each time.
+    /// Only a person starts it: it takes no schedule, or a step may push or
+    /// post and the user has not let schedules start those.
     ManualOnly,
     Failed(Failure),
 }
@@ -68,7 +69,7 @@ fn worked(plan: &WorkflowPlan) -> impl Iterator<Item = (&WorkflowPlanStep, &str)
     agents.filter_map(|step| Some((step, step.access.as_ref()?.runtime_mode.as_deref()?)))
 }
 
-/// Whether an agent of `plan` may send something where others see it.
+/// Whether a step of `plan` may send something where others see it.
 fn publishes(plan: &WorkflowPlan) -> bool {
     let mut access = plan.steps.iter().filter_map(|step| step.access.as_ref());
     access.any(|access| access.publishes)
@@ -144,10 +145,11 @@ impl Startable {
         &self.template
     }
 
-    /// The same, unless the server would start none of it on a schedule.
-    pub fn on_schedule(self) -> Result<Self, Unready> {
+    /// The same, unless the server would start none of it on a schedule with
+    /// what the user lets workflows do.
+    pub fn on_schedule(self, autonomy: WorkflowAutonomy) -> Result<Self, Unready> {
         let takes = self.template.starts.contains(&WorkflowStartKind::Schedule);
-        match takes && !self.publishes {
+        match takes && (!self.publishes || autonomy.triggers_start) {
             true => Ok(self),
             false => Err(Unready::ManualOnly),
         }

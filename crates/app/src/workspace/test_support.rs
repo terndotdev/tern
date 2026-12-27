@@ -13,7 +13,7 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
-use tern_protocol::server::ServerSettings;
+use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
 use tern_scheduled_view::host::ScheduledState;
@@ -146,6 +146,7 @@ pub(super) fn receive_workflows(
 pub(super) fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
     let settings = ServerSettings {
         workflows_enabled: on,
+        workflow_autonomy: Some(WorkflowAutonomy::default()),
         ..ServerSettings::default()
     };
     workspace.update(cx, |this, cx| {

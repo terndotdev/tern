@@ -116,6 +116,7 @@ pub(super) fn decision() -> WorkflowDecision {
         choice: Some("second".into()),
         reason: None,
         by: Some("Another Mac".into()),
+        automatic: false,
         at: "2026-12-23T08:59:00Z".into(),
     }
 }

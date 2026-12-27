@@ -385,6 +385,14 @@ pub(super) static CONFIRM_QUESTIONS: &[Sentence] = &[
         "Update the pull request #{number} in {repository}?",
         "{repository}의 #{number} 풀 리퀘스트를 업데이트할까요?",
     ),
+    as_said(
+        "Open a draft pull request in {repository}?",
+        "{repository}에 초안 풀 리퀘스트를 열까요?",
+    ),
+    as_said(
+        "Update the draft pull request #{number} in {repository}?",
+        "{repository}의 #{number} 초안 풀 리퀘스트를 업데이트할까요?",
+    ),
 ];
 
 /// What the server itself says in a text of any workflow, of which there is more

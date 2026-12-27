@@ -601,6 +601,14 @@ fn a_pull_request_is_published_only_from_a_question_that_shows_all_of_it() {
     let confirmed = Some(&Source::output("open/confirm", ""));
     assert_eq!(reads(&plan, "open", "confirmed"), confirmed);
 
+    // It opens a draft when it says so, and a definition from before that keeps its plan.
+    assert_eq!(reads(&plan, "open/prepare", "draft"), None);
+    let mut content = publishing();
+    step(&mut content, "open")["with"]["draft"] = json!(true);
+    let plan = read(content).unwrap().plan;
+    let draft = Some(&Source::Value(json!(true)));
+    assert_eq!(reads(&plan, "open/prepare", "draft"), draft);
+
     // Not even a question of the definition's own, whose choice approves the changes, goes past it.
     let mut content = publishing();
     step(&mut content, "changes")["next"] = json!("decide");

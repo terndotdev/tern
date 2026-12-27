@@ -480,6 +480,7 @@ fn known_run(id: &WorkflowRunId, now: Timestamp) -> Option<WorkflowRunDetail> {
                     choice: Some("first".into()),
                     reason: None,
                     by: None,
+                    automatic: false,
                     at: iso(-300),
                 }),
                 ended_at: Some(iso(-300)),

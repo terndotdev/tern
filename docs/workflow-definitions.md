@@ -21,7 +21,7 @@ What this does not guard against is a program that can already write to the serv
 
 A run keeps the definition it started with, and its hash, in tern's column `tern_definition_json` of `workflow_runs`. It is written in the transaction that starts the run and reads the approval. The run builds its plan from that alone, so it goes on as it started, also after a restart, when the definition was changed, approved again or removed meanwhile. When what the run keeps no longer has its hash, the run pauses and says so.
 
-A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule, GitHub and an agent start only what publishes nothing, an agent also nothing above its own thread's mode, and a person can give steps other agents.
+A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule, GitHub and an agent start only what publishes nothing [unless the user lets them](#what-runs-without-a-person), an agent also nothing above its own thread's mode, and a person can give steps other agents.
 
 ## Publishing
 
@@ -30,8 +30,33 @@ One operation sends something where others see it: `pull-request.create`. Its de
 - **The question is part of the plan.** The compiler puts `<id>/prepare` and the question `<id>/confirm` before the step that publishes, and `Plan::validate` refuses a plan in which anything but a choice that approves something leads to a step of the server's own that publishes. So the steps a person approves the definition by, and the flow of each run, show the question before the step marked as publishing (`access.publishes`).
 - **What is confirmed is what goes out.** The answer keeps the draft: the repository, the branches, the title, the text, the commit and the tree of the worktree's files. It is refused when any file changed since the question was asked, and what is pushed is that tree, whatever happened in the worktree afterwards.
 - **Only a person starts it**, as [any workflow that publishes](#runs).
+- **Drafts.** With `"draft": true` a new pull request is opened as a draft. One that is open already stays what it is on GitHub. The question says whether it is about a draft.
 
 How it is pushed, and how a run waits for the checks and the review, is in [Pull requests a run publishes](server-orchestration.md#pull-requests-a-run-publishes).
+
+## What runs without a person
+
+The user can loosen what is above in Settings → Workflows (#1586), which is there while workflows are on. The server keeps it as `workflowAutonomy`, whose defaults are the strict rules:
+
+- **`agentsStart`** (off) lets the agent of a thread start and resume a workflow that publishes something. The modes of its thread are the limit all the same, for each agent's step.
+- **`triggersStart`** (off) lets schedules and GitHub triggers start one. A definition still has to say in `on` that they may.
+- **`confirmPublishing`** (`always`) says when a person confirms a pull request. With `exceptDrafts` a draft on GitHub goes out by itself, and with `never` any of them.
+
+What the engine makes of it is in `crates/server-scheduled/src/workflows/autonomy.rs`:
+
+- **What it never reaches.** Approving and removing definitions stays with a person. A draft starts nothing, whatever is set, and an answer to any other question is a person's.
+- **It counts when something happens**, not when it was saved. A schedule made while `triggersStart` was on skips its runs once it is off, saying why, and an agent that started a run may no longer resume it.
+- **A pull request the settings confirm** passes the same checks as one a person does: its files must be as they were read, and only the draft kept with the answer is pushed. With `exceptDrafts` it is also left alone when it is no draft any more by then.
+- **A person is asked after all** when one of these checks fails, when it could not be published and the run is resumed, or when the setting was made stricter before it went out. A question that is open already stays open.
+- **What is kept of it.** The answer names the setting and its value where another one names the person (`by`), and clients read `automatic` with the decision. So the run's page says of each pull request whether a person confirmed it, and on which client, or the settings did.
+
+Who may change it:
+
+- **A connection with both `settings:write` and `access:write`**, as for what lets agents into other apps (`crates/server-auth/src/scopes.rs`). One that may only start workflows and approve definitions may not, and [the remote listener](server.md#the-remote-listener) gives neither scope.
+- **No tool of an agent** changes it. Agents are told that the setting is there, so that they can tell the user.
+- **No file does.** The server follows `settings.json` as it changes on disk, so an agent that edits files could allow itself what only the user may. The setting is kept in `userdata/secrets` instead (`crates/server-store/src/settings/workflow_autonomy.rs`), the key in `settings.json` means nothing, and a backup does not carry it. What cannot be read there counts as the strict default.
+
+The limit is that of [the approval](#drafts-and-approval): an agent with full access to your account can write the server's folder and its database, and nothing the server checks holds against that.
 
 ## The file
 

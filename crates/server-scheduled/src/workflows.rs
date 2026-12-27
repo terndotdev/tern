@@ -24,13 +24,15 @@
 //! - An ask step puts a question to a person, and the run waits for the answer, which a restart
 //!   keeps; [`questions`] lists, answers and withdraws them.
 //! - What else a step needs done, such as reading what a run changed or publishing it as a pull
-//!   request that a person confirmed, is one of tern's own operations ([`builtin`]).
+//!   request that was confirmed, is one of tern's own operations ([`builtin`]).
 //! - A step can wait for something outside the server, such as that pull request's checks, for as
 //!   long as it takes ([`waits`]).
 //! - A template's saved inputs can start a run by themselves, every so often or at a time of day
 //!   ([`triggers`]).
 //! - The agent of a thread can start a run too, within what its thread may do. It is told when the
 //!   run ends or needs a person, and may pause, resume and cancel it ([`coordinators`]).
+//! - A person starts and confirms what publishes something, unless the user's settings let agents,
+//!   schedules or the run itself go on without one ([`autonomy`]).
 //! - Clients follow and act on runs over their connection: [`requests`] checks and carries out what
 //!   they ask, and the engine reads the records as they see them ([`engine::Engine::overview`],
 //!   [`detail`](engine::Engine::detail) and [`history`](engine::Engine::history)).
@@ -40,6 +42,7 @@
 
 pub mod agent;
 pub mod agents;
+pub mod autonomy;
 pub mod builtin;
 pub mod coordinators;
 pub mod definitions;

@@ -1,8 +1,9 @@
 //! The pull request a workflow opens from one of its worktrees, and what it then waits for.
 //!
-//! - A person confirms a [`Draft`] before anything is sent: the exact files, where they go and the
-//!   words with them. Only that is published ([`PullRequests::publish`]), whatever became of the
-//!   worktree since, and publishing it again changes nothing.
+//! - A person confirms a [`Draft`] before anything is sent, or the user's settings do in their
+//!   place: the exact files, where they go and the words with them. Only that is published
+//!   ([`PullRequests::publish`]), whatever became of the worktree since, and publishing it again
+//!   changes nothing.
 //! - A step that waits for the pull request's checks or for a review keeps a [`Watch`], from which
 //!   a server that starts again goes on. [`Watch::looked`] decides when that has come:
 //!   - The required checks count, and all of them when none is required. What they came to has to
@@ -60,6 +61,9 @@ pub struct Route {
     pub base: String,
     /// The branch's open pull request, which is then updated.
     pub number: Option<u64>,
+    /// Whether that one is a draft on GitHub, or a new one is opened as one.
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// What publishing a worktree comes to.
@@ -72,7 +76,7 @@ pub struct Planned {
     pub uncommitted: bool,
 }
 
-/// A pull request as a person confirms it.
+/// A pull request as it is confirmed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
@@ -145,11 +149,15 @@ impl Draft {
     /// What a person is asked before it is published.
     pub fn title(&self) -> String {
         let Route {
-            repository, number, ..
+            repository,
+            number,
+            draft,
+            ..
         } = &self.route;
+        let draft = if *draft { "draft " } else { "" };
         match number {
-            Some(number) => format!("Update the pull request #{number} in {repository}?"),
-            None => format!("Open a pull request in {repository}?"),
+            Some(number) => format!("Update the {draft}pull request #{number} in {repository}?"),
+            None => format!("Open a {draft}pull request in {repository}?"),
         }
     }
 
@@ -162,6 +170,7 @@ impl Draft {
             branch,
             base,
             number,
+            ..
         } = &self.route;
         let mut text = format!("From the branch {branch} into {base}.\n\nChanges: {size}.");
         if head != repository {
@@ -450,20 +459,24 @@ impl Watch {
 /// says why nothing more was sent, for a person, with what to do about it.
 pub trait PullRequests: Send + Sync + 'static {
     /// Where the branch of the worktree at `path` would be published with the commit and the tree
-    /// of `at`: into `base`, or else the branch it was started from. Sends nothing.
+    /// of `at`: into `base`, or else the branch it was started from. A new pull request is opened
+    /// as a `draft` or not, and an open one stays what it is. Sends nothing.
     fn plan<'a>(
         &'a self,
         path: &'a str,
         at: [&'a str; 2],
         base: Option<&'a str>,
+        draft: bool,
     ) -> Boxed<'a, Result<Planned, String>>;
 
     /// Publishes exactly the `draft` from the worktree at `path`: opens the pull request, or
-    /// updates the one the branch has. One that was published already stays as it is.
+    /// updates the one the branch has. One that was published already stays as it is, and with
+    /// `only_drafts`, so does one that is no draft on GitHub any more.
     fn publish<'a>(
         &'a self,
         path: &'a str,
         draft: &'a Draft,
+        only_drafts: bool,
     ) -> Boxed<'a, Result<Published, String>>;
 
     /// The pull request that `watch` is for, as it is now.

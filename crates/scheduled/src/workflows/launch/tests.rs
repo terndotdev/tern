@@ -235,14 +235,22 @@ fn an_edited_schedule_keeps_what_it_has_and_takes_the_version_of_now() {
 
 #[test]
 fn what_a_person_starts_each_time_takes_no_schedule() {
+    let strict = WorkflowAutonomy::default();
+    let triggers = WorkflowAutonomy {
+        triggers_start: true,
+        ..strict
+    };
     let startable = filled("custom/release-notes").startable;
-    assert_eq!(startable.clone().on_schedule(), Ok(startable.clone()));
+    let ready = startable.clone().on_schedule(strict);
+    assert_eq!(ready, Ok(startable.clone()));
     let publishes = Startable {
         publishes: true,
         ..startable.clone()
     };
-    assert_eq!(publishes.on_schedule(), Err(Unready::ManualOnly));
+    let refused = publishes.clone().on_schedule(strict);
+    assert_eq!(refused, Err(Unready::ManualOnly));
+    assert_eq!(publishes.clone().on_schedule(triggers), Ok(publishes));
     let mut manual = startable;
     manual.template.starts = vec![WorkflowStartKind::Manual];
-    assert_eq!(manual.on_schedule(), Err(Unready::ManualOnly));
+    assert_eq!(manual.on_schedule(triggers), Err(Unready::ManualOnly));
 }

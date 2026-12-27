@@ -48,7 +48,7 @@ use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
-use tern_scheduled_view::workflows::setting as workflows_setting;
+use tern_scheduled_view::workflows::setting::{self as workflows_setting, WorkflowItem};
 use tern_sidebar_view::settings::Item as SidebarItem;
 use tern_sidebar_view::text::t as sidebar_text;
 use tern_thread_panel_view::performance::PerformanceView;
@@ -75,6 +75,8 @@ enum Section {
     LocalServer,
     Performance,
     ScheduledTasks,
+    /// Only there while the server runs workflows ([`Section::offered`]).
+    Workflows,
     Providers,
     Skills,
     McpServers,
@@ -114,8 +116,9 @@ enum Item {
     /// The Usage limits section's settings, which `tern-providers-view`
     /// draws.
     Limits(LimitItem),
-    /// Whether the server runs workflows, which `tern-scheduled-view` draws.
-    Workflows,
+    /// Whether the server runs workflows, in Labs, and what they do without a
+    /// person, in their own section. `tern-scheduled-view` draws them.
+    Workflows(WorkflowItem),
     /// The Git CLI path, which `tern-git-view` draws.
     GitCli,
     PreventSleep,
@@ -150,7 +153,7 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 23] = [
+    const ALL: [Section; 24] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
@@ -165,6 +168,7 @@ impl Section {
         Section::LocalServer,
         Section::Performance,
         Section::ScheduledTasks,
+        Section::Workflows,
         Section::Providers,
         Section::Skills,
         Section::McpServers,
@@ -175,6 +179,13 @@ impl Section {
         Section::Shortcuts,
         Section::About,
     ];
+
+    /// The sections there are, in the list and for the search. How workflows
+    /// go shows only once the server runs them, which Labs turns on.
+    fn offered(workflows: bool) -> impl Iterator<Item = Section> {
+        let sections = Self::ALL.into_iter();
+        sections.filter(move |section| workflows || *section != Section::Workflows)
+    }
 
     fn title(self, cx: &App) -> &'static str {
         let t = t(cx);
@@ -193,6 +204,7 @@ impl Section {
             Section::LocalServer => t.section_local_server,
             Section::Performance => thread_panel_text(cx).section_performance,
             Section::ScheduledTasks => scheduled_text(cx).section,
+            Section::Workflows => workflows_setting::section(cx)[0],
             Section::Providers => providers_text(cx).providers.section,
             Section::Skills => custom_skills::text(cx).title,
             Section::McpServers => mcp_servers::text(cx).title,
@@ -222,6 +234,7 @@ impl Section {
             Section::LocalServer => Lucide::Server,
             Section::Performance => Lucide::Gauge,
             Section::ScheduledTasks => Lucide::CalendarClock,
+            Section::Workflows => Lucide::Workflow,
             Section::Providers => Lucide::Bot,
             Section::Skills => Lucide::BookOpen,
             Section::McpServers => Lucide::Plug,
@@ -251,6 +264,7 @@ impl Section {
             Section::LocalServer => t.section_local_server_help,
             Section::Performance => thread_panel_text(cx).section_performance_help,
             Section::ScheduledTasks => scheduled_text(cx).section_help,
+            Section::Workflows => workflows_setting::section(cx)[1],
             Section::Providers => providers_text(cx).providers.section_help,
             Section::Skills => custom_skills::text(cx).help,
             Section::McpServers => mcp_servers::text(cx).help,
@@ -307,6 +321,7 @@ impl Section {
             Section::LocalServer => vec![Item::NodePath],
             Section::Performance => Vec::new(),
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
+            Section::Workflows => WorkflowItem::AUTONOMY.map(Item::Workflows).to_vec(),
             Section::Providers => vec![
                 Item::Providers,
                 Item::ClaudeAccounts,
@@ -329,7 +344,7 @@ impl Section {
                 items
             }
             Section::UsageLimits => LimitItem::ALL.map(Item::Limits).to_vec(),
-            Section::Labs => vec![Item::Workflows],
+            Section::Labs => vec![Item::Workflows(WorkflowItem::Enabled)],
             Section::Shortcuts => (0..crate::keymap::SHORTCUTS.len())
                 .map(Item::Shortcut)
                 .collect(),
@@ -363,6 +378,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::NewThreads,
                 Section::SourceControl,
                 Section::ScheduledTasks,
+                Section::Workflows,
                 Section::Providers,
                 Section::Skills,
                 Section::McpServers,
@@ -376,13 +392,14 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
     ]
 }
 
-/// Every section with the texts the settings search finds it and each of
-/// its items by.
+/// The `sections` with the texts the settings search finds each and its items
+/// by.
 fn searchable<'a>(
+    sections: impl IntoIterator<Item = Section>,
     section_texts: impl Fn(Section) -> [&'a str; 2],
     item_texts: impl Fn(Item) -> Vec<&'a str>,
 ) -> Vec<Searchable<'a, Section, Item>> {
-    Section::ALL
+    sections
         .into_iter()
         .map(|section| Searchable {
             section,
@@ -427,7 +444,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Notifications(item) => item.texts(cx),
         Item::Devices(item) => item.texts(cx),
         Item::Limits(item) => item.texts(cx),
-        Item::Workflows => workflows_setting::texts(cx),
+        Item::Workflows(item) => item.texts(cx),
         Item::PreventSleep => [
             t.setting_sleep,
             t.setting_sleep_help,
@@ -573,7 +590,10 @@ impl SettingsPage {
                 .update(cx, |view, cx| view.relabel(window, cx));
             cx.notify();
         });
-        let server = cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify());
+        let server = cx.observe_global_in::<ServerSettingsShown>(window, |this, window, cx| {
+            this.leave_hidden_section(window, cx);
+            cx.notify();
+        });
         let usage_providers = cx.observe_global::<ProvidersShown>(|_, cx| cx.notify());
         let accounts = cx.observe_global::<AccountsShown>(|_, cx| cx.notify());
         let star = cx.new(|cx| {
@@ -756,6 +776,24 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// Goes to Labs, where workflows are turned on, from their section once it
+    /// is not there any more: they were turned off, or another server shows.
+    /// It stays there when the section comes back.
+    fn leave_hidden_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workflows = workspace::workflows_are_on(cx);
+        if Section::offered(workflows).any(|section| section == self.chosen) {
+            return;
+        }
+        self.chosen = Section::Labs;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        // A control that had the focus is gone, and Esc still has to reach the
+        // page.
+        let searching = self.search.focus_handle(cx).is_focused(window);
+        if !searching && self.focus_handle.contains_focused(window, cx) {
+            self.focus(window, cx);
+        }
+    }
+
     /// Stops recording a shortcut, leaving it as it was.
     fn cancel_recording(&self, cx: &mut App) {
         self.shortcuts
@@ -873,6 +911,7 @@ impl SettingsPage {
                         let current = shown == Some(section);
                         h_flex()
                             .id(section.title(cx))
+                            .debug_selector(|| format!("settings-section-{section:?}"))
                             .w_full()
                             .gap_2()
                             .px_3()
@@ -1055,8 +1094,9 @@ impl SettingsPage {
                     cx,
                 );
             }
-            Item::Workflows => {
+            Item::Workflows(item) => {
                 return workflows_setting::row(
+                    item,
                     server_settings(cx),
                     workspace::update_server_settings,
                     cx,
@@ -1181,6 +1221,7 @@ impl Render for SettingsPage {
         let query = self.search.read(cx).value().to_string();
         let shortcuts = self.shortcuts.read(cx).rows(cx);
         let searchable = searchable(
+            Section::offered(workspace::workflows_are_on(cx)),
             |section| [section.title(cx), section.help(cx)],
             |item| match item {
                 Item::Shortcut(index) => {
@@ -1410,7 +1451,8 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 mod tests {
     use super::{
         ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Modifiers,
-        Section, composer_settings, groups, is_search_slash, search, searchable, themes,
+        Section, ServerSettings, ServerSettingsShown, WorkflowItem, composer_settings, groups,
+        is_search_slash, search, searchable, themes, workspace,
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
@@ -1430,6 +1472,7 @@ mod tests {
         assert_eq!(holding, expected);
         // The search finds the setting only where the section lists it.
         let sections = searchable(
+            Section::ALL,
             |_| ["", ""],
             |item| match item {
                 XCODE => vec!["Xcode"],
@@ -1481,6 +1524,7 @@ mod tests {
             .zip(queries)
         {
             let sections = searchable(
+                Section::ALL,
                 |section| match section {
                     Section::Appearance => {
                         [strings.section_appearance, strings.section_appearance_help]
@@ -1514,6 +1558,7 @@ mod tests {
                 cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
                 assert!(super::groups(super::t(cx))[0].1.contains(&Section::Power));
                 let sections = searchable(
+                    Section::ALL,
                     |section| [section.title(cx), section.help(cx)],
                     |item| super::item_texts(item, cx).to_vec(),
                 );
@@ -1529,6 +1574,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn how_workflows_go_is_there_only_while_the_server_runs_them(cx: &mut TestAppContext) {
+        let saying = |on| {
+            Some(ServerSettings {
+                workflows_enabled: on,
+                ..ServerSettings::default()
+            })
+        };
+        // What the server does not say yet counts as off.
+        let servers = [(None, false), (saying(false), false), (saying(true), true)];
+        let confirms = [WorkflowItem::ConfirmPublishing];
+        for (locale, workflow, autonomy, draft) in [
+            (tern_l10n::Locale::English, "workflow", "autonomy", "draft"),
+            (tern_l10n::Locale::Korean, "워크플로우", "자율", "초안"),
+        ] {
+            for (server, runs) in servers.clone() {
+                cx.update(|cx| {
+                    cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                    cx.set_global(ServerSettingsShown(server));
+                    let sections = searchable(
+                        Section::offered(workspace::workflows_are_on(cx)),
+                        |section| [section.title(cx), section.help(cx)],
+                        |item| super::item_texts(item, cx).to_vec(),
+                    );
+                    let listed = search::find("", &sections).len();
+                    assert_eq!(listed, Section::ALL.len() - usize::from(!runs));
+                    let own = |items: &[WorkflowItem]| {
+                        let items = items.iter().copied().map(Item::Workflows).collect();
+                        runs.then_some((Section::Workflows, items))
+                    };
+                    let switch = vec![Item::Workflows(WorkflowItem::Enabled)];
+                    for (query, own, others) in [
+                        // The switch that turns them on is found either way.
+                        (
+                            workflow,
+                            own(&WorkflowItem::AUTONOMY),
+                            vec![(Section::Labs, switch)],
+                        ),
+                        (autonomy, own(&WorkflowItem::AUTONOMY), Vec::new()),
+                        (draft, own(&confirms), Vec::new()),
+                    ] {
+                        let expected: Vec<_> = own.into_iter().chain(others).collect();
+                        assert_eq!(search::find(query, &sections), expected, "{query}");
+                    }
+                });
+            }
+        }
+    }
+
+    #[gpui_kit::test]
     fn list_settings_search_finds_chat_in_both_languages(cx: &mut TestAppContext) {
         for (locale, queries) in [
             (
@@ -1540,6 +1634,7 @@ mod tests {
             cx.update(|cx| {
                 cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
                 let sections = searchable(
+                    Section::ALL,
                     |section| [section.title(cx), section.help(cx)],
                     |item| super::item_texts(item, cx).to_vec(),
                 );
@@ -1575,6 +1670,7 @@ mod tests {
             cx.update(|cx| {
                 cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
                 let sections = searchable(
+                    Section::ALL,
                     |section| [section.title(cx), section.help(cx)],
                     |item| super::item_texts(item, cx).to_vec(),
                 );
@@ -1604,6 +1700,7 @@ mod tests {
             cx.update(|cx| {
                 cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
                 let sections = searchable(
+                    Section::ALL,
                     |section| [section.title(cx), section.help(cx)],
                     |item| super::item_texts(item, cx).to_vec(),
                 );

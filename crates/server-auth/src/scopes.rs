@@ -252,7 +252,9 @@ fn settings_patch(patch: &Value) -> Vec<String> {
             "requireConnectDeviceApproval" | "enablePreviewTunnel" => access = true,
             // tern's own: it lets agents see and drive another app's window, so it is a change
             // of access as well as of settings.
-            "enableAgentMacAppAccess" => (settings, access) = (true, true),
+            // So does the other: it lets agents and schedules start what others see, and has it
+            // sent without a person confirming it.
+            "enableAgentMacAppAccess" | "workflowAutonomy" => (settings, access) = (true, true),
             "providers" | "providerInstances" | "usageLimitSources" | "textGenerators"
             | "secretProviders" | "mcpServers" => providers = true,
             // tern's own: a hook runs any command on this machine in every agent session, so it
@@ -431,6 +433,19 @@ mod tests {
             missing("server.updateSettings", Some(&patch), &settings),
             Some(ACCESS_WRITE.into())
         );
+    }
+
+    #[test]
+    fn letting_workflows_publish_by_themselves_is_a_change_of_access() {
+        let patch = json!({ "patch": { "workflowAutonomy": { "agentsStart": true } } });
+        let check = |scopes: &[&str]| missing("server.updateSettings", Some(&patch), &held(scopes));
+        // Not for whoever may only start workflows and approve their definitions.
+        assert_eq!(
+            check(&[ORCHESTRATION_READ, ORCHESTRATION_OPERATE]),
+            Some(SETTINGS_WRITE.into())
+        );
+        assert_eq!(check(&[SETTINGS_WRITE]), Some(ACCESS_WRITE.into()));
+        assert_eq!(check(&[SETTINGS_WRITE, ACCESS_WRITE]), None);
     }
 
     #[test]

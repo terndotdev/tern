@@ -2,8 +2,9 @@
 //! coordinator.
 //!
 //! - An agent starts and resumes a run only within what its own thread may do, as that stands in
-//!   the transaction that changes the run: no step works in a mode above the thread's, and none
-//!   sends something where others see it, which is for a person to start.
+//!   the transaction that changes the run: no step works in a mode above the thread's. None sends
+//!   something where others see it either, which is for a person to start, unless the user lets
+//!   agents do that too ([`super::autonomy`]).
 //! - It pauses, resumes and cancels only the runs its thread started. It goes on with none that a
 //!   person paused, and never decides a question ([`super::questions`]).
 //! - A run's coordinator is kept in upstream's `workflow_run_references`, as a thread the run leads
@@ -21,6 +22,7 @@ use std::time::Duration;
 
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
+use tern_protocol::server::WorkflowAutonomy;
 use tern_server_mcp::ThreadCaller;
 use tern_server_threads::threads::{Threads, watches};
 use tern_server_threads::turns::intake::Limit;
@@ -76,7 +78,7 @@ pub enum Refused {
         asked: String,
         limit: String,
     },
-    /// The workflow sends something where others see it.
+    /// The workflow sends something where others see it, which the user does not let agents start.
     Publishes {
         workflow: String,
     },
@@ -110,7 +112,8 @@ impl fmt::Display for Refused {
             Self::Publishes { workflow } => write!(
                 f,
                 "The {workflow} workflow can send something where others see it, so only a person \
-                 starts or resumes it. Ask the user to do it on the Workflows page."
+                 starts or resumes it. Ask the user to do it on the Workflows page. Only they can \
+                 let agents do it too, in tern's settings."
             ),
             Self::NotItsRun { run_id } => write!(
                 f,
@@ -147,14 +150,16 @@ pub(super) fn modes(step: &PlanStep, input: &Value) -> (String, String) {
     )
 }
 
-/// Checks that an agent whose modes are `limit` may have a run of `plan` carried out.
+/// Checks that an agent whose modes are `limit` may have a run of `plan` carried out, with what the
+/// user lets agents do.
 pub(super) fn within(
     plan: &Plan,
     workflow: &str,
     input: &Value,
     limit: &Limit,
+    autonomy: WorkflowAutonomy,
 ) -> Result<(), Refused> {
-    if plan.publishes() {
+    if plan.publishes() && !autonomy.agents_start {
         return Err(Refused::Publishes {
             workflow: workflow.to_owned(),
         });
@@ -449,8 +454,8 @@ pub(super) fn told(
 
 impl Engine {
     /// Starts a run for `by`, which is told how it goes, as [`start`](Self::start) does for a
-    /// person. Checked in the transaction that starts it, since what the thread may do can change
-    /// while this waits.
+    /// person. Checked in the transaction that starts it, since what the thread and agents at all may
+    /// do can change while this waits.
     pub async fn start_for(
         self: &Arc<Self>,
         run: NewRun,
@@ -462,9 +467,10 @@ impl Engine {
         let template = self.template(&run.workflow, run.version).await?;
         template.startable(Start::Manual)?;
         let plan = template.plan(&run.input)?;
+        let engine = self.clone();
         let start = move |transaction: &Transaction<'_>, at: &str| {
             let limit = by.limit(transaction)?;
-            within(&plan, &run.workflow, &run.input, &limit)?;
+            within(&plan, &run.workflow, &run.input, &limit, engine.autonomy())?;
             let (mut run, started) = store::start_run(transaction, &run, at)?;
             if started {
                 link(transaction, &run.summary.id, by.thread_id(), at)?;
@@ -516,7 +522,8 @@ impl Engine {
                 return Err(Refused::PausedByPerson { run_id: id }.into());
             }
             let plan = engine.plan(&run)?;
-            within(&plan, &run.summary.workflow, &run.input, &limit)?;
+            let workflow = &run.summary.workflow;
+            within(&plan, workflow, &run.input, &limit, engine.autonomy())?;
             Ok(store::resume(transaction, &id, None, at)?)
         };
         let resumed = self.changed(resume).await?;

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tern_protocol::server::PreventSleep;
+use tern_protocol::server::{PreventSleep, WorkflowAutonomy};
 use tern_protocol::usage::UsageModelPrices;
 use tokio::sync::broadcast;
 
@@ -34,6 +34,7 @@ mod shadows;
 pub use shadows::CodexShadowHome;
 mod source_control;
 mod usage_prices;
+pub mod workflow_autonomy;
 
 const DEFAULTS: &str = include_str!("baseline/settings-defaults.json");
 const TEXT_GENERATION: &str = include_str!("baseline/text-generation.json");
@@ -63,6 +64,7 @@ const APPLIED: &[&str] = &[
     "defaultRuntimeMode",
     "defaultThreadEnvMode",
     new_thread_defaults::ENFORCE_FOR_AGENTS,
+    workflow_autonomy::SETTING,
 ];
 /// The keys of `APPLIED` that are booleans written as they come (`device.configure` writes them).
 const FLAGS: &[&str] = &[
@@ -176,6 +178,12 @@ impl Settings {
             new_thread_defaults::ENFORCE_FOR_AGENTS.to_owned(),
             json!(false),
         );
+        // Also tern's own. Its presence tells clients that this server can let workflows go further
+        // by themselves.
+        defaults.insert(
+            workflow_autonomy::SETTING.to_owned(),
+            json!(WorkflowAutonomy::default()),
+        );
         let secrets_dir = secrets::dir(path.parent().unwrap_or(Path::new(".")));
         let mut file = read(&path);
         let settings = Arc::new(Self {
@@ -269,6 +277,7 @@ impl Settings {
     fn effective(&self, file: &Map<String, Value>) -> Value {
         let mut settings = self.file_settings(file);
         self.project_shadows(&mut settings);
+        settings[workflow_autonomy::SETTING] = json!(workflow_autonomy::kept(&self.secrets_dir));
         settings
     }
 
@@ -285,6 +294,8 @@ impl Settings {
         if serde_json::from_value::<PreventSleep>(settings["preventSleep"].clone()).is_err() {
             settings["preventSleep"] = json!(PreventSleep::Off);
         }
+        // What the file says of it means nothing.
+        settings[workflow_autonomy::SETTING] = json!(WorkflowAutonomy::default());
         idle_compaction(file, &mut settings);
         source_control::normalize_writing(&mut settings);
         usage_prices::normalize(&mut settings);
@@ -567,10 +578,21 @@ impl Settings {
         let (stored, mut changes) = settings_secrets::persist(&current, &Value::Object(file));
         let (stored, mcp_changes) = settings_secrets::persist_mcp(&current, &stored);
         changes.extend(mcp_changes);
+        let autonomy = patch
+            .get(workflow_autonomy::SETTING)
+            .map(|patch| {
+                workflow_autonomy::changed(workflow_autonomy::kept(&self.secrets_dir), patch)
+            })
+            .transpose()
+            .map_err(|cause| invalid(&cause))?;
+        changes.extend(autonomy.map(workflow_autonomy::keeping));
         let Value::Object(file) = stored else {
             unreachable!("settings stay an object")
         };
-        let settings = self.effective(&file);
+        let mut settings = self.effective(&file);
+        if let Some(autonomy) = autonomy {
+            settings[workflow_autonomy::SETTING] = json!(autonomy);
+        }
         self.save(&file, &changes)
             .map_err(|(operation, cause)| self.error(operation, Some(cause), None))?;
         self.publish(settings.clone());

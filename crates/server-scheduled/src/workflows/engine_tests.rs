@@ -71,6 +71,8 @@ struct Fake {
     /// What each look at what a step waits for finds, in order, and the looks there were.
     finds: Mutex<VecDeque<Result<Seen, Unread>>>,
     looks: Mutex<Vec<Watch>>,
+    /// What was changed since it was read, of all that an answer approves.
+    changed: Mutex<Option<&'static str>>,
 }
 
 impl Fake {
@@ -189,7 +191,8 @@ impl Executor for Fake {
     }
 
     fn unchanged(&self, _run_id: String, _approved: Value) -> Boxed<Result<(), String>> {
-        Box::pin(async { Ok(()) })
+        let changed = self.changed.lock().unwrap().map(str::to_owned);
+        Box::pin(async move { changed.map_or(Ok(()), Err) })
     }
 
     fn look(&self, watch: Watch) -> Boxed<Result<Seen, Unread>> {

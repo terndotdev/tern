@@ -18,8 +18,9 @@
 //! - A skipped occurrence is recorded with why ([`Skipped`]).
 //! - A definition says whether a schedule may start it at all ([`Start::Schedule`]).
 //! - [`github`] has the triggers that look for issues and pull requests on GitHub instead.
-//! - A plan that publishes something ([`super::plan::Plan::publishes`]) is never scheduled, since
-//!   a person confirms each start of one.
+//! - A plan that publishes something ([`super::plan::Plan::publishes`]) is not scheduled, since a
+//!   person confirms each start of one, unless the user lets triggers start those too
+//!   ([`super::autonomy`]). When they no longer do, its occurrences are skipped.
 //!
 //! The record is a row of upstream's `workflow_triggers` with a column of tern's own beside the
 //! next occurrence. A row without that column is one of T3 Code's and is left alone.
@@ -265,7 +266,7 @@ impl Skip {
 pub enum TriggerError {
     /// The template does not take it, or the records could not be read or saved.
     Engine(EngineError),
-    /// A person confirms each start of a workflow that publishes something.
+    /// A person confirms each start of a workflow that publishes something, as the user has it.
     Publishes {
         workflow: String,
     },
@@ -286,8 +287,9 @@ impl fmt::Display for TriggerError {
             Self::Engine(error) => error.fmt(f),
             Self::Publishes { workflow } => write!(
                 f,
-                "The {workflow} workflow publishes something, so a person has to confirm each of \
-                 its runs, and it cannot start by itself. Start it yourself instead."
+                "The {workflow} workflow publishes something, so a person has to start each of its \
+                 runs. Start it yourself, or let schedules and GitHub start such workflows in \
+                 tern's settings."
             ),
             Self::Schedule => f.write_str(
                 "A workflow runs at an interval of a minute to a year, or at a time of day. Pick \
@@ -695,7 +697,7 @@ impl Engine {
     }
 
     /// The template of what the trigger starts. `Err` unless this tern has it, and it may start so,
-    /// takes the inputs and publishes nothing.
+    /// takes the inputs and publishes nothing that the user does not let triggers start.
     async fn schedulable(&self, configuration: &Configuration) -> Result<Template, TriggerError> {
         let template = self
             .template(&configuration.workflow, configuration.template_version)
@@ -710,7 +712,7 @@ impl Engine {
                 template.plan(&template.about(configuration.input.clone(), "Issue"))?
             }
         };
-        if plan.publishes() {
+        if plan.publishes() && !self.autonomy().triggers_start {
             return Err(TriggerError::Publishes {
                 workflow: configuration.workflow.clone(),
             });

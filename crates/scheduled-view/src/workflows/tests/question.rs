@@ -66,6 +66,7 @@ fn elsewhere(choice: &str) -> WorkflowDecision {
         choice: Some(choice.into()),
         reason: None,
         by: Some("Another Mac".into()),
+        automatic: false,
         at: Timestamp::now().to_string(),
     }
 }

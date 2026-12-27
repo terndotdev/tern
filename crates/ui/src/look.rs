@@ -922,7 +922,7 @@ pub fn picker<T: Copy + PartialEq + 'static>(
     id: impl Into<ElementId>,
     options: Vec<(T, SharedString)>,
     current: T,
-    choose: fn(T, &mut App),
+    choose: impl Fn(T, &mut App) + Clone + 'static,
 ) -> AnyElement {
     let label = options
         .iter()
@@ -936,7 +936,7 @@ pub fn picker<T: Copy + PartialEq + 'static>(
         .dropdown_caret(true)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             options.iter().fold(menu, |menu, (value, label)| {
-                let value = *value;
+                let (value, choose) = (*value, choose.clone());
                 menu.item(
                     PopupMenuItem::new(label.clone())
                         .checked(value == current)

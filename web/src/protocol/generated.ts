@@ -1514,6 +1514,7 @@ export type search$ThreadSearchMatch = {
 
 export type server$AuthStatus = "authenticated" | "unauthenticated" | "unknown" | string;
 export type server$ConfigStreamEvent = ({ "type": "snapshot"; } & ({ "config": server$ServerConfig; })) | ({ "type": "providerStatuses"; } & ({ "payload": server$ProvidersPayload; })) | ({ "type": "settingsUpdated"; } & ({ "payload": server$SettingsPayload; })) | { "type": "other" | string; };
+export type server$ConfirmPublishing = "always" | "exceptDrafts" | "never";
 export type server$EnvironmentCapabilities = {
   "sideChats"?: boolean;
   "newThreadDefaults"?: boolean;
@@ -1660,6 +1661,7 @@ export type server$ServerSettings = {
   "snoozeLimitedThreads"?: boolean;
   "enableAgentMacAppAccess"?: boolean;
   "workflowsEnabled"?: boolean;
+  "workflowAutonomy"?: server$WorkflowAutonomy | null;
   "providerInstances"?: Record<string, JsonValue>;
   "favorites"?: Array<server$ModelFavorite> | null;
   "modelOptionsByModel"?: JsonValue | null;
@@ -1679,6 +1681,7 @@ export type server$SettingsPatch = {
   "snoozeLimitedThreads"?: boolean;
   "enableAgentMacAppAccess"?: boolean;
   "workflowsEnabled"?: boolean;
+  "workflowAutonomy"?: server$WorkflowAutonomyPatch;
   "setModelFavorites"?: Array<server$FavoriteChange>;
   "setModelOptions"?: Array<shell$ModelSelection>;
   "mcpServers"?: Record<string, mcp$McpServerConfig | null>;
@@ -1690,6 +1693,16 @@ export type server$ThreadEnvMode = "local" | "worktree" | "unknown";
 export type server$UpdateSettingsInput = {
   "patch": server$SettingsPatch;
   "providerInstanceMutation"?: JsonValue;
+};
+export type server$WorkflowAutonomy = {
+  "agentsStart": boolean;
+  "triggersStart": boolean;
+  "confirmPublishing": server$ConfirmPublishing;
+};
+export type server$WorkflowAutonomyPatch = {
+  "agentsStart"?: boolean;
+  "triggersStart"?: boolean;
+  "confirmPublishing"?: server$ConfirmPublishing;
 };
 
 export type shell$ArchivedShellSnapshot = { "threads": Array<shell$ThreadShell>; };
@@ -2532,6 +2545,7 @@ export type workflow$WorkflowDecision = {
   "choice": string | null;
   "reason": string | null;
   "by": string | null;
+  "automatic": boolean;
   "at": string;
 };
 export type workflow$WorkflowDecisionOutcome = "answered" | "withdrawn" | "expired" | "unknown";

@@ -1,6 +1,7 @@
 //! Runs that publish a pull request, over the connection: what a person sees before they confirm
-//! it, what reaches the remote and a GitHub of the test's own once they did, and that its checks
-//! are waited for across a restart. The remote is a folder, and no request leaves this computer.
+//! it, what reaches the remote and a GitHub of the test's own once they or their settings did, and
+//! that its checks are waited for across a restart. The remote is a folder, and no request leaves
+//! this computer.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -22,6 +23,8 @@ struct Hub {
     wrote: Mutex<Vec<(String, Value)>>,
     /// The conclusion of the pull request's required check, once it has one.
     check: Mutex<Option<&'static str>>,
+    /// Whether someone said that the pull request is no draft any more, if it was one.
+    ready: Mutex<bool>,
 }
 
 impl Hub {
@@ -75,6 +78,7 @@ impl Hub {
             "number": 7, "url": "https://example.test/acme/demo/pull/7", "state": "OPEN",
             "title": opened["title"], "baseRefName": opened["base"], "headRefName": branch,
             "headRefOid": self.has(branch).ok(), "isCrossRepository": false,
+            "isDraft": opened["draft"] == true && !*locked(&self.ready),
             "headRepository": { "nameWithOwner": "acme/demo" },
             "headRepositoryOwner": { "login": "acme" },
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": contexts } } }] },
@@ -98,6 +102,7 @@ async fn cloned(root: &Path) -> TestResult<(Server, Arc<Hub>, GitHub)> {
         remote: root.join("원격 저장소.git"),
         wrote: Mutex::default(),
         check: Mutex::default(),
+        ready: Mutex::default(),
     });
     let answers = hub.clone();
     let (host, github) = loopback(move |asked| answers.about(asked)).await?;
@@ -171,13 +176,12 @@ fn answer_to(question: &WorkflowQuestion, choice: &str) -> Value {
     })
 }
 
-/// Has the agent of a new run fix the crash, and returns the run with the question it comes to and
-/// the folder of its worktree.
-async fn built(
+/// Has the agent of a new run fix the crash, and returns the run and the folder of its worktree.
+async fn fixed(
     server: &mut Server,
     desk: &mut Socket,
     workflow: &str,
-) -> TestResult<(String, WorkflowQuestion, PathBuf)> {
+) -> TestResult<(String, PathBuf)> {
     let begin = start(workflow, "k", input());
     let made: WorkflowStartResult = success(&call(desk, 3, "workflows.start", &begin).await?)?;
     let run = made.run_id.as_str().to_owned();
@@ -188,8 +192,37 @@ async fn built(
     let words = json!({ "title": "Fix the crash", "description": "It `crashed` on start." });
     turn.answer(&format!("Fixed.\n\n```json\n{words}\n```"))
         .await?;
+    Ok((run, folder))
+}
+
+/// The same, with the question the run then comes to.
+async fn built(
+    server: &mut Server,
+    desk: &mut Socket,
+    workflow: &str,
+) -> TestResult<(String, WorkflowQuestion, PathBuf)> {
+    let (run, folder) = fixed(server, desk, workflow).await?;
     let question = asked(desk, 4).await?;
     Ok((run, question, folder))
+}
+
+/// Has what the first step of `content` opened be updated by a step `update`.
+fn updated(content: &mut Value) {
+    content["steps"][2]["next"] = json!("again");
+    let steps = content["steps"].as_array_mut();
+    steps.into_iter().for_each(|steps| {
+        steps.truncate(3);
+        steps.extend([
+            json!({
+                "id": "again", "do": "worktree-changes", "with": { "step": "build" },
+                "next": "update",
+            }),
+            json!({
+                "id": "update", "do": "pull-request.create",
+                "with": { "changes": "again", "title": "Fix the crash on start" },
+            }),
+        ]);
+    });
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -200,25 +233,7 @@ async fn a_pull_request_is_published_as_a_person_confirmed_it() -> TestResult {
 
     // Before anyone approves it, the plan says which steps publish, and that a question comes
     // before each.
-    let saved = approved(&mut desk, |content| {
-        // What it opened gets another title.
-        content["steps"][2]["next"] = json!("again");
-        let steps = content["steps"].as_array_mut();
-        steps.into_iter().for_each(|steps| {
-            steps.truncate(3);
-            steps.extend([
-                json!({
-                    "id": "again", "do": "worktree-changes", "with": { "step": "build" },
-                    "next": "update",
-                }),
-                json!({
-                    "id": "update", "do": "pull-request.create",
-                    "with": { "changes": "again", "title": "Fix the crash on start" },
-                }),
-            ]);
-        });
-    });
-    let saved = saved.await?;
+    let saved = approved(&mut desk, updated).await?;
     let shown = saved.draft.ok_or("no draft")?;
     let publishes = |step: &&WorkflowPlanStep| {
         let access = step.access.as_ref();
@@ -345,6 +360,73 @@ async fn nothing_goes_out_that_nobody_confirmed() -> TestResult {
     // The work is still in its worktree.
     let left = std::fs::read_to_string(folder.join("app.txt"))?;
     assert_eq!(left, "It works.\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drafts_go_out_unasked_once_the_user_lets_them_and_nothing_else_does() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (mut server, hub, _) = cloned(root.path()).await?;
+    let (mut desk, _) = server.client("Desk", &[READ, OPERATE]).await?;
+    let allow = json!({ "patch": { "workflowAutonomy": { "confirmPublishing": "exceptDrafts" } } });
+    // Whoever may start workflows and approve them may not have them publish by themselves.
+    let refused = call(&mut desk, 20, "server.updateSettings", &allow).await?;
+    let lacked = &refused["cause"][0]["error"]["requiredPermission"];
+    assert_eq!(lacked, "settings:write", "{refused}");
+    let owner = ["settings:write", "access:write"];
+    let (mut owner, _) = server.client("Owner", &owner).await?;
+    let changed = call(&mut owner, 1, "server.updateSettings", &allow).await?;
+    let now = &changed["value"]["workflowAutonomy"];
+    assert_eq!(now["confirmPublishing"], "exceptDrafts", "{changed}");
+
+    // The first one is opened as a draft, and by the second it is one no longer.
+    let saved = approved(&mut desk, |content| {
+        updated(content);
+        content["steps"][2]["with"]["draft"] = json!(true);
+        let check = json!({ "id": "check", "ask": {
+            "title": "Ready?", "choices": [{ "value": "yes", "next": "again" }],
+        } });
+        content["steps"][2]["next"] = json!("check");
+        content["steps"]
+            .as_array_mut()
+            .into_iter()
+            .for_each(|steps| steps.push(check.clone()));
+    });
+    let saved = saved.await?;
+    let (run, folder) = fixed(&mut server, &mut desk, &saved.definition.workflow).await?;
+    let question = asked(&mut desk, 5).await?;
+    assert_eq!(question.title, "Ready?");
+    let branch = said(&folder, &["branch", "--show-current"])?;
+    let request = json!({
+        "base": "main", "head": branch, "title": "Fix the crash",
+        "body": "It `crashed` on start.", "maintainer_can_modify": true, "draft": true,
+    });
+    assert_eq!(*locked(&hub.wrote), [("/pulls".to_owned(), request)]);
+    let changed = format!("{branch}:app.txt");
+    assert_eq!(hub.said(&["show", &changed])?, "It works.");
+
+    *locked(&hub.ready) = true;
+    let yes = answer_to(&question, "yes");
+    success::<WorkflowDecision>(&call(&mut desk, 6, "workflows.answer", &yes).await?)?;
+    let asks = asked(&mut desk, 7).await?;
+    assert!(
+        asks.title.starts_with("Update the pull request #7 in "),
+        "{}",
+        asks.title
+    );
+    assert_eq!(locked(&hub.wrote).len(), 1);
+
+    // Everyone who follows the run reads that no person confirmed the first one.
+    let all = |now: &WorkflowRunDetail| now.steps.iter().any(|step| step.name == "update/confirm");
+    let detail = run_is(&mut desk, 8, &run, all).await?;
+    let decided = |name: &str| {
+        let mut steps = detail.steps.iter();
+        steps.find(|step| step.name == name)?.decision.as_ref()
+    };
+    let first = decided("open/confirm").ok_or("no decision")?;
+    assert!(first.automatic && first.by.is_none(), "{first:?}");
+    let second = decided("check").ok_or("no decision")?;
+    assert!(!second.automatic && second.by.is_some(), "{second:?}");
     Ok(())
 }
 

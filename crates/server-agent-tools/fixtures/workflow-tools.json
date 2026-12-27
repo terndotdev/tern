@@ -95,7 +95,7 @@
   {
     "name": "start_workflow",
     "title": "Start a workflow run",
-    "description": "Starts a run of one of tern's workflows or of an approved definition, when the user asked for one. This thread is the run's coordinator: tern tells it here, by itself, when the run ends, needs a person's decision, or is paused by a failure. So go on with other work or end your turn, and never poll or wait for it. A run whose agents would work in a mode above this thread's, or that can publish something, is refused: a person starts it on the Workflows page.",
+    "description": "Starts a run of one of tern's workflows or of an approved definition, when the user asked for one. This thread is the run's coordinator: tern tells it here, by itself, when the run ends, needs a person's decision, or is paused by a failure. So go on with other work or end your turn, and never poll or wait for it. A run whose agents would work in a mode above this thread's is refused, and so is one that can publish something unless the user lets agents start those in tern's settings, which no tool changes: a person starts it on the Workflows page.",
     "inputSchema": {
       "type": "object",
       "properties": {

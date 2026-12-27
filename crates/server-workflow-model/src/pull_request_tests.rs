@@ -14,6 +14,11 @@ fn the_app_has_words_for_all_that_is_asked() {
         branch: "tern/build".to_owned(),
         base: "main".to_owned(),
         number,
+        draft: false,
+    };
+    let as_draft = |number| Route {
+        draft: true,
+        ..route("acme/demo", number)
     };
     let asked = |route: Route, body: &str, size: &str, commits: &[String]| {
         let draft = Draft::new(["build", "c1", "t1"], route, "Fix it", body).unwrap();
@@ -34,6 +39,8 @@ fn the_app_has_words_for_all_that_is_asked() {
         ),
         asked(route("acme/demo", None), "", "nothing changed", &[]),
         asked(route("acme/demo", Some(7)), "", "nothing changed", &[]),
+        asked(as_draft(None), "", "nothing changed", &[]),
+        asked(as_draft(Some(7)), "", "nothing changed", &[]),
     ];
     let known: serde_json::Value = serde_json::from_str(CONFIRM).unwrap();
     assert_eq!(serde_json::to_value(all).unwrap(), known["asked"]);
@@ -296,6 +303,7 @@ fn a_person_is_asked_about_all_that_others_will_see() {
         branch: "tern/build".to_owned(),
         base: "main".to_owned(),
         number: None,
+        draft: false,
     };
     let of = |route: Route, title: &str, body: &str| {
         Draft::new(["build", "c1", "t1"], route, title, body)
@@ -317,8 +325,10 @@ fn a_person_is_asked_about_all_that_others_will_see() {
     ] {
         assert!(text.contains(said), "{said}: {text}");
     }
-    // What was approved is the same once it was kept.
-    let kept = serde_json::to_value(&draft).unwrap();
+    // What was approved is the same once it was kept, also by a tern that opened no drafts.
+    let mut kept = serde_json::to_value(&draft).unwrap();
+    assert_eq!(kept["draft"], false);
+    kept.as_object_mut().unwrap().remove("draft");
     assert_eq!(serde_json::from_value::<Draft>(kept).unwrap(), draft);
 
     let known = Route {

@@ -1,5 +1,4 @@
-//! The pull requests workflows publish from their worktrees, each as a person confirmed it
-//! ([`Draft`]).
+//! The pull requests workflows publish from their worktrees, each as it was confirmed ([`Draft`]).
 //!
 //! - What is pushed is the commit with exactly the confirmed files, by its id. What an agent or a
 //!   person did in the worktree since is not in it. When some of the files were not committed, tern
@@ -34,11 +33,16 @@ impl PullRequests for Vcs {
         path: &'a str,
         [commit, tree]: [&'a str; 2],
         base: Option<&'a str>,
+        draft: bool,
     ) -> Boxed<'a, Result<Planned, String>> {
         Box::pin(async move {
             let (branch, to) = self.git_actions.place(path).await?;
             let plan = self.pull_of(path, &branch, &to).await?;
-            let existing = plan.writer.existing().await.map_err(|error| read(&error))?;
+            let existing = plan.writer.existing_or_draft().await;
+            let (existing, draft) = match existing.map_err(|error| read(&error))? {
+                Some((pull, is_draft)) => (Some(pull), is_draft),
+                None => (None, draft),
+            };
             let current = existing
                 .as_ref()
                 .and_then(|pull| pull["baseBranch"].as_str());
@@ -72,6 +76,7 @@ impl PullRequests for Vcs {
                 branch: to.branch,
                 base: base.to_owned(),
                 number: existing.and_then(|pull| pull["number"].as_u64()),
+                draft,
             };
             let committed = self.git_actions.resolved(path, commit, "^{tree}").await?;
             Ok(Planned {
@@ -86,6 +91,7 @@ impl PullRequests for Vcs {
         &'a self,
         path: &'a str,
         draft: &'a Draft,
+        only_drafts: bool,
     ) -> Boxed<'a, Result<Published, String>> {
         Box::pin(async move {
             let actions = &self.git_actions;
@@ -101,7 +107,8 @@ impl PullRequests for Vcs {
                     to.branch
                 ));
             }
-            let existing = pull.existing().await.map_err(|error| read(&error))?;
+            let existing = pull.existing_or_draft().await;
+            let (existing, is_draft) = existing.map_err(|error| read(&error))?.unzip();
             let number = existing.as_ref().and_then(|pull| pull["number"].as_u64());
             match (route.number, &existing) {
                 (Some(confirmed), _) if number != Some(confirmed) => {
@@ -116,6 +123,13 @@ impl PullRequests for Vcs {
                         "someone opened the pull request #{} for the branch since it was \
                          confirmed. Nothing was published.",
                         other["number"]
+                    ));
+                }
+                (_, Some(ready)) if only_drafts && is_draft == Some(false) => {
+                    return Err(format!(
+                        "the pull request #{} is no draft any more, so a person has to confirm it. \
+                         Nothing was published.",
+                        ready["number"]
                     ));
                 }
                 _ => {}

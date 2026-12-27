@@ -17,6 +17,7 @@ use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
+use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread};
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
@@ -48,6 +49,7 @@ struct Fake {
     /// The threads agents started, on a server that says them.
     coordination: Option<Coordination>,
     on: bool,
+    autonomy: WorkflowAutonomy,
     /// What the page asked of the app beside its runs.
     asked: Vec<String>,
     /// Whether the app's model picker is open.
@@ -92,6 +94,10 @@ impl Host for FakeHost {
 
     fn is_on(&self, cx: &App) -> bool {
         self.0.read(cx).on
+    }
+
+    fn autonomy(&self, cx: &App) -> WorkflowAutonomy {
+        self.0.read(cx).autonomy
     }
 
     fn open_setting(&self, _: &mut Window, cx: &mut App) {
@@ -319,6 +325,7 @@ impl<'a> Shown<'a> {
                 workflows,
                 coordination: None,
                 on: true,
+                autonomy: WorkflowAutonomy::default(),
                 asked: Vec::new(),
                 picker_open: false,
                 sent: Vec::new(),

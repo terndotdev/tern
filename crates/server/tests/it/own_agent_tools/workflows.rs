@@ -409,7 +409,7 @@ async fn an_agent_starts_and_acts_on_runs_only_within_its_thread() -> TestResult
     // Sending something is for a person to start, whatever the thread may do.
     let (mut free, _works) = server.working("free").await?;
     let sends = start("custom/sends", &topic);
-    let (code, message) = refuses(&mut free, "start_workflow", sends).await?;
+    let (code, message) = refuses(&mut free, "start_workflow", sends.clone()).await?;
     assert_eq!(code, "capability_denied", "{message}");
     assert!(message.contains("only a person"), "{message}");
     assert!(server.own.workflows.store().unfinished()?.is_empty());
@@ -427,6 +427,26 @@ async fn an_agent_starts_and_acts_on_runs_only_within_its_thread() -> TestResult
         let runs = success(&runs)["runs"].as_array().map(Vec::len);
         assert_eq!(runs, Some(seen));
     }
+
+    // Unless the user lets agents do it too, and then only as far as the thread itself may go.
+    let allowed = json!({ "patch": { "workflowAutonomy": { "agentsStart": true } } });
+    let allowed = server.own.settings.update(&allowed).await;
+    allowed.map_err(|error| error.to_string())?;
+    let started = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let started = free.invoke("start_workflow", sends.clone(), &[]).await?;
+            if started["result"]["isError"] == false {
+                return TestResult::Ok(started);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let run = success(&started.await??)["runId"].clone();
+    let (code, _) = refuses(&mut reader, "start_workflow", sends).await?;
+    assert_eq!(code, "runtime_mode_escalation_denied");
+    let cancel = json!({ "runId": run, "action": "cancel" });
+    success(&free.invoke("control_workflow_run", cancel, &[]).await?);
+
     for (action, leaves) in [
         ("pause", &["paused"][..]),
         // As far as its step has come.
