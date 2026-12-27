@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use tern_server_bridge::RpcError;
 
 use crate::AdapterError;
+use crate::error::{PREVIOUS_TURN_ACTIVE, RunningTurn};
 use crate::failure::{ProviderFailureInput, make_provider_failure};
 
 /// What an adapter error can be caused by: another tagged error, or an adapter's own.
@@ -140,6 +141,15 @@ pub fn protocol_with(
         fields,
         cause,
     )
+}
+
+/// `ProviderAdapterProtocolError` of a turn that cannot start while `active` runs. The error names
+/// that turn, as upstream's does not, so the server can end one whose run is already over
+/// ([`AdapterError::running_turn`]).
+pub fn previous_turn_active(driver: &str, detail: String, active: &RunningTurn) -> Tagged {
+    let mut error = protocol_with(driver, detail, Some(PREVIOUS_TURN_ACTIVE), None);
+    error.fields.insert("activeTurn".into(), json!(active));
+    error
 }
 
 /// `ProviderCompactionUnsupportedError`.

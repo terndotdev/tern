@@ -1,5 +1,6 @@
 //! `ProviderAdapterV2Error` as the seam carries it.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tern_server_bridge::{CallError, RpcError};
 
@@ -11,6 +12,32 @@ pub const SESSION_STOPPED: &str = "ProviderAdapterSessionStoppedError";
 pub const THREAD_IN_USE: &str = "ProviderAdapterThreadInUseError";
 /// `ProviderMcpSignInError`: an MCP server's sign-in failed, with its own fields.
 pub const MCP_SIGN_IN: &str = "ProviderMcpSignInError";
+
+/// The reason of a `ProviderAdapterProtocolError` that refuses a turn while another still runs.
+pub const PREVIOUS_TURN_ACTIVE: &str = "previous_turn_active";
+
+/// The turn an adapter still runs when it refuses another
+/// ([`previous_turn_active`](crate::adapter_error::previous_turn_active)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningTurn {
+    pub provider_turn_id: String,
+    /// The run it was started for, and the attempt of that run.
+    pub run_id: String,
+    pub attempt_id: String,
+}
+
+impl RunningTurn {
+    /// The turn `provider_turn_id`, started with `input`.
+    pub fn started_with(provider_turn_id: &str, input: &Value) -> Self {
+        let id = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
+        Self {
+            provider_turn_id: provider_turn_id.to_owned(),
+            run_id: id("runId"),
+            attempt_id: id("attemptId"),
+        }
+    }
+}
 
 /// Why an adapter gave no answer. Its text is what upstream's error says, so what tern stores
 /// and shows of a failure matches upstream's.
@@ -43,6 +70,15 @@ impl AdapterError {
     /// The `_tag` of upstream's error the failure is.
     pub fn tag(&self) -> Option<&str> {
         self.data()?.get("_tag")?.as_str()
+    }
+
+    /// The turn that kept this one from starting, when that is why it failed.
+    pub fn running_turn(&self) -> Option<RunningTurn> {
+        let cause = self.data()?.get("cause")?;
+        if cause["reason"] != PREVIOUS_TURN_ACTIVE {
+            return None;
+        }
+        RunningTurn::deserialize(&cause["activeTurn"]).ok()
     }
 
     /// What the failure's causes say, outermost first: the text each encoded cause carries (the

@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use crate::error::PREVIOUS_TURN_ACTIVE;
 use crate::js::safe_integer;
 
 /// `ContextHandoffBudgetError`'s message.
@@ -40,7 +41,7 @@ fn category_of(tag: &str) -> Option<(&'static str, &'static str)> {
 /// `PROVIDER_FAILURE_REASONS`.
 fn reason_of(reason: &str) -> Option<&'static str> {
     match reason {
-        "previous_turn_active" => Some("the previous turn is still running"),
+        PREVIOUS_TURN_ACTIVE => Some("the previous turn is still running"),
         "attachment_unreadable" => Some("an attachment could not be read"),
         _ => None,
     }
