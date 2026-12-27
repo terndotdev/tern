@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tern_server_acp_antigravity::local::{gemini_home, user_home};
+pub(super) use tern_server_acp_antigravity::local_auth::GOOGLE_TOKEN_FILES;
 use tern_server_acp_antigravity::profile::AuthConfig;
 use tern_server_paths::programs;
 use tern_server_provider::instance_environment::{expand_home_path, merge_instance_environment};
@@ -97,12 +98,6 @@ pub(crate) fn instance_directories(state_dir: &Path, instance_id: &str) -> (Path
         state_dir.join("antigravity-tmp").join(&key[..12]),
     )
 }
-
-pub(super) const GOOGLE_TOKEN_FILES: [&str; 3] = [
-    "antigravity-oauth-token",
-    "antigravity-oauth-token-unified",
-    "antigravity-oauth-token-unified-session",
-];
 
 pub(super) enum GoogleStorage {
     Single(PathBuf),

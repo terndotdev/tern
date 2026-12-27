@@ -197,8 +197,10 @@ async fn signed_in(core: &Core, snapshot: &ManagedSnapshot) -> Option<String> {
     let current = snapshot.get();
     if !core.managed() && current["enabled"] == true && current["installed"] == true {
         let auth = core.read_local_auth().await;
-        *lock(&core.local_auth) = auth;
-        core.publish();
+        if !core.sign_in_decided_by_user() {
+            core.update_local_account(auth);
+            core.publish();
+        }
     }
     if !usable(&snapshot.get()) {
         return None;

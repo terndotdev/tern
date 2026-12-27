@@ -162,3 +162,72 @@ async fn instances_on_the_users_agy_share_its_sign_in_and_managed_ones_do_not() 
         binding("one", "existing").await
     );
 }
+
+/// A client that leaves Settings open gets changes through the ordinary
+/// snapshot subscription, without asking for a manual provider refresh.
+#[tokio::test]
+async fn follows_external_account_switch_and_sign_out_in_either_store() {
+    for system_store in [false, true] {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = scratch.path().join("mock-keyring");
+        let reader: KeychainReader = Arc::new({
+            let store = store.clone();
+            move || {
+                tokio::fs::read_to_string(store.clone())
+                    .map(Result::ok)
+                    .boxed()
+            }
+        });
+        // The fake CLI and server read the same store. Only file mode gets
+        // a token under the CLI's own profile.
+        let (script, keychain) = if system_store {
+            let entry = format!("token = {}\ndef signed_in():", json!(store));
+            (FAKE_AGY.replace("def signed_in():", &entry), Some(reader))
+        } else {
+            (FAKE_AGY.to_owned(), None)
+        };
+        let fixture = Fixture::with_store(&script, &json!({}), keychain);
+        let path = if system_store { store } else { token(&fixture) };
+        let switch = |email: Option<&str>| {
+            if let Some(email) = email {
+                let record = json!({
+                    "token": {"refresh_token": "fake"}, "id_token_email": email
+                });
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, record.to_string()).unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+            if system_store {
+                assert!(!token(&fixture).exists());
+            }
+        };
+        fixture.host.background.report("fixture", 1, &json!({
+            "clientId": "fixture", "visible": true, "focused": true, "recentlyInteracted": false,
+            "scopes": [{"type": "provider-status"}],
+        })).unwrap();
+        let instance = existing(&fixture).await;
+        let snapshot = instance.snapshot();
+        switch(Some("first@example.invalid"));
+        snapshot.start();
+        let loaded = async |email: &str| {
+            until(snapshot, |row| {
+                row["auth"]["email"] == email
+                    && !model_slugs(row).is_empty()
+                    && row["usageLimits"]["windows"].is_array()
+            })
+            .await;
+        };
+        loaded("first@example.invalid").await;
+        switch(Some("second@example.invalid"));
+        loaded("second@example.invalid").await;
+        switch(None);
+        let out = until(snapshot, |row| row["auth"]["status"] == "unauthenticated").await;
+        assert!(out["auth"].get("email").is_none());
+        assert!(out.get("usageLimits").is_none());
+        assert!(model_slugs(&out).is_empty());
+        assert_eq!(fixture.count("acp:session/new"), 2);
+        instance.close();
+        snapshot.close();
+    }
+}

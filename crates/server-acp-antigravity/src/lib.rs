@@ -21,6 +21,7 @@
 //! - [`auth`]: the sign-in link agy prints, which fails a session's start as "sign in first".
 //! - [`login`]: `agy acp --login`, which signs a profile in with a code a person pastes back.
 //! - [`local`]: the instance's settings, and the existing mode's `agy acp`.
+//! - [`local_auth`]: the existing CLI account in the system store or a file.
 //! - [`profile`]: a managed instance's private profile, environment and browser helper.
 //! - [`setup`]: the runtimes the provider registry starts for itself.
 //! - [`host`]: what the flavor asks of the provider registry and tells it.
@@ -34,6 +35,7 @@ pub mod edit_location;
 mod flavor;
 pub mod host;
 pub mod local;
+pub mod local_auth;
 pub mod login;
 pub mod native;
 pub mod payload;

@@ -35,6 +35,7 @@ pub(crate) mod signin;
 pub(crate) mod status;
 mod text;
 pub(crate) mod usage;
+mod watch;
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -251,6 +252,7 @@ impl Driver for AntigravityDriver {
             let _ = core.auth.set(Arc::downgrade(&auth));
             lock(&shared.cores).insert(input.instance_id.clone(), Arc::downgrade(&core));
             limits::follow(&core, &snapshot);
+            watch::follow(&core);
             Ok(Arc::new(AntigravityInstance {
                 core,
                 snapshot,
@@ -682,13 +684,7 @@ impl Core {
         // that started agy too would try the sign-in twice, and one that reset the load would
         // make it drop the models it loads.
         if !self.sign_in_decided_by_user() {
-            let signed_in = auth.authenticated;
-            *lock(&self.local_auth) = auth;
-            if signed_in {
-                catalog::trigger_initial(self);
-            } else {
-                lock(&self.latch).reset();
-            }
+            self.update_local_account(auth);
         }
         Probe::Ready {
             version,

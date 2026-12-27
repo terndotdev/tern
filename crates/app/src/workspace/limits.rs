@@ -278,8 +278,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The connected servers on this Mac with the Google instances each runs
-    /// through the local `agy` CLI, whose sign-in is this Mac's.
+    /// Older servers leave existing-CLI sign-in to the desktop. Servers
+    /// that sign agy in themselves watch their own store and profile.
     fn local_google(&self) -> impl Iterator<Item = (&Server, &ServerProvider)> {
         self.servers
             .iter()
@@ -289,7 +289,9 @@ impl Workspace {
             })
             .filter_map(|(_, server)| Some((server, server.config.as_ref()?)))
             .flat_map(|(server, config)| {
-                provider_settings::local_google(config).map(move |provider| (server, provider))
+                provider_settings::local_google(config)
+                    .filter(|provider| !provider_settings::signs_in_through_server(provider))
+                    .map(move |provider| (server, provider))
             })
     }
 
@@ -446,9 +448,7 @@ pub(super) fn watch_claude_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
     })
 }
 
-/// Looks every couple of seconds at `agy`'s Keychain sign-in on this Mac
-/// while a connected local server has Google on in local CLI mode, and tells
-/// the workspace when the signed-in Google account changes.
+/// Compatibility for older local servers with no existing-CLI sign-in support.
 pub(super) fn watch_google_sign_in(cx: &mut Context<Workspace>) -> Task<()> {
     use tern_providers::google_accounts::{self, Cli, SignInWatch};
     cx.spawn(async move |this, cx| {

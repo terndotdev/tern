@@ -130,11 +130,94 @@ fn hide_browser(folder: &Path, env: &mut HashMap<String, String>) -> std::io::Re
     Ok(())
 }
 
-/// On Windows a system program opens the page, which nothing here stands in for: it opens on this
-/// computer too, beside the link tern shows.
-#[cfg(not(unix))]
+/// Windows launches the browser through the system, outside PATH. Ask agy
+/// for its headless handoff just for this child. Leave its storage flags
+/// alone so the normal CLI and the status probe still use the same store.
+#[cfg(windows)]
+fn hide_browser(_folder: &Path, env: &mut HashMap<String, String>) -> std::io::Result<()> {
+    headless(env);
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn headless(env: &mut HashMap<String, String>) {
+    if !env.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("SSH_CONNECTION") && !value.trim().is_empty()
+    }) {
+        env.retain(|name, _| !name.eq_ignore_ascii_case("SSH_CONNECTION"));
+        env.insert("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into());
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn hide_browser(_folder: &Path, _env: &mut HashMap<String, String>) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn headless_login_preserves_the_connection_and_storage_choice() {
+        let mut env = HashMap::from([("Ssh_Connection".into(), " ".into())]);
+        headless(&mut env);
+        assert_eq!(env.len(), 1);
+        assert!(!env["SSH_CONNECTION"].is_empty());
+        let mut existing = HashMap::from([
+            ("ssh_connection".into(), "existing".into()),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "true".into()),
+        ]);
+        let before = existing.clone();
+        headless(&mut existing);
+        assert_eq!(existing, before);
+    }
+
+    #[tokio::test]
+    async fn only_the_client_opens_the_headless_login_link() {
+        let scratch = tempfile::tempdir().unwrap();
+        let script = r#"#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:] != ["acp", "--login"]:
+    sys.exit(2)
+if not os.environ.get("SSH_CONNECTION"):
+    with open("opened", "a") as f:
+        f.write("server\n")
+print("https://accounts.google.com/sign-in", flush=True)
+sys.exit(0 if input() == "fake" else 1)
+"#;
+        let agy = tern_server_stand_ins::write(scratch.path(), "fake agy", script).unwrap();
+        let mut env = HashMap::new();
+        for key in ["PATH", "SystemRoot"] {
+            if let Ok(value) = std::env::var(key) {
+                env.insert(key.to_owned(), value);
+            }
+        }
+        // Exercise the Windows handoff on Unix too.
+        #[cfg(not(windows))]
+        headless(&mut env);
+        let launch = LoginLaunch {
+            command: &agy,
+            args: &["acp".into()],
+            env,
+            cwd: scratch.path(),
+        };
+        let (submit, answer) = oneshot::channel();
+        let mut submit = Some(submit);
+        let mut opens = 0;
+        let result = login(launch, answer, |_| {
+            opens += 1;
+            submit
+                .take()
+                .is_some_and(|send| send.send("fake".into()).is_ok())
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(15), result)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(opens, 1);
+        assert!(!scratch.path().join("opened").exists());
+    }
 }
 
 #[cfg(all(test, unix))]

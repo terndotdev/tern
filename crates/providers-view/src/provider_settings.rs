@@ -15,6 +15,7 @@ pub mod accounts;
 mod add_account;
 mod claude_install;
 mod local_acp;
+mod login;
 mod navigation;
 mod order;
 mod registrations;
@@ -97,6 +98,10 @@ pub struct ProvidersView {
     credentials: HashMap<String, Entity<InputState>>,
     /// The step [`Self::credentials`] belong to.
     credentials_for: Option<String>,
+    /// The external terminal found on this computer, if any.
+    launcher: Option<login::Terminal>,
+    /// A local terminal can outlive the connection that opened it.
+    logins: HashMap<String, login::Attempt>,
     /// What the user types into a sign-in's terminal.
     terminal: Entity<InputState>,
     /// Instances with a step on its way, whose controls wait for it.
@@ -159,7 +164,19 @@ impl ProvidersView {
             this.terminal
                 .update(cx, |input, cx| input.set_placeholder(typing, window, cx));
         }));
+        let terminal_search = cx.background_spawn(async { login::Terminal::find() });
+        cx.spawn(async move |this, cx| {
+            if let Some(launcher) = terminal_search.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.launcher = Some(launcher);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         let mut view = Self {
+            launcher: None,
+            logins: HashMap::new(),
             paths,
             filled: Default::default(),
             checks: Default::default(),
@@ -275,6 +292,7 @@ impl ProvidersView {
         let Some(answer) = answer else {
             return;
         };
+        self.logins.remove(&instance);
         self.busy.insert(instance.clone());
         self.errors.remove(&instance);
         cx.notify();
@@ -372,33 +390,12 @@ impl ProvidersView {
         }
     }
 
-    /// Runs the service's own sign-in in Terminal, with the binary the user
-    /// set.
-    #[cfg(target_os = "macos")]
-    fn run_login(&self, service: Service, binary: Option<String>) {
-        // Terminal runs on this Mac.
-        let shell = tern_providers::shell::Shell::Posix;
-        let Some(command) = settings::login_command(service, binary.as_deref(), shell) else {
-            return;
-        };
-        let script = std::env::temp_dir().join(format!("tern-{}-login.command", service.driver()));
-        let body = format!("#!/bin/zsh -l\n{command}\n");
-        if std::fs::write(&script, body).is_err() {
-            return;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
-        }
-        let _ = std::process::Command::new("open").arg(&script).spawn();
-    }
-
     fn act(
         &mut self,
         service: Service,
         instance: String,
         action: AccountAction,
+        local_server: Option<&AccountServer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -430,14 +427,9 @@ impl ProvidersView {
                 }
             }
             AccountAction::SignOut => self.confirm_sign_out(service, instance, window, cx),
-            // Claude signs in from here, in a terminal on the server, as
-            // adding an account does.
-            AccountAction::RunLogin if service == Service::Claude => host::add_claude_account(cx),
             AccountAction::RunLogin => {
-                #[cfg(target_os = "macos")]
-                {
-                    let binary = shown(cx).and_then(|state| saved_path(&state, service));
-                    self.run_login(service, binary);
+                if let Some(server) = local_server {
+                    self.run_login(server, service, &instance, cx);
                 }
             }
             AccountAction::OpenDocs(url) => {
@@ -704,7 +696,12 @@ impl ProvidersView {
         let driver = driver_of(state, &id, service);
         let enabled = settings::is_enabled(saved, &driver);
         let setup = state.setup.get(&id).cloned().unwrap_or_default();
-        let busy = self.busy.contains(&id) || !state.connected;
+        if provider.and_then(account_usage::signed_in).is_some() {
+            self.logins.remove(&id);
+        }
+        let busy = self.busy.contains(&id)
+            || self.logins.get(&id).is_some_and(login::Attempt::pending)
+            || !state.connected;
         let handle = reorder.as_ref().map(|row| row.handle(&title, cx));
         let theme = cx.theme();
         let pt = pt(cx);
@@ -1024,15 +1021,7 @@ impl ProvidersView {
                 );
             }
             rows.push(self.account_row(
-                service,
-                &id,
-                provider,
-                &setup,
-                enabled,
-                state.local,
-                busy,
-                window,
-                cx,
+                service, &id, provider, &setup, enabled, state, busy, window, cx,
             ));
             let registrations = (service == Service::Codex)
                 .then(|| registrations::saved(state, &id))
@@ -1069,7 +1058,11 @@ impl ProvidersView {
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
-        let error = self.errors.get(&id).cloned();
+        let error = self
+            .errors
+            .get(&id)
+            .cloned()
+            .or_else(|| self.logins.get(&id)?.error.clone());
         let theme = cx.theme();
         let card = v_flex()
             .w_full()
@@ -1553,41 +1546,32 @@ impl ProvidersView {
         provider: &ServerProvider,
         setup: &SetupState,
         enabled: bool,
-        local: bool,
+        state: &ProvidersState,
         busy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pt = pt(cx);
-        let cli_login = can_launch_cli_login(service, local);
+        let cli_login = login::offered(state, service, provider, self.launcher.is_some());
         let account = settings::account(service, provider, setup.auth.as_ref(), enabled, cli_login);
         // Claude's sign-in waits while an account is being added, which runs it.
         let busy = busy || (service == Service::Claude && host::claude_add_shown(cx).is_some());
-        let state = shown(cx);
-        let saved_binary = state.as_ref().and_then(|state| saved_path(state, service));
-        if let Some(state) = state.as_ref().filter(|_| {
-            service == Service::Claude
-                && tern_providers::claude_install::offered(
-                    provider,
-                    enabled,
-                    saved_binary.as_deref(),
-                )
-        }) {
+        let saved_binary = settings::binary_path(state.saved.get(instance));
+        if service == Service::Claude
+            && tern_providers::claude_install::offered(provider, enabled, saved_binary.as_deref())
+        {
             return claude_install::account_row(state, cx);
         }
-        let registrations = state
-            .as_ref()
-            .filter(|_| service == Service::Codex)
-            .and_then(|state| registrations::saved(state, instance))
+        let registrations = (service == Service::Codex)
+            .then(|| registrations::saved(state, instance))
+            .flatten()
             .filter(|(_, accounts)| !accounts.is_empty());
         let identity_in_list = match service {
             Service::Google => true,
             Service::Codex => {
                 registrations.is_some_and(|(_, saved)| saved.iter().any(|account| account.active))
                     || (account_usage::signed_in(provider).is_some()
-                        && state.as_ref().is_some_and(|state| {
-                            settings::codex_mode(state.saved.get(instance)) == CodexMode::Existing
-                        }))
+                        && settings::codex_mode(state.saved.get(instance)) == CodexMode::Existing)
             }
             Service::Claude => false,
         };
@@ -1634,10 +1618,7 @@ impl ProvidersView {
             AccountLine::EnterCredentials => help_text(pt.enter_credentials, cx),
             AccountLine::SignIn
                 if service == Service::Google
-                    && settings::runs_own_agy(
-                        state.as_ref().and_then(|state| state.saved.get(instance)),
-                        Some(provider),
-                    ) =>
+                    && settings::runs_own_agy(state.saved.get(instance), Some(provider)) =>
             {
                 help_text(pt.sign_in_own_agy, cx)
             }
@@ -1649,9 +1630,10 @@ impl ProvidersView {
                 help_text(pt.sign_in_in_app, cx)
             }
             AccountLine::SignInWithCli => {
-                let shell = state.as_ref().map(|state| state.shell).unwrap_or_default();
-                let command = settings::login_command(service, saved_binary.as_deref(), shell)
-                    .unwrap_or_default();
+                let shell = state.shell;
+                let binary = settings::run_binary(state.saved.get(instance), Some(provider));
+                let command =
+                    settings::login_command(service, binary.as_deref(), shell).unwrap_or_default();
                 help_text(&(pt.sign_in_with_cli)(&command), cx)
             }
             // Without a path the user set, the install's row shows instead.
@@ -1667,8 +1649,17 @@ impl ProvidersView {
                 let instance = instance.to_owned();
                 let act = cx.listener({
                     let action = action.clone();
+                    let server = (action == AccountAction::RunLogin)
+                        .then(|| AccountServer::local_agent(state, Some(&instance)));
                     move |this, _, window, cx| {
-                        this.act(service, instance.clone(), action.clone(), window, cx)
+                        this.act(
+                            service,
+                            instance.clone(),
+                            action.clone(),
+                            server.as_ref(),
+                            window,
+                            cx,
+                        )
                     }
                 });
                 let button = match action {
@@ -1735,6 +1726,20 @@ impl ProvidersView {
                     .into_any_element()
             }));
         let mut extra: Vec<AnyElement> = Vec::new();
+        if state.local
+            && service == Service::Google
+            && self.launcher.is_none()
+            && enabled
+            && provider.installed
+            && matches!(account.line, AccountLine::SignIn)
+            && settings::runs_own_agy(state.saved.get(instance), Some(provider))
+        {
+            let binary = settings::run_binary(state.saved.get(instance), Some(provider));
+            if let Some(command) = settings::login_command(service, binary.as_deref(), state.shell)
+            {
+                extra.push(help_text(&(pt.sign_in_with_cli)(&command), cx));
+            }
+        }
         if let Some(AuthInteraction::Credentials { id, fields }) = &account.step {
             extra.push(self.credentials_form(service, instance, id, fields, busy, window, cx));
         }
@@ -2145,6 +2150,8 @@ fn driver_mark(driver: &str, cx: &App) -> AnyElement {
 
 impl Render for ProvidersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.logins
+            .retain(|_, attempt| attempt.server.current(cx).is_some());
         let state = shown(cx);
         self.render_navigation(state.as_ref(), window, cx)
     }
@@ -2231,10 +2238,6 @@ fn driver_of(state: &ProvidersState, instance: &str, service: Service) -> String
         })
         .unwrap_or(service.driver())
         .to_owned()
-}
-
-fn can_launch_cli_login(service: Service, local: bool) -> bool {
-    local && (service == Service::Claude || cfg!(target_os = "macos"))
 }
 
 fn saved_path(state: &ProvidersState, service: Service) -> Option<String> {
@@ -2411,28 +2414,4 @@ fn saved_account_row(index: usize, grip: Option<Stateful<Div>>, content: Div, cx
         })
         .children(grip)
         .child(content)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tern_providers::shell::Shell;
-
-    #[::core::prelude::v1::test]
-    fn external_terminal_is_only_offered_when_the_launch_adapter_exists() {
-        assert!(can_launch_cli_login(Service::Claude, true));
-        for service in [Service::Claude, Service::Codex, Service::Google] {
-            assert!(!can_launch_cli_login(service, false));
-        }
-        for service in [Service::Codex, Service::Google] {
-            assert_eq!(
-                can_launch_cli_login(service, true),
-                cfg!(target_os = "macos")
-            );
-            let command =
-                settings::login_command(service, Some("/opt/fake tools/provider"), Shell::Posix)
-                    .expect("the CLI fallback has a command");
-            assert!(command.starts_with("'/opt/fake tools/provider' "));
-        }
-    }
 }

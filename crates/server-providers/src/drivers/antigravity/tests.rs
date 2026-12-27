@@ -138,6 +138,10 @@ impl Fixture {
 
     /// One whose `agy` runs `script`.
     fn running(script: &str, settings: &Value) -> Self {
+        Self::with_store(script, settings, None)
+    }
+
+    fn with_store(script: &str, settings: &Value, keychain: Option<KeychainReader>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let host = crate::testing::host(dir.path(), settings).unwrap();
         let [bin, helper] = ["bin", "helper"].map(|name| dir.path().join(name));
@@ -153,7 +157,7 @@ impl Fixture {
                     program: helper,
                     args: Vec::new(),
                 },
-                keychain: None,
+                keychain,
                 client_version: "0.1.13".into(),
             },
         );
@@ -213,7 +217,12 @@ impl Fixture {
     async fn named_instance(&self, id: &str, config: Value) -> Arc<dyn Instance> {
         let bin = self.dir.path().join("bin");
         let mut environment = crate::testing::environment(&bin, &self.home()).unwrap();
-        environment.insert("TERN_KEYCHAIN".to_owned(), "off".to_owned());
+        if self.driver.shared.options.keychain.is_none() {
+            environment.insert("TERN_KEYCHAIN".to_owned(), "off".to_owned());
+        } else {
+            // Only the injected stand-in can be reached. The process keeps TERN_KEYCHAIN=off.
+            environment.remove("TERN_KEYCHAIN");
+        }
         let environment: Vec<Value> = environment
             .iter()
             .map(|(name, value)| json!({ "name": name, "value": value }))

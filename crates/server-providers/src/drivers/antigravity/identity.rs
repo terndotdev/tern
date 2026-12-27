@@ -8,13 +8,12 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
+use tern_server_acp_antigravity::local_auth::MAX_STORE_BYTES;
 use tern_server_paths::access::{self, Identity};
 
 use super::sessions::Failure;
 use super::settings::GOOGLE_TOKEN_FILES;
 use super::{Core, lock};
-
-pub(super) const MAX_STORE_BYTES: u64 = 1024 * 1024;
 
 /// A file as it was when it was read.
 #[derive(Clone, PartialEq, Eq)]

@@ -482,20 +482,21 @@ async fn load_local(core: &Arc<Core>, epoch: Option<u64>) -> Result<bool, Failur
     let retry = epoch.is_none();
     let epoch = epoch.unwrap_or_else(|| lock(&core.latch).epoch);
     let auth = core.read_local_auth_as(retry).await;
+    if lock(&core.latch).epoch != epoch {
+        return Ok(true);
+    }
     if !auth.authenticated {
         *lock(&core.local_auth) = auth;
         lock(&core.latch).reset();
         core.clear_account();
         return Ok(false);
     }
-    if lock(&core.latch).epoch != epoch {
-        return Ok(true);
-    }
     *lock(&core.local_auth) = auth;
     let mut disposable = disposable(core, None).await?;
     let started = disposable.start().await;
     if let Err(Failure::Acp(error)) = &started
         && is_antigravity_sign_in_required_error(error)
+        && lock(&core.latch).epoch == epoch
     {
         core.local_signed_out();
     }

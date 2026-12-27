@@ -890,3 +890,48 @@ fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) 
     publish_overview(visual, &state);
     check(visual, &[]);
 }
+
+#[gpui_kit::test]
+fn a_terminal_action_expires_when_the_server_or_configured_cli_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut state = ProvidersState {
+            connected: true,
+            local: true,
+            origin: "fake-local".into(),
+            providers: Some(tern_providers::testing::providers()),
+            ..Default::default()
+        };
+        for service in [Service::Codex, Service::Google] {
+            let id = service.driver();
+            state.saved.insert(
+                id.into(),
+                serde_json::json!({
+                    "driver": id, "config": {"binaryPath": "first"}
+                }),
+            );
+            ProvidersShown::publish(state.clone(), cx);
+            let target = |cx: &App| {
+                AccountServer::local_agent(
+                    cx.global::<ProvidersShown>().0.as_ref().unwrap(),
+                    Some(id),
+                )
+            };
+            let old = target(cx);
+            assert!(old.current(cx).is_some());
+            state.saved[id]["config"]["binaryPath"] = "second".into();
+            ProvidersShown::publish(state.clone(), cx);
+            assert!(old.current(cx).is_none());
+            let current = target(cx);
+            ProvidersShown::publish(
+                ProvidersState {
+                    local: false,
+                    origin: "fake-remote".into(),
+                    ..state.clone()
+                },
+                cx,
+            );
+            assert!(current.current(cx).is_none());
+            assert!(target(cx).current(cx).is_none());
+        }
+    });
+}
