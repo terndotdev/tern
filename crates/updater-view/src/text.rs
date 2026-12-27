@@ -88,6 +88,11 @@ pub struct Text {
     pub tip_ready: fn(&str) -> String,
     pub tip_failed: &'static str,
 
+    // The callout over the sidebar's button: what happened, over the version.
+    pub callout_available: &'static str,
+    pub callout_downloaded: &'static str,
+    pub callout_dismiss: &'static str,
+
     // The dialog before tern restarts.
     pub confirm_title: fn(&str) -> String,
     pub confirm_body: fn(&str) -> String,
@@ -170,6 +175,10 @@ pub static EN: Text = Text {
     tip_downloading: |version, percent| format!("Downloading tern {version} ({percent}%)"),
     tip_ready: |version| format!("tern {version} is downloaded. Click to restart and install it."),
     tip_failed: "The update failed. Click to try again.",
+
+    callout_available: "A new version is available",
+    callout_downloaded: "The update is downloaded",
+    callout_dismiss: "Dismiss",
 
     confirm_title: |version| format!("Restart to install tern {version}?"),
     confirm_body: |running| {
@@ -262,6 +271,10 @@ pub static KO: Text = Text {
         format!("tern {version} 업데이트를 다운받았어요. 누르면 다시 시작해서 설치해요.")
     },
     tip_failed: "업데이트하지 못했어요. 누르면 다시 시도해요.",
+
+    callout_available: "새 버전이 나왔어요",
+    callout_downloaded: "새 버전을 다운받았어요",
+    callout_dismiss: "닫기",
 
     confirm_title: |version| format!("다시 시작해서 tern {version} 업데이트를 설치할까요?"),
     confirm_body: |running| {

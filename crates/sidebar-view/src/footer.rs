@@ -1,8 +1,9 @@
 //! The sidebar's footer: how the connection is, with the buttons that add
 //! and remove a server, what the last action on threads can undo, the app's
 //! news and errors, and a row of the app's pages, or the Back button while
-//! one of them shows. The app says what it shows in a [`Footer`] and does
-//! what it asks through [`Host`].
+//! one of them shows. An update to tern has a button at the row's end, with a
+//! callout over it ([`callout`]). The app says what it shows in a [`Footer`]
+//! and does what it asks through [`Host`].
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -15,6 +16,7 @@ use crate::list;
 use crate::tabs::Live;
 use crate::text::t;
 
+mod callout;
 #[cfg(test)]
 mod tests;
 
@@ -79,8 +81,16 @@ pub struct Footer<S> {
     pub undo_shortcut: Option<String>,
     pub notice: Option<AnyElement>,
     pub error: Option<String>,
-    /// The button of an update to tern, while there is one to get.
-    pub update: Option<AnyElement>,
+    /// An update to tern, while there is one to get.
+    pub update: Option<Update>,
+}
+
+/// An update to tern, as the row of the app's pages has it.
+pub struct Update {
+    /// The 32px button at the row's end.
+    pub button: AnyElement,
+    /// What the callout over the button says, until the person answers it.
+    pub callout: Option<AnyElement>,
 }
 
 /// The servers, as the footer's first line has them.
@@ -110,16 +120,26 @@ pub trait Host: list::Host {
 /// The footer: news and errors, the servers, and a row of the app's pages,
 /// or the Back button while one of them shows.
 pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
-    let row = match bottom_row(footer.shown) {
-        Some(BottomRow::Back) => back(cx).into_any_element(),
+    let (row, callout) = match bottom_row(footer.shown) {
+        Some(BottomRow::Back) => (back(cx), None),
         Some(BottomRow::Icons) => {
             let pages = pages(footer.workflows.is_some());
             let live = footer.workflows.unwrap_or_default();
-            icons(pages, live, footer.connected, footer.update, cx).into_any_element()
+            let (button, callout) = match footer.update {
+                Some(Update { button, callout }) => (Some(button), callout),
+                None => (None, None),
+            };
+            (icons(pages, live, footer.connected, button, cx), callout)
         }
-        None => div().into_any_element(),
+        None => (div(), None),
     };
-    let servers = servers_line(footer.servers, cx);
+    // The callout stays off the news, which would be lost under it.
+    let news = footer.undo.is_some() || footer.notice.is_some() || footer.error.is_some();
+    let servers = div()
+        .relative()
+        .w_full()
+        .child(servers_line(footer.servers, cx))
+        .children(callout.map(|content| callout::over_the_button(content, !news, cx)));
     let t = t(cx);
     let theme = cx.theme();
     let dismiss = |id: &'static str| Button::new(id).ghost().xsmall().label(t.dismiss);
@@ -163,14 +183,15 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
                         .on_click(cx.listener(|host, _, _, cx| host.dismiss_error(cx))),
                 )
         });
+    // A border of the footer's own is painted over what it holds, and so
+    // over the callout, which reaches past it.
+    let edge = div().w_full().h(px(1.)).bg(theme.sidebar_border);
     v_flex()
         .w_full()
         .flex_none()
         .gap_1()
-        .pt_1()
         .pb_1()
-        .border_t_1()
-        .border_color(theme.sidebar_border)
+        .child(edge)
         .child(notes)
         .child(row)
 }

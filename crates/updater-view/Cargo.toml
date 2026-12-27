@@ -1,6 +1,6 @@
 [package]
 name = "tern-updater-view"
-description = "The in-app updater's views: the settings' version row, the sidebar's update button, the restart dialog, and their text"
+description = "The in-app updater's views: the settings' version row, the sidebar's update button and the callout over it, the restart dialog, and their text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,10 @@ publish.workspace = true
 layer = "feature"
 feature = "updater"
 part = "view"
+
+[features]
+# Puts the updater where a test needs it, for the crates that show it.
+testing = []
 
 [dependencies]
 gpui-kit.workspace = true

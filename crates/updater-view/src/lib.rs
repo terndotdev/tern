@@ -1,10 +1,11 @@
 //! The in-app updater's views, as upstream's desktop updater draws them: the
 //! version row of the settings' About section, with a button that checks,
 //! downloads, then restarts to install; the sidebar footer's round update
-//! button, shown once there is a release to get; and the dialog before tern
-//! restarts. [`updater`] keeps where the update stands while tern runs and
-//! takes its steps (`tern-updater`).
+//! button, shown once there is a release to get, and the [`callout()`] over it;
+//! and the dialog before tern restarts. [`updater`] keeps where the update
+//! stands while tern runs and takes its steps (`tern-updater`).
 
+mod callout;
 pub mod text;
 pub mod updater;
 
@@ -15,6 +16,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_ui::look::{DownloadArc, Lucide};
 use tern_updater::{
@@ -23,6 +25,8 @@ use tern_updater::{
 };
 
 use crate::text::{Text, t};
+
+pub use callout::callout;
 
 /// The version row's title, as upstream's `AboutVersionTitle`: "Version",
 /// then the running version in a small code chip that copies it.
@@ -261,9 +265,11 @@ pub fn version_control(
 /// The sidebar footer's update button, as upstream's `SidebarUpdatePill`: a
 /// 32px round button with the step's icon, shown only once there is a
 /// release to get. While the release downloads, an arc that fills is
-/// in its place. `act` runs on a click.
+/// in its place. `act` runs on a click. Under a [`callout()`] (`called_out`) it
+/// has no tooltip, which would cover what the callout says.
 pub fn sidebar_button(
     phase: &Phase,
+    called_out: bool,
     cx: &App,
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Option<AnyElement> {
@@ -304,7 +310,8 @@ pub fn sidebar_button(
             .rounded(px(16.))
             .size(px(32.))
             .icon(icon)
-            .tooltip(tooltip)
+            .accessibility_label(tooltip.clone())
+            .when(!called_out, |button| button.tooltip(tooltip))
             .loading(matches!(phase, Phase::Installing { .. }))
             .disabled(phase.action() == Action::None)
             .on_click(move |_, window, cx| act(window, cx))
@@ -386,10 +393,11 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use gpui_kit::component::{Root, Theme, WindowExt as _};
+    use gpui_kit::component::{ActiveTheme as _, Root, Theme, WindowExt as _};
+    use gpui_kit::test::TestQueryExt as _;
     use gpui_kit::{
-        AppContext as _, Background, Context, IntoElement, Modifiers, ParentElement as _, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
+        AppContext as _, Background, Context, Entity, IntoElement, Modifiers, ParentElement as _,
+        Render, Role, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
     use super::{Asked, confirm_install, reason, sidebar_button, status, text};
@@ -547,55 +555,121 @@ mod tests {
         assert!(restarted.get());
     }
 
-    /// The sidebar's button in a phase, at the window's top left corner.
-    struct Sidebar(Phase);
+    /// The sidebar's button in a phase, at the window's top left corner, and
+    /// whether a callout is over it.
+    struct Sidebar {
+        phase: Phase,
+        called_out: bool,
+    }
 
     impl Render for Sidebar {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .flex()
-                .items_start()
-                .children(sidebar_button(&self.0, cx, |_, _| {}))
+            div().flex().items_start().children(sidebar_button(
+                &self.phase,
+                self.called_out,
+                cx,
+                |_, _| {},
+            ))
         }
     }
 
-    #[gpui_kit::test]
-    fn the_sidebar_buttons_tooltip_closes_when_its_text_changes(cx: &mut TestAppContext) {
-        let tooltip = cx.update(|cx| {
+    fn sidebar(
+        called_out: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Sidebar>, &mut VisualTestContext) {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
             // A color nothing else here is painted in marks the tooltip.
             let theme = Theme::global_mut(cx);
             theme.tokens.popover = theme.magenta.into();
-            theme.magenta
         });
-        let sidebar = cx.new(|_| Sidebar(Phase::Available(release())));
+        let sidebar = cx.new(|_| Sidebar {
+            phase: Phase::Available(release()),
+            called_out,
+        });
         let content = sidebar.clone();
         let (_, cx) = cx.add_window_view(|window, cx| Root::new(content, window, cx));
-        let shows_tooltip = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                let color = Background::from(tooltip);
-                window
-                    .painted_quads()
-                    .iter()
-                    .any(|quad| quad.background == color)
-            })
-        };
         assert!(!shows_tooltip(cx));
-        cx.simulate_mouse_move(point(px(16.), px(16.)), None, Modifiers::default());
-        cx.executor().advance_clock(Duration::from_secs(1));
+        (sidebar, cx)
+    }
+
+    fn shows_tooltip(cx: &mut VisualTestContext) -> bool {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let color = Background::from(cx.theme().magenta);
+            let quads = window.painted_quads();
+            quads.iter().any(|quad| quad.background == color)
+        })
+    }
+
+    /// Moves the pointer to `x` and rests it there for `millis`.
+    fn rest_at(x: f32, millis: u64, cx: &mut VisualTestContext) {
+        cx.simulate_mouse_move(point(px(x), px(16.)), None, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(millis));
+    }
+
+    fn call_out(sidebar: &Entity<Sidebar>, called_out: bool, cx: &mut VisualTestContext) {
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.called_out = called_out;
+            cx.notify();
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_buttons_tooltip_closes_when_its_text_changes(cx: &mut TestAppContext) {
+        let (sidebar, cx) = sidebar(false, cx);
+        rest_at(16., 1000, cx);
         assert!(shows_tooltip(cx));
 
         // A timed check finds a newer release while the pointer rests there.
         let mut newer = release();
         newer.version = Version::parse("1.20261226.1").unwrap();
         sidebar.update(cx, |sidebar, cx| {
-            sidebar.0 = Phase::Available(newer);
+            sidebar.phase = Phase::Available(newer);
             cx.notify();
         });
+        assert!(!shows_tooltip(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_button_has_no_tooltip_under_a_callout(cx: &mut TestAppContext) {
+        let (sidebar, cx) = sidebar(true, cx);
+        let name = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| {
+                let button = window.find_all_by_role(Role::Button).remove(0);
+                button.label().map(str::to_owned)
+            })
+        };
+        let called_out = name(cx);
+        rest_at(16., 1000, cx);
+        assert!(!shows_tooltip(cx));
+
+        // It is back once the callout is closed and the pointer comes again,
+        // and the button has kept its name.
+        rest_at(200., 1000, cx);
+        call_out(&sidebar, false, cx);
+        assert!(!shows_tooltip(cx));
+        rest_at(16., 1000, cx);
+        assert!(shows_tooltip(cx));
+        assert!(called_out.is_some());
+        assert_eq!(name(cx), called_out);
+
+        // A callout that comes closes the one that is open.
+        call_out(&sidebar, true, cx);
+        assert!(!shows_tooltip(cx));
+
+        // And the one the pointer still waits for.
+        rest_at(200., 1000, cx);
+        call_out(&sidebar, false, cx);
+        assert!(!shows_tooltip(cx));
+        rest_at(16., 300, cx);
+        assert!(!shows_tooltip(cx));
+        call_out(&sidebar, true, cx);
+        assert!(!shows_tooltip(cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
         assert!(!shows_tooltip(cx));
     }
 }

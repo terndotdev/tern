@@ -94,6 +94,7 @@ tern-preview = { workspace = true, features = ["testing"] }
 tern-scheduled = { workspace = true, features = ["testing"] }
 tern-terminal = { workspace = true, features = ["testing"] }
 tern-themes-view = { workspace = true, features = ["testing"] }
+tern-updater-view = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
