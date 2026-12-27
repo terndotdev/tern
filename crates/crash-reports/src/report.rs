@@ -111,8 +111,8 @@ impl Report {
         let Left { mut panics, crash } = left;
         // tern outlived the others: something caught them.
         panics.retain(|panic| panic.at + ENDS_WITHIN >= run.seen_at);
-        // A panic that cannot unwind ends in an abort, and says more.
-        let crash = crash.filter(|crash| panics.is_empty() || crash.name != "SIGABRT");
+        // A panic that ended the run is heard as a crash too, and says more.
+        let crash = crash.filter(|crash| panics.is_empty() || !crash.may_be_a_panic());
         let cause = if let Some(crash) = crash {
             Cause::Crash { crash }
         } else if !panics.is_empty() {
@@ -389,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn an_abort_after_a_panic_is_the_panics() {
+    fn a_crash_a_panic_ends_in_is_the_panics() {
         let ended_by = |name: &str, panics: Vec<Panic>| {
             let crash = Crash {
                 name: name.into(),
@@ -403,11 +403,16 @@ mod tests {
         };
         let is_crash = |cause| matches!(cause, Cause::Crash { .. });
         let panic = || vec![testing::panic(at(598))];
-        assert!(!is_crash(ended_by("SIGABRT", panic())));
+        for name in [
+            "SIGABRT",
+            "an uncaught C++ exception or Rust panic (0xE06D7363)",
+        ] {
+            assert!(!is_crash(ended_by(name, panic())), "{name}");
+            assert!(is_crash(ended_by(name, vec![testing::panic(at(20))])));
+            assert!(is_crash(ended_by(name, Vec::new())), "{name}");
+        }
         // Something caught the panic, and then native code crashed.
         assert!(is_crash(ended_by("SIGSEGV", panic())));
-        assert!(is_crash(ended_by("SIGABRT", vec![testing::panic(at(20))])));
-        assert!(is_crash(ended_by("SIGABRT", Vec::new())));
     }
 
     #[test]

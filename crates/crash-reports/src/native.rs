@@ -43,6 +43,9 @@ const FRAMES: usize = 62;
 /// hundred of the system's.
 const IMAGES: usize = 2048;
 
+/// The number Windows has for every C++ exception, which a Rust panic is too.
+const CPP_EXCEPTION: &str = "0xE06D7363";
+
 /// Where a crash is written, open from the start since a crash can come from
 /// having no more files to open.
 static RECORD: OnceLock<File> = OnceLock::new();
@@ -70,6 +73,14 @@ pub struct Crash {
     /// A line for each frame, with where it is in its program or library. The
     /// names of the functions are not known here.
     pub backtrace: String,
+}
+
+impl Crash {
+    /// Whether a panic ends the run this way when nothing catches it. On macOS
+    /// and Linux it aborts. On Windows Rust raises it as a C++ exception.
+    pub(crate) fn may_be_a_panic(&self) -> bool {
+        self.name == "SIGABRT" || self.name.contains(CPP_EXCEPTION)
+    }
 }
 
 /// The program or a library, where it is in the process's memory.
@@ -237,7 +248,7 @@ fn name(written: &str) -> String {
         "0xC00000FD" => "EXCEPTION_STACK_OVERFLOW",
         "0xC0000374" => "STATUS_HEAP_CORRUPTION",
         "0x80000003" => "EXCEPTION_BREAKPOINT",
-        "0xE06D7363" => "an uncaught C++ exception",
+        CPP_EXCEPTION => "an uncaught C++ exception or Rust panic",
         _ => return written.to_owned(),
     };
     format!("{known} ({written})")
