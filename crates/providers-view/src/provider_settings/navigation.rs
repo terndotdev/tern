@@ -317,7 +317,7 @@ impl ProvidersView {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(pt(cx).section_help),
                             )
-                            .children(local.map(|state| local_acp::add_menu(state, cx))),
+                            .children(local.map(|state| local_acp::add_button(state, cx))),
                     ),
             )
             .children((!known && !pending).then(|| disconnected(cx)))

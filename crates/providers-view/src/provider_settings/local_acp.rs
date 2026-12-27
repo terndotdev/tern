@@ -1,9 +1,8 @@
-//! Locally installed ACP programs. A path is only proposed until the person
-//! approves the command. The editor is bound to the original server and row.
+//! Locally installed ACP programs, which the person names by their path and
+//! approves. The editor is bound to the original server and row.
 
 use super::*;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use settings::local_acp::{self as acp, Draft, Error, Variable};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_ui::surfaces;
@@ -12,26 +11,15 @@ fn words(cx: &App) -> &'static crate::text::LocalAcp {
     &t(cx).local_acp
 }
 
-pub(super) fn add_menu(state: &ProvidersState, cx: &App) -> AnyElement {
-    let text = words(cx);
+pub(super) fn add_button(state: &ProvidersState, cx: &App) -> Button {
     let server = AccountServer::local_agent(state, None);
     Button::new("acp-add")
         .primary()
         .small()
         .flex_none()
         .icon(Lucide::Plus)
-        .label(text.add)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let item = |label: &'static str, omp| {
-                let server = server.clone();
-                PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    open(server.clone(), None, omp, false, window, cx);
-                })
-            };
-            menu.item(item(text.omp, true))
-                .item(item(text.custom, false))
-        })
-        .into_any_element()
+        .label(words(cx).add)
+        .on_click(move |_, window, cx| open(server.clone(), None, false, window, cx))
 }
 
 pub(super) fn status(
@@ -78,7 +66,7 @@ pub(super) fn agent(
         });
     let edit = look::icon_button(action("edit"), Lucide::Pencil, words(cx).edit).on_click({
         let (id, target) = (id.to_owned(), target.clone());
-        move |_, window, cx| open(target.clone(), Some(id.clone()), false, false, window, cx)
+        move |_, window, cx| open(target.clone(), Some(id.clone()), false, window, cx)
     });
     let remove = look::icon_button(action("remove"), Lucide::Trash, t(cx).remove).on_click({
         let (id, target) = (id.to_owned(), target.clone());
@@ -107,7 +95,7 @@ pub(super) fn agent(
             let id = id.to_owned();
             move |on, window, cx| {
                 if *on {
-                    open(target.clone(), Some(id.clone()), false, true, window, cx);
+                    open(target.clone(), Some(id.clone()), true, window, cx);
                 } else if let Some(value) = target
                     .current(cx)
                     .and_then(|s| s.saved.get(&id))
@@ -175,7 +163,6 @@ struct Editor {
     args: Vec<Field>,
     environment: Vec<Environment>,
     enabled: bool,
-    missing: bool,
     error: Option<SharedString>,
     saving: bool,
 }
@@ -187,7 +174,6 @@ fn input(value: String, window: &mut Window, cx: &mut App) -> Field {
 fn open(
     server: AccountServer,
     editing: Option<String>,
-    omp: bool,
     enable: bool,
     window: &mut Window,
     cx: &mut App,
@@ -212,7 +198,7 @@ fn open(
                 }
             }
         }
-        None => Draft::new(omp),
+        None => Draft::default(),
     };
     let form = cx.new(|cx| {
         let path = cx.new(|cx| {
@@ -242,14 +228,10 @@ fn open(
             args,
             environment,
             enabled: enable || draft.enabled,
-            missing: false,
             error: None,
             saving: false,
         }
     });
-    if omp {
-        form.update(cx, |form, cx| form.detect(window, cx));
-    }
     let focus = std::cell::Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if focus.replace(false) {
@@ -257,12 +239,10 @@ fn open(
         }
         let state = form.read(cx);
         let text = words(cx);
-        let title = if omp {
-            text.omp
-        } else if state.editing.is_some() {
+        let title = if state.editing.is_some() {
             text.edit
         } else {
-            text.custom
+            text.add
         };
         let save = form.clone();
         surfaces::dialog(dialog, title, form.clone(), cx)
@@ -294,27 +274,6 @@ fn problem(error: Error, cx: &App) -> &'static str {
 }
 
 impl Editor {
-    fn detect(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let task = cx
-            .background_executor()
-            .spawn(async { acp::omp_path(std::env::var("PATH").ok().as_deref()) });
-        cx.spawn_in(window, async move |this, cx| {
-            let path = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.path.read(cx).value().is_empty() && !this.saving {
-                    if let Some(path) = path {
-                        this.path
-                            .update(cx, |field, cx| field.set_value(path, window, cx));
-                    } else {
-                        this.missing = true;
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -333,7 +292,6 @@ impl Editor {
                 if let Ok(path) = path.into_os_string().into_string() {
                     this.path
                         .update(cx, |field, cx| field.set_value(path, window, cx));
-                    this.missing = false;
                     this.error = None;
                 } else {
                     this.error = Some(words(cx).invalid_path.into());
@@ -433,20 +391,15 @@ impl Render for Editor {
                 .min_w_0()
                 .child(Input::new(state).disabled(saving))
         };
-        let path = group(text.command)
-            .child(
-                h_flex().gap_2().child(field(&self.path)).child(
-                    Button::new("acp-choose")
-                        .outline()
-                        .label(t(cx).choose_ellipsis)
-                        .disabled(saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
-                ),
-            )
-            .children(
-                (self.missing && self.path.read(cx).value().is_empty())
-                    .then(|| help_text(text.missing, cx)),
-            );
+        let path = group(text.command).child(
+            h_flex().gap_2().child(field(&self.path)).child(
+                Button::new("acp-choose")
+                    .outline()
+                    .label(t(cx).choose_ellipsis)
+                    .disabled(saving)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx))),
+            ),
+        );
         let arguments = group(text.args)
             .children(self.args.iter().enumerate().map(|(index, arg)| {
                 h_flex().gap_2().child(field(arg)).child(
