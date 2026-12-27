@@ -16,10 +16,10 @@ mod windows;
 use gpui_kit::{App, NativeView, Window};
 use tern_preview::host::{HostEvents, WebView};
 
-/// For `tests/mac_web_view.rs`, which puts one in a window of its own.
+/// For `tests/mac_web_view.rs`, which has web views of its own.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use mac::page_view;
+pub use mac::{page_delegate, page_view};
 pub use unavailable::Unavailable;
 
 /// This platform has a web view tern can show, so the panel offers the
