@@ -52,6 +52,7 @@ use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
+use tern_sidebar_view::tabs::Tab;
 
 use crate::l10n::{self, t};
 use crate::prefs;
@@ -369,6 +370,8 @@ pub struct Workspace {
     focus_before_settings: Option<FocusHandle>,
     /// Which shelves below the projects the user opened.
     shelves: Shelves,
+    /// Whether the sidebar lists the threads or the workflow runs.
+    sidebar_tabs: sidebar::runs::Tabs,
     /// The sidebar's list and the rows it shows.
     sidebar: SidebarList<ServerKey>,
     /// Counts the servers' news that can change the sidebar's rows.
@@ -705,6 +708,7 @@ impl Workspace {
             settings: None,
             focus_before_settings: None,
             shelves: Shelves::default(),
+            sidebar_tabs: Default::default(),
             sidebar: SidebarList::default(),
             sidebar_epoch: 0,
             dragged_sidebar_width: None,
@@ -1322,6 +1326,7 @@ impl Workspace {
     /// Moves focus to the sidebar's thread search.
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_hidden = false;
+        self.show_sidebar_tab(Tab::Threads);
         self.leave_page();
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1725,7 +1730,9 @@ impl Workspace {
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
         if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
-            return main.child(div().flex_1().min_h_0().child(self.cached_thread_view()));
+            return main
+                .children(self.render_step_bar(cx))
+                .child(div().flex_1().min_h_0().child(self.cached_thread_view()));
         }
         let t = t(cx);
         let shell = self.shell();

@@ -8,7 +8,8 @@
 //! work, and the rest only says in the footer what the app would do. The
 //! footer's buttons do too, and the archive, the pull requests and the issues
 //! trade them for the way back. Settling a thread gives it something to undo.
-//! The shortcuts and the message search are not here.
+//! The tabs change what is listed. The shortcuts, the message search and the
+//! workflow runs are not here.
 
 use std::collections::BTreeSet;
 
@@ -34,7 +35,14 @@ use tern_sidebar_view::menus::{
     self, Picked, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
 };
 use tern_sidebar_view::prefs;
+use tern_sidebar_view::tabs::{Live, Tab};
 use tern_ui::text;
+
+/// The workflow runs that go on, on a server that has none.
+const LIVE: Live = Live {
+    needs_review: 1,
+    running: 2,
+};
 
 /// The servers by their places in [`Example::servers`].
 type Server = usize;
@@ -57,6 +65,7 @@ struct Example {
     picked: Vec<ThreadId>,
     muted: Vec<ThreadId>,
     shown: Shown,
+    tab: Tab,
     /// What the footer can undo.
     undo: Option<(Action, usize)>,
     /// What the last click would do in the app, until it is dismissed.
@@ -103,6 +112,7 @@ impl Example {
             picked: Vec::new(),
             muted: Vec::new(),
             shown: Shown::Thread,
+            tab: Tab::default(),
             undo: None,
             said: Some("Click something.".into()),
             error: Some("Could not reach studio.".into()),
@@ -369,6 +379,11 @@ impl list::Host for Example {
         }
         cx.refresh_windows();
     }
+
+    fn show_tab(&mut self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
 }
 
 impl footer::Host for Example {
@@ -414,7 +429,7 @@ impl Render for Example {
         let shown = Footer {
             shown: self.shown,
             connected: true,
-            workflows: true,
+            workflows: Some(LIVE),
             servers: footer::Servers {
                 // The list says how each of the two servers is.
                 connection: None,
@@ -437,6 +452,16 @@ impl Render for Example {
             focus: self.focus.clone(),
             key_context: "Sidebar",
             connected: true,
+            // The app draws the runs, which are another feature's.
+            workflows: Some(list::Workflows {
+                live: LIVE,
+                runs: (self.tab == Tab::Workflows).then(|| {
+                    div()
+                        .p_2()
+                        .child("The app lists the runs here.")
+                        .into_any_element()
+                }),
+            }),
             banner: None,
             footer: footer::footer(shown, cx).into_any_element(),
         };

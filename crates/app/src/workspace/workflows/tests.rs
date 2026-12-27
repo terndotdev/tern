@@ -5,7 +5,6 @@ use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_l10n::Locale;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
-use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::testing::{workflow_run, workflow_runs};
 use tern_scheduled::workflows::Failure;
@@ -17,7 +16,9 @@ use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
 use crate::OpenWorkflows;
-use crate::workspace::test_support::{self, SERVER, fake_server, open_window, receive_workflows};
+use crate::workspace::test_support::{
+    self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
+};
 use crate::workspace::{Links, Workspace, install_listings, thread_title};
 
 const OTHER: &str = "wss://other.invalid";
@@ -297,17 +298,6 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(failed.failure(), Some(&Failure::Offline));
         let kept = workflows.draft(&question).unwrap();
         assert_eq!(kept.reason(), "It is simpler");
-    });
-}
-
-/// Has the active server say whether it runs workflows.
-fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
-    let settings = ServerSettings {
-        workflows_enabled: on,
-        ..ServerSettings::default()
-    };
-    workspace.update(cx, |this, cx| {
-        this.receive(&ServerKey(SERVER.into()), Event::Settings(settings), cx)
     });
 }
 

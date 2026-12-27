@@ -4,8 +4,12 @@ use super::*;
 
 impl Workspace {
     /// The one thread the sidebar shows as selected. There is none while
-    /// several are picked, or a search or folded group hides the row.
-    fn selected_sidebar_thread(&self) -> Option<&ThreadShell> {
+    /// several are picked, a search or folded group hides the row, or the
+    /// workflows have the threads' place.
+    fn selected_sidebar_thread(&self, cx: &App) -> Option<&ThreadShell> {
+        if self.sidebar_tab(cx) != Tab::Threads {
+            return None;
+        }
         let thread = match self.picked.threads() {
             [] => self.selected.as_ref()?,
             [picked] => picked,
@@ -24,7 +28,7 @@ impl Workspace {
     /// event that says whether the key repeats, so it waits for that event.
     pub(super) fn press_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.propagate();
-        if !self.sidebar_focus.is_focused(window) || self.selected_sidebar_thread().is_none() {
+        if !self.sidebar_focus.is_focused(window) || self.selected_sidebar_thread(cx).is_none() {
             return;
         }
         self.rename_press.press();
@@ -55,7 +59,7 @@ impl Workspace {
             && !event.keystroke.modifiers.modified()
             && !event.is_held
             && self.sidebar_focus.is_focused(window)
-            && let Some(thread) = self.selected_sidebar_thread()
+            && let Some(thread) = self.selected_sidebar_thread(cx)
         {
             self.click_thread(thread.id.clone(), Modifiers::default(), window, cx);
             cx.stop_propagation();
@@ -63,7 +67,7 @@ impl Workspace {
     }
 
     fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.selected_sidebar_thread() else {
+        let Some(thread) = self.selected_sidebar_thread(cx) else {
             return;
         };
         let (id, title) = (thread.id.clone(), thread.title.clone().into());

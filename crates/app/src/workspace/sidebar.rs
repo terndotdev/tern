@@ -1,6 +1,6 @@
 //! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
 //! the workspace's servers here, and what its rows ask is done here, as with
-//! its footer (`tern_sidebar_view::footer`).
+//! its footer (`tern_sidebar_view::footer`). [`runs`] has its Workflows tab.
 
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
@@ -12,11 +12,13 @@ use tern_sidebar_view::edge;
 use tern_sidebar_view::footer::{self, Footer, Page, Shown};
 use tern_sidebar_view::hover_card::{AgentModel, branch_label};
 use tern_sidebar_view::list::{self, Frame, HoverFacts, SidebarList};
+use tern_sidebar_view::tabs::{Live, Tab};
 use tern_updater_view::updater;
 
 use super::*;
 
 mod rename;
+pub(super) mod runs;
 
 impl Workspace {
     /// The width the sidebar has now, as dragged or as set.
@@ -165,13 +167,15 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sync_sidebar(cx);
+        let live = self.live_runs(cx);
         let frame = Frame {
             width: px(self.sidebar_width(window, cx)),
             focus: self.sidebar_focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
+            workflows: live.map(|live| self.sidebar_workflows(live, cx)),
             banner: self.sidebar_notices(cx),
-            footer: footer::footer(self.sidebar_footer(cx), cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(live, cx), cx).into_any_element(),
         };
         list::sidebar(self, frame, cx)
             .on_action(
@@ -216,14 +220,14 @@ impl Workspace {
 
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
-    fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
+    fn sidebar_footer(&self, live: Option<Live>, cx: &App) -> Footer<ServerKey> {
         let lone = self.servers.len() < 2;
         let color = self.servers.active().map(|server| status_color(server, cx));
         let undo = self.undos.notice();
         Footer {
             shown: self.shown(),
             connected: self.backend().is_some(),
-            workflows: workflows::are_on(cx),
+            workflows: live,
             servers: footer::Servers {
                 connection: lone.then(|| (self.status_text(cx), color)),
                 any: !self.servers.is_empty(),
@@ -452,6 +456,11 @@ impl list::Host for Workspace {
 
     fn toggle_group(key: &str, cx: &mut App) {
         prefs::toggle_group(key, cx);
+    }
+
+    fn show_tab(&mut self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_sidebar_tab(tab);
+        cx.notify();
     }
 }
 
