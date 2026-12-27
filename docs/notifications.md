@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound on macOS and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound on macOS, a dot on the thread's row in the sidebar and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -32,7 +32,7 @@ An agent can start other threads, its workers ([ui.md](ui.md#coordinators-and-th
 - Each request tells once, and what is open when tern first sees the server's coordinators is not news.
 - The alert goes away once the worker asks for nothing any more, wherever it was answered. A click opens the worker, where the user answers.
 - It names the worker's title, as a thread's alert does, and never what is asked.
-- While a coordinator is open on the Workflows page of the active server, it counts as showing each of its threads.
+- While a coordinator is open on the Workflows page of the active server, it counts as showing each of its threads, so opening it clears their alerts too.
 
 ## Sound and banner
 
@@ -65,27 +65,50 @@ The alert of a workflow run is a toast of the same kind, which stays until it is
 
 - Tern sends a silent banner through the session's freedesktop notification service. A session without that service shows no banner. Linux does not yet play tern's notification sounds.
 - Desktops that support notification actions can open the thread on its server. On Wayland the desktop supplies an activation token when it allows the window to take focus. Without a token, the thread opens in tern without raising the window. With no action support the banner still shows the alert.
-- Returning to the main window or changing notification mode clears the banners. Muting a thread or removing its server clears the affected banners.
-- Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen thread count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. If the launcher restarts, the next successful banner for an unseen thread restores the count, even for a thread already counted. Banners work independently of launcher support.
+- A banner closes when its thread's alert goes, as listed under [What clears an alert](#what-clears-an-alert). A thread the user saw while its banner was still on the way does not count.
+- Launchers that advertise the Unity LauncherEntry interface, including Plasma’s Icons-only Task Manager, can show the unseen count on the `io.github.terndotdev.tern.desktop` entry. The launcher update carries the desktop entry, count and visibility. If the launcher restarts, the next successful banner for an unseen thread restores the count, even for a thread already counted. Banners work independently of launcher support.
 
 ## Permission
 
-On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut prepares a temporary `tern` shortcut in its own Start menu folder at launch. On normal exit, tern removes the shortcut it created if it still owns it and its contents match. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. Returning to tern clears its toasts and the taskbar overlay count.
+On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut prepares a temporary `tern` shortcut in its own Start menu folder at launch. On normal exit, tern removes the shortcut it created if it still owns it and its contents match. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. A toast leaves the screen and the notification center when its alert goes ([What clears an alert](#what-clears-an-alert)).
 
 - tern asks macOS for leave to show notifications and badge its Dock icon the first time it needs to: when the user picks a mode that shows notifications, or when the first notification is due. macOS asks the user only once; after that it answers with what the user chose then or since in System Settings.
 - A mode that shows notifications applies only once macOS allows them, as upstream's settings ask the browser first.
-- A notification due while macOS asks waits for the answer. If the user allows them once back in tern, it shows no banner and leaves the Dock count, as the user is in tern.
+- A notification due while macOS asks waits for the answer. If the user allows them once back in tern, it shows no banner, as the user is in tern, and its thread counts until they see it. If they refuse, it leaves the count.
 - tern reads whether macOS allows its notifications at launch, when Settings opens and whenever its window comes back to the front, since the user can change it in System Settings at any time.
 - While macOS does not allow them, the Notifications setting says so in place of its help and shows **Open System Settings**, which opens tern's page in System Settings, Notifications. Sound only still works.
 - Notifications need an app bundle with a bundle identifier (`scripts/bundle-macos.sh`). A bare `cargo run` binary shows none and asks nothing; the sounds and the Dock badge still work there, though nothing counts on the badge without a notification.
 
-## Dock and launcher badges
+## Sidebar dots and app badges
 
-The app icon shows how many threads have a notification the user has not seen, and with them how many workflow questions and pauses do. The threads are what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So (`tern_notifications::badge`):
+tern keeps one set of the alerts the user has not seen (`notify::Unseen`, by the rules in `tern_notifications::badge`). Everything that shows them reads that set, so they always agree:
+
+- The sidebar marks each thread in it with a dot before the title ([ui.md](ui.md#sidebar)).
+- The app icon shows how many it holds: threads, and with them workflow questions and pauses. macOS puts the count on the Dock, Windows on the taskbar and Linux on launchers that can show it. Only the drawing differs by platform.
+
+The threads are what upstream counts: `ThreadNotificationCoordinator.tsx` keeps each desktop notification it shows in `pending`, keyed by its thread's tag, and hands `pending.size` to `setNotificationBadge`, which the desktop app puts on the Dock with `app.setBadgeCount` (`apps/desktop/src/ipc/methods/notificationBadge.ts`). So:
 
 - A thread counts when tern shows a notification for it, whatever it announced: a completion, a failure, a usage limit, an approval or a question. It counts once however many notifications it sent.
-- A workflow question that notified leaves the count when it is answered, whoever answers it, and a paused run when it goes on. Two questions of one run count as two.
+- Two questions of one workflow run count as two. A run has no dot of its own: the Workflows tab marks the runs that need the user.
 - A thread that only played a sound does not count, nor does one whose desktop notification failed. On Linux, a successful banner reply counts even after the banner expires.
-- The count clears when tern's window comes to the front, as upstream clears it on window focus, and when the notification mode changes, as upstream's `applyMode` clears its pending notifications. Coming back also takes tern's notifications out of Notification Center.
-- A thread leaves the count when the user mutes it or removes its server, as upstream drops the notifications of hidden threads and removed environments. Its notification leaves Notification Center with it.
-- Since banners show only while no window of tern is in front, the badge only grows while the user is away.
+- Since banners show only while no window of tern is in front, the count only grows while the user is away.
+- A thread in a folded project, in Snoozed or in Settled counts while its row, and so its dot, is out of sight.
+
+### What clears an alert
+
+An alert's dot, its place in the count and its notification go together, the notification also from the system's notification center:
+
+- **The user sees what it is about.** The main window is active and shows the thread, the workflow run or the coordinator of the worker, with no settings, Usage, other page or new thread's draft in front of it. Switching to a thread clears that thread's alert and no other.
+- **The user comes back to tern.** Only what the window shows is cleared, 300ms after it comes to the front (`SEEN_AFTER`): a click on a notification can bring the window forward a moment before it opens its thread, and the thread that showed until then went unseen.
+- **The user clicks the notification**, even where the desktop does not bring tern to the front. A click closes a Usage page that covers the thread.
+- **The user deals with the thread elsewhere.** They read or settled it, here or in another client, or it was archived or deleted (`Notifier::dealt_with`).
+- **The run or worker no longer needs the user**, as when a question is answered, whoever answers it, or a paused run goes on.
+- **The user mutes the thread, removes its server or changes the notification mode.** The first two are as upstream drops the notifications of hidden threads and removed environments, the last as its `applyMode` clears them all.
+- **Nothing in tern shows what it is about.** With a server's workflows off, no page lists its runs or the workers the thread lists leave out. Their alerts go once the user is back in tern, or the count would never reach zero.
+
+What an earlier launch left in Notification Center goes when tern starts, since the set starts empty.
+
+### Where tern differs from upstream
+
+- Upstream clears every notification and the count when its window gets the focus. tern keeps each until the user sees what it is about, as the user asked (#1549), and shows which threads those are.
+- A visit is recorded on the server only while the thread is in view: the window is active and nothing covers the thread. This is upstream's `viewingAtom`. Were a visit recorded behind another app, the thread would read as seen and lose its dot at once.
