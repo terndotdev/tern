@@ -314,3 +314,35 @@ fn covered_in_scratch(cx: &mut TestAppContext) {
         assert!(notify::unseen(&format!("{SERVER}#b"), cx));
     });
 }
+
+#[test]
+fn muting_removing_a_server_and_changing_mode_retire_their_alerts() {
+    run("cleanup_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn cleanup_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let local = format!("{SERVER}#b");
+    let other = format!("{OTHER}#b");
+    workspace.update(cx, |this, cx| {
+        for key in [&local[..], &other, ASKED] {
+            notify::delivered(key, cx);
+        }
+        tern_notifications_view::mutes::toggle(local.clone(), cx);
+        assert!(!notify::unseen(&local, cx));
+        assert!(notify::unseen(&other, cx));
+        assert!(notify::unseen(ASKED, cx));
+
+        tern_notifications_view::mutes::toggle(local.clone(), cx);
+        notify::delivered(&local, cx);
+        this.drop_server(&ServerKey(OTHER.into()), cx);
+        assert!(!notify::unseen(&other, cx));
+        assert!(!notify::unseen(ASKED, cx));
+        assert!(notify::unseen(&local, cx));
+
+        prefs::set_notification_mode(NotificationMode::Sound, cx);
+        assert!(!notify::unseen(&local, cx));
+    });
+}

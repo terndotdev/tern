@@ -396,7 +396,10 @@ mod tests {
         shell.threads[0].last_visited_at = Some(Some("2026-11-30T05:58:00Z".into()));
         assert_eq!(notifier.news(&shell, now()), News::default());
         shell.threads[0].last_visited_at = Some(Some("2026-11-30T05:59:00Z".into()));
-        assert_eq!(notifier.news(&shell, now()).settled, [about.clone()]);
+        assert_eq!(
+            notifier.news(&shell, now()).settled,
+            std::slice::from_ref(&about)
+        );
         assert_eq!(notifier.news(&shell, now()), News::default());
 
         complete(&mut shell, "2026-11-30T06:00:00Z");
