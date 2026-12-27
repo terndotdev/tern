@@ -462,16 +462,8 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     };
     for (delta, expected, preview) in [
         (ScrollDelta::Lines(point(0., -3.)), 11, "preview-q11"),
-        (
-            ScrollDelta::Pixels(point(px(0.), px(-12.))),
-            11,
-            "preview-q11",
-        ),
-        (
-            ScrollDelta::Pixels(point(px(0.), px(-12.))),
-            12,
-            "preview-q12",
-        ),
+        (ScrollDelta::Lines(point(0., -0.5)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., -0.5)), 12, "preview-q12"),
         (ScrollDelta::Lines(point(0., 3.)), 11, "preview-q11"),
         (ScrollDelta::Lines(point(0., 0.5)), 11, "preview-q11"),
         (ScrollDelta::Lines(point(0., 0.5)), 10, "preview-q10"),
@@ -621,6 +613,40 @@ fn marks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
         marks.dedup();
         marks
     })
+}
+
+#[gpui_kit::test]
+fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut TestAppContext) {
+    let (view, cx) = rail_and_rows(40, cx);
+    let reading = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            let top = v.conversation.scroller.read(cx).logical_scroll_top();
+            px(900.) * top.item_ix as f32 + top.offset_in_item
+        })
+    };
+    let (rail, card) = (point(px(76.), px(300.)), point(px(200.), px(300.)));
+    for position in [rail, card] {
+        view.update(cx, |v, cx| {
+            let scroller = &v.conversation.scroller;
+            scroller.update(cx, |s, cx| s.scroll_to_item(20, cx));
+            cx.notify();
+        });
+        for position in [rail, position] {
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.run_until_parked();
+        }
+        let before = reading(cx);
+        // A flick up with its momentum, and part of the way back down.
+        for delta in [2., 24., 180., 420., 310., 90., 11.5, -700., -37.5] {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(before - reading(cx), px(300.), "from {position:?}");
+    }
 }
 
 #[gpui_kit::test]

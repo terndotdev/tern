@@ -137,12 +137,7 @@ impl Rail {
             .unwrap_or(first)
     }
 
-    fn step(
-        &mut self,
-        delta: ScrollDelta,
-        rows: &[Row],
-        state: &ScrollerState,
-    ) -> Option<(usize, usize)> {
+    fn step(&mut self, lines: f32, rows: &[Row], state: &ScrollerState) -> Option<(usize, usize)> {
         // Ignore the sliver of the preceding row left by a prepend. At
         // the bottom reading_row reports the last row, but we want the
         // question at the top even when several fit on the last screen.
@@ -160,11 +155,11 @@ impl Rail {
         let current = self.current(first);
         let h = self.hover.as_mut()?;
         // One notch can report several lines. Accumulate fractional lines
-        // and precision trackpad pixels in units of one question.
-        h.remainder = match delta {
-            ScrollDelta::Lines(lines) if lines.y.abs() >= 1. => -lines.y.signum(),
-            ScrollDelta::Lines(lines) => h.remainder - lines.y,
-            ScrollDelta::Pixels(pixels) => h.remainder - pixels.y / px(24.),
+        // in units of one question.
+        h.remainder = if lines.abs() >= 1. {
+            -lines.signum()
+        } else {
+            h.remainder - lines
         };
         let steps = h.remainder as isize;
         if steps == 0 {
@@ -534,7 +529,18 @@ fn controls<V: Host>(
 fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut Context<V>) {
     cx.stop_propagation();
     let c = view.conversation_mut();
-    let Some((current, index)) = c.rail.step(event.delta, &c.rows, c.scroller.read(cx)) else {
+    let lines = match event.delta {
+        // A trackpad scrolls as it does over the text, whatever scrolls in
+        // the rows behind the card.
+        ScrollDelta::Pixels(delta) => {
+            c.scroller
+                .update(cx, |state, cx| state.scroll_by(-delta.y, cx));
+            cx.notify();
+            return;
+        }
+        ScrollDelta::Lines(lines) => lines.y,
+    };
+    let Some((current, index)) = c.rail.step(lines, &c.rows, c.scroller.read(cx)) else {
         return;
     };
     // At either boundary leave the reader's place in a long answer intact.

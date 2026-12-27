@@ -3,7 +3,10 @@ use std::rc::Rc;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
-use gpui_kit::{Entity, Subscription, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    Entity, ScrollDelta, ScrollEvent, Subscription, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use serde_json::{Value, json};
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
@@ -165,6 +168,37 @@ fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppC
             assert_eq!(composer.size.width, rows);
         }
     }
+}
+
+#[gpui_kit::test]
+fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestAppContext) {
+    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
+    assert!(asked.borrow().is_empty());
+    // On the last mark, in the margin a pane this narrow leaves.
+    let scroller = view.read_with(cx, |view, _| view.scroller().clone());
+    let middle = scroller.read_with(cx, |state, _| state.viewport().center().y);
+    let position = point(px(12.), middle + px(76.));
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-newest-19").is_some());
+    let top = |cx: &mut VisualTestContext| {
+        scroller.read_with(cx, |state, _| state.logical_scroll_top().item_ix)
+    };
+    let up = |cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    up(cx);
+    assert!(top(cx) > 10 && asked.borrow().is_empty());
+    for _ in 0..60 {
+        up(cx);
+    }
+    assert_eq!(top(cx), 0);
+    assert_eq!(*asked.borrow(), ["c1"]);
 }
 
 #[gpui_kit::test]
