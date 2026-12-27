@@ -185,7 +185,7 @@ impl PreviewPanel {
     /// A blank tab over the platform's web view.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let host = crate::host::open(window, cx, sender, crate::host::Storage::Shared);
+        let host = crate::host::open(window, cx, sender, crate::host::Shows::Tab);
         let panel = Self::with_view(host.web_view, host.page, receiver, window, cx);
         #[cfg(target_os = "linux")]
         let panel = {

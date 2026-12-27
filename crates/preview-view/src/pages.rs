@@ -21,6 +21,7 @@ use tern_ui::scroller::ScrollerState;
 
 use crate::frame::viewer::{PageViewer, ViewerEvent};
 use crate::frame::{FrameEvent, PageFrame, Picture};
+use crate::host::Shows;
 use crate::text::t;
 
 #[cfg(test)]
@@ -350,7 +351,9 @@ impl Pages {
                     .update(cx, |frame, cx| frame.paint(html, height, cx));
             }
             None => {
-                let frame = cx.new(|cx| PageFrame::new(html, height, window, cx).paints());
+                let frame = cx.new(|cx| {
+                    PageFrame::new(html, height, Shows::Conversation, window, cx).paints()
+                });
                 let told = cx.subscribe(&frame, |view: &mut V, _, event, cx| {
                     view.pages().painted(event, cx)
                 });
@@ -515,7 +518,7 @@ impl Pages {
             .map(|at| self.pictures.remove(at).1)
             .filter(|picture| picture.fits(cx));
         let frame = cx.new(|cx| {
-            let frame = PageFrame::new(html, height, window, cx).expands();
+            let frame = PageFrame::new(html, height, Shows::Conversation, window, cx).expands();
             match picture {
                 Some(picture) => frame.stands_in(picture),
                 None => frame,

@@ -11,6 +11,7 @@ use std::rc::Rc;
 use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_preview_view::frame::{FrameEvent, PageFrame};
+use tern_preview_view::host::Shows;
 use tern_ui::text;
 
 struct Example {
@@ -21,7 +22,7 @@ struct Example {
 
 impl Example {
     fn new(html: Rc<str>, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let frame = cx.new(|cx| PageFrame::new(html, height, window, cx));
+        let frame = cx.new(|cx| PageFrame::new(html, height, Shows::Conversation, window, cx));
         let told = cx.subscribe(&frame, |this, frame, event: &FrameEvent, cx| match event {
             FrameEvent::Wheel(by) => {
                 let offset = this.scroll.offset();

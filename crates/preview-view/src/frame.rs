@@ -29,7 +29,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::textures::while_drawn;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{Host, PAGE_APPEARANCE, Storage};
+use crate::host::{Host, PAGE_APPEARANCE, Shows};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
 use crate::text::t;
 use cover::Cover;
@@ -219,10 +219,17 @@ pub struct PageFrame {
 impl EventEmitter<FrameEvent> for PageFrame {}
 
 impl PageFrame {
-    /// Shows `html`, `height` CSS pixels tall until it is measured.
-    pub fn new(html: Rc<str>, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Shows `html` as `shows` says, `height` CSS pixels tall until it is
+    /// measured.
+    pub fn new(
+        html: Rc<str>,
+        height: f32,
+        shows: Shows,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (sender, events) = mpsc::unbounded_channel();
-        let host = crate::host::open(window, cx, sender, Storage::None);
+        let host = crate::host::open(window, cx, sender, shows);
         Self::over(host, events, html, height, window, cx)
     }
 

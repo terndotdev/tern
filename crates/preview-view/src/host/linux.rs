@@ -10,7 +10,7 @@ pub(crate) use page::PendingPage;
 mod signals;
 mod storage;
 
-use super::Storage;
+use super::Shows;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -76,12 +76,12 @@ impl LinuxWebView {
     pub(super) fn open(
         cx: &mut App,
         events: HostEvents,
-        storage: Storage,
+        shows: Shows,
     ) -> Option<(Self, PendingPage)> {
         let pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
         let context = webkit6::WebContext::new();
-        let network = storage::session(storage)?;
+        let network = storage::session(shows.storage())?;
         let files = files::Files::register(&context)?;
         let view = webkit6::WebView::builder()
             .web_context(&context)
