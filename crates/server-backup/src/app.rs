@@ -8,6 +8,7 @@ use tern_protocol::backup::{BackupFolders, BackupLeftOutReason as Why};
 
 use crate::agents::Found;
 use crate::archive::Item;
+use crate::missing::Here;
 use crate::places::{APP_ACCOUNTS, APP_MUTED, APP_SERVERS, APP_SETTINGS};
 use crate::secrets;
 
@@ -146,11 +147,11 @@ pub fn join_accounts(file: Value, here: &Value, home: bool) -> Value {
 }
 
 /// Forgets the programs that are not where the settings say on this computer.
-pub fn forget_missing_tools(settings: &mut Value) {
+pub fn forget_missing_tools(settings: &mut Value, here: &Here<'_>) {
     if let Some(settings) = settings.as_object_mut() {
         settings.retain(|name, value| {
             !TOOLS.contains(&name.as_str())
-                || value.as_str().is_some_and(|path| Path::new(path).exists())
+                || value.as_str().is_some_and(|path| here.has(path.trim()))
         });
     }
 }

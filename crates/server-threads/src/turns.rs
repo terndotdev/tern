@@ -18,6 +18,7 @@ pub mod continuation;
 mod control;
 pub use control::SteerFailed;
 mod diff;
+mod folder;
 pub mod fork;
 mod handoff;
 mod pull_context;

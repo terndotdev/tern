@@ -13,7 +13,8 @@ use serde_json::Value;
 use tern_protocol::backup::{BackupContents, BackupErrorReason as Reason};
 use tern_server_store::{baseline, db::Database};
 
-use crate::remap::Remap;
+use crate::places::is_portable;
+use crate::remap::{Remap, Style};
 use crate::{Failure, secrets};
 
 /// Who may connect and what may run without asking. They name this computer's clients, so they
@@ -126,8 +127,13 @@ pub fn projects(connection: &Connection) -> Result<Vec<(String, String)>, Failur
     read().map_err(unreadable)
 }
 
-/// The names of the folders directly in `folder` that threads work in.
-pub fn folders_in(connection: &Connection, folder: &Path) -> Result<Vec<String>, Failure> {
+/// The names of the folders directly in `folder` that threads work in, both written in `style`.
+/// Each is there once, also when Windows knows one by names in other cases.
+pub fn folders_in(
+    connection: &Connection,
+    folder: &str,
+    style: Style,
+) -> Result<Vec<String>, Failure> {
     let read = || {
         connection
             .prepare(
@@ -138,14 +144,19 @@ pub fn folders_in(connection: &Connection, folder: &Path) -> Result<Vec<String>,
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()
     };
-    let paths = read().map_err(unreadable)?.into_iter();
-    Ok(paths
-        .filter_map(|path| {
-            let path = Path::new(&path);
-            let name = path.file_name()?.to_str()?;
-            (path.parent()? == folder).then(|| name.to_owned())
-        })
-        .collect())
+    let mut names = BTreeMap::new();
+    for path in read().map_err(unreadable)? {
+        // More than one name, `..` or a drive's would lead elsewhere.
+        let name = style.rest(&path, folder).filter(|name| is_portable(name));
+        if let Some(name) = name {
+            let known = match style {
+                Style::Windows => name.to_lowercase(),
+                Style::Posix => name.to_owned(),
+            };
+            names.entry(known).or_insert_with(|| name.to_owned());
+        }
+    }
+    Ok(names.into_values().collect())
 }
 
 /// The projects' own scripts, some of which run at once in a new worktree.

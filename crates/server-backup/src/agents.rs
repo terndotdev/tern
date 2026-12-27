@@ -8,7 +8,7 @@ use serde_json::Value;
 use tern_protocol::backup::{BackupAgent, BackupLeftOut, BackupLeftOutReason as Why};
 
 use crate::archive::Item;
-use crate::places::{AgentFolder, is_portable, is_private};
+use crate::places::{AgentFolder, Names, is_portable, is_private};
 use crate::secrets;
 
 const FILE_LIMIT: u64 = 10 * 1024 * 1024;
@@ -86,6 +86,7 @@ fn add(
         let mut inside: Vec<_> = entries.flatten().map(|entry| entry.file_name()).collect();
         inside.sort();
         above.push(real.clone());
+        let mut taken = Names::default();
         for name in inside {
             let shown = format!("{shown}/{}", name.to_string_lossy());
             match name.to_str() {
@@ -95,9 +96,14 @@ fn add(
                         found.leave(shown, Why::Credential);
                     }
                 }
-                Some(name) if is_portable(name) => {
+                Some(name) if is_portable(name) && !taken.has(name) => {
                     let names = [names, &[name.to_owned()]].concat();
+                    let before = found.items.len();
                     add(home, folder, &real.join(name), &names, above, found);
+                    // One that stays behind is in no other's way.
+                    if found.items.len() > before {
+                        taken.add(name);
+                    }
                 }
                 _ => found.leave(shown, Why::Unreadable),
             }
@@ -122,11 +128,12 @@ fn add(
     for at in removed {
         found.leave(format!("{shown}: {at}"), Why::Credential);
     }
+    let executable = is_executable(&metadata, names, &content);
     let mut item = Item::bytes(
         format!("agents/{}/{}", folder.name, names.join("/")),
         content,
     );
-    item.executable = is_executable(&metadata);
+    item.executable = executable;
     found.items.push(item);
 }
 
@@ -158,12 +165,40 @@ fn cleaned(names: &[String], content: Vec<u8>, removed: &mut Vec<String>) -> Res
 }
 
 #[cfg(unix)]
-fn is_executable(metadata: &fs::Metadata) -> bool {
+fn is_executable(metadata: &fs::Metadata, _names: &[String], _content: &[u8]) -> bool {
     use std::os::unix::fs::PermissionsExt;
     metadata.permissions().mode() & 0o100 != 0
 }
 
+/// Windows does not say which files may run, so what a file is tells it: a script that arrived on
+/// macOS or Linux without that right could not run as a hook.
 #[cfg(windows)]
-fn is_executable(_metadata: &fs::Metadata) -> bool {
-    false
+fn is_executable(_metadata: &fs::Metadata, names: &[String], content: &[u8]) -> bool {
+    names.last().is_some_and(|name| is_script(name, content))
+}
+
+/// Whether a file is a script that macOS and Linux run by its name.
+#[cfg(any(windows, test))]
+fn is_script(name: &str, content: &[u8]) -> bool {
+    content.starts_with(b"#!") || name.to_ascii_lowercase().ends_with(".sh")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_is_known_by_its_first_line_or_its_name() {
+        for (name, content, expected) in [
+            ("notify", "#!/usr/bin/env python3\n", true),
+            ("notify.sh", "echo done\n", true),
+            ("NOTIFY.SH", "", true),
+            ("notify.ps1", "Write-Output done\n", false),
+            ("hooks.json", "{}", false),
+            ("README.md", "Start a script with `#!`.\n", false),
+            ("sh", "", false),
+        ] {
+            assert_eq!(is_script(name, content.as_bytes()), expected, "{name}");
+        }
+    }
 }

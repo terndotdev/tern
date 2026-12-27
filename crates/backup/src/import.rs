@@ -1,8 +1,9 @@
 //! A backup file the user opened, before anything of it is taken in.
 
 use std::collections::BTreeMap;
-use std::path::{MAIN_SEPARATOR_STR, Path};
+use std::path::Path;
 
+use tern_core::paths;
 use tern_protocol::backup::{BackupFolderMove, BackupImportInput, BackupPreview, BackupProject};
 
 use crate::{Choice, Part};
@@ -81,12 +82,11 @@ impl Import {
     /// server puts them.
     pub fn projects(&self) -> Vec<Project> {
         let place = |project: &BackupProject| {
-            let moved = (self.moved.iter())
-                .filter_map(|(from, to)| Some((from, to, rest(&project.from, from)?)))
+            let around = (self.moved.iter())
+                .filter_map(|(from, to)| Some((from, moved(&project.from, from, to)?)))
                 .max_by_key(|(from, ..)| from.len());
-            let (to, exists) = match moved {
-                Some((_, to, rest)) => {
-                    let to = format!("{to}{}", rest.replace(['/', '\\'], MAIN_SEPARATOR_STR));
+            let (to, exists) = match around {
+                Some((_, to)) => {
                     let exists = Path::new(&to).is_dir();
                     (to, exists)
                 }
@@ -129,10 +129,14 @@ impl Import {
     }
 }
 
-/// What of `path` follows `folder`, when it is that folder or in it.
-fn rest<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
-    path.strip_prefix(folder)
-        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+/// Where `path` is once `folder` is at `to`, when it is that folder or in it. Both are written as
+/// the computer they come from writes them, so a folder of Windows counts in any case and with
+/// either separator, as the server takes it.
+fn moved(path: &str, folder: &str, to: &str) -> Option<String> {
+    if paths::key(path) == paths::key(folder) {
+        return Some(to.to_owned());
+    }
+    paths::relative(path, folder).map(|inside| paths::join(to, &inside))
 }
 
 #[cfg(test)]
@@ -196,15 +200,42 @@ mod tests {
         assert_eq!(asked(&import), ["tern", "shop-api"]);
     }
 
-    #[test]
-    fn a_project_goes_along_with_the_folder_around_it() {
-        let mut preview = testing::preview();
-        let project = |title: &str, from: &str| BackupProject {
+    fn project(title: &str, from: &str) -> BackupProject {
+        BackupProject {
             title: title.into(),
             from: from.into(),
             to: format!("/home/bo{from}"),
             exists: false,
-        };
+        }
+    }
+
+    #[test]
+    fn a_folder_of_windows_is_around_a_project_however_either_is_written() {
+        let mut preview = testing::preview();
+        preview.projects = vec![
+            project("shop", r"C:\Work\shop"),
+            project("api", "c:/work/Shop/services/api"),
+            project("web", r"C:\work\SHOP\web"),
+            project("again", "c:/work/shop/"),
+            project("shopping", r"C:\Work\shopping"),
+            project("other", r"D:\Work\shop\api"),
+        ];
+        let mut import = Import::new(preview);
+        for (folder, separator) in [("/home/bo/shop", '/'), (r"E:\shop", '\\')] {
+            import.move_project(r"C:\Work\shop", folder.into());
+            let projects = import.projects();
+            let to: Vec<String> = projects.into_iter().map(|project| project.to).collect();
+            assert_eq!(to[1], format!("{folder}{separator}services{separator}api"));
+            assert_eq!(to[2], format!("{folder}{separator}web"));
+            assert_eq!([&to[0], &to[3]], [folder, folder]);
+            assert_eq!(to[4], r"/home/boC:\Work\shopping");
+            assert_eq!(to[5], r"/home/boD:\Work\shop\api");
+        }
+    }
+
+    #[test]
+    fn a_project_goes_along_with_the_folder_around_it() {
+        let mut preview = testing::preview();
         preview.projects = vec![
             project("shop", "/work/shop"),
             project("api", "/work/shop/api"),
@@ -217,7 +248,7 @@ mod tests {
         import.move_project("/work/shop/web", "/no/such/folder".into());
         let projects = import.projects();
         let to: Vec<&str> = projects.iter().map(|project| project.to.as_str()).collect();
-        let api = format!("{folder}{MAIN_SEPARATOR_STR}api");
+        let api = paths::join(&folder, "api");
         assert_eq!(
             to,
             [&folder, &api, "/no/such/folder", "/home/bo/work/shopping"]
