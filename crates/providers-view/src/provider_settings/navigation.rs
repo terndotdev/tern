@@ -265,7 +265,10 @@ impl ProvidersView {
             .retain(|id, _| local.is_some_and(|s| s.saved.get(id).is_some_and(acp::local)));
         let mut agents = Vec::new();
         if let Some(state) = local {
-            for (id, entry) in state.saved.iter().filter(|(_, entry)| acp::local(entry)) {
+            let ids = order::local_agents(state, cx);
+            for id in &ids {
+                let entry = &state.saved[id];
+                let reorder = order::Row::new(state, order::List::LocalAgents, id, ids.len(), cx);
                 self.navigation
                     .local
                     .entry(id.clone())
@@ -288,6 +291,7 @@ impl ProvidersView {
                         tone,
                         count,
                     },
+                    reorder,
                     window,
                     cx,
                 ));
@@ -378,6 +382,7 @@ impl ProvidersView {
                 tone,
                 count,
             },
+            None,
             window,
             cx,
         )
@@ -386,6 +391,7 @@ impl ProvidersView {
     fn overview_button(
         &self,
         summary: Summary,
+        reorder: Option<order::Row>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -396,6 +402,9 @@ impl ProvidersView {
             tone,
             count,
         } = summary;
+        let handle = reorder
+            .as_ref()
+            .map(|row| row.handle(&name, cx).rounded(px(look::RADIUS_LG)));
         let theme = cx.theme();
         let (key, driver, focus, title) = match &page {
             Page::BuiltIn(service) => (
@@ -416,15 +425,17 @@ impl ProvidersView {
             label.push_str(". ");
             label.push_str(count);
         }
-        Button::new(SharedString::from(key))
+        let button = Button::new(SharedString::from(key))
             .ghost()
             .with_size(px(64.))
             .rounded(px(look::RADIUS_XL))
-            .w_full()
             .min_h(px(60.))
-            .px_4()
-            .border_1()
-            .border_color(theme.border)
+            .pr_4()
+            .when_else(
+                reorder.is_some(),
+                |button| button.flex_1().min_w_0().pl_0(),
+                |button| button.w_full().pl_4().border_1().border_color(theme.border),
+            )
             .accessibility_label(label)
             .track_focus(focus)
             .focus_ring(focus_visible(window))
@@ -464,8 +475,23 @@ impl ProvidersView {
                             .flex_none()
                             .text_color(theme.muted_foreground),
                     ),
-            )
-            .into_any_element()
+            );
+        // Keep the grip outside the button so moving a row never opens it.
+        match reorder {
+            Some(row) => {
+                let element = h_flex()
+                    .items_stretch()
+                    .w_full()
+                    .rounded(px(look::RADIUS_XL))
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(handle)
+                    .child(button);
+                row.target(element, self.drop_marker.as_ref(), cx)
+                    .into_any_element()
+            }
+            None => button.into_any_element(),
+        }
     }
 
     fn render_account_page(

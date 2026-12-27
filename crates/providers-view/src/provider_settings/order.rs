@@ -21,6 +21,7 @@ pub(super) fn cards(
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum List {
+    LocalAgents,
     Instances(Service),
     Registrations(String),
 }
@@ -28,6 +29,7 @@ pub(super) enum List {
 impl List {
     fn key(&self) -> String {
         match self {
+            Self::LocalAgents => "acpRegistry/local".to_owned(),
             Self::Instances(service) => service.driver().to_owned(),
             Self::Registrations(instance) => format!("codex/registrations/{instance}"),
         }
@@ -35,6 +37,15 @@ impl List {
 
     fn live_ids(&self, state: &ProvidersState) -> Option<Vec<String>> {
         match self {
+            Self::LocalAgents => (state.local && state.connected && state.providers.is_some())
+                .then(|| {
+                    state
+                        .saved
+                        .iter()
+                        .filter(|(_, entry)| settings::local_acp::local(entry))
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                }),
             Self::Instances(service) => Some(
                 provider_accounts::instances(*service, state.providers.as_deref()?, &state.saved)
                     .into_iter()
@@ -46,6 +57,17 @@ impl List {
                 registration_ids(accounts)
             }
         }
+    }
+}
+
+/// The local list starts in registration order. Sorting only these IDs keeps
+/// the built-in rows fixed and leaves the server's provider order untouched.
+pub(super) fn local_agents(state: &ProvidersState, cx: &App) -> Vec<String> {
+    let list = List::LocalAgents;
+    let ids = list.live_ids(state).unwrap_or_default();
+    match cx.try_global::<AccountOrderPrefs>() {
+        Some(prefs) => prefs.orders.sorted(&state.origin, &list.key(), ids),
+        None => ids,
     }
 }
 
@@ -145,11 +167,11 @@ impl Row {
         {
             return None;
         }
-        let instance = match &list {
-            List::Instances(_) => None,
-            List::Registrations(instance) => Some(instance.as_str()),
+        let server = match &list {
+            List::LocalAgents => AccountServer::local_agent(state, Some(id)),
+            List::Instances(_) => AccountServer::new(state, None),
+            List::Registrations(instance) => AccountServer::new(state, Some(instance)),
         };
-        let server = AccountServer::new(state, instance);
         Some(Self {
             list,
             id: id.to_owned(),
@@ -165,8 +187,10 @@ impl Row {
         let hint = pt(cx).reorder_account;
         let row = self.clone();
         let view = cx.weak_entity();
+        let id = self.element_id("reorder");
         accounts::grip(cx.theme().muted_foreground)
-            .id(self.element_id("reorder"))
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
             .cursor_grab()
             .focusable()
             .tab_index(0)
@@ -217,7 +241,10 @@ impl Row {
                 cx.listener(move |this, event: &DragMoveEvent<Dragged>, _, cx| {
                     let source = &event.drag(cx).0;
                     let pointer = event.event.position;
-                    if source.list == target.list && event.bounds.contains(&pointer) {
+                    if source.list != target.list {
+                        return;
+                    }
+                    if event.bounds.contains(&pointer) {
                         let next = (source.id != target.id).then(|| DropMarker {
                             list: target.list.clone(),
                             id: target.id.clone(),
@@ -227,6 +254,14 @@ impl Row {
                             this.drop_marker = next;
                             cx.notify();
                         }
+                    } else if target.list == List::LocalAgents
+                        && this.drop_marker.as_ref().is_some_and(|marker| {
+                            marker.list == target.list && marker.id == target.id
+                        })
+                    {
+                        // The fixed rows above this list cannot accept a drop.
+                        this.drop_marker = None;
+                        cx.notify();
                     }
                 }),
             )
@@ -290,8 +325,11 @@ impl Row {
             after,
         ) {
             if (prefs.save)(orders, cx).is_err() {
-                let note = Notification::error(pt(cx).account_order_failed)
-                    .delivery(NotificationDelivery::InApp);
+                let message = match self.list {
+                    List::LocalAgents => t(cx).local_acp.order_failed,
+                    _ => pt(cx).account_order_failed,
+                };
+                let note = Notification::error(message).delivery(NotificationDelivery::InApp);
                 window.push_notification(note, cx);
             }
             cx.notify();

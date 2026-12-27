@@ -801,3 +801,84 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
         assert!(find(window, &[], &"acp-add".into()).is_none());
     });
 }
+
+#[gpui_kit::test]
+fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) {
+    use crate::prefs::AccountOrderPrefs;
+    use gpui_kit::base::test_support::find;
+    use serde_json::json;
+
+    init(cx);
+    cx.update(|cx| {
+        cx.set_global(AccountOrderPrefs {
+            orders: Default::default(),
+            save: |orders, cx| {
+                cx.global_mut::<AccountOrderPrefs>().orders = orders.into();
+                Ok(())
+            },
+        })
+    });
+    let (_, visual) = cx.add_window_view(ProvidersView::new);
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "test".into(),
+        local: true,
+        connected: true,
+        providers: Some(Vec::new()),
+        ..Default::default()
+    };
+    let agent = json!({
+        "driver":"acpRegistry","displayName":"Same name","enabled":false,
+        "config":{"source":"local","commandPath":"/fake/omp"}
+    });
+    state
+        .saved
+        .insert("codex".into(), json!({"driver":"codex"}));
+    state.saved.insert(
+        "remote".into(),
+        json!({"driver":"acpRegistry","config":{"source":"registry"}}),
+    );
+    state.saved.insert("z".into(), agent.clone());
+    let grip = "reorder-acpRegistry/local-z";
+    publish_overview(visual, &state);
+    assert!(visual.debug_bounds(grip).is_none());
+    state.saved.insert("a".into(), agent.clone());
+    publish_overview(visual, &state);
+    let point = visual.debug_bounds(grip).unwrap().center();
+    assert!(
+        visual
+            .debug_bounds("reorder-acpRegistry/local-codex")
+            .is_none()
+    );
+    let check = |visual: &mut gpui_kit::VisualTestContext, expected: &[&str]| {
+        visual.update(|window, cx| {
+            let state = cx.global::<ProvidersShown>().0.as_ref().unwrap();
+            assert_eq!(super::order::local_agents(state, cx), expected);
+            assert!(find(window, &[], &"back-to-providers".into()).is_none());
+            assert!(cx.global::<Writes>().0.borrow().is_empty());
+        });
+    };
+    visual.simulate_click(point, Default::default());
+    visual.simulate_keystrokes("up");
+    check(visual, &["z", "a"]);
+    visual.simulate_keystrokes("down down");
+    check(visual, &["a", "z"]);
+    visual.simulate_keystrokes("up");
+    check(visual, &["z", "a"]);
+    visual.simulate_keystrokes("down");
+    check(visual, &["a", "z"]);
+    state.saved["z"]["displayName"] = json!("Renamed");
+    state.saved.insert("new".into(), agent);
+    publish_overview(visual, &state);
+    check(visual, &["a", "z", "new"]);
+    state.origin = "another".into();
+    publish_overview(visual, &state);
+    check(visual, &["z", "a", "new"]);
+    state.origin = "test".into();
+    state.saved.shift_remove("z");
+    publish_overview(visual, &state);
+    check(visual, &["a", "new"]);
+    state.local = false;
+    publish_overview(visual, &state);
+    check(visual, &[]);
+}

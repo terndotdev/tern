@@ -24,6 +24,7 @@ pub struct LocalAcp {
     pub invalid_arg: &'static str,
     pub invalid_env: &'static str,
     pub changed: &'static str,
+    pub order_failed: &'static str,
     pub failed: &'static str,
 }
 
@@ -53,6 +54,7 @@ pub const EN: LocalAcp = LocalAcp {
     invalid_arg: "Check each argument.",
     invalid_env: "Check variable names and remove duplicates.",
     changed: "Settings changed. Reopen the editor and try again.",
+    order_failed: "Couldn’t save the agent order. Try again.",
     failed: "Couldn’t save this agent. Try again.",
 };
 
@@ -82,5 +84,6 @@ pub const KO: LocalAcp = LocalAcp {
     invalid_arg: "인수를 확인하세요.",
     invalid_env: "변수 이름을 확인하고 중복된 이름을 지우세요.",
     changed: "설정이 바뀌었어요. 편집 창을 다시 열고 시도하세요.",
+    order_failed: "에이전트 순서를 저장하지 못했어요. 다시 시도하세요.",
     failed: "에이전트를 저장하지 못했어요. 다시 시도하세요.",
 };
