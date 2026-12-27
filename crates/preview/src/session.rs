@@ -213,7 +213,7 @@ impl Session {
                     && self.failure.is_none()
                     && let Some(page) = self.resume_target()
                 {
-                    self.history.visit(page);
+                    self.history.visit(page, &self.navigation);
                 }
                 self.history.buttons(&mut self.navigation);
                 if !self.navigation.loading && self.document {
@@ -227,6 +227,7 @@ impl Session {
                 self.sync_visible();
             }
             HostEvent::Dialog(dialog) => self.dialog = Some(dialog),
+            HostEvent::NonGet => self.history.keep_native(),
             HostEvent::Committed => {
                 if self.landing == Landing::Pending {
                     let url = self.navigation.url.clone();
@@ -237,7 +238,7 @@ impl Session {
                 if !self.navigation.loading
                     && let Some(page) = self.resume_target()
                 {
-                    self.history.visit(page);
+                    self.history.visit(page, &self.navigation);
                     self.history.buttons(&mut self.navigation);
                 }
             }

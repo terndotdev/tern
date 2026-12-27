@@ -26,6 +26,7 @@ use webview2_com::{
     CoTaskMemPWSTR, ContentLoadingEventHandler, FocusChangedEventHandler,
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     ProcessFailedEventHandler, ScriptDialogOpeningEventHandler, SourceChangedEventHandler,
+    WebResourceRequestedEventHandler,
 };
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, WebViewExtWindows as _};
@@ -358,6 +359,7 @@ fn open_error(error: wry::Error) -> OpenError {
 
 fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
     let start = state.clone();
+    let documents = state.clone();
     let frames = state.clone();
     let loading = state.clone();
     let finished = state.clone();
@@ -374,6 +376,31 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
     // SAFETY: All events run on the UI thread, and the view owns their
     // callable COM objects. Callbacks never read GPUI through a raw pointer.
     unsafe {
+        // NavigationStarting has no method. Observe document requests only,
+        // including subframes, without reading or changing their bodies.
+        page.AddWebResourceRequestedFilter(
+            windows::core::w!("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        )?;
+        page.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    args.ResourceContext(&mut context)?;
+                    if context != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                        return Ok(());
+                    }
+                    let mut method = Default::default();
+                    args.Request()?.Method(&mut method)?;
+                    let method = CoTaskMemPWSTR::from(method).to_string();
+                    if method != "GET" {
+                        documents.send(HostEvent::NonGet);
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )?;
         page.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |page, args| {
                 if let (Some(page), Some(args)) = (page, args) {
