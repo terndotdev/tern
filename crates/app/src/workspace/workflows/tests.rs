@@ -1,3 +1,4 @@
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
@@ -300,6 +301,52 @@ fn answer_in_scratch(cx: &mut TestAppContext) {
         let kept = workflows.draft(&question).unwrap();
         assert_eq!(kept.reason(), "It is simpler");
     });
+}
+
+#[test]
+fn a_command_that_failed_is_told_of_once_where_the_user_is() {
+    run("failed_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn failed_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let host = WorkspaceHost(workspace.downgrade());
+    let [paused, other] = ["run-3", "run-2"].map(|run| WorkflowRunId(run.into()));
+    // How many notes are over the window, and what the page has to tell of.
+    let told = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let home = workspace.read(cx).servers.get(&ServerKey(SERVER.into()));
+            let kept = home.unwrap().workflows.commands().len();
+            (window.notifications(cx).len(), kept)
+        })
+    };
+
+    // The fake server has no connection. The page is not open.
+    cx.update(|_, cx| host.resume(&paused, cx));
+    assert_eq!(told(cx), (1, 0));
+    // It is on another run.
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.open_workflow_run(other, window, cx);
+        });
+        host.resume(&paused, cx);
+    });
+    assert_eq!(told(cx), (2, 0));
+    // It is on this one, and says so there.
+    cx.update(|_, cx| {
+        host.open_run(Some(paused.clone()), cx);
+        host.resume(&paused, cx);
+    });
+    assert_eq!(told(cx), (2, 1));
+    // The user goes to another server meanwhile.
+    cx.update(|_, cx| {
+        host.resume(&paused, cx);
+        workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
+    });
+    assert_eq!(told(cx), (3, 0));
 }
 
 /// Whether the menu bar and the palette open the page.

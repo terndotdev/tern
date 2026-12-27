@@ -9,22 +9,26 @@
 //! flow is. One that is too large for the room is moved around in it and zoomed
 //! ([`FlowView`]), with a map of where that is ([`map`]).
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::workflow::WorkflowRunDetail;
+use tern_protocol::workflow::{WorkflowRunDetail, WorkflowThread};
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
 use tern_scheduled::workflows::steps::{self, Step, StepState};
 use tern_scheduled::workflows::viewport::{Extent, Room, Viewport, Zoom};
 use tern_ui::zoom::zoomed;
 
+use super::menus::{self, Press};
 use super::rows::{Place, Rows};
 use super::steps::{INDENT, Shown, render_state};
 use super::stops::Stops;
 use super::text::t;
-use super::{WorkflowsPage, agents, marks};
+use super::{WorkflowsPage, agents, marks, names};
 
 pub(super) use view::{FlowView, PressBeside};
 
@@ -275,6 +279,10 @@ pub(super) fn line(cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
 }
 
+/// The step whose card the right button was pressed on, with its thread, for the
+/// menu that opens then.
+type Pressed = Rc<RefCell<Option<(String, WorkflowThread)>>>;
+
 impl WorkflowsPage {
     /// The steps of `detail` as a flow in the `room` for it.
     pub(super) fn render_flow(
@@ -299,9 +307,20 @@ impl WorkflowsPage {
         let focuses = self
             .steps
             .draw(names, Place::Flow, picked.as_ref(), window, cx);
+        let pressed = Pressed::default();
         let cards = flow.nodes.iter().zip(focuses);
         let cards: Vec<_> = cards
-            .map(|(node, focus)| self.render_card(node, shown, focus, cx))
+            .map(|(node, focus)| {
+                let card = self.render_card(node, shown, focus, cx);
+                let thread = node.step.taken.and_then(|taken| taken.thread.clone());
+                card.when_some(thread, |card, thread| {
+                    let on = (node.step.name.to_owned(), thread);
+                    let pressed = pressed.clone();
+                    card.on_mouse_down(MouseButton::Right, move |_, _, _| {
+                        *pressed.borrow_mut() = Some(on.clone());
+                    })
+                })
+            })
             .collect();
         let named = |name: &str| flow.nodes.iter().position(|node| node.step.name == name);
         let picked = shown.picked.and_then(named);
@@ -319,7 +338,42 @@ impl WorkflowsPage {
             colors,
             press_beside: Box::new(cx.listener(|page, _, _, cx| page.press_step(None, cx))),
         };
-        render(&flow, cards, around, window, cx)
+        let drawn = render(&flow, cards, around, window, cx);
+        self.with_menu(drawn, pressed, shown, cx)
+    }
+
+    /// `flow` with the menu of the step that is `pressed`. It is not on the cards,
+    /// which are zoomed: a menu of theirs would be too.
+    fn with_menu(
+        &self,
+        flow: AnyElement,
+        pressed: Pressed,
+        shown: &Shown,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let (app, page) = (self.app.clone(), cx.weak_entity());
+        let workflow = shown.run.workflow.clone();
+        // The menu goes with the run it was opened on.
+        let id = format!("workflow-flow-{}", shown.run.run_id);
+        let flow = div().id(SharedString::from(id)).child(flow);
+        let flow = flow.context_menu(move |menu, window, cx| {
+            // A press beside the cards, or on a step without a thread, has none.
+            let Some((step, thread)) = pressed.take() else {
+                return menu;
+            };
+            let name = names(&workflow, cx).step(&step).into_owned();
+            let open: Press = {
+                let (app, thread) = (app.clone(), thread.clone());
+                Rc::new(move |_, window, cx| app.open_thread(thread.clone(), window, cx))
+            };
+            let page = page.clone();
+            let show: Press = Rc::new(move |_, _, cx| {
+                // The page can have gone.
+                let _ = page.update(cx, |page, cx| page.show_step(step.clone(), cx));
+            });
+            menus::of_thread(menu, &app, &thread, &name, &[open, show], window, cx)
+        });
+        flow.into_any_element()
     }
 
     /// A step: its name and the thread it works in, then how far it is and

@@ -26,14 +26,14 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, CoordinationEvent, WorkflowEvent};
-use tern_core::RpcError;
+use tern_core::{RpcError, Shell};
 use tern_protocol::coordination::{CoordinationItem, CoordinationStatus};
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::server::WorkflowAutonomy;
-use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
+use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread,
@@ -264,7 +264,7 @@ struct Example {
     tasks: ScheduledTaskList,
     page: Entity<WorkflowsPage>,
     /// The threads the runs' steps work in, and the one in the page's place.
-    threads: Vec<ThreadShell>,
+    shell: Shell,
     thread: Option<ThreadId>,
     folds: Folds,
     said: SharedString,
@@ -287,7 +287,10 @@ impl Example {
             came: 0,
             tasks,
             page,
-            threads: testing::step_threads(Timestamp::now()),
+            shell: Shell {
+                threads: testing::step_threads(Timestamp::now()),
+                ..Shell::default()
+            },
             thread: None,
             folds: Folds::default(),
             said: "".into(),
@@ -317,9 +320,12 @@ impl Example {
         let Some(workflows) = &self.workflows else {
             return [None, Some(self.page.clone().into_any_element())];
         };
+        let app: Rc<dyn Host> = Rc::new(ExampleHost(cx.weak_entity()));
+        let threads = &self.shell.threads;
         let shown = sidebar::Shown {
+            app: &app,
             workflows,
-            threads: &self.threads,
+            threads,
             folds: &self.folds,
             open_run: workflows.open_run().map(|open| open.id()),
             open_thread: self.thread.as_ref(),
@@ -331,11 +337,11 @@ impl Example {
             .border_r_1()
             .border_color(cx.theme().border)
             .child(sidebar::runs(&shown, cx));
-        let mut threads = self.threads.iter();
-        let thread = threads.find(|thread| Some(&thread.id) == self.thread.as_ref());
+        let mut listed = threads.iter();
+        let thread = listed.find(|thread| Some(&thread.id) == self.thread.as_ref());
         let bar = thread.and_then(|thread| {
             let origin = thread.workflow_run.as_ref()?;
-            let bar = step_bar::step_bar(workflows, origin, &thread.id, &self.threads, cx);
+            let bar = step_bar::step_bar(&app, workflows, origin, &thread.id, threads, cx);
             Some(v_flex().size_full().child(bar).into_any_element())
         });
         let page = bar.unwrap_or_else(|| self.page.clone().into_any_element());
@@ -475,6 +481,14 @@ impl Host for ExampleHost {
         self.0.upgrade()?.read(cx).workflows.as_ref()
     }
 
+    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
+        self.0.upgrade().map(|example| &example.read(cx).shell)
+    }
+
+    fn is_local(&self, _: &App) -> bool {
+        true
+    }
+
     fn is_on(&self, cx: &App) -> bool {
         let shown = self.0.upgrade().map(|example| example.read(cx).server);
         shown != Some(Server::Off)
@@ -570,21 +584,21 @@ impl Host for ExampleHost {
         });
     }
 
-    fn resume(&self, cx: &mut App) {
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.resume(), cx);
+            example.send(|workflows| workflows.resume(run), cx);
         });
     }
 
-    fn pause(&self, cx: &mut App) {
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.pause(), cx);
+            example.send(|workflows| workflows.pause(run), cx);
         });
     }
 
-    fn cancel(&self, cx: &mut App) {
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.cancel(), cx);
+            example.send(|workflows| workflows.cancel(run), cx);
         });
     }
 

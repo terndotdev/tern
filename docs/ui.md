@@ -330,6 +330,26 @@ A server's workflow runs and the steps of the one that is open, in place of the 
 - **Leaving:** closing the page, picking a thread or switching to another server ends the stream of the open run's steps, so tern follows one only while it is on screen.
 - `cargo run -p tern-scheduled-view --example workflows` shows the page with made-up runs and coordinators in each of these states, between the sidebar's list of the runs and the thread panel's sections. A step's thread picked in the list shows the bar over it.
 
+### Right-click menus of workflows
+
+A right click on a run, a step's thread, a coordinator, a workflow of the library or a schedule opens its menu (`tern-scheduled-view`'s `workflows::menus`, #1636), as one on a thread in the sidebar does. It has what the buttons and links of the same already do, in the order of the thread's menu, and opens no row.
+
+| Row | Items |
+| --- | --- |
+| A run, in the sidebar and on the page | 열기, 일시 중지 or 다시 진행, 복사 (제목, 워크플로우 ID, and the link of what it is about where that has one), 워크플로우 끝내기… |
+| A step's thread, in the sidebar, in the bar's menu and on its card in the diagram | 스레드 열기, 워크플로우에서 보기, 복사 (스레드 링크, 스레드 ID, 폴더 경로), and the folder in the file manager when the server is on this computer |
+| A coordinator, on the page | 열기, 스레드 열기, 복사 (스레드 링크, 스레드 ID) |
+| A workflow of the library | 열기, 시작…, 이름 복사, and 삭제… for one of the user's own |
+| A schedule | 열기, 편집…, 켜기 or 끄기, 삭제… |
+
+- **What it leaves out:** what the row cannot do has no item, such as 일시 중지 for a run that ended or 시작… for a workflow no one approved. What its button would have disabled, without a connection, while workflows are off or while the same is on its way, is there but disabled. Answering a question and approving a workflow are in no menu, as they need what is beside them read first.
+- **일시 중지** needs a server that can pause. The steps of the open run say so (see Workflow decisions). Of any other run no steps are here, so its menu goes by whether the server keeps workflow definitions, which every release that does can also pause.
+- **What it acts on** is the row it was opened on, whatever is open on the page or comes on screen meanwhile. 워크플로우 끝내기… and 삭제… ask in the dialogs of their buttons. The dialog names the run when it is not the open one: "'목록이 왜 느린가요?' 워크플로우를 끝낼까요?".
+- **When another server comes on screen** while such a dialog asks, from the button or the menu, confirming it does nothing there. That server can have a workflow of the same name, and the same run or schedule from a [backup](backup.md).
+- **When it fails:** the page tells of it when it is on what it was about, as after its button. Else a note over the window does, after the server's name when that is not the one on screen, until the user puts it away, since the page may be closed and the sidebar hidden. It is said in one of the two, never in both.
+- **The bar's menu** turns into that of the thread under the right button, with the step's name over it, because gpui-kit closes a list as soon as a menu over it is clicked.
+- **With the keyboard** none opens, as none of a thread does.
+
 ### Open run, workflow and coordinator
 
 What is open of the page's lists has one layout, whether it is a run, a workflow of the library or a coordinator (`tern-scheduled-view`'s `workflows::inspector`). The page has its heading over its flow and does not scroll, and the app's right panel has everything else. The maintainer asked for both (#1535): with the flow in a page that scrolled too, the wheel went to either of them by where the pointer was.
@@ -654,6 +674,7 @@ One card holds everything, as chat apps draw it:
   - In the footer after the server's name ("vps: 변경하지 못했어요: …"), when the server is not the one on screen.
   - What was for no thread, such as a change to a project or to the server's settings, shows with the main view's conversation by the same rules.
   - What belongs to no conversation, such as a Git step, the usage limits, a file's save or a link to a thread that is gone, shows in the footer alone.
+  - What was asked of a workflow run, a workflow or a schedule shows on the Workflows page or over the window (see Right-click menus of workflows).
 - **Provider notice:** when the model's provider is signed out, not installed or failing, a card says why and what to do, with a Refresh button that checks the provider again. A new thread with no provider that can run says so. Sending stays open, as upstream leaves it.
 - **Where it is drawn:** the card with its text, controls row and send button, and the lines and banners above it, are `tern-composer-view`'s `card::composer`; the attachments at the top of the card are its `attachments::strip`, the chips in the text are drawn by its `chips::token_renderer`, the files dropped, pasted and picked are taken in by its `intake`, and the `@`, `/` and `$` menu, with its keys and the files found, is its `menu`. The text field, its right-click menu and what Shift+Enter does in a Markdown list are its `field`, browsing sent prompts is its `history`, `card::SendButton` picks the send button, and what the composer holds, with the drafts of the other threads, is its `held`. The thread view keeps the run, the question and the queue, says what the composer shows, and acts on the buttons and keys.
 - **Model picker:** upstream's docked picker (`ProviderModelPicker.tsx`, `ModelPickerContent.tsx`, `ComposerModelEffort.tsx`), a popover above the control with its right edge on the control's, in three columns 346px high and a bar under them:

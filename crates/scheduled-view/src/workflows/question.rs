@@ -29,10 +29,11 @@ use super::{Host, names};
 mod card;
 mod choices;
 mod course;
-mod text;
+pub(super) mod text;
 
 pub(super) use card::{aside, complaint, tinted};
-pub(super) use course::{cancel_button, failure_card, pause_button};
+pub use course::failure_note;
+pub(super) use course::{cancel_button, confirm_cancel, course, failure_card, pause_button};
 
 /// How much [`Decisions`] shows of the open run.
 pub(super) fn asks(workflows: &Workflows) -> Asks {

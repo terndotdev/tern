@@ -10,11 +10,11 @@ use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::{Command, Failure};
 
 /// The text in the language the window shows.
-pub(super) fn t(cx: &App) -> &'static Text {
+pub(in crate::workflows) fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
 }
 
-pub(super) struct Text {
+pub(in crate::workflows) struct Text {
     pub needs_you: &'static str,
     pub asked: fn(Ago) -> String,
     pub closes: fn(&str) -> String,
@@ -50,6 +50,7 @@ pub(super) struct Text {
     pub unsure: fn(&Command) -> &'static str,
     pub was_offline: &'static str,
     pub may_have_worked: &'static str,
+    pub may_show_there: &'static str,
     pub your_answer: fn(&str) -> String,
     pub dismiss: &'static str,
     pub paused: &'static str,
@@ -64,6 +65,7 @@ pub(super) struct Text {
     pub pause_means: &'static str,
     pub cancel_run: &'static str,
     pub cancel_title: &'static str,
+    pub cancel_named: fn(&str) -> String,
     pub cancel_ok: &'static str,
     pub keep_going: &'static str,
     pub stops: fn(&str) -> String,
@@ -162,6 +164,7 @@ static EN: Text = Text {
     },
     was_offline: "The server wasn't connected. Try again once it's back.",
     may_have_worked: "The connection was lost before the server confirmed it. Once it's back, this page shows whether it worked.",
+    may_show_there: "The connection was lost before the server confirmed it. Once it's back, the Workflows page shows whether it worked.",
     your_answer: |answer| format!("Your answer was {answer}"),
     dismiss: "Dismiss",
     paused: "Paused",
@@ -176,6 +179,7 @@ static EN: Text = Text {
     pause_means: "Steps that are working finish. No other step starts until you resume.",
     cancel_run: "Cancel run",
     cancel_title: "Cancel this run?",
+    cancel_named: |run| format!("Cancel '{run}'?"),
     cancel_ok: "Cancel run",
     keep_going: "Keep it",
     stops: |steps| format!("The agents working on {steps} stop right away."),
@@ -250,6 +254,7 @@ static KO: Text = Text {
     },
     was_offline: "서버와 연결되지 않았어요. 다시 연결되면 시도해 주세요.",
     may_have_worked: "서버가 확인하기 전에 연결이 끊겼어요. 다시 연결되면 여기에 결과가 보여요.",
+    may_show_there: "서버가 확인하기 전에 연결이 끊겼어요. 다시 연결되면 워크플로우 화면에 결과가 보여요.",
     your_answer: |answer| format!("보낸 답: {answer}"),
     dismiss: "닫기",
     paused: "일시 중지",
@@ -264,6 +269,7 @@ static KO: Text = Text {
     pause_means: "작업 중인 단계는 끝까지 해요. 다음 단계는 다시 진행할 때까지 시작하지 않아요.",
     cancel_run: "워크플로우 끝내기",
     cancel_title: "이 워크플로우를 끝낼까요?",
+    cancel_named: |run| format!("'{run}' 워크플로우를 끝낼까요?"),
     cancel_ok: "끝내기",
     keep_going: "계속 진행",
     stops: |steps| format!("{steps} 단계에서 작업 중인 에이전트가 바로 멈춰요."),

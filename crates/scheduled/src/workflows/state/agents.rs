@@ -13,6 +13,7 @@
 //! - Without a connection, or while the run may have changed since it was read,
 //!   nothing can be picked.
 
+use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowAgentLock, WorkflowErrorReason, WorkflowPlanStep, WorkflowRunDetail, WorkflowRunRef,
@@ -365,13 +366,24 @@ impl Workflows {
         steps.any(|step| step.agent_editable || step.agent_lock.is_some())
     }
 
-    /// The command that has the open run start no further step. `None` once it
-    /// is paused or has ended, while its server lacks its workflow, and with a
+    /// Whether the server can pause `run`. The steps of the open one say so.
+    /// Those of another did not come, but every release that keeps definitions
+    /// can.
+    fn can_pause(&self, run: &WorkflowRunId) -> bool {
+        if self.open_id() == Some(run) {
+            self.changes_agents()
+        } else {
+            self.library.is_some()
+        }
+    }
+
+    /// The command that has `run` start no further step. `None` once it is
+    /// paused or has ended, while its server lacks its workflow, and with a
     /// server that cannot pause it.
-    pub fn pause(&self) -> Option<Command> {
-        let run = self.run(self.open_id()?)?;
+    pub fn pause(&self, run: &WorkflowRunId) -> Option<Command> {
+        let run = self.run(run)?;
         let goes_on = !has_ended(run) && run.status != WorkflowRunStatus::Paused && !run.retired;
-        (goes_on && self.changes_agents()).then(|| {
+        (goes_on && self.can_pause(&run.run_id)).then(|| {
             Command::Pause(WorkflowRunRef {
                 run_id: run.run_id.clone(),
             })

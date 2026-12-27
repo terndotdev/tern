@@ -9,11 +9,11 @@ use tern_scheduled::workflows::state::library::DefinitionState;
 
 use super::super::list::Words;
 
-pub(super) fn t(cx: &App) -> &'static Text {
+pub(in crate::workflows) fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
 }
 
-pub(super) struct Text {
+pub(in crate::workflows) struct Text {
     // The list.
     pub list: Words,
     pub off: &'static str,
@@ -234,7 +234,7 @@ pub(super) static EN: Text = Text {
     show_json: "Show the JSON",
     hide_json: "Hide the JSON",
     delete: "Delete",
-    delete_title: |name| format!("Delete ‘{name}’?"),
+    delete_title: |name| format!("Delete '{name}'?"),
     delete_about: "Its file and every approval go, and nothing starts from it again. Runs it started go on. You can't undo this.",
     delete_ok: "Delete",
     keep: "Cancel",
@@ -336,7 +336,7 @@ pub(super) static KO: Text = Text {
     show_json: "JSON 보기",
     hide_json: "JSON 숨기기",
     delete: "삭제",
-    delete_title: |name| format!("‘{name}’ 워크플로우를 삭제할까요?"),
+    delete_title: |name| format!("'{name}' 워크플로우를 삭제할까요?"),
     delete_about: "파일과 승인 기록이 모두 지워지고 더는 실행할 수 없어요. 이미 시작한 워크플로우는 계속 진행돼요. 되돌릴 수 없어요.",
     delete_ok: "삭제",
     keep: "취소",

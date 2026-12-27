@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_scheduled::coordination::Coordination;
@@ -13,6 +14,7 @@ use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Failure, Filter, Listed};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
+use super::menus::{self, Press};
 use super::rows::Place;
 use super::text::t;
 use super::{Host, LIST_WIDTH, WorkflowsPage, coordination, marks, names, tabs, workflow_title};
@@ -450,8 +452,18 @@ impl WorkflowsPage {
                     Entry::Graph(graph) => coordination::row(graph, cx),
                 };
                 let id = entry.id();
+                let title = row.title.clone();
                 let row = row.render(open.as_ref() == Some(&id), &focus, cx);
-                row.on_click(self.opens(id, narrow)).into_any_element()
+                let (app, open) = (app.clone(), self.opens(id.clone(), narrow));
+                row.on_click(menus::press(&open))
+                    .context_menu(move |menu, window, cx| match &id {
+                        EntryId::Run(run) => menus::of_run(menu, &app, run, &open, window, cx),
+                        EntryId::Graph(id) => {
+                            let of = (id, &*title);
+                            menus::of_coordinator(menu, &app, of, &open, window, cx)
+                        }
+                    })
+                    .into_any_element()
             })
             .collect();
         let older = (filter == Filter::All && *workflows.standing() == Standing::Loaded)
@@ -509,13 +521,9 @@ impl WorkflowsPage {
     }
 
     /// What a press on the row of `entry` does.
-    fn opens(
-        &self,
-        entry: EntryId,
-        narrow: bool,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    fn opens(&self, entry: EntryId, narrow: bool) -> Press {
         let (app, focus) = (self.app.clone(), self.focus.clone());
-        move |_, window, cx| {
+        Rc::new(move |_, window, cx| {
             if narrow {
                 // What is opened takes the list's place.
                 focus.focus(window, cx);
@@ -524,7 +532,7 @@ impl WorkflowsPage {
                 EntryId::Run(run) => app.open_run(Some(run), cx),
                 EntryId::Graph(coordinator) => app.open_graph(coordinator, cx),
             }
-        }
+        })
     }
 
     /// The end of the whole list while the server has older runs: a button,

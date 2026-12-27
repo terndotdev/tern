@@ -6,11 +6,11 @@ use tern_scheduled::workflows::state::schedules::ScheduleState;
 
 use super::super::list::Words;
 
-pub(super) fn t(cx: &App) -> &'static Text {
+pub(in crate::workflows) fn t(cx: &App) -> &'static Text {
     tern_ui::text::pick(cx, &EN, &KO)
 }
 
-pub(super) struct Text {
+pub(in crate::workflows) struct Text {
     // The list.
     pub list: Words,
     pub off: &'static str,
@@ -74,7 +74,7 @@ static EN: Text = Text {
     back: "All schedules",
     edit: "Edit…",
     delete: "Delete",
-    delete_title: |name| format!("Delete ‘{name}’?"),
+    delete_title: |name| format!("Delete '{name}'?"),
     delete_about: "It starts no more runs. The runs it started stay. You can't undo this.",
     keep: "Cancel",
     retired: |version| {
@@ -130,7 +130,7 @@ static KO: Text = Text {
     back: "일정 목록",
     edit: "편집…",
     delete: "삭제",
-    delete_title: |name| format!("‘{name}’ 일정을 삭제할까요?"),
+    delete_title: |name| format!("'{name}' 일정을 삭제할까요?"),
     delete_about: "더는 저절로 시작하지 않아요. 이미 시작한 워크플로우는 그대로 남아요. 되돌릴 수 없어요.",
     keep: "취소",
     retired: |version| {

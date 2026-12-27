@@ -1,12 +1,14 @@
-//! Whether the open run goes on or ends: the pause and its way out, the
-//! commands that failed, and the button that ends the run.
+//! Whether a run goes on or ends: the pause of the open one and its way out,
+//! the commands that failed, and the button that ends it.
 
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
+use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{WorkflowRun, WorkflowRunStatus, WorkflowStep};
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
@@ -18,9 +20,10 @@ use tern_ui::look::{self, Lucide};
 use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
+use crate::workflows::library::text::t as library;
 use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
-use crate::workflows::{Host, agents, names};
+use crate::workflows::{Host, agents, names, on_this_server};
 
 /// The open run while it is paused.
 pub(super) fn paused(workflows: &Workflows) -> Option<(&OpenRun, &WorkflowRun)> {
@@ -50,7 +53,7 @@ impl Decisions {
             Some(at) => (page(cx).resumes)(&timestamps::ahead_now(at, tern_ui::text::locale(cx))),
             None => text.waits_for_you.to_owned(),
         };
-        let resume = workflows.resume().map(|_| {
+        let resume = course(workflows, open.id()).resume.map(|ready| {
             let effect = match open.steps_to_rerun() {
                 Some(steps) => listed(&steps, names).map_or_else(
                     || text.resumes_next.to_owned(),
@@ -58,20 +61,19 @@ impl Decisions {
                 ),
                 None => text.reruns_failed.to_owned(),
             };
-            let sent = is_sent(workflows, open, |command| {
+            let sent = is_sent(workflows, open.id(), |command| {
                 matches!(command, Command::Resume(_))
             });
-            let busy = is_sent(workflows, open, |_| true);
-            let app = self.app.clone();
+            let (app, run) = (self.app.clone(), open.id().clone());
             let button = Button::new("workflow-resume")
                 .primary()
                 .small()
                 .label(text.resume)
                 .accessibility_label(format!("{}. {effect}", text.resume))
                 .loading(sent)
-                .disabled(busy || !workflows.can_decide())
-                .on_click(move |_, _, cx| app.resume(cx));
-            let ready = !busy && workflows.can_decide() && !open.is_stale();
+                .disabled(!ready)
+                .on_click(move |_, _, cx| app.resume(&run, cx));
+            let ready = ready && !open.is_stale();
             v_flex().gap_2().child(aside(&effect, cx)).child(
                 h_flex()
                     .flex_wrap()
@@ -171,8 +173,44 @@ impl Decisions {
     }
 }
 
-/// That the command `sent` came to nothing, or may have, and why: as `refused`
-/// says, or else as the server does. A button puts it away.
+/// What the command `sent` was to do, and why it came to nothing, or may have:
+/// as `refused` says, or else as the server does. `None` for one that did not
+/// fail.
+fn said_of(sent: &Sent, refused: Option<&str>, cx: &App) -> Option<(&'static str, String)> {
+    let text = t(cx);
+    let failure = sent.failure()?;
+    let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
+    let heading = match failure {
+        Failure::Unanswered => (text.unsure)(sent.command()),
+        _ => (text.failed)(sent.command()),
+    };
+    Some((heading, cause))
+}
+
+/// What [`failure_card`] says of the command `sent`, for over the window: what
+/// a menu asked for may be about nothing that is on screen. It stays until the
+/// user puts it away. `server` is where it was sent when that is not the one on
+/// screen. `None` for what no menu has, which the page tells of when it shows.
+pub fn failure_note(sent: &Sent, server: Option<&str>, cx: &App) -> Option<Notification> {
+    let failure = sent.failure()?;
+    let refused = match sent.command() {
+        Command::Pause(_) | Command::Resume(_) | Command::Cancel(_) => None,
+        Command::SwitchTrigger(_) | Command::DeleteTrigger(_) => None,
+        Command::RemoveDefinition(_) => library(cx).refused(failure),
+        _ => return None,
+    };
+    let unsure = matches!(failure, Failure::Unanswered).then_some(t(cx).may_show_there);
+    let (heading, cause) = said_of(sent, refused.or(unsure), cx)?;
+    let heading = match server {
+        Some(server) => format!("{server}: {heading}"),
+        None => heading.to_owned(),
+    };
+    let note = Notification::error(cause).title(heading).autohide(false);
+    Some(note.delivery(NotificationDelivery::InApp))
+}
+
+/// That the command `sent` came to nothing, or may have, and why
+/// ([`said_of`]). A button puts it away.
 pub(crate) fn failure_card(
     app: &Rc<dyn Host>,
     stops: &Stops,
@@ -181,18 +219,13 @@ pub(crate) fn failure_card(
     refused: Option<&str>,
     cx: &App,
 ) -> Option<Stateful<Div>> {
-    let text = t(cx);
     let theme = cx.theme();
-    let failure = sent.failure()?;
-    let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
-    let heading = match failure {
-        Failure::Unanswered => (text.unsure)(sent.command()),
-        _ => (text.failed)(sent.command()),
-    };
+    let (heading, cause) = said_of(sent, refused, cx)?;
     let (app, command) = (app.clone(), sent.id());
     let id = ("workflow-dismiss", index);
-    let dismiss = look::row_icon_button(id, IconName::Close, text.dismiss)
-        .accessibility_label(text.dismiss)
+    let label = t(cx).dismiss;
+    let dismiss = look::row_icon_button(id, IconName::Close, label)
+        .accessibility_label(label)
         .on_click(move |_, _, cx| app.dismiss(command, cx));
     let dismiss = stops.button(format!("workflow-dismiss-{index}"), dismiss, cx);
     let card = tinted(theme.danger)
@@ -222,26 +255,46 @@ fn listed(steps: &[&WorkflowStep], names: Names) -> Option<String> {
     Some(names.steps(steps)).filter(|names| !names.is_empty())
 }
 
-/// Whether one of the commands on the open run that `which` picks is on its
-/// way.
-fn is_sent(workflows: &Workflows, open: &OpenRun, which: impl Fn(&Command) -> bool) -> bool {
+/// Whether one of the commands on `run` that `which` picks is on its way.
+fn is_sent(workflows: &Workflows, run: &WorkflowRunId, which: impl Fn(&Command) -> bool) -> bool {
     workflows
-        .commands_on(open.id())
+        .commands_on(run)
         .any(|sent| sent.failure().is_none() && which(sent.command()))
+}
+
+/// What there is to do about the course of a run, each with whether it can be
+/// done now. `None` for what the run or its server does not take.
+pub(in crate::workflows) struct Course {
+    pub pause: Option<bool>,
+    pub resume: Option<bool>,
+    pub cancel: Option<bool>,
+}
+
+/// The [`Course`] of `run`, which its buttons and its menu both go by.
+pub(in crate::workflows) fn course(workflows: &Workflows, run: &WorkflowRunId) -> Course {
+    let ready = |command: Option<Command>, holds_up: fn(&Command) -> bool| {
+        command.map(|_| workflows.can_decide() && !is_sent(workflows, run, holds_up))
+    };
+    Course {
+        pause: ready(workflows.pause(run), |sent| {
+            matches!(sent, Command::Pause(_) | Command::Cancel(_))
+        }),
+        resume: ready(workflows.resume(run), |_| true),
+        cancel: ready(workflows.cancel(run), |sent| {
+            matches!(sent, Command::Cancel(_))
+        }),
+    }
 }
 
 /// The button that has the open run start no further step. `None` unless a run
 /// that goes on is open, on a server that can pause it.
 pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
-    let open = workflows.open_run()?;
-    workflows.pause()?;
+    let run = workflows.open_run()?.id().clone();
+    let ready = course(workflows, &run).pause?;
     let text = t(cx);
-    let sent = is_sent(workflows, open, |command| {
+    let sent = is_sent(workflows, &run, |command| {
         matches!(command, Command::Pause(_))
-    });
-    let busy = is_sent(workflows, open, |command| {
-        matches!(command, Command::Pause(_) | Command::Cancel(_))
     });
     let button = Button::new("workflow-pause")
         .outline()
@@ -251,8 +304,8 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
         .tooltip(text.pause_means)
         .accessibility_label(format!("{}. {}", text.pause_run, text.pause_means))
         .loading(sent)
-        .disabled(busy || !workflows.can_decide())
-        .on_click(move |_, _, cx| app.pause(cx));
+        .disabled(!ready)
+        .on_click(move |_, _, cx| app.pause(&run, cx));
     Some(button)
 }
 
@@ -260,31 +313,48 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
 /// stops with it. `None` unless a run that can end is open.
 pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
-    let open = workflows.open_run()?;
-    // A run that has ended has no command that ends it.
-    workflows.cancel()?;
-    let sent = is_sent(workflows, open, |command| {
+    let run = workflows.open_run()?.id().clone();
+    let ready = course(workflows, &run).cancel?;
+    let sent = is_sent(workflows, &run, |command| {
         matches!(command, Command::Cancel(_))
     });
-    let ready = workflows.can_decide() && !sent;
     let button = Button::new("workflow-cancel")
         .outline()
         .small()
         .label(t(cx).cancel_run)
         .loading(sent)
         .disabled(!ready)
-        .on_click(move |_, window, cx| confirm_cancel(app.clone(), window, cx));
+        .on_click(move |_, window, cx| confirm_cancel(app.clone(), run.clone(), window, cx));
     Some(button)
 }
 
-/// Asks before the run ends, and names the agents that stop as they start and
-/// finish meanwhile.
-fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
-    let run = open_id(&*app, cx);
+/// Asks before `run` ends, and names the agents that stop as they start and
+/// finish meanwhile. One that is not on screen goes by its title.
+pub(in crate::workflows) fn confirm_cancel(
+    app: Rc<dyn Host>,
+    run: WorkflowRunId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let titled = app
+        .workflows(cx)
+        .filter(|_| open_id(&*app, cx).as_ref() != Some(&run))
+        .and_then(|workflows| workflows.run(&run))
+        .map(|run| names(&run.workflow, cx).title(run).to_owned());
+    let (ended, is_titled) = (run.clone(), titled.is_some());
+    let cancel = move |app: &dyn Host, cx: &mut App| {
+        // Another run can have come on screen, from a notification.
+        if is_titled || open_id(app, cx).as_ref() == Some(&ended) {
+            app.cancel(&ended, cx);
+        }
+    };
+    let cancel = on_this_server(app.clone(), cancel, cx);
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let workflows = app.workflows(cx);
         let open = workflows.and_then(Workflows::open_run);
+        // Only the steps of the open run are here.
+        let open = open.filter(|open| titled.is_none() || *open.id() == run);
         let run_open = open.and_then(|open| workflows?.run(open.id()));
         let names = names(run_open.map_or("", |run| &run.workflow), cx);
         let stops = match open.and_then(OpenRun::working_agents) {
@@ -292,25 +362,24 @@ fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
                 .map_or_else(|| text.stops_none.to_owned(), |steps| (text.stops)(&steps)),
             None => text.stops_unknown.to_owned(),
         };
-        let (app, run) = (app.clone(), run.clone());
+        let title = titled.as_deref();
+        let title = title.map_or_else(|| text.cancel_title.to_owned(), text.cancel_named);
+        let cancel = cancel.clone();
         tern_ui::surfaces::alert(alert, cx)
-            .title(text.cancel_title)
+            .title(title)
             .description(format!("{stops} {}", text.cancel_is_final))
             .ok_text(text.cancel_ok)
             .cancel_text(text.keep_going)
             .ok_variant(ButtonVariant::Danger)
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
-                // Another run can have come on screen, from a notification.
-                if open_id(&*app, cx) == run {
-                    app.cancel(cx);
-                }
+                cancel(cx);
                 true
             })
     });
 }
 
-fn open_id(app: &dyn Host, cx: &App) -> Option<tern_protocol::ids::WorkflowRunId> {
+fn open_id(app: &dyn Host, cx: &App) -> Option<WorkflowRunId> {
     let open = app.workflows(cx)?.open_run()?;
     Some(open.id().clone())
 }

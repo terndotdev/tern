@@ -27,6 +27,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_core::Shell;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -38,7 +39,7 @@ use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
-use tern_scheduled::workflows::state::library::Browsing;
+use tern_scheduled::workflows::state::library::{Browsing, Library};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Standing, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
@@ -47,6 +48,7 @@ use tern_ui::room::in_room;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
 use question::Decisions;
+pub use question::failure_note;
 use rows::{Move, Rows};
 use said::Said;
 use schedules::SchedulesPane;
@@ -62,6 +64,7 @@ mod launcher;
 mod library;
 mod list;
 pub(crate) mod marks;
+pub(crate) mod menus;
 mod question;
 mod rows;
 mod run;
@@ -110,6 +113,10 @@ pub struct ServerChoice {
 pub trait Host {
     /// The active server's workflows. `None` without a server.
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows>;
+    /// The active server's threads and their projects. `None` without a server.
+    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell>;
+    /// Whether that server runs on this computer, which has its folders.
+    fn is_local(&self, cx: &App) -> bool;
     /// Whether the active server starts runs and goes on with them, which is
     /// its setting ([`setting`]).
     fn is_on(&self, cx: &App) -> bool;
@@ -147,12 +154,12 @@ pub trait Host {
     fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App);
     /// Sends an answer, unless it still needs a reason (`Workflows::answer`).
     fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App);
-    /// Has the open run go on (`Workflows::resume`).
-    fn resume(&self, cx: &mut App);
-    /// Has the open run start no further step (`Workflows::pause`).
-    fn pause(&self, cx: &mut App);
-    /// Ends the open run (`Workflows::cancel`).
-    fn cancel(&self, cx: &mut App);
+    /// Has `run` go on (`Workflows::resume`).
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App);
+    /// Has `run` start no further step (`Workflows::pause`).
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App);
+    /// Ends `run` (`Workflows::cancel`).
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App);
     /// Takes in what the user does about the agent of the picked step
     /// (`Workflows::edit_agent`).
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App);
@@ -374,6 +381,28 @@ impl WorkflowsPage {
 
     pub fn shows_inspector(&self) -> bool {
         self.panel.shows()
+    }
+
+    /// Whether the page says of `command` what came of it, while it is on
+    /// screen: it does with what is open where it is.
+    pub fn tells_of(&self, command: &Command, workflows: &Workflows, cx: &App) -> bool {
+        match self.section(Some(workflows)) {
+            Section::Runs => {
+                let open = workflows.open_run().map(OpenRun::id);
+                open.is_some() && command.run() == open
+            }
+            Section::Library => {
+                let open = workflows.library().and_then(Library::open);
+                let open = open.and_then(|open| workflows.entry(open.workflow()));
+                let open = open.as_ref().map(library::name);
+                open.is_some() && command.definition() == open
+            }
+            Section::Schedules => {
+                let open = self.schedules.read(cx).opened(workflows);
+                let open = open.map(|trigger| &trigger.trigger_id);
+                open.is_some() && command.trigger() == open
+            }
+        }
     }
 
     /// Opens the inspector or puts it away, as the user asked.
@@ -828,6 +857,30 @@ pub(crate) fn workflow_title<'a>(workflows: &'a Workflows, workflow: &'a str, cx
     let offered = workflows.offered(workflow);
     let title = offered.and_then(|template| template.title.as_deref());
     title.unwrap_or_else(|| names(workflow, cx).workflow())
+}
+
+/// The machine of the server on screen, which a link to one of its threads
+/// names.
+fn environment_of(app: &dyn Host, cx: &App) -> Option<String> {
+    let environment = app.workflows(cx).and_then(Workflows::environment);
+    environment.map(str::to_owned)
+}
+
+/// `act` for a question that asks about something of the server on screen: it
+/// does nothing once another server is there. That one can have a workflow of
+/// the same name, and a run or a schedule of the same id when one of the two
+/// took in a backup of the other.
+fn on_this_server(
+    app: Rc<dyn Host>,
+    act: impl Fn(&dyn Host, &mut App) + 'static,
+    cx: &App,
+) -> Rc<dyn Fn(&mut App)> {
+    let asked = environment_of(&*app, cx);
+    Rc::new(move |cx| {
+        if environment_of(&*app, cx) == asked {
+            act(&*app, cx);
+        }
+    })
 }
 
 /// What the parts of `workflow` are called in the language the window shows.

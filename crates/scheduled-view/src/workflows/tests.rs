@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::Shell;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -37,6 +38,7 @@ mod flow;
 mod heading;
 mod launcher;
 mod library;
+pub(super) mod menus;
 mod question;
 mod schedules;
 
@@ -44,8 +46,9 @@ mod schedules;
 const ANSWERS_IN: Duration = Duration::from_millis(50);
 
 /// The app's side of the page.
-struct Fake {
+pub(super) struct Fake {
     workflows: Option<Workflows>,
+    shell: Shell,
     /// The threads agents started, on a server that says them.
     coordination: Option<Coordination>,
     on: bool,
@@ -55,13 +58,35 @@ struct Fake {
     /// Whether the app's model picker is open.
     picker_open: bool,
     /// What went to the server, oldest first.
-    sent: Vec<(CommandId, Command)>,
+    pub(super) sent: Vec<(CommandId, Command)>,
     /// What a form sent, and why the next one fails.
     carried_out: Vec<Command>,
     fails: Option<Failure>,
 }
 
 impl Fake {
+    pub(super) fn new(workflows: Option<Workflows>) -> Self {
+        let mut threads = testing::step_threads(Timestamp::now());
+        for thread in &mut threads {
+            thread.worktree_path = Some(format!("/work/{}", thread.id));
+        }
+        Self {
+            workflows,
+            shell: Shell {
+                threads,
+                ..Shell::default()
+            },
+            coordination: None,
+            on: true,
+            autonomy: WorkflowAutonomy::default(),
+            asked: Vec::new(),
+            picker_open: false,
+            sent: Vec::new(),
+            carried_out: Vec::new(),
+            fails: None,
+        }
+    }
+
     fn send(&mut self, command: impl FnOnce(&mut Workflows) -> Option<Command>) {
         let workflows = self.workflows.as_mut().unwrap();
         let Some(command) = command(workflows) else {
@@ -72,7 +97,7 @@ impl Fake {
     }
 }
 
-struct FakeHost(Entity<Fake>);
+pub(super) struct FakeHost(pub(super) Entity<Fake>);
 
 impl FakeHost {
     fn update(&self, cx: &mut App, change: impl FnOnce(&mut Fake)) {
@@ -90,6 +115,14 @@ impl FakeHost {
 impl Host for FakeHost {
     fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
         self.0.read(cx).workflows.as_ref()
+    }
+
+    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
+        Some(&self.0.read(cx).shell)
+    }
+
+    fn is_local(&self, _: &App) -> bool {
+        true
     }
 
     fn is_on(&self, cx: &App) -> bool {
@@ -163,16 +196,16 @@ impl Host for FakeHost {
         });
     }
 
-    fn resume(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.resume()));
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.resume(run)));
     }
 
-    fn pause(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.pause()));
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.pause(run)));
     }
 
-    fn cancel(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.cancel()));
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.cancel(run)));
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
@@ -321,17 +354,7 @@ impl<'a> Shown<'a> {
             gpui_kit::init(cx);
             // The app's own shortcut (`workflows.close`).
             cx.bind_keys([KeyBinding::new("escape", CloseWorkflows, Some(CONTEXT))]);
-            cx.new(|_| Fake {
-                workflows,
-                coordination: None,
-                on: true,
-                autonomy: WorkflowAutonomy::default(),
-                asked: Vec::new(),
-                picker_open: false,
-                sent: Vec::new(),
-                carried_out: Vec::new(),
-                fails: None,
-            })
+            cx.new(|_| Fake::new(workflows))
         });
         let host = Rc::new(FakeHost(fake.clone()));
         let mut page = None;
@@ -373,6 +396,25 @@ impl<'a> Shown<'a> {
             self.cx.update(|window, cx| window.draw(cx).clear(cx));
             self.cx.run_until_parked();
         }
+    }
+
+    /// Puts another server on screen, which has all the same.
+    fn switch_server(&mut self) {
+        let now = Timestamp::now();
+        let config = serde_json::json!({
+            "providers": [],
+            "environment": {
+                "environmentId": "there",
+                "capabilities": {"workflows": true, "workflowDefinitions": true},
+            },
+        });
+        let mut other = testing::shaped_workflows(now);
+        other.config(&serde_json::from_value(config).unwrap());
+        let definitions = Box::new(testing::workflow_definitions(now));
+        other.receive(WorkflowEvent::Definitions(definitions));
+        let schedules = Box::new(testing::workflow_schedules(now));
+        other.receive(WorkflowEvent::Triggers(schedules));
+        self.change(|workflows| *workflows = other);
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Workflows)) {

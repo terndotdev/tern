@@ -165,6 +165,22 @@ fn a_definition_is_deleted_once_the_user_confirms(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_definition_is_not_deleted_on_a_server_that_came_on_screen_meanwhile(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.click(CHANGED);
+    shown.click("workflow-delete");
+    shown.switch_server();
+    shown.press("enter");
+    assert_eq!(shown.sent(), []);
+    // That one has a definition of the same name, which goes when it is asked
+    // about.
+    shown.click(CHANGED);
+    shown.click("workflow-delete");
+    shown.press("enter");
+    assert!(matches!(shown.sent()[..], [Command::RemoveDefinition(_)]));
+}
+
+#[gpui_kit::test]
 fn the_keys_go_through_the_list_and_along_the_flow(cx: &mut TestAppContext) {
     let mut shown = Shown::library(1100., cx);
     shown.press("down enter");

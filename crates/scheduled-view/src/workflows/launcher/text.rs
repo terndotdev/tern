@@ -110,11 +110,11 @@ static EN: Text = Text {
     },
     off: "Workflows are off on this server. Turn them on in Settings > Labs.",
     missing: |input, why| match why {
-        Why::Empty => format!("Fill in ‘{input}’."),
-        Why::TooLong(most) => format!("‘{input}’ can have up to {most} characters."),
+        Why::Empty => format!("Fill in '{input}'."),
+        Why::TooLong(most) => format!("'{input}' can have up to {most} characters."),
         Why::NoProject => "Choose a project.".into(),
-        Why::NoAgent => format!("Choose a model for ‘{input}’."),
-        Why::Unknown => format!("This version of tern can't fill in ‘{input}’. Update tern."),
+        Why::NoAgent => format!("Choose a model for '{input}'."),
+        Why::Unknown => format!("This version of tern can't fill in '{input}'. Update tern."),
     },
     unanswered: |scheduled| match scheduled {
         true => {
@@ -161,10 +161,10 @@ static KO: Text = Text {
     needs_project: "이 서버에 프로젝트를 추가하고 에이전트를 먼저 연결하세요.",
     manual_only: |on| match on {
         true => {
-            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 ‘워크플로우’에서 허용하세요."
+            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 '워크플로우'에서 허용하세요."
         }
         false => {
-            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 ‘실험실’에서 워크플로우를 켠 뒤 ‘워크플로우’에서 허용하세요."
+            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 '실험실'에서 워크플로우를 켠 뒤 '워크플로우'에서 허용하세요."
         }
     },
     unread: |reason| format!("필요한 내용을 불러오지 못했어요. {reason}"),
@@ -174,13 +174,13 @@ static KO: Text = Text {
     },
     off: "이 서버에서 워크플로우가 꺼져 있어요. 설정의 실험실에서 켜세요.",
     missing: |input, why| match why {
-        Why::Empty => format!("‘{input}’ 항목을 입력하세요."),
-        Why::TooLong(most) => format!("‘{input}’ 항목은 {most}자까지 입력할 수 있어요."),
+        Why::Empty => format!("'{input}' 항목을 입력하세요."),
+        Why::TooLong(most) => format!("'{input}' 항목은 {most}자까지 입력할 수 있어요."),
         Why::NoProject => "프로젝트를 선택하세요.".into(),
-        Why::NoAgent => format!("‘{input}’ 항목의 모델을 선택하세요."),
+        Why::NoAgent => format!("'{input}' 항목의 모델을 선택하세요."),
         Why::Unknown => {
             format!(
-                "이 버전의 tern에서는 ‘{input}’ 항목을 입력할 수 없어요. tern을 업데이트하세요."
+                "이 버전의 tern에서는 '{input}' 항목을 입력할 수 없어요. tern을 업데이트하세요."
             )
         }
     },

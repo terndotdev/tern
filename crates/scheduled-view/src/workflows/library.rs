@@ -9,6 +9,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -23,13 +24,16 @@ use tern_ui::room::in_room;
 
 use super::flow::{self, FlowView};
 use super::inspector::{Inspector, Panel};
+use super::menus::{self, Press};
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
 use super::{Go, Host, NARROW, list, marks, names, side_by_side};
 use text::t;
 
+pub(super) use detail::{can_delete, confirm_delete, starts};
+
 mod detail;
-mod text;
+pub(super) mod text;
 
 /// The library in the page, under its header.
 pub(super) struct LibraryPane {
@@ -321,6 +325,17 @@ impl LibraryPane {
             .gap_1()
             .cursor_pointer();
         let (app, page_focus) = (self.app.clone(), self.focus.clone());
+        let open: Press = {
+            let workflow = workflow.clone();
+            Rc::new(move |_, window, cx| {
+                if narrow {
+                    // The workflow takes the list's place.
+                    page_focus.focus(window, cx);
+                }
+                app.browse(Browsing::Open(workflow.clone()), cx);
+            })
+        };
+        let (app, pane) = (self.app.clone(), cx.weak_entity());
         look::picked(row, picked, cx)
             .focus_visible(move |style| style.border_color(ring))
             .child(
@@ -346,12 +361,9 @@ impl LibraryPane {
                             .child(said),
                     ),
             )
-            .on_click(move |_, window, cx| {
-                if narrow {
-                    // The workflow takes the list's place.
-                    page_focus.focus(window, cx);
-                }
-                app.browse(Browsing::Open(workflow.clone()), cx);
+            .on_click(menus::press(&open))
+            .context_menu(move |menu, _, cx| {
+                menus::of_workflow(menu, &app, &workflow, &open, &pane, cx)
             })
             .into_any_element()
     }
@@ -374,6 +386,15 @@ pub(super) fn title(entry: &Entry, cx: &App) -> String {
     match entry {
         Entry::Definition(definition) => definition_title(definition).to_owned(),
         Entry::BuiltIn(template) => names(&template.name, cx).workflow().to_owned(),
+    }
+}
+
+/// What names a workflow besides: the file of a definition, or the id of one of
+/// tern's own.
+pub(super) fn name<'a>(entry: &'a Entry) -> &'a str {
+    match entry {
+        Entry::Definition(definition) => &definition.name,
+        Entry::BuiltIn(template) => &template.name,
     }
 }
 

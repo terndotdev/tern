@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -34,17 +34,19 @@ use tern_ui::room::in_room;
 use tern_ui::surfaces;
 
 use super::launcher::{self, Purpose};
+use super::menus::{self, Press};
 use super::question::failure_card;
 use super::rows::{Move, Place, Rows};
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
 use super::{
-    Go, Host, Leave, NARROW, library, list, marks, names, open_pane, side_by_side, workflow_title,
+    Go, Host, Leave, NARROW, library, list, marks, names, on_this_server, open_pane, side_by_side,
+    workflow_title,
 };
 use crate::{host, pickers};
 use text::t;
 
-mod text;
+pub(super) mod text;
 
 /// How often the times to come are drawn again.
 const TICK: Duration = Duration::from_secs(60);
@@ -65,6 +67,61 @@ pub(super) struct SchedulesPane {
     bounds: Bounds<Pixels>,
     /// Where the open schedule is drawn, below the way back to the list.
     view: Bounds<Pixels>,
+}
+
+/// Whether the schedule `id` can be changed now.
+pub(super) fn is_ready(workflows: &Workflows, id: &WorkflowTriggerId) -> bool {
+    let sent = workflows.command_on_schedule(id);
+    workflows.can_schedule() && sent.is_none_or(|sent| sent.failure().is_some())
+}
+
+/// Whether there is a form for `trigger`. It has no fields for what on GitHub
+/// starts its runs yet.
+pub(super) fn can_edit(trigger: &WorkflowTrigger) -> bool {
+    trigger.github.is_none()
+}
+
+/// Opens the form that changes `trigger`, which then opens from `pane`.
+pub(super) fn edit<P: EventEmitter<Go>>(
+    app: Rc<dyn Host>,
+    trigger: WorkflowTrigger,
+    pane: WeakEntity<P>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(workflows) = app.workflows(cx) else {
+        return;
+    };
+    let workflow = trigger.workflow.clone();
+    let title = workflow_title(workflows, &workflow, cx).to_owned();
+    let purpose = Purpose::Edit(Box::new(trigger));
+    launcher::open(app, workflow, title.into(), purpose, pane, window, cx);
+}
+
+/// Asks before `trigger` is deleted.
+pub(super) fn confirm_delete(
+    app: Rc<dyn Host>,
+    trigger: &WorkflowTrigger,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (id, name) = (trigger.trigger_id.clone(), trigger.title.clone());
+    let delete = on_this_server(app, move |app, cx| app.delete_schedule(&id, cx), cx);
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let text = t(cx);
+        let delete = delete.clone();
+        surfaces::alert(alert, cx)
+            .title((text.delete_title)(&name))
+            .description(text.delete_about)
+            .ok_text(text.delete)
+            .cancel_text(text.keep)
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                delete(cx);
+                true
+            })
+    });
 }
 
 impl EventEmitter<Go> for SchedulesPane {}
@@ -105,7 +162,7 @@ impl SchedulesPane {
     }
 
     /// The schedule that is open, unless it was deleted since.
-    fn opened<'a>(&self, workflows: &'a Workflows) -> Option<&'a WorkflowTrigger> {
+    pub(super) fn opened<'a>(&self, workflows: &'a Workflows) -> Option<&'a WorkflowTrigger> {
         workflows.trigger(self.open.as_ref()?)
     }
 
@@ -308,6 +365,17 @@ impl SchedulesPane {
                 .child(quiet(workflow.to_owned()))
         });
         let id = trigger.trigger_id.clone();
+        let open: Press = {
+            let id = id.clone();
+            Rc::new(cx.listener(move |pane, _, window, cx| {
+                if narrow {
+                    // The schedule takes the list's place.
+                    pane.focus.focus(window, cx);
+                }
+                pane.open(Some(id.clone()), cx);
+            }))
+        };
+        let (app, pane) = (self.app.clone(), cx.weak_entity());
         look::picked(row, picked, cx)
             .focus_visible(move |style| style.border_color(ring))
             .child(
@@ -331,13 +399,8 @@ impl SchedulesPane {
                     .child(quiet(often).flex_1()),
             )
             .children(workflow)
-            .on_click(cx.listener(move |pane, _, window, cx| {
-                if narrow {
-                    // The schedule takes the list's place.
-                    pane.focus.focus(window, cx);
-                }
-                pane.open(Some(id.clone()), cx);
-            }))
+            .on_click(menus::press(&open))
+            .context_menu(move |menu, _, cx| menus::of_schedule(menu, &app, &id, &open, &pane, cx))
             .into_any_element()
     }
 
@@ -382,9 +445,7 @@ impl SchedulesPane {
     ) -> Div {
         let text = t(cx);
         let state = ScheduleState::of(trigger);
-        let sent = workflows.command_on_schedule(&trigger.trigger_id);
-        let busy = sent.is_some_and(|sent| sent.failure().is_none());
-        let ready = workflows.can_schedule() && !busy;
+        let ready = is_ready(workflows, &trigger.trigger_id);
         let (app, id) = (self.app.clone(), trigger.trigger_id.clone());
         let switch = Switch::new("workflow-schedule-switch")
             .checked(trigger.enabled)
@@ -392,51 +453,27 @@ impl SchedulesPane {
             .on_change(move |on: &bool, _, cx| app.switch_schedule(&id, *on, cx));
         let switch = self.stops.group("workflow-schedule-switch", switch, cx);
         let (app, pane, edited) = (self.app.clone(), cx.weak_entity(), trigger.clone());
-        let title = workflow_title(workflows, &trigger.workflow, cx).to_owned();
         let edit = Button::new("workflow-schedule-edit")
             .outline()
             .small()
             .label(text.edit)
             .disabled(!ready)
             .on_click(move |_, window, cx| {
-                let purpose = Purpose::Edit(Box::new(edited.clone()));
-                let (app, workflow) = (app.clone(), edited.workflow.clone());
-                let title = SharedString::from(title.clone());
-                launcher::open(app, workflow, title, purpose, pane.clone(), window, cx);
+                edit(app.clone(), edited.clone(), pane.clone(), window, cx)
             });
-        let deleting =
-            sent.is_some_and(|sent| busy && matches!(sent.command(), Command::DeleteTrigger(_)));
-        let (app, id, name) = (
-            self.app.clone(),
-            trigger.trigger_id.clone(),
-            trigger.title.clone(),
-        );
+        let sent = workflows.command_on_schedule(&trigger.trigger_id);
+        let deleting = sent.is_some_and(|sent| {
+            sent.failure().is_none() && matches!(sent.command(), Command::DeleteTrigger(_))
+        });
+        let (app, deleted) = (self.app.clone(), trigger.clone());
         let delete = Button::new("workflow-schedule-delete")
             .outline()
             .small()
             .label(text.delete)
             .loading(deleting)
             .disabled(!ready)
-            .on_click(move |_, window, cx| {
-                let (app, id, name) = (app.clone(), id.clone(), name.clone());
-                window.open_alert_dialog(cx, move |alert, _, cx| {
-                    let text = t(cx);
-                    let (app, id) = (app.clone(), id.clone());
-                    surfaces::alert(alert, cx)
-                        .title((text.delete_title)(&name))
-                        .description(text.delete_about)
-                        .ok_text(text.delete)
-                        .cancel_text(text.keep)
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true)
-                        .on_ok(move |_, _, cx| {
-                            app.delete_schedule(&id, cx);
-                            true
-                        })
-                });
-            });
-        // The form has no fields for what on GitHub starts its runs yet.
-        let edit = trigger.github.is_none().then_some(edit);
+            .on_click(move |_, window, cx| confirm_delete(app.clone(), &deleted, window, cx));
+        let edit = can_edit(trigger).then_some(edit);
         let buttons = h_flex()
             .flex_none()
             .gap_2()

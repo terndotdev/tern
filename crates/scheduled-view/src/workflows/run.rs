@@ -186,6 +186,17 @@ impl WorkflowsPage {
         cx.notify();
     }
 
+    /// Shows what there is to say of `step`, also where that shows already.
+    pub(super) fn show_step(&mut self, step: String, cx: &mut Context<Self>) {
+        self.inspector.show(Part::Step);
+        self.panel.set(true);
+        self.flow.show_picked();
+        // The app reaches the page, which is busy with this.
+        let app = self.app.clone();
+        cx.defer(move |cx| app.pick_step(Some(step), cx));
+        cx.notify();
+    }
+
     /// Whether all that can be cut was last drawn with a button for the rest.
     fn is_settled(&self, cx: &App) -> bool {
         match self.inspector.part() {
