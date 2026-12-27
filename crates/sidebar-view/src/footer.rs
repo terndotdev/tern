@@ -12,6 +12,7 @@ use tern_sidebar::undo::Action;
 use tern_ui::look;
 
 use crate::list;
+use crate::tabs::Live;
 use crate::text::t;
 
 #[cfg(test)]
@@ -67,9 +68,9 @@ pub struct Footer<S> {
     pub shown: Shown,
     /// Whether there is a server to read the pages from.
     pub connected: bool,
-    /// Whether the server on screen runs workflows, which has their page
-    /// among the others.
-    pub workflows: bool,
+    /// How many workflow runs go on, on a server that runs workflows. It has
+    /// their page among the others.
+    pub workflows: Option<Live>,
     pub servers: Servers<S>,
     /// The last action on threads that can be undone, and how many it
     /// changed.
@@ -112,8 +113,9 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
     let row = match bottom_row(footer.shown) {
         Some(BottomRow::Back) => back(cx).into_any_element(),
         Some(BottomRow::Icons) => {
-            let pages = pages(footer.workflows);
-            icons(pages, footer.connected, footer.update, cx).into_any_element()
+            let pages = pages(footer.workflows.is_some());
+            let live = footer.workflows.unwrap_or_default();
+            icons(pages, live, footer.connected, footer.update, cx).into_any_element()
         }
         None => div().into_any_element(),
     };
@@ -225,11 +227,16 @@ fn pages(workflows: bool) -> impl Iterator<Item = Page> {
 
 fn icons<H: Host>(
     pages: impl Iterator<Item = Page>,
+    live: Live,
     connected: bool,
     update: Option<AnyElement>,
     cx: &mut Context<H>,
 ) -> Div {
     let t = t(cx);
+    let runs = match live.words(t) {
+        Some(words) => format!("{}. {words}", t.workflows),
+        None => t.workflows.to_owned(),
+    };
     let svg = |path: &'static str| Icon::empty().path(path);
     let buttons = pages.map(|page| {
         let (id, icon, tooltip) = match page {
@@ -245,30 +252,53 @@ fn icons<H: Host>(
                 svg("icons/chart-no-axes-column.svg"),
                 t.usage,
             ),
-            Page::Workflows => ("sidebar-workflows", svg("icons/workflow.svg"), t.workflows),
+            Page::Workflows => ("sidebar-workflows", svg("icons/workflow.svg"), &*runs),
             Page::Archive => (
                 "sidebar-archive",
                 IconName::Inbox.into(),
                 t.archived_threads,
             ),
         };
-        look::icon_button(id, icon, tooltip)
+        let button = look::icon_button(id, icon, tooltip.to_owned())
             // Only the settings open without a server.
             .disabled(!connected && page != Page::Settings)
-            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)))
+            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)));
+        let mark = (page == Page::Workflows).then(|| live.color(cx)).flatten();
+        (button, mark)
     });
-    let buttons: Vec<Button> = buttons.collect();
+    let buttons: Vec<_> = buttons.collect();
     icon_row(buttons, update)
 }
 
 /// The pages' `buttons`, 32px and 4px apart from the left, whatever else
-/// shows and however wide the sidebar is. `tern_sidebar::width::MIN` has room
-/// for them and an update's button.
-fn icon_row(buttons: impl IntoIterator<Item = Button>, update: Option<AnyElement>) -> Div {
+/// shows and however wide the sidebar is, each with a dot in its corner if it
+/// has a color for one. `tern_sidebar::width::MIN` has room for them and an
+/// update's button.
+fn icon_row(
+    buttons: impl IntoIterator<Item = (Button, Option<Hsla>)>,
+    update: Option<AnyElement>,
+) -> Div {
+    let buttons = buttons.into_iter().map(|(button, mark)| {
+        let dot = mark.map(|color| {
+            div()
+                .debug_selector(|| "sidebar-page-mark".into())
+                .absolute()
+                .top(px(5.))
+                .right(px(5.))
+                .size_1p5()
+                .rounded_full()
+                .bg(color)
+        });
+        div()
+            .flex_none()
+            .relative()
+            .child(button.size(px(32.)))
+            .children(dot)
+    });
     h_flex()
         .px_2()
         .gap_1()
-        .children(buttons.into_iter().map(|button| button.size(px(32.))))
+        .children(buttons)
         // Upstream's update pill, at the row's end once there is a
         // release to get. It is 32px and the server buttons above are
         // 24px, so it reaches 4px into the padding to line its icon up

@@ -1,9 +1,9 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
 //! conversation, over the active server's workflow runs, the threads its agents
 //! started, the library of workflows it has to start and the schedules that
-//! start them. It opens from the sidebar's footer, the Go menu, the command
-//! palette, from the thread panel of a run's step, and from an alert about a
-//! run.
+//! start them. It opens from the sidebar's footer and its Workflows tab, the Go
+//! menu, the command palette, from the thread of a run's step, and from an alert
+//! about a run.
 
 use std::rc::Rc;
 
@@ -19,6 +19,7 @@ use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage};
+use tern_scheduled_view::{step_bar, thread_panel};
 
 use super::*;
 
@@ -75,6 +76,13 @@ impl Workspace {
         } else {
             self.open_workflows(window, cx);
         }
+    }
+
+    /// Shows the workflows with none of them open.
+    pub(super) fn open_all_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_workflows(window, cx);
+        self.follow_workflow_run(None);
+        self.show_workflows_anew(cx);
     }
 
     /// Goes back from the workflows to the view they replaced.
@@ -335,20 +343,36 @@ impl Workspace {
         }
     }
 
+    /// The step that the thread on screen works for, with the thread and the
+    /// server of both. One of a run on another machine has no run here.
+    fn shown_step(&self) -> Option<(&Server, &ThreadShell, &WorkflowOrigin)> {
+        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
+        let step = thread.workflow_run.as_ref()?;
+        let is_here = self.environment() == Some(&step.environment_id);
+        is_here.then_some((self.servers.active()?, thread, step))
+    }
+
     /// The thread panel's section for the workflow run the thread is a step
-    /// of. One of a run on another machine has none here.
+    /// of.
     pub(super) fn render_workflows_section(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, String)> {
-        let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
-        let step = thread.workflow_run.clone()?;
-        if self.environment() != Some(&step.environment_id) {
+        let (server, _, step) = self.shown_step()?;
+        let section = thread_panel::workflows_section(&server.workflows, step.clone(), cx);
+        Some(section)
+    }
+
+    /// The bar over the conversation of a run's step, unless a subagent of its
+    /// thread is on screen.
+    pub(super) fn render_step_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.opened_subagent_title.is_some() {
             return None;
         }
-        let workflows = &self.servers.active()?.workflows;
-        let section = tern_scheduled_view::thread_panel::workflows_section(workflows, step, cx);
-        Some(section)
+        let (server, thread, step) = self.shown_step()?;
+        let threads = &server.shell.threads;
+        let bar = step_bar::step_bar(&server.workflows, step, &thread.id, threads, cx);
+        Some(bar)
     }
 }
 

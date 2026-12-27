@@ -1,7 +1,7 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::{
     Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    Styled as _, TestAppContext, Window, div, px,
+    Styled as _, TestAppContext, Window, div, px, transparent_black,
 };
 use tern_sidebar::width;
 
@@ -46,7 +46,11 @@ const IDS: [&str; PAGES] = ["one", "two", "three", "four", "five", "six"];
 
 impl Render for Buttons {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let pages = IDS.map(|id| Button::new(id).debug_selector(|| id.into()));
+        // One with a dot is as large as the others.
+        let pages = IDS.map(|id| {
+            let mark = (id == "five").then(transparent_black);
+            (Button::new(id).debug_selector(|| id.into()), mark)
+        });
         let update = div().size(px(32.)).debug_selector(|| "update".into());
         div()
             .w(px(self.sidebar))

@@ -1,5 +1,5 @@
-//! The workflows' text, in English and Korean: the Workflows page and the
-//! thread panel's section. `docs/l10n.md` governs how it reads.
+//! The workflows' text, in English and Korean: the Workflows page, the
+//! sidebar's list, and what a step's thread says of its run. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
 use jiff::Timestamp;
@@ -40,7 +40,7 @@ pub struct Text {
     pub(super) filter: fn(Filter) -> &'static str,
     pub(super) nothing: fn(Filter) -> &'static str,
     pub(crate) state: fn(State) -> &'static str,
-    pub(super) step_state: fn(StepState) -> &'static str,
+    pub(crate) step_state: fn(StepState) -> &'static str,
     pub(super) step_kind: fn(WorkflowStepKind) -> &'static str,
     pub(super) loading: &'static str,
     pub(super) no_server: &'static str,
@@ -122,6 +122,14 @@ pub struct Text {
     pub(super) show_all_of: fn(&str) -> String,
     pub(super) show_less_of: fn(&str) -> String,
     pub(crate) step_here: fn(&str) -> String,
+    /// The sidebar's heading over the runs that ended last.
+    pub(super) recent: &'static str,
+    /// The threads that a run's steps work in, and the button that shows them.
+    pub(crate) step_threads: &'static str,
+    pub(super) show_threads: &'static str,
+    pub(super) hide_threads: &'static str,
+    /// The way from a step's thread to its run.
+    pub(crate) back_to_run: fn(&str) -> String,
     just_now: &'static str,
     minutes_ago: fn(i64) -> String,
     hours_ago: fn(i64) -> String,
@@ -341,6 +349,11 @@ static EN: Text = Text {
     show_all_of: |step| format!("Show all of {step}"),
     show_less_of: |step| format!("Show less of {step}"),
     step_here: |step| format!("Step {step}"),
+    recent: "Recent",
+    step_threads: "Step threads",
+    show_threads: "Show step threads",
+    hide_threads: "Hide step threads",
+    back_to_run: |run| format!("Go to the workflow {run}"),
     just_now: "just now",
     minutes_ago: |count| format!("{count}m ago"),
     hours_ago: |count| format!("{count}h ago"),
@@ -497,6 +510,11 @@ static KO: Text = Text {
     show_all_of: |step| format!("{step} 결과 모두 보기"),
     show_less_of: |step| format!("{step} 결과 접기"),
     step_here: |step| format!("{step} 단계"),
+    recent: "최근",
+    step_threads: "단계별 스레드",
+    show_threads: "단계별 스레드 보기",
+    hide_threads: "단계별 스레드 숨기기",
+    back_to_run: |run| format!("{run} 워크플로우로 이동"),
     just_now: "방금",
     minutes_ago: |count| format!("{count}분 전"),
     hours_ago: |count| format!("{count}시간 전"),

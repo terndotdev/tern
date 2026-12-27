@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui_kit::component::Root;
-use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
+use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
 use tern_scheduled_view::host::ScheduledState;
@@ -139,6 +140,17 @@ pub(super) fn receive_workflows(
     this.receive(key, Event::Status(ConnectionStatus::Connected), cx);
     this.receive(key, Event::Config(config), cx);
     this.receive(key, Event::Workflows(runs), cx);
+}
+
+/// Has the server at [`SERVER`] say whether it runs workflows.
+pub(super) fn turn_workflows(on: bool, workspace: &Entity<Workspace>, cx: &mut App) {
+    let settings = ServerSettings {
+        workflows_enabled: on,
+        ..ServerSettings::default()
+    };
+    workspace.update(cx, |this, cx| {
+        this.receive(&ServerKey(SERVER.into()), Event::Settings(settings), cx)
+    });
 }
 
 /// An idle thread of the project.

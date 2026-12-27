@@ -1,6 +1,7 @@
 //! The sidebar: the search with the buttons that add a project and a thread,
 //! and the list under it, the threads as cards under their servers, project
-//! groups and shelves.
+//! groups and shelves. On a server that runs workflows there are tabs over
+//! both, and one has the runs in their place.
 //!
 //! The list draws only the rows on screen. `tern_sidebar::rows` works them
 //! out, and a change splices in only the rows that differ, so the rows around
@@ -31,6 +32,7 @@ use tern_ui::look;
 use crate::card::{self, Badge, Card, GROUP_GAP, ROW_INSET, card_height, heading_row};
 use crate::hover_card::{AgentModel, ThreadHover, branch_label, thread_hover_card};
 use crate::menus;
+use crate::tabs::{self, Live, Tab};
 use crate::text::t;
 
 /// The rows the list shows and how far it is scrolled. `S` names a server.
@@ -159,6 +161,15 @@ pub trait Host: menus::Host {
     fn rest_on_thread(&mut self, thread: &ThreadId, cx: &mut Context<Self>);
     /// Folds the project group with this key, or opens it.
     fn toggle_group(key: &str, cx: &mut App);
+    /// Lists what a tab stands for.
+    fn show_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// The workflows, on a server that runs them.
+pub struct Workflows {
+    pub live: Live,
+    /// The runs, in place of the threads while their tab is on.
+    pub runs: Option<AnyElement>,
 }
 
 /// What the sidebar shows around its list.
@@ -168,13 +179,54 @@ pub struct Frame {
     pub key_context: &'static str,
     /// Whether there is a server to add projects and threads to.
     pub connected: bool,
+    /// What the tabs over the list need. There are none without it.
+    pub workflows: Option<Workflows>,
     /// What shows between the list and the footer.
     pub banner: Option<AnyElement>,
     pub footer: AnyElement,
 }
 
-/// The sidebar, with the rows its list has now.
+/// The sidebar, with the rows its list has now or the runs that take their
+/// place.
 pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
+    let (tabs, runs) = match frame.workflows {
+        Some(Workflows { live, runs }) => {
+            let tab = match runs.is_some() {
+                true => Tab::Workflows,
+                false => Tab::Threads,
+            };
+            let host = cx.weak_entity();
+            let show = move |tab, window: &mut Window, cx: &mut App| {
+                // A press comes from the sidebar the host draws.
+                let _ = host.update(cx, |host, cx| host.show_tab(tab, window, cx));
+            };
+            (Some(tabs::tabs(tab, live, show, cx)), runs)
+        }
+        None => (None, None),
+    };
+    let body = match runs {
+        Some(runs) => runs,
+        None => threads(host, frame.connected, cx).into_any_element(),
+    };
+    let theme = cx.theme();
+    v_flex()
+        .key_context(frame.key_context)
+        .track_focus(&frame.focus)
+        .w(frame.width)
+        .flex_none()
+        .h_full()
+        .bg(theme.sidebar)
+        .text_color(theme.sidebar_foreground)
+        .border_r_1()
+        .border_color(theme.sidebar_border)
+        .children(tabs.map(|tabs| div().flex_none().w_full().px_2().pt_2().child(tabs)))
+        .child(div().flex_1().min_h_0().w_full().child(body))
+        .children(frame.banner)
+        .child(frame.footer)
+}
+
+/// The search and the threads it finds.
+fn threads<H: Host>(host: &H, connected: bool, cx: &mut Context<H>) -> Div {
     let t = t(cx);
     let theme = cx.theme();
     let list = list(
@@ -191,7 +243,7 @@ pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
             .size(px(28.))
             .icon(Icon::empty().path(icon))
             .tooltip(tooltip)
-            .disabled(!frame.connected)
+            .disabled(!connected)
     };
     let header = v_flex()
         .w_full()
@@ -230,19 +282,9 @@ pub fn sidebar<H: Host>(host: &H, frame: Frame, cx: &mut Context<H>) -> Div {
             )
         });
     v_flex()
-        .key_context(frame.key_context)
-        .track_focus(&frame.focus)
-        .w(frame.width)
-        .flex_none()
-        .h_full()
-        .bg(theme.sidebar)
-        .text_color(theme.sidebar_foreground)
-        .border_r_1()
-        .border_color(theme.sidebar_border)
+        .size_full()
         .child(header)
         .child(div().flex_1().min_h_0().px_2().child(list))
-        .children(frame.banner)
-        .child(frame.footer)
 }
 
 /// Draws the list's row at `index`.

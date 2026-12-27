@@ -1,5 +1,5 @@
-//! The Workflows page beside the thread panel's sections, on a fake server's
-//! runs and scheduled tasks, without a server:
+//! The Workflows page between the sidebar's list of runs and the thread panel's
+//! sections, on a fake server's runs and scheduled tasks, without a server:
 //! `cargo run -p tern-scheduled-view --example workflows`.
 //!
 //! The server has a run of each shape and in each state, and coordinators whose
@@ -9,8 +9,9 @@
 //! decides, which takes it a moment. Its library has a definition at every
 //! point of its way to an approval, and what was approved can start, by itself
 //! too: it has a schedule for each way that one stands. The thread panel's
-//! section opens the run at the step its thread works for. What would leave the
-//! page, such as opening a step's thread, says so along the top instead.
+//! section opens the run at the step its thread works for. A step's thread in
+//! the sidebar takes the page's place, with nothing but the bar over it. What
+//! else would leave the page says so along the top instead.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,7 +32,7 @@ use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
 use tern_protocol::scheduled_task::ScheduledTaskList;
-use tern_protocol::shell::WorkflowOrigin;
+use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread,
@@ -39,13 +40,14 @@ use tern_protocol::workflow::{
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
+use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
-use tern_scheduled_view::thread_panel;
-use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent};
+use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent, sidebar};
+use tern_scheduled_view::{step_bar, thread_panel};
 use tern_ui::text::{self, ChosenLocale};
 
 /// The thread the panel's sections are about.
@@ -259,6 +261,10 @@ struct Example {
     came: usize,
     tasks: ScheduledTaskList,
     page: Entity<WorkflowsPage>,
+    /// The threads the runs' steps work in, and the one in the page's place.
+    threads: Vec<ThreadShell>,
+    thread: Option<ThreadId>,
+    folds: Folds,
     said: SharedString,
 }
 
@@ -279,6 +285,9 @@ impl Example {
             came: 0,
             tasks,
             page,
+            threads: testing::step_threads(Timestamp::now()),
+            thread: None,
+            folds: Folds::default(),
             said: "".into(),
         }
     }
@@ -297,7 +306,38 @@ impl Example {
             testing::open_workflow_run(workflows, run, Timestamp::now());
         }
         self.coordination.open(None);
+        self.thread = None;
         self.drawn(cx);
+    }
+
+    /// The sidebar's list, then the page or the thread in its place.
+    fn body(&self, cx: &mut Context<Self>) -> [Option<AnyElement>; 2] {
+        let Some(workflows) = &self.workflows else {
+            return [None, Some(self.page.clone().into_any_element())];
+        };
+        let shown = sidebar::Shown {
+            workflows,
+            threads: &self.threads,
+            folds: &self.folds,
+            open_run: workflows.open_run().map(|open| open.id()),
+            open_thread: self.thread.as_ref(),
+            server: None,
+        };
+        let list = div()
+            .flex_none()
+            .w(px(280.))
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(sidebar::runs(&shown, cx));
+        let mut threads = self.threads.iter();
+        let thread = threads.find(|thread| Some(&thread.id) == self.thread.as_ref());
+        let bar = thread.and_then(|thread| {
+            let origin = thread.workflow_run.as_ref()?;
+            let bar = step_bar::step_bar(workflows, origin, &thread.id, &self.threads, cx);
+            Some(v_flex().size_full().child(bar).into_any_element())
+        });
+        let page = bar.unwrap_or_else(|| self.page.clone().into_any_element());
+        [Some(list.into_any_element()), Some(page)]
     }
 
     /// Has the first coordinator start `change` more workers, or so many of
@@ -389,6 +429,32 @@ impl thread_panel::WorkflowsHost for Example {
         }
         self.page.focus_handle(cx).focus(window, cx);
         self.page.update(cx, WorkflowsPage::arrive);
+    }
+
+    fn show_step_thread(&mut self, thread: ThreadId, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(None, cx);
+        self.thread = Some(thread);
+    }
+}
+
+impl sidebar::Host for Example {
+    fn show_run(&mut self, run: WorkflowRunId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Some(run), cx);
+        self.page.focus_handle(cx).focus(window, cx);
+        self.page.update(cx, WorkflowsPage::arrive);
+    }
+
+    fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
+        self.folds.set(run, open);
+        cx.notify();
+    }
+
+    fn show_workflows(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.open(None, cx);
+    }
+
+    fn reload_runs(&mut self, cx: &mut Context<Self>) {
+        self.connect(Server::Connected, cx);
     }
 }
 
@@ -661,6 +727,7 @@ impl Render for Example {
             .as_ref()
             .map(|workflows| thread_panel::workflows_section(workflows, origin, cx));
         self.workflows = workflows;
+        let [sidebar, body] = self.body(cx);
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let heading = |title: &'static str, summary: String| {
@@ -770,7 +837,8 @@ impl Render for Example {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(div().flex_1().min_w_0().child(self.page.clone()))
+                    .children(sidebar)
+                    .child(div().flex_1().min_w_0().children(body))
                     .children(inspector.map(|inspector| {
                         let panel = div().flex_none().w(px(360.)).border_l_1();
                         panel.border_color(border).child(inspector)

@@ -122,11 +122,11 @@ pub(crate) fn run_color(state: State, cx: &App) -> Hsla {
     run(state).1.color(cx)
 }
 
-pub(super) fn step_color(state: StepState, cx: &App) -> Hsla {
+pub(crate) fn step_color(state: StepState, cx: &App) -> Hsla {
     step(state).1.color(cx)
 }
 
-pub(super) fn run_icon(state: State, cx: &App) -> AnyElement {
+pub(crate) fn run_icon(state: State, cx: &App) -> AnyElement {
     icon(run(state), cx)
 }
 

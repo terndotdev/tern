@@ -37,6 +37,13 @@ pub struct Text {
 
     // The sidebar.
     pub search_placeholder: &'static str,
+    /// The tabs over the list, as a screen reader names them, and the one of
+    /// the threads.
+    pub sidebar_tabs: &'static str,
+    pub threads: &'static str,
+    /// How many workflow runs go on, beside the Workflows tab.
+    pub runs_need_review: fn(usize) -> String,
+    pub runs_running: fn(usize) -> String,
     pub no_archived_threads: &'static str,
     pub loading_archive: &'static str,
     pub retry_archive: &'static str,
@@ -210,6 +217,13 @@ static EN: Text = Text {
     close_archive: "Close Archived Threads",
 
     search_placeholder: "Search",
+    sidebar_tabs: "What the sidebar lists",
+    threads: "Threads",
+    runs_need_review: |count| match count {
+        1 => "1 needs review".into(),
+        count => format!("{count} need review"),
+    },
+    runs_running: |count| format!("{count} running"),
     no_archived_threads: "No archived threads.",
     loading_archive: "Loading archived threads…",
     retry_archive: "Try again",
@@ -404,6 +418,10 @@ static KO: Text = Text {
     close_archive: "보관된 스레드 닫기",
 
     search_placeholder: "검색",
+    sidebar_tabs: "사이드바에 보여 줄 목록",
+    threads: "스레드",
+    runs_need_review: |count| format!("확인 필요 {count}개"),
+    runs_running: |count| format!("진행 중 {count}개"),
     no_archived_threads: "보관된 스레드가 없어요.",
     loading_archive: "보관된 스레드를 불러오는 중…",
     retry_archive: "다시 시도",
