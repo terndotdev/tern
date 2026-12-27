@@ -432,11 +432,7 @@ impl Render for AddAccount {
                                     .is_some_and(|auth| auth.status == AuthStatus::Authenticated)
                         })
                 });
-                let agent = match self.service {
-                    Service::Google => "Google",
-                    Service::Claude => "Claude",
-                    Service::Codex => "Codex",
-                };
+                let agent = super::name(self.service);
                 v_flex()
                     .gap_3()
                     // A settings row, as upstream's: the label on the left, the

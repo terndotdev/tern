@@ -1,5 +1,5 @@
 //! The providers section of Settings, with summaries that open the settings
-//! and account controls for Codex, Claude Code and Google.
+//! and account controls for Codex, Claude Code and Antigravity.
 //!
 //! Ported from `ProviderSettingsPanel.tsx`, `ProviderInstanceCard.tsx`,
 //! `ProviderAuthenticationSection.tsx`, `ProviderSetupSection.tsx`,
@@ -68,7 +68,7 @@ fn name(service: Service) -> &'static str {
     match service {
         Service::Codex => "Codex",
         Service::Claude => "Claude Code",
-        Service::Google => "Google",
+        Service::Google => "Antigravity",
     }
 }
 
@@ -548,7 +548,7 @@ impl ProvidersView {
         }
     }
 
-    /// Asks before adding Google, then adds its default Antigravity instance:
+    /// Asks before adding the default Antigravity instance:
     /// local `agy` CLI mode on this Mac, or the server-managed runtime remotely.
     fn confirm_add_google(server: AccountServer, local: bool, window: &mut Window, cx: &mut App) {
         window.open_alert_dialog(cx, move |alert, _, cx| {
@@ -573,7 +573,7 @@ impl ProvidersView {
         });
     }
 
-    /// Confirms removal from the primary Google card.
+    /// Confirms removal from the primary Antigravity card.
     fn confirm_remove_google(
         server: AccountServer,
         instance: String,
@@ -770,7 +770,7 @@ impl ProvidersView {
         let show_via_acp = instance.via.is_some()
             && !(service == Service::Google && settings::runs_own_agy(saved, provider));
         // With the Claude Agent SDK's row out of the card, its removal sits by
-        // the refresh, as Google's does.
+        // the refresh, as Antigravity's does.
         let sdk_removal = provider
             .filter(|provider| {
                 service == Service::Claude
@@ -870,7 +870,7 @@ impl ProvidersView {
                                     )
                                 },
                             )
-                            // How Google connects, as a detail beside its status.
+                            // How Antigravity connects, as a detail beside its status.
                             .when(show_via_acp, |this| {
                                 this.child(
                                     div()
@@ -1195,7 +1195,7 @@ impl ProvidersView {
         });
     }
 
-    /// Google's card before it was added.
+    /// Antigravity's card before it was added.
     fn google_to_add(&self, state: &ProvidersState, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let pt = pt(cx);
@@ -1621,7 +1621,7 @@ impl ProvidersView {
                 )
                 .into_any_element(),
             AccountLine::FinishInTerminal => help_text(pt.finish_in_terminal, cx),
-            // A page to open first gives the code to paste, as Google's does.
+            // A page to open first gives the code to paste, as Antigravity's does.
             AccountLine::EnterCredentials
                 if account
                     .actions
@@ -2256,7 +2256,7 @@ fn action_key(action: &AccountAction) -> &'static str {
 }
 
 /// What the server said, in tern's words when tern knows it, such as
-/// Google's ACP messages, else as the server said it.
+/// Antigravity's ACP messages, else as the server said it.
 pub fn server_text(message: &str, cx: &App) -> String {
     let pt = pt(cx);
     match settings::known_message(message) {

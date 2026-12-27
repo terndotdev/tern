@@ -458,7 +458,7 @@ fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppCont
     });
     let mut check = |state: &ProvidersState, expected: &str| {
         publish_overview(visual, state);
-        overview_count(visual, Service::Google, "Google accounts", expected);
+        overview_count(visual, Service::Google, "Antigravity accounts", expected);
     };
     state.providers = Some(tern_providers::testing::providers());
     check(&state, "");
@@ -486,6 +486,14 @@ fn google_overview_counts_the_first_and_signed_out_accounts(cx: &mut TestAppCont
         json!({"driver":"antigravity","config":{"setupMode":"managed"}}),
     );
     check(&state, "1 account");
+
+    visual.update(|_, cx| {
+        assert_eq!(super::maker(Service::Google, cx), "Google");
+        cx.set_global(tern_ui::text::ChosenLocale(Some(tern_l10n::Locale::Korean)));
+        assert_eq!(super::maker(Service::Google, cx), "Google");
+    });
+    publish_overview(visual, &state);
+    overview_count(visual, Service::Google, "Antigravity 계정", "계정 1개");
 }
 
 #[gpui_kit::test]
