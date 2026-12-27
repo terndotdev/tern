@@ -300,6 +300,10 @@ impl list::Host for Example {
         })
     }
 
+    fn has_alert(&self, _: &Self::Server, _: &ThreadId, _: &App) -> bool {
+        false
+    }
+
     fn is_selected(&self, thread: &ThreadId) -> bool {
         if self.picked.is_empty() {
             self.open.as_ref() == Some(thread)

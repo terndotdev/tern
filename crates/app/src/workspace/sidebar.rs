@@ -362,6 +362,10 @@ impl list::Host for Workspace {
             .map(|server| status_color(server, cx))
     }
 
+    fn has_alert(&self, server: &ServerKey, thread: &ThreadId, cx: &App) -> bool {
+        notify::unseen(&ServerThread::new(server.clone(), thread.clone()).key(), cx)
+    }
+
     fn is_selected(&self, thread: &ThreadId) -> bool {
         if self.node_lock.is_some() {
             // The start screen shows in its place.

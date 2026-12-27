@@ -11,6 +11,7 @@ use std::time::Duration;
 use futures_util::{StreamExt, future::join_all};
 use gpui_kit::{App, Global};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use zbus::fdo::DBusProxy;
 use zbus::proxy::SignalStream;
 use zbus::zvariant::Value;
@@ -26,10 +27,35 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Desktop {
     commands: UnboundedSender<Command>,
+    badge: watch::Sender<usize>,
     live: HashMap<String, Weak<AtomicBool>>,
 }
 
 impl Global for Desktop {}
+
+enum Reply {
+    Accepted(String, Arc<AtomicBool>),
+    Unavailable,
+}
+
+fn received(reply: Reply, cx: &mut App) {
+    match reply {
+        Reply::Accepted(key, live) => {
+            // The visit or mute may have overtaken the Notify reply.
+            if live.load(Ordering::Relaxed) {
+                crate::notify::delivered(&key, cx);
+            }
+            record_delivery(DesktopDelivery::Accepted, cx);
+        }
+        Reply::Unavailable => record_delivery(DesktopDelivery::Unavailable, cx),
+    }
+}
+
+pub(super) fn update_badge(count: usize, cx: &App) {
+    if let Some(desktop) = cx.try_global::<Desktop>() {
+        desktop.badge.send_replace(count);
+    }
+}
 
 enum Command {
     Show {
@@ -56,6 +82,7 @@ impl Activation {
 pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
     let (commands, rx) = mpsc::unbounded_channel();
     let (clicks, click_rx) = mpsc::unbounded_channel();
+    let (badge, counts) = watch::channel(0);
     let (delivery, mut updates) = mpsc::unbounded_channel();
     let worker = std::thread::Builder::new()
         .name("tern-notifications".into())
@@ -64,9 +91,9 @@ pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(run(rx, clicks, delivery)),
+                Ok(runtime) => runtime.block_on(run(rx, clicks, delivery, counts)),
                 Err(_) => {
-                    let _ = delivery.send(DesktopDelivery::Unavailable);
+                    let _ = delivery.send(Reply::Unavailable);
                 }
             }
         });
@@ -76,12 +103,13 @@ pub(super) fn start(cx: &mut App) -> Option<UnboundedReceiver<Click>> {
     }
     cx.spawn(async move |cx| {
         while let Some(delivery) = updates.recv().await {
-            cx.update(|cx| record_delivery(delivery, cx));
+            cx.update(|cx| received(delivery, cx));
         }
     })
     .detach();
     cx.set_global(Desktop {
         commands,
+        badge,
         live: HashMap::new(),
     });
     Some(click_rx)
@@ -152,10 +180,11 @@ struct Service {
 async fn run(
     mut commands: UnboundedReceiver<Command>,
     clicks: UnboundedSender<Click>,
-    delivery: UnboundedSender<DesktopDelivery>,
+    delivery: UnboundedSender<Reply>,
+    counts: watch::Receiver<usize>,
 ) {
     let mut service = None;
-    let mut launcher = None;
+    let mut counts = Some(counts);
     loop {
         tokio::select! {
             command = commands.recv() => match command {
@@ -165,21 +194,19 @@ async fn run(
                     ).await;
                     match result {
                         Ok(Ok(Some(bus))) => {
-                            let _ = delivery.send(DesktopDelivery::Accepted);
-                            launcher.get_or_insert_with(|| launcher::Launcher::start(bus))
-                                .delivered(thread, live);
+                            if let Some(counts) = counts.take() {
+                                launcher::start(bus, counts);
+                            }
+                            let _ = delivery.send(Reply::Accepted(thread, live));
                         }
                         Ok(Ok(None)) => {}
                         Ok(Err(_)) | Err(_) => {
-                            let _ = delivery.send(DesktopDelivery::Unavailable);
+                            let _ = delivery.send(Reply::Unavailable);
                             tracing::debug!("Desktop notification unavailable");
                         }
                     }
                 }
                 Some(Command::Prune) => {
-                    if let Some(launcher) = &mut launcher {
-                        launcher.prune();
-                    }
                     if let Some(service) = &mut service {
                         service.prune().await;
                     }
@@ -363,6 +390,52 @@ fn clicked(banners: &mut HashMap<u32, Banner>, signal: Message) -> Option<(u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn launcher_and_sidebar_follow_accepted_banners_even_after_expiry(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::notify;
+        cx.update(|cx| {
+            let (commands, _rx) = mpsc::unbounded_channel();
+            let (badge, mut counts) = watch::channel(0);
+            cx.set_global(Desktop {
+                commands,
+                badge,
+                live: HashMap::new(),
+            });
+            let accepted = |key: &str, cx: &mut App| {
+                // Nothing retains this banner after the delivery reply.
+                received(
+                    Reply::Accepted(key.into(), Arc::new(AtomicBool::new(true))),
+                    cx,
+                );
+            };
+            accepted("a#1", cx);
+            assert_eq!(*counts.borrow_and_update(), 1);
+            accepted("a#1", cx);
+            assert!(counts.has_changed().unwrap());
+            assert_eq!(*counts.borrow_and_update(), 1);
+            accepted("b#1", cx);
+            assert_eq!(*counts.borrow_and_update(), 2);
+            received(Reply::Unavailable, cx);
+            assert!(notify::unseen("a#1", cx));
+            assert!(notify::unseen("b#1", cx));
+
+            show("a#1".into(), "Title", "Body", "Open", cx);
+            let pending = cx.global::<Desktop>().live["a#1"].upgrade().unwrap();
+            notify::forget(|key| key == "a#1", cx);
+            assert_eq!(*counts.borrow_and_update(), 1);
+            received(Reply::Accepted("a#1".into(), pending), cx);
+            assert!(!counts.has_changed().unwrap());
+            assert!(!notify::unseen("a#1", cx));
+            assert!(notify::unseen("b#1", cx));
+
+            notify::seen(cx);
+            assert_eq!(*counts.borrow_and_update(), 0);
+            assert!(!notify::unseen("b#1", cx));
+        });
+    }
 
     fn banner(thread: &str, actionable: bool) -> Banner {
         Banner {

@@ -60,7 +60,7 @@ pub(crate) fn attach(window: &Window) {
     });
 }
 
-pub(super) fn update(count: usize) {
+pub(crate) fn update(count: usize) {
     let current = TARGET.with(|target| {
         let mut current = target.get()?;
         current.count = count;

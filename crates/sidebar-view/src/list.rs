@@ -124,6 +124,9 @@ pub trait Host: menus::Host {
     /// The color of the dot beside the server's name.
     fn status_color_of(&self, server: &Self::Server, cx: &App) -> Option<Hsla>;
 
+    /// An unseen desktop notification, including on an inactive server.
+    fn has_alert(&self, server: &Self::Server, thread: &ThreadId, cx: &App) -> bool;
+
     /// Whether a thread of the active server is on screen, or picked while
     /// several are.
     fn is_selected(&self, thread: &ThreadId) -> bool;
@@ -610,6 +613,7 @@ fn thread_row<H: Host>(
             selected: active && host.is_selected(id),
         },
         active.then(|| host.pressure_of(id)).flatten(),
+        host.has_alert(server, id, cx),
         cx,
     );
     // The pointer resting on a row reads the branch of the folder it

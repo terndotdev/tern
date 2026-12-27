@@ -119,7 +119,7 @@ pub(super) fn start(cx: &mut App) -> Option<mpsc::UnboundedReceiver<Click>> {
         while let Some((key, activation)) = failed.recv().await {
             cx.update(|cx| {
                 if activation.is_current() {
-                    forget(|shown| shown == key, cx);
+                    crate::notify::forget(|shown| shown == key, cx);
                     record_delivery(DesktopDelivery::Unavailable, cx);
                 }
             });
@@ -140,12 +140,16 @@ pub(super) fn show(key: String, title: &str, body: &str, open: &str, cx: &mut Ap
     let shown = cx.try_global::<WindowsNotifications>().and_then(|state| {
         checked(
             "prepare or show toast",
-            state.0.try_borrow_mut().ok()?.show(key, title, body, open),
+            state
+                .0
+                .try_borrow_mut()
+                .ok()?
+                .show(key.clone(), title, body, open),
         )
         .ok()
     });
-    if let Some(count) = shown {
-        badge::update(count);
+    if shown.is_some() {
+        crate::notify::delivered(&key, cx);
     }
     record_delivery(
         if shown.is_some() {
@@ -158,16 +162,13 @@ pub(super) fn show(key: String, title: &str, body: &str, open: &str, cx: &mut Ap
 }
 
 pub(super) fn forget(gone: impl Fn(&str) -> bool, cx: &mut App) {
-    let count = cx.try_global::<WindowsNotifications>().and_then(|state| {
-        let mut state = state.0.try_borrow_mut().ok()?;
-        let toasts = state.toasts.as_mut()?;
+    if let Some(state) = cx.try_global::<WindowsNotifications>()
+        && let Ok(mut state) = state.0.try_borrow_mut()
+        && let Some(toasts) = state.toasts.as_mut()
+    {
         for (_, toast) in toasts.shown.extract_if(|key, _| gone(key)) {
             toast.dismiss(&toasts.notifier);
         }
-        Some(toasts.shown.len())
-    });
-    if let Some(count) = count {
-        badge::update(count);
     }
 }
 
@@ -178,7 +179,7 @@ impl State {
         title: &str,
         body: &str,
         open: &str,
-    ) -> windows::core::Result<usize> {
+    ) -> windows::core::Result<()> {
         if self.toasts.is_none() {
             if self.identity.is_none() {
                 self.identity = Some(identity::Registration::new()?);
@@ -248,7 +249,7 @@ impl State {
         if let Some(old) = toasts.shown.insert(key, toast) {
             old.dismiss(&toasts.notifier);
         }
-        Ok(toasts.shown.len())
+        Ok(())
     }
 }
 
