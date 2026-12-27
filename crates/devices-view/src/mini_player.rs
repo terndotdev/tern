@@ -5,7 +5,7 @@
 //! keeps its size at every size of the card.
 //!
 //! A screen also opens in a window of its own, as upstream's separate
-//! preview window: small, above other apps' windows, and on every Space. It
+//! preview window: small and above other apps where the desktop allows. It
 //! stands apart from the panel and the player, and takes input as they do.
 //!
 //! The view that holds the player, the workspace, reaches it through
@@ -28,6 +28,11 @@ use crate::device_panel::DevicePanel;
 use crate::mac_app_panel::MacAppPanel;
 use crate::place::Place;
 use crate::text::t;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+mod windows;
 
 /// What a drag on the player carries. Where it began is in [`Floating`].
 pub struct PlayerDrag;
@@ -135,7 +140,7 @@ pub trait Host: Sized + 'static {
                 title: Some(title),
                 ..Default::default()
             }),
-            // Above other windows, as upstream's, without taking focus.
+            // Ask for a floating window without activating it.
             kind: WindowKind::Floating,
             focus: false,
             is_minimizable: false,
@@ -145,6 +150,10 @@ pub trait Host: Sized + 'static {
         let opened = gpui_kit::open_window(options, cx, |window, cx| {
             #[cfg(target_os = "macos")]
             crate::pop_out::stay_shown(window);
+            #[cfg(target_os = "linux")]
+            let _ = linux::stay_shown(window);
+            #[cfg(windows)]
+            windows::stay_shown(window);
             window.on_window_should_close(cx, move |window, cx| {
                 let closed = window.window_handle();
                 let _ = workspace.update(cx, |this, cx| this.window_closed(closed, cx));
