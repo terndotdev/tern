@@ -168,35 +168,38 @@ async fn instances_on_the_users_agy_share_its_sign_in_and_managed_ones_do_not() 
 #[tokio::test]
 async fn follows_external_account_switch_and_sign_out_in_either_store() {
     for system_store in [false, true] {
-        let store = Arc::new(Mutex::new(None::<String>));
+        let scratch = tempfile::tempdir().unwrap();
+        let store = scratch.path().join("mock-keyring");
         let reader: KeychainReader = Arc::new({
             let store = store.clone();
-            move || std::future::ready(lock(&store).clone()).boxed()
+            move || {
+                tokio::fs::read_to_string(store.clone())
+                    .map(Result::ok)
+                    .boxed()
+            }
         });
-        // This agy accepts the simulated system store without a CLI token file.
-        let script = FAKE_AGY
-            .replace("if method in (", "if False and method in (")
-            .replace(
-                "if not os.path.exists(os.path.join(home, \"no-tier\")):",
-                "if False:",
-            );
-        let fixture = Fixture::with_store(&script, &json!({}), system_store.then_some(reader));
-        let path = token(&fixture);
+        // The fake CLI and server read the same store. Only file mode gets
+        // a token under the CLI's own profile.
+        let (script, keychain) = if system_store {
+            let entry = format!("token = {}\ndef signed_in():", json!(store));
+            (FAKE_AGY.replace("def signed_in():", &entry), Some(reader))
+        } else {
+            (FAKE_AGY.to_owned(), None)
+        };
+        let fixture = Fixture::with_store(&script, &json!({}), keychain);
+        let path = if system_store { store } else { token(&fixture) };
         let switch = |email: Option<&str>| {
-            let record = email.map(|email| {
-                json!({
+            if let Some(email) = email {
+                let record = json!({
                     "token": {"refresh_token": "fake"}, "id_token_email": email
-                })
-                .to_string()
-            });
-            if system_store {
-                *lock(&store) = record;
-                assert!(!path.exists());
-            } else if let Some(record) = record {
+                });
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, record).unwrap();
+                std::fs::write(&path, record.to_string()).unwrap();
             } else {
                 std::fs::remove_file(&path).unwrap();
+            }
+            if system_store {
+                assert!(!token(&fixture).exists());
             }
         };
         fixture.host.background.report("fixture", 1, &json!({
