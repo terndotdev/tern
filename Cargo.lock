@@ -9330,6 +9330,8 @@ dependencies = [
  "tern-protocol",
  "tern-ui",
  "tokio",
+ "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]
@@ -9991,6 +9993,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

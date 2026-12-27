@@ -57,7 +57,10 @@ A screen from the panel, such as a device, can float as a card over the conversa
 - **Controls:** a pill in its top right corner shows on hover, with icon buttons for the right panel, a separate window and close. Only the screen scales with the card: the pill and its buttons keep their `look.rs` sizes at every card size, and never carry text that scales.
 - **Moving:** drag the pill to move the card and its edges or corners to resize it. A press becomes a drag after 6px.
 - **One at a time:** the card hides while the panel shows the same screen, and each thread keeps its own card for the session.
-- **Separate window:** the panel's ⋯ menu and the pill open the screen in a small window of its own, titled with the screen's name. It stays above other windows and on every Space, opens without taking focus, takes input as the panel does, and follows the light or dark setting. The same item closes it.
+- **Separate window:** the panel's ⋯ menu and the pill open the screen in a small window of its own, titled with the screen's name. It takes input as the panel does and follows the light or dark setting. The same item closes it.
+  - On macOS the window stays above other apps on every Space. On Windows tern requests a topmost window. On X11 it asks the window manager for `_NET_WM_STATE_ABOVE`, which the manager can decline.
+  - On Wayland GPUI makes the window a child of the main window. The standard `xdg_toplevel` interface has no request to stay above other apps. Use the compositor's Keep Above action if available.
+  - tern asks to open the window without activating it. The window manager can still focus it when it opens, as KWin does on X11 and Wayland.
 
 ## Placing dialogs and palettes
 

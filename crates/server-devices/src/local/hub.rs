@@ -30,6 +30,13 @@ use crate::host::{DeviceTool, HostResult};
 use crate::hub::{Discovery, HubEndpoint, HubOperations};
 use crate::process::Processes;
 
+#[cfg(any(windows, test))]
+mod identity;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::reap;
+
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 const HEALTH_POLL: Duration = Duration::from_millis(500);
@@ -84,6 +91,29 @@ struct Record {
     pid: u32,
     port: u16,
     entry_path: PathBuf,
+    // Old records cannot distinguish a recycled Windows process id.
+    #[cfg(windows)]
+    started: Option<u64>,
+    #[cfg(windows)]
+    owner: Option<u32>,
+}
+
+fn hub_args<'a>(entry: &'a Path, port: &'a str, android_only: bool) -> Vec<&'a OsStr> {
+    let mut args = vec![
+        entry.as_os_str(),
+        OsStr::new("--port"),
+        OsStr::new(port),
+        OsStr::new("--host"),
+        OsStr::new("127.0.0.1"),
+        OsStr::new("--require-token"),
+        OsStr::new("--hide-sidebar"),
+        OsStr::new("--hide-boot-device"),
+    ];
+    // Only a Mac can list Apple simulators; elsewhere the hub's attempt surfaces as an error.
+    if android_only {
+        args.extend([OsStr::new("--platform"), OsStr::new("android")]);
+    }
+    args
 }
 
 impl Hub {
@@ -239,20 +269,7 @@ impl Hub {
         let port = reserve.local_addr()?.port();
         drop(reserve);
         let port_arg = port.to_string();
-        let mut args = vec![
-            entry.as_os_str(),
-            OsStr::new("--port"),
-            OsStr::new(&port_arg),
-            OsStr::new("--host"),
-            OsStr::new("127.0.0.1"),
-            OsStr::new("--require-token"),
-            OsStr::new("--hide-sidebar"),
-            OsStr::new("--hide-boot-device"),
-        ];
-        // Only a Mac can list Apple simulators; elsewhere the hub's attempt surfaces as an error.
-        if !cfg!(target_os = "macos") {
-            args.extend([OsStr::new("--platform"), OsStr::new("android")]);
-        }
+        let args = hub_args(entry, &port_arg, !cfg!(target_os = "macos"));
         let mut process = processes.start(node.as_os_str(), &args)?;
         self.record_process(&process, port, entry);
         let (tell, mut token) = watch::channel(None);
@@ -418,6 +435,10 @@ impl Hub {
                     pid,
                     port,
                     entry_path: entry.to_owned(),
+                    #[cfg(windows)]
+                    started: windows::child_started(child),
+                    #[cfg(windows)]
+                    owner: Some(std::process::id()),
                 },
             )?;
             temp.persist(&path)?;
@@ -596,5 +617,5 @@ pub(super) fn hub_command(command: &str, entry: &str, port: u16) -> bool {
         && command.contains(" --require-token")
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 async fn reap(_: &Record) {}
