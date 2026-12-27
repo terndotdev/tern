@@ -14,9 +14,9 @@ use super::Shows;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Task};
+use gpui_kit::App;
 use gtk::glib;
 use tern_preview::address::Target;
 use tern_preview::automation::World;
@@ -37,30 +37,42 @@ const TERN_WORLD: &str = "tern";
 const FIND_WORLD: &str = "tern-preview-find";
 
 thread_local! {
-    static PUMP: RefCell<Weak<Task<()>>> = const { RefCell::new(Weak::new()) };
+    static PUMP: RefCell<Weak<()>> = const { RefCell::new(Weak::new()) };
 }
 
 /// GTK and GPUI have separate event loops. Dispatch a bounded batch on the
-/// UI thread, once for all tabs, for as long as a tab holds the task.
-fn gtk_pump(cx: &mut App) -> Option<Rc<Task<()>>> {
+/// UI thread, once for all tabs. After the last view drops WebKit still
+/// needs GTK turns to release the page and shut down its web process.
+/// A new tab during that grace period reuses the same pump.
+fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
     PUMP.with(|pump| {
         if let Some(running) = pump.borrow().upgrade() {
             return Some(running);
         }
         gtk::init().ok()?;
         let context = glib::MainContext::default();
-        let running = Rc::new(cx.spawn(async move |cx| {
+        let running = Rc::new(());
+        let users = running.clone();
+        cx.spawn(async move |cx| {
+            let mut idle = None;
             loop {
                 for _ in 0..32 {
                     if !context.iteration(false) {
                         break;
                     }
                 }
+                if Rc::strong_count(&users) > 1 {
+                    idle = None;
+                } else if idle.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1)
+                {
+                    break;
+                }
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
             }
-        }));
+        })
+        .detach();
         *pump.borrow_mut() = Rc::downgrade(&running);
         Some(running)
     })
@@ -69,7 +81,7 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<Task<()>>> {
 pub(super) struct LinuxWebView {
     surface: Rc<page::Surface>,
     state: Rc<signals::State>,
-    _pump: Rc<Task<()>>,
+    _pump: Rc<()>,
 }
 
 impl LinuxWebView {
