@@ -1,5 +1,5 @@
-//! Local ACP agents in Settings. Discovery only proposes a path. A saved
-//! instance never falls back to another command if the chosen one goes away.
+//! Local ACP agents in Settings. The person names the program. A saved
+//! instance never falls back to another command if that one goes away.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -34,7 +34,7 @@ pub fn fresh_id() -> String {
     format!("acp_{}", uuid::Uuid::new_v4())
 }
 
-// Avoid probing network shares even when a PATH entry points at one.
+// Avoid probing network shares.
 fn executable(path: &Path) -> bool {
     if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
         && !matches!(
@@ -45,13 +45,6 @@ fn executable(path: &Path) -> bool {
         return false;
     }
     path.is_absolute() && cli::is_executable(path)
-}
-
-pub fn omp_path(path: Option<&str>) -> Option<String> {
-    cli::candidates("omp", None, path, None, [])
-        .into_iter()
-        .find(|candidate| executable(candidate))
-        .and_then(|candidate| candidate.into_os_string().into_string().ok())
 }
 
 /// A saved variable is carried through exactly, including its server-side
@@ -77,21 +70,19 @@ pub struct Draft {
     pub enabled: bool,
 }
 
-impl Draft {
-    pub fn new(omp: bool) -> Self {
+impl Default for Draft {
+    fn default() -> Self {
         Self {
-            name: if omp {
-                "Oh My Pi".into()
-            } else {
-                String::new()
-            },
+            name: String::new(),
             path: String::new(),
-            args: if omp { vec!["acp".into()] } else { vec![] },
+            args: Vec::new(),
             variables: Vec::new(),
             enabled: true,
         }
     }
+}
 
+impl Draft {
     pub fn edit(entry: &Value) -> Result<Self, Error> {
         if !local(entry) {
             return Err(Error::Changed);
@@ -175,26 +166,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_preset_requires_an_executable_and_saves_exactly_one_argument() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir
-            .path()
-            .join(format!("omp{}", std::env::consts::EXE_SUFFIX));
-        assert!(omp_path(Some(".")).is_none());
-        assert!(omp_path(dir.path().to_str()).is_none());
-        let mut draft = Draft::new(true);
-        draft.path = "omp".into();
+    fn a_new_agent_needs_an_executable_and_goes_by_its_name() {
+        let draft = Draft {
+            path: "agent".into(),
+            ..Draft::default()
+        };
         assert_eq!(draft.settings(None), Err(Error::Path));
-        std::fs::hard_link(std::env::current_exe().unwrap(), &path)
-            .or_else(|_| std::fs::copy(std::env::current_exe().unwrap(), &path).map(|_| ()))
-            .unwrap();
-        let mut draft = Draft::new(true);
-        draft.path = omp_path(dir.path().to_str()).unwrap();
+        let path = std::env::current_exe().unwrap();
+        let draft = Draft {
+            path: path.to_str().unwrap().into(),
+            args: vec!["acp".into()],
+            ..Draft::default()
+        };
         let entry = draft.settings(None).unwrap();
         assert!(local(&entry) && enabled(&entry));
         assert_eq!(entry["config"]["commandPath"], json!(path));
         assert_eq!(entry["config"]["commandArgs"], json!(["acp"]));
-        assert_eq!(label(&entry), "Oh My Pi");
+        assert_eq!(Some(label(&entry)), basename(path.to_str().unwrap()));
         assert_ne!(fresh_id(), fresh_id());
     }
 

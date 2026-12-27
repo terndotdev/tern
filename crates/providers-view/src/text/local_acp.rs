@@ -1,12 +1,9 @@
 pub struct LocalAcp {
     pub add: &'static str,
-    pub custom: &'static str,
-    pub omp: &'static str,
     pub edit: &'static str,
     pub name: &'static str,
     pub command: &'static str,
     pub path: &'static str,
-    pub missing: &'static str,
     pub args: &'static str,
     pub argument: &'static str,
     pub env: &'static str,
@@ -29,14 +26,11 @@ pub struct LocalAcp {
 }
 
 pub const EN: LocalAcp = LocalAcp {
-    add: "Add agent",
-    omp: "Add omp",
-    custom: "Add local ACP agent",
+    add: "Add local ACP agent",
     edit: "Edit agent",
     name: "Display name (optional)",
     command: "Executable",
     path: "Absolute path to a local program",
-    missing: "Couldn’t find omp on PATH. Choose its executable.",
     args: "Arguments",
     argument: "Add argument",
     env: "Environment variables",
@@ -59,14 +53,11 @@ pub const EN: LocalAcp = LocalAcp {
 };
 
 pub const KO: LocalAcp = LocalAcp {
-    add: "에이전트 추가",
-    omp: "omp 추가",
-    custom: "로컬 ACP 추가",
+    add: "로컬 ACP 추가",
     edit: "에이전트 편집",
     name: "표시 이름 (선택)",
     command: "실행 파일",
     path: "실행 파일의 절대 경로",
-    missing: "PATH에서 omp를 찾지 못했어요. 실행 파일을 선택하세요.",
     args: "인수",
     argument: "인수 추가",
     env: "환경 변수",
