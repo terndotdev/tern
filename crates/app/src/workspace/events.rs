@@ -359,6 +359,15 @@ impl Workspace {
                 self.limits_refreshed(from, result, active, cx);
                 return;
             }
+            // What a server refused shows whichever is on screen.
+            Event::SendFailed(message, reason) => {
+                self.send_refused(from, &message, reason, cx);
+                return;
+            }
+            Event::CommandFailed(attempt, reason) => {
+                self.command_refused(from, attempt, reason, cx);
+                return;
+            }
             // The rest is about what the window works on, which is the
             // active server's. Another server's is out of date.
             _ if !active => return,
@@ -508,15 +517,9 @@ impl Workspace {
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)
             | Event::Feature(_)
-            | Event::Entries { .. } => {
-                return;
-            }
-            Event::SendFailed(message, reason) => {
-                self.send_refused(&message, reason, cx);
-                return;
-            }
-            Event::CommandFailed(attempt, reason) => {
-                self.command_refused(attempt, reason, cx);
+            | Event::Entries { .. }
+            | Event::SendFailed(..)
+            | Event::CommandFailed(..) => {
                 return;
             }
         }

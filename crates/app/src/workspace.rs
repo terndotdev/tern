@@ -2239,11 +2239,17 @@ pub fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App)
 struct Failure {
     attempt: Attempt,
     reason: SharedString,
+    /// The server that refused it, unless it is the one on screen.
+    server: Option<SharedString>,
 }
 
 impl Failure {
     fn says(&self, cx: &App) -> String {
-        tern_composer_view::text::t(cx).failed(self.attempt, &self.reason)
+        let failed = tern_composer_view::text::t(cx).failed(self.attempt, &self.reason);
+        match &self.server {
+            Some(server) => format!("{server}: {failed}"),
+            None => failed,
+        }
     }
 }
 
@@ -2253,6 +2259,7 @@ impl From<SharedString> for Failure {
         Self {
             attempt: Attempt::Action,
             reason,
+            server: None,
         }
     }
 }

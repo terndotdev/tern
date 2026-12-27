@@ -8,13 +8,20 @@ use super::*;
 mod tests;
 
 impl Workspace {
-    /// Takes in that the server refused a command, `attempt`.
+    /// Takes in that the server at `from` refused a command, `attempt`.
     pub(super) fn command_refused(
         &mut self,
+        from: &ServerKey,
         attempt: Attempt,
         reason: String,
         cx: &mut Context<Self>,
     ) {
+        if !self.servers.is_active(from) {
+            // Leaving that server ended what the refusal would end, and what
+            // is under way here is another server's.
+            self.say_in_footer(from, attempt, reason.into(), cx);
+            return;
+        }
         // A move whose new thread failed to start leaves the old one as it was.
         self.moving_from = None;
         // So does a side chat whose fork failed, whose question goes back to
@@ -24,22 +31,26 @@ impl Workspace {
             .update(cx, |view, cx| view.command_failed(attempt, reason, cx));
         // Taken off the conversation, so that it is not news again once that is
         // back on screen.
-        if !self.conversation_says_failures(cx) {
-            let taken = self.thread_view.update(cx, ThreadView::take_failure);
-            self.error = taken.map(|(attempt, reason)| Failure { attempt, reason });
+        if !self.conversation_says_failures(cx)
+            && let Some((attempt, reason)) = self.thread_view.update(cx, ThreadView::take_failure)
+        {
+            self.say_in_footer(from, attempt, reason, cx);
         }
         cx.notify();
     }
 
-    /// Takes in that `message` did not go. The conversation that sent it takes
-    /// it back. Any other, such as a move's, fails as any command does.
+    /// Takes in that `message` did not go to the server at `from`. The
+    /// conversation that sent it takes it back, whichever server is on screen
+    /// by now. Any other, such as a move's, fails as any command does.
     pub(super) fn send_refused(
         &mut self,
+        from: &ServerKey,
         message: &MessageId,
         reason: String,
         cx: &mut Context<Self>,
     ) {
         self.subagent_refused(message);
+        let active = self.servers.is_active(from);
         let reason = SharedString::from(reason);
         let sender = [&self.thread_view, &self.side_view]
             .into_iter()
@@ -48,9 +59,10 @@ impl Workspace {
                 Some((view.clone(), attempt))
             });
         let Some((sender, attempt)) = sender else {
-            self.moving_from = None;
-            self.error = Some(reason.into());
-            cx.notify();
+            if active {
+                self.moving_from = None;
+            }
+            self.say_in_footer(from, Attempt::Action, reason, cx);
             return;
         };
         let on_screen = if sender == self.thread_view {
@@ -59,11 +71,10 @@ impl Workspace {
             // It stays with the tab beside the thread until that shows again.
             self.beside_shown(cx).is_some()
         };
-        if on_screen {
+        if active && on_screen {
             sender.update(cx, |view, cx| view.say_failure(attempt, reason, cx));
         } else {
-            self.error = Some(Failure { attempt, reason });
-            cx.notify();
+            self.say_in_footer(from, attempt, reason, cx);
         }
     }
 
@@ -82,5 +93,24 @@ impl Workspace {
         let hidden =
             self.settings.is_some() || self.page_shows() || self.dock_hides_conversation(cx);
         open && (!hidden || self.sidebar_hidden)
+    }
+
+    /// Has the footer say what the server at `from` refused, by the server's
+    /// name when it is not the one on screen.
+    fn say_in_footer(
+        &mut self,
+        from: &ServerKey,
+        attempt: Attempt,
+        reason: SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let elsewhere = !self.servers.is_active(from);
+        let server = elsewhere.then(|| self.server_name(from)).flatten();
+        self.error = Some(Failure {
+            attempt,
+            reason,
+            server: server.map(Into::into),
+        });
+        cx.notify();
     }
 }

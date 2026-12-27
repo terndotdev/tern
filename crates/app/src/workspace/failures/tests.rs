@@ -6,6 +6,7 @@ use tern_backend::{Backend, Event};
 use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::turns::Host as _;
+use tern_core::Shell;
 use tern_core::command::Attempt;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::PanelMode;
@@ -16,10 +17,11 @@ use tern_sidebar_view::footer::{Host as _, Page};
 use crate::prefs;
 use crate::thread_view::ThreadView;
 use crate::workspace::test_support::{
-    self, SERVER, open_window, receive_workflows, turn_workflows,
+    self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
 };
 use crate::workspace::{Links, Workspace, install_listings};
 
+const OTHER: &str = "ws://other.invalid";
 const REFUSED: &str = "the server said no";
 
 fn run(test: &str) {
@@ -455,4 +457,65 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
         });
         draw(cx);
     }
+}
+
+#[test]
+fn the_footer_says_what_a_server_not_on_screen_refused() {
+    run("other_server_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_server_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            let (backend, _) = Backend::record_requests();
+            let mut shell = Shell::default();
+            shell.threads.push(test_support::thread("theirs"));
+            shell.synchronized = true;
+            let other = fake_server(backend, shell, cx);
+            this.servers.insert(server(OTHER), other);
+            this.select(Some(id("a")), cx);
+        });
+    });
+    // The message goes to the server that is then left.
+    let message = send(&workspace, "Wait for me", cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.switch_to(&server(OTHER), cx);
+            this.select(Some(id("theirs")), cx);
+            this.thread_view.update(cx, |view, cx| view.stop(cx));
+            this.moving_from = Some(id("theirs"));
+            let name = this.server_name(&server(SERVER)).unwrap();
+            let of_home = |attempt, cx: &App| Said {
+                conversation: None,
+                footer: Some(format!("{name}: {}", words(attempt, cx))),
+            };
+
+            refuse(this, SERVER, Attempt::Change, cx);
+            assert_eq!(said(this, cx), of_home(Attempt::Change, cx));
+            // Nothing under way on the server on screen ends with it.
+            assert!(this.thread_view.read(cx).stopping());
+            assert_eq!(this.moving_from, Some(id("theirs")));
+
+            // Nor does what the conversation says of its own server go.
+            refuse(this, OTHER, Attempt::Action, cx);
+            this.moving_from = Some(id("theirs"));
+            let refused = Event::SendFailed(message, REFUSED.into());
+            this.receive(&server(SERVER), refused, cx);
+            let expected = Said {
+                conversation: Some(words(Attempt::Action, cx)),
+                ..of_home(Attempt::Message, cx)
+            };
+            assert_eq!(said(this, cx), expected);
+            assert_eq!(this.moving_from, Some(id("theirs")));
+            assert_eq!(this.thread_view.read(cx).typed(cx), "");
+
+            // The message waits in the composer it was written in.
+            this.switch_to(&server(SERVER), cx);
+            this.select(Some(id("a")), cx);
+            assert_eq!(this.thread_view.read(cx).typed(cx), "Wait for me");
+        });
+    });
 }
