@@ -10,6 +10,7 @@ use release::parse_release;
 struct ReleaseHost {
     base: String,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    downloads: Arc<Mutex<usize>>,
 }
 
 impl ReleaseHost {
@@ -18,12 +19,17 @@ impl ReleaseHost {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let served = files.clone();
+        let downloads = Arc::new(Mutex::new(0));
+        let requests = downloads.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream);
                 let mut request = String::new();
                 let _ = reader.read_line(&mut request);
                 let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                if path.starts_with("/antigravity-cli/") {
+                    *requests.lock().unwrap() += 1;
+                }
                 let mut line = String::new();
                 while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
                     line.clear();
@@ -46,7 +52,11 @@ impl ReleaseHost {
                 let _ = stream.write_all(&response);
             }
         });
-        Self { base, files }
+        Self {
+            base,
+            files,
+            downloads,
+        }
     }
 
     fn releases(&self) -> Releases {
@@ -203,6 +213,52 @@ fn a_release_must_come_from_googles_layout_for_this_platform() {
         musl: false,
     };
     assert!(parse_release(&manifest("1.5.12", &url), freebsd, &base).is_none());
+}
+
+#[tokio::test]
+async fn only_a_known_shortfall_on_the_install_volume_stops_the_download() {
+    let required = files::MAX_DOWNLOAD_BYTES + files::MAX_EXECUTABLE_BYTES + FREE_SPACE_MARGIN;
+    for (available, downloads) in [(Some(required - 1), 0), (Some(required), 1), (None, 1)] {
+        let host = ReleaseHost::start();
+        let scratch = tempfile::tempdir().unwrap();
+        let volume = scratch.path().join("second-volume");
+        let (installer, _) = installer(&volume, host.releases());
+        host.offer(installer.platform, "1.5.12", download(b"#!/bin/sh\n"), None);
+        installer.refresh_release(true).await;
+        let asset = lock_mutex(&installer.inner).release.clone().unwrap();
+        let versions = installer.installation.versions();
+        let result = installer
+            .install_steps(&asset, move |directory| {
+                assert!(directory.is_dir() && directory.starts_with(&volume));
+                assert_eq!(directory, versions);
+                available
+            })
+            .await;
+        assert_eq!(*host.downloads.lock().unwrap(), downloads);
+        if downloads == 0 {
+            let error = result.unwrap_err();
+            assert_eq!(error.operation, "download");
+            assert_eq!(
+                error.detail,
+                "Antigravity needs at least 1280 MiB of free space to install."
+            );
+            assert!(!installer.installation.active_path().exists());
+        } else {
+            result.unwrap();
+            assert!(installer.installation.active_path().exists());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_checks_the_named_directory_or_reports_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let versions = dir.path().join("설치 폴더").join("versions");
+    std::fs::create_dir_all(&versions).unwrap();
+    assert!(files::free_bytes(&versions).is_some());
+    assert_eq!(files::free_bytes(&versions.join("missing")), None);
+    assert_eq!(files::free_bytes(Path::new("C:\\\0ignored")), None);
 }
 
 #[tokio::test]

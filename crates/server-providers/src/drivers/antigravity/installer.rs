@@ -353,7 +353,7 @@ impl ManagedInstaller {
 
     /// `install`: the release downloaded, checked and published, or the error that stopped it.
     async fn install(&self, asset: &Asset) -> Result<(), InstallError> {
-        let installed = self.install_steps(asset).await;
+        let installed = self.install_steps(asset, files::free_bytes).await;
         installed.map_err(|error| {
             if error.operation.is_empty() {
                 InstallError::new(
@@ -366,7 +366,11 @@ impl ManagedInstaller {
         })
     }
 
-    async fn install_steps(&self, asset: &Asset) -> Result<(), InstallError> {
+    async fn install_steps(
+        &self,
+        asset: &Asset,
+        free_bytes: impl FnOnce(&Path) -> Option<u64> + Send + 'static,
+    ) -> Result<(), InstallError> {
         self.ensure_eligible(&asset.version)?;
         let installation = &self.installation;
         let versions = installation.versions();
@@ -390,7 +394,12 @@ impl ManagedInstaller {
             return self.activate(asset).await;
         }
         let required = files::MAX_DOWNLOAD_BYTES + files::MAX_EXECUTABLE_BYTES + FREE_SPACE_MARGIN;
-        if files::free_bytes(&versions).is_some_and(|free| free < required) {
+        // Asking a remote volume for its quota can block.
+        let parent = versions.clone();
+        let free = tokio::task::spawn_blocking(move || free_bytes(&parent))
+            .await
+            .map_err(unworded)?;
+        if free.is_some_and(|free| free < required) {
             return Err(InstallError::new(
                 "download",
                 &format!(
@@ -707,7 +716,7 @@ impl ManagedInstaller {
 /// `versions/.install-*`, made writable and removed once the install ends.
 struct Staging {
     managed: PathBuf,
-    directory: Option<tempfile::TempDir>,
+    directory: tempfile::TempDir,
 }
 
 impl Staging {
@@ -715,25 +724,17 @@ impl Staging {
         let directory = tempfile::Builder::new()
             .prefix(".install-")
             .tempdir_in(versions)?;
-        Ok(Self {
-            managed,
-            directory: Some(directory),
-        })
+        Ok(Self { managed, directory })
     }
 
     fn path(&self) -> &Path {
-        self.directory
-            .as_ref()
-            .map_or(Path::new(""), tempfile::TempDir::path)
+        self.directory.path()
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if let Some(directory) = self.directory.take() {
-            files::unlock_tree(&self.managed, directory.path());
-            drop(directory);
-        }
+        files::unlock_tree(&self.managed, self.path());
     }
 }
 

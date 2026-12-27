@@ -260,8 +260,30 @@ pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
     Some(stats.f_bavail.saturating_mul(stats.f_frsize))
 }
 
-/// Windows' free space is not read; the install fails later if the disk fills.
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn free_bytes(directory: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    // Query the actual staging parent, including volume mount points and UNC paths.
+    let mut path: Vec<_> = directory.as_os_str().encode_wide().collect();
+    if path.is_empty() || path.contains(&0) {
+        return None;
+    }
+    if !path.ends_with(&[b'\\' as u16]) {
+        path.push(b'\\' as u16);
+    }
+    path.push(0);
+    let mut available = 0;
+    // SAFETY: The Win32 call borrows the terminated path and writes the caller's
+    // quota-adjusted count to a live u64. Both optional totals may be null.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn free_bytes(_directory: &Path) -> Option<u64> {
     None
 }

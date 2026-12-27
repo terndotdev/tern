@@ -78,7 +78,9 @@ nix = { version = "0.32", default-features = false, features = ["signal", "user"
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Power", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Threading",
+] }
 # Whether the app that started the server still runs.
 tern-server-process.workspace = true
 # Which program opens folders.
