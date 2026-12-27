@@ -26,7 +26,7 @@ use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
 use tern_core::shell::is_snoozed;
-use tern_core::{Shell, is_usage_limited, waits_on_background_work};
+use tern_core::{Shell, is_settled, is_usage_limited, waits_on_background_work};
 
 use workflows::Need;
 
@@ -157,6 +157,27 @@ fn snoozed_for(thread: &ThreadShell, completed_at: Option<Timestamp>, now: Times
     is_snoozed(thread, at)
 }
 
+/// When what an alert about `thread` tells of happened: the request it waits
+/// on, or else the end of its latest run.
+fn happened_at(thread: &ThreadShell) -> Option<Timestamp> {
+    let request = thread.pending_runtime_request.as_ref();
+    let at = request
+        .map(|request| request.created_at.as_str())
+        .or(thread.latest_run_completed_at.as_deref());
+    at?.parse().ok()
+}
+
+/// Whether the user read or settled `thread` since `at`, in tern or in another
+/// client of its server.
+fn is_dealt_with(thread: &ThreadShell, at: Timestamp) -> bool {
+    let since = |done: Option<&str>| {
+        done.and_then(|done| done.parse::<Timestamp>().ok())
+            .is_some_and(|done| done >= at)
+    };
+    let visited = thread.last_visited_at.as_ref().and_then(Option::as_deref);
+    since(visited) || (is_settled(thread) && since(thread.settled_at.as_deref()))
+}
+
 /// A completion whose wait ended, until it is told.
 #[derive(Debug, Clone, Copy)]
 struct Release {
@@ -177,6 +198,9 @@ pub struct Notifier {
     released: HashMap<ThreadId, Release>,
     /// The requests announced since the thread last stopped needing the user.
     attended: HashMap<ThreadId, HashSet<String>>,
+    /// When the latest thing told of each thread happened, until the user
+    /// dealt with it.
+    told: HashMap<ThreadId, Timestamp>,
 }
 
 impl Notifier {
@@ -193,6 +217,8 @@ impl Notifier {
             let prior = previous.get(&thread.id);
             let snoozed = snoozed_for(thread, observation.completed_at, now);
             if let Some(kind) = self.gate(&thread.id, prior, &observation, snoozed, now) {
+                let at = happened_at(thread).unwrap_or(now);
+                self.told.insert(thread.id.clone(), at);
                 alerts.push(Alert {
                     about: About::Thread(thread.id.clone()),
                     kind,
@@ -207,6 +233,23 @@ impl Notifier {
         self.attended.retain(|id, _| next.contains_key(id));
         self.previous = next;
         alerts
+    }
+
+    /// The threads it told of that the user has dealt with since, whose alerts
+    /// go: they read or settled one, here or on another device, or it left the
+    /// shell, archived or deleted. Ask before [`Self::observe`], which can tell
+    /// of the same thread anew.
+    pub fn dealt_with(&mut self, shell: &Shell) -> Vec<About> {
+        let mut dealt_with = Vec::new();
+        self.told.retain(|id, at| {
+            let thread = shell.threads.iter().find(|thread| &thread.id == id);
+            let open = thread.is_some_and(|thread| !is_dealt_with(thread, *at));
+            if !open {
+                dealt_with.push(About::Thread(id.clone()));
+            }
+            open
+        });
+        dealt_with
     }
 
     /// When the first completion still held back is due.
@@ -293,6 +336,7 @@ impl Notifier {
 
 #[cfg(test)]
 mod tests {
+    mod dealt_with;
     mod waits;
 
     use super::*;
