@@ -51,7 +51,7 @@ impl PreviewPanel {
         TabState {
             url: session.page_url().map(str::to_owned),
             title: session.title(),
-            loading: session.navigation().loading,
+            loading: self.idle.restoring || session.navigation().loading,
             visible: self.shown && !session.is_blank() && load_error.is_none(),
             load_error,
             viewport: self.viewport.clone(),
@@ -69,6 +69,8 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
+        let live = self.events.is_some();
+        self.wake(target.is_none(), window, cx);
         let readiness = self.session.borrow().readiness();
         if let Some(why) = unavailable(readiness) {
             return Task::ready(Err(why.to_owned()));
@@ -78,7 +80,7 @@ impl PreviewPanel {
         };
         self.sync_appearance(cx);
         let asked = target.address();
-        let within = self.session.borrow().moves_within(&target);
+        let within = live && self.session.borrow().moves_within(&target);
         self.open(target, window, cx);
         if until == Until::None {
             return wait_for_host(readiness, deadline, cx);
@@ -452,11 +454,26 @@ async fn run(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
+    // A recreated host can be ready before it has the document. In
+    // particular, never evaluate an action against its initial blank page.
+    while this
+        .read_with(cx, |this, _| this.idle.restoring)
+        .map_err(|_| CLOSED)?
+    {
+        if asks(this, cx)? {
+            return Err(DIALOG.to_owned());
+        }
+        if Instant::now() >= deadline {
+            return Err(BUSY.to_owned());
+        }
+        cx.background_executor().timer(POLL).await;
+    }
     let mut answer = this
         .update(cx, |this, _| {
-            this.session.borrow_mut().evaluate(script, world)
+            this.has_page()?;
+            Ok::<_, String>(this.session.borrow_mut().evaluate(script, world))
         })
-        .map_err(|_| CLOSED)?;
+        .map_err(|_| CLOSED)??;
     loop {
         let look = cx.background_executor().timer(POLL);
         tokio::select! {

@@ -126,7 +126,9 @@ impl PreviewPanel {
                                     .primary()
                                     .small()
                                     .label(t.reload)
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                                    ),
                             ),
                     ),
             )

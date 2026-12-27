@@ -1,0 +1,259 @@
+//! The tab outlives its browser. A short trip to another thread costs no
+//! reload. A tab opened behind the others also starts out hidden.
+
+use std::time::Duration;
+
+use tern_preview::automation::World;
+use tern_preview::session::Progress;
+use tern_protocol::attachments::CreateAssetUrlInput;
+use tokio::sync::oneshot;
+
+use super::*;
+
+pub(super) const IDLE: Duration = Duration::from_secs(60);
+const SAVE_SCROLL: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+pub(super) struct Idle {
+    timer: Option<Task<()>>,
+    users: usize,
+    scroll: Option<(f64, f64)>,
+    parked: Option<Target>,
+    pub(super) restoring: bool,
+    renewing: Option<Task<()>>,
+    pub(super) source: Option<(Backend, CreateAssetUrlInput)>,
+}
+
+impl Idle {
+    pub(super) fn cancel_restore(&mut self) {
+        self.scroll = None;
+        self.restoring = false;
+        self.renewing = None;
+    }
+}
+
+/// While held, this tab cannot be discarded.
+#[must_use]
+pub struct AgentUse {
+    _guard: oneshot::Sender<()>,
+}
+
+impl PreviewPanel {
+    /// Keep this guard through the last read of the tab. Cancellation and
+    /// errors release it too. Concurrent requests share the same browser.
+    pub fn agent_use(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AgentUse {
+        self.idle.users += 1;
+        self.idle.timer = None;
+        self.wake(true, window, cx);
+        let (guard, released) = oneshot::channel::<()>();
+        cx.spawn(async move |this, cx| {
+            let _ = released.await;
+            let _ = this.update(cx, |this, cx| {
+                this.idle.users -= 1;
+                this.schedule_discard(cx);
+            });
+        })
+        .detach();
+        AgentUse { _guard: guard }
+    }
+
+    pub(super) fn schedule_discard(&mut self, cx: &mut Context<Self>) {
+        self.idle.timer = None;
+        self.start_idle_timer(cx);
+    }
+
+    pub(super) fn start_idle_timer(&mut self, cx: &mut Context<Self>) {
+        if self.idle.timer.is_some() || !self.can_discard() {
+            return;
+        }
+        self.idle.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE).await;
+            let Ok((target, position)) = this.update(cx, |this, _| {
+                let mut session = this.session.borrow_mut();
+                let position = (session.progress() == Progress::Loaded
+                    && session.dialog().is_none())
+                .then(|| {
+                    session.evaluate("return JSON.stringify([scrollX, scrollY])", World::Tern)
+                });
+                (session.resume_target(), position)
+            }) else {
+                return;
+            };
+            let scroll = if let Some(position) = position {
+                let timer = cx.background_executor().timer(SAVE_SCROLL);
+                tokio::select! {
+                    answer = position => answer.ok().and_then(Result::ok)
+                        .and_then(|value| serde_json::from_str(&value).ok()),
+                    () = timer => None,
+                }
+            } else {
+                None
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.idle.timer = None;
+                if !this.can_discard() {
+                    return;
+                }
+                if this.session.borrow().resume_target() != target {
+                    this.start_idle_timer(cx);
+                    return;
+                }
+                if target.is_some() || this.session.borrow().is_blank() {
+                    this.idle.parked = target;
+                    this.discard(scroll, cx);
+                }
+            });
+        }));
+    }
+
+    fn can_discard(&self) -> bool {
+        let session = self.session.borrow();
+        !self.shown
+            && self.idle.users == 0
+            && self.events.is_some()
+            && session.dialog().is_none()
+            && session.readiness() == Readiness::Ready
+    }
+
+    fn discard(&mut self, scroll: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        self.events = None;
+        self.idle.cancel_restore();
+        self.idle.scroll = scroll;
+        self.page = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.raster_subscriptions.clear();
+            if let Some((page, _, _)) = self.raster.take() {
+                page.release(cx);
+            }
+        }
+        self.session
+            .borrow_mut()
+            .replace_view(Box::new(crate::host::Unavailable));
+        self.dark = None;
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn attach_raster(
+        &mut self,
+        pending: Option<crate::host::linux::PendingPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pending) = pending {
+            let (raster, damage, subscriptions) = pending.attach(window, cx);
+            let focus = cx.focus_handle();
+            self.raster_subscriptions.extend(subscriptions);
+            self.raster_subscriptions
+                .push(cx.on_blur(&focus, window, |this, _, _| {
+                    this.session.borrow_mut().blur()
+                }));
+            self.raster = Some((raster, focus, damage));
+        }
+    }
+
+    /// An explicit navigation replaces the old page without loading it first.
+    pub(super) fn wake(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.events.is_some() {
+            return;
+        }
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let host = crate::host::open(window, cx, sender, crate::host::Shows::Tab);
+        self.attach(host, receiver, restore, window, cx);
+    }
+
+    pub(super) fn attach(
+        &mut self,
+        host: crate::host::Host,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.borrow_mut().replace_view(host.web_view);
+        self.page = host.page;
+        #[cfg(target_os = "linux")]
+        self.attach_raster(host.raster, window, cx);
+        self.listen(receiver, window, cx);
+        self.sync_appearance(cx);
+        self.schedule_discard(cx);
+        let target = self.idle.parked.take();
+        if !restore
+            || matches!(
+                self.session.borrow().readiness(),
+                Readiness::Unavailable | Readiness::WebView2Missing
+            )
+        {
+            return;
+        }
+        if let Some(target) = target {
+            self.resume_page(target, window, cx);
+        }
+    }
+
+    pub(super) fn resume_page(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.idle.restoring = true;
+        if self
+            .served
+            .as_ref()
+            .is_some_and(|(_, page)| *page == target)
+            && let Some((backend, input)) = &self.idle.source
+        {
+            let answer = backend.asset_url(input.clone());
+            self.idle.renewing = Some(cx.spawn_in(window, async move |this, cx| {
+                let timer = cx.background_executor().timer(Duration::from_secs(10));
+                let url = tokio::select! {
+                    answer = answer => answer.ok().and_then(Result::ok),
+                    () = timer => None,
+                };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(url) = url
+                        && let Some((_, page)) = &mut this.served
+                    {
+                        *page = Target::Web(url);
+                        this.session.borrow_mut().renew(page.clone());
+                    } else {
+                        this.receive(
+                            HostEvent::Failed {
+                                url: target.address(),
+                                failure: tern_preview::failure::Failure::FileMissing,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                });
+            }));
+        } else {
+            self.session.borrow_mut().resume(target);
+        }
+    }
+
+    pub(super) fn finish_restore(&mut self) {
+        if !self.idle.restoring {
+            return;
+        }
+        let mut session = self.session.borrow_mut();
+        if session.failure().is_some()
+            || matches!(
+                session.readiness(),
+                Readiness::Unavailable | Readiness::WebView2Missing
+            )
+        {
+            self.idle.cancel_restore();
+        } else if session.progress() == Progress::Loaded {
+            self.idle.restoring = false;
+            if let Some((x, y)) = self.idle.scroll.take() {
+                // Only numbers from JSON enter the script. It runs before
+                // the next automation query on this document.
+                drop(session.evaluate(&format!("scrollTo({x}, {y}); return ''"), World::Tern));
+            }
+        }
+    }
+}

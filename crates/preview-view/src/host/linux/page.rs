@@ -341,6 +341,13 @@ impl PendingPage {
 }
 
 impl Page {
+    /// A discarded tab outlives its raster and the release subscription.
+    pub(crate) fn release(&self, cx: &mut App) {
+        if let Some(old) = self.image.take() {
+            tern_ui::textures::drop_image(old, cx);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_image(&self) -> Option<Arc<RenderImage>> {
         self.image.borrow().clone()

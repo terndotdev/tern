@@ -175,7 +175,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
-                window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
+                window
+                    .update(cx, |panel, window, cx| panel.reload(window, cx))
+                    .unwrap();
                 wait_for(&window, cx, "reload the artifact", |panel| {
                     let session = panel.session.borrow();
                     (!session.navigation().loading
@@ -284,7 +286,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                     })
                     .await
                     .unwrap();
-                    window.update(cx, |panel, _, cx| panel.reload(cx)).unwrap();
+                    window
+                        .update(cx, |panel, window, cx| panel.reload(window, cx))
+                        .unwrap();
                     wait_for(&window, cx, "reload the local server", |panel| {
                         let session = panel.session.borrow();
                         (session.title().as_deref() == Some("Local HTTP fixture")

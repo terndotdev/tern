@@ -95,6 +95,7 @@ impl Workspace {
         owner: Owner,
         path: &str,
         url: String,
+        source: (Backend, tern_protocol::attachments::CreateAssetUrlInput),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -116,7 +117,7 @@ impl Workspace {
                 return;
             };
             panel.update(cx, |panel, cx| {
-                panel.set_served(path, &url);
+                panel.set_served(path, &url, Some(source));
                 let page = Target::Web(url);
                 if on_screen {
                     panel.show(page, Reopen::Load, window, cx);

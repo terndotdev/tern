@@ -182,3 +182,130 @@ fn agent_open_reports_a_startup_deadline_or_a_closed_tab(cx: &mut TestAppContext
         Poll::Ready(Err("The tab was closed before this finished.".into()))
     );
 }
+
+#[gpui_kit::test]
+fn hidden_tab_waits_for_every_agent_and_a_full_idle_period(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    let idle = super::idle::IDLE;
+    let (one, two) = panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.set_shown(true, cx);
+        let one = panel.agent_use(window, cx);
+        panel.set_shown(false, cx);
+        (one, panel.agent_use(window, cx))
+    });
+    drop(two);
+    cx.run_until_parked();
+    cx.executor().advance_clock(idle * 2);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    drop(one);
+    cx.run_until_parked();
+    cx.executor().advance_clock(idle / 2);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    panel.update_in(cx, |panel, _, cx| panel.set_shown(true, cx));
+    cx.executor().advance_clock(idle * 2);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 2);
+    panel.update_in(cx, |panel, _, cx| panel.set_shown(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(idle);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 1);
+    panel.update_in(cx, |panel, _, _| {
+        assert!(panel.events.is_none());
+        assert_eq!(panel.reopens(&target()), Some(Reopen::Load));
+    });
+}
+
+#[gpui_kit::test]
+fn a_tab_that_never_showed_releases_the_view_but_keeps_its_page(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.receive(
+            HostEvent::Navigation(tern_preview::host::Navigation {
+                url: Some(target().address()),
+                title: "Fixture".into(),
+                ..Default::default()
+            }),
+            window,
+            cx,
+        );
+        panel.receive(HostEvent::Committed, window, cx);
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::idle::IDLE);
+    cx.run_until_parked();
+    assert_eq!(std::rc::Rc::strong_count(&calls), 1);
+    panel.update_in(cx, |panel, _, _| {
+        assert_eq!(panel.state().title.as_deref(), Some("Fixture"));
+        assert_eq!(panel.reopens(&target()), Some(Reopen::Show));
+        assert!(!panel.state().visible);
+    });
+}
+
+#[gpui_kit::test]
+fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppContext) {
+    init(cx);
+    let (mut view, _) = FakeWebView::new();
+    view.page = Some(Box::new(|_, _| Ok("[0,720]".to_owned())));
+    let (old, receiver) = tokio::sync::mpsc::unbounded_channel();
+    old.send(HostEvent::Ready).unwrap();
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        let mut panel = PreviewPanel::with_view(Box::new(view), None, receiver, window, cx);
+        panel.open(target(), window, cx);
+        panel.receive(HostEvent::Committed, window, cx);
+        panel
+    });
+    cx.run_until_parked();
+    cx.executor().advance_clock(super::idle::IDLE);
+    cx.run_until_parked();
+    assert!(old.is_closed());
+    let scripts = Calls::default();
+    let recorded = scripts.clone();
+    let (mut view, calls) = FakeWebView::new();
+    view.page = Some(Box::new(move |script, _| {
+        recorded.borrow_mut().push(script.to_owned());
+        Ok(r#"{"ok":720}"#.to_owned())
+    }));
+    let host = crate::host::Host {
+        web_view: Box::new(view),
+        page: None,
+        #[cfg(target_os = "linux")]
+        raster: None,
+    };
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (_guard, answer) = panel.update_in(cx, |panel, window, cx| {
+        panel.attach(host, receiver, true, window, cx);
+        let guard = panel.agent_use(window, cx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        (
+            guard,
+            panel.agent_evaluate("scrollY".to_owned(), false, deadline, cx),
+        )
+    });
+    events.send(HostEvent::Ready).unwrap();
+    cx.run_until_parked();
+    assert!(
+        calls
+            .borrow()
+            .iter()
+            .any(|call| call == "load http://localhost:1/")
+    );
+    assert!(scripts.borrow().is_empty());
+    events.send(HostEvent::Committed).unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(tern_preview::automation::POLL);
+    cx.run_until_parked();
+    assert_eq!(
+        pin!(answer).poll(&mut PollContext::from_waker(Waker::noop())),
+        Poll::Ready(Ok(720.into()))
+    );
+    assert!(scripts.borrow()[0].starts_with("scrollTo(0, 720)"));
+    assert_eq!(scripts.borrow().len(), 2);
+}
