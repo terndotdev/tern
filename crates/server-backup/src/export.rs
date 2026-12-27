@@ -13,7 +13,7 @@ use tern_server_store::{baseline, settings};
 
 use crate::agents::{self, Found};
 use crate::archive::{self, Item, Manifest, Source};
-use crate::places::{self, AGENTS, ATTACHMENTS, DATABASE, SECTIONS, SETTINGS, WORKFLOWS};
+use crate::places::{self, AGENTS, ATTACHMENTS, DATABASE, Names, SECTIONS, SETTINGS, WORKFLOWS};
 use crate::remap::Style;
 use crate::{Backup, Failure, absolute, app, chats, check_folders, disk, now, secrets};
 
@@ -157,6 +157,7 @@ impl Backup {
             found.leave(format!("settings.json: {at}"), Why::Credential);
         }
         let definitions = self.state().join("workflows");
+        let mut taken = Names::default();
         for name in names_in(&definitions) {
             let path = format!("{WORKFLOWS}/{name}");
             let from = definitions.join(&name);
@@ -167,8 +168,12 @@ impl Backup {
                 Ok(text) if secrets::holds_credential(&name, &text) => {
                     found.leave(from.display().to_string(), Why::Credential);
                 }
-                Ok(text) => found.items.push(Item::bytes(path, text)),
-                Err(_) => found.leave(from.display().to_string(), Why::Unreadable),
+                Ok(text) if !taken.has(&name) => {
+                    taken.add(&name);
+                    found.items.push(Item::bytes(path, text));
+                }
+                // The name of one that was read differs only in case from another's.
+                Ok(_) | Err(_) => found.leave(from.display().to_string(), Why::Unreadable),
             }
         }
         Ok(())
@@ -177,18 +182,21 @@ impl Backup {
     fn collect_attachments(&self, found: &mut Found) {
         let mut folders = vec![(self.state().join("attachments"), ATTACHMENTS.to_owned())];
         while let Some((folder, path)) = folders.pop() {
+            let mut taken = Names::default();
             for name in names_in(&folder) {
                 let (from, path) = (folder.join(&name), format!("{path}/{name}"));
                 // Links are none of tern's making here.
-                if from
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.is_dir())
-                {
-                    folders.push((from, path));
-                } else if is_file(&from) && places::part(&path).is_some() {
-                    found.items.push(Item::file(path, from));
-                } else {
+                let is_folder = (from.symlink_metadata()).is_ok_and(|metadata| metadata.is_dir());
+                let is_taken = is_folder || is_file(&from) && places::part(&path).is_some();
+                if !is_taken || taken.has(&name) {
                     found.leave(from.display().to_string(), Why::Unreadable);
+                    continue;
+                }
+                taken.add(&name);
+                if is_folder {
+                    folders.push((from, path));
+                } else {
+                    found.items.push(Item::file(path, from));
                 }
             }
         }

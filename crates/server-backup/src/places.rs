@@ -1,6 +1,8 @@
 //! What a backup file may hold. Every path in one is checked against this list, both when it is
 //! written and when it is read, so a file made by someone else reaches nothing beyond it.
 
+use std::collections::HashSet;
+
 use tern_protocol::backup::{BackupAgent, BackupSection};
 
 pub const MANIFEST: &str = "manifest.json";
@@ -131,6 +133,22 @@ pub fn is_portable(name: &str) -> bool {
         || name.contains(|c: char| c.is_control() || "/\\:*?\"<>|".contains(c))
         || numbered
         || ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()))
+}
+
+/// The names a folder has in a backup file. macOS and Windows keep no two that differ only in
+/// case, so a file with both could be taken in nowhere.
+#[derive(Default)]
+pub struct Names(HashSet<String>);
+
+impl Names {
+    /// Whether another entry has `name` already, in any case.
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains(&name.to_lowercase())
+    }
+
+    pub fn add(&mut self, name: &str) {
+        self.0.insert(name.to_lowercase());
+    }
 }
 
 /// Whether a file of this name holds a sign-in, or a folder what tools leave behind. Neither
