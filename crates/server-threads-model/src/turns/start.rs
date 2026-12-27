@@ -663,12 +663,15 @@ pub fn outcome_unknown(value: &Value) -> bool {
 
 /// Whether a turn that did not start, for the adapter's `error`, leaves its native conversation
 /// behind, so the next one starts a fresh one. The provider may no longer have it, as when Claude
-/// Code has deleted an old transcript. And one a recovery opened for this very turn (`recovered`)
+/// Code has deleted an old transcript, or an ACP agent that cannot open a session again was
+/// stopped (`session_lost`). And one a recovery opened for this very turn (`recovered`)
 /// may never have come to be, and holds nothing to lose, unless the provider only refused the
 /// prompt (`refusedBeforePrompt`).
 pub fn abandons_conversation(error: Option<&Value>, recovered: bool) -> bool {
     fn lost(error: &Value) -> bool {
-        error["_tag"] == "ClaudeConversationNotFoundError" || error.get("cause").is_some_and(lost)
+        error["_tag"] == "ClaudeConversationNotFoundError"
+            || error["reason"] == "session_lost"
+            || error.get("cause").is_some_and(lost)
     }
     let refused = error.is_some_and(|error| error["refusedBeforePrompt"] == true);
     error.is_some_and(lost) || (recovered && !refused)

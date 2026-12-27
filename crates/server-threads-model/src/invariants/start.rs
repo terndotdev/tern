@@ -781,12 +781,17 @@ fn invariant_a_turn_that_did_not_start_keeps_its_conversation_unless_it_is_gone_
     let plain = [
         json!({ "_tag": "ProviderAdapterTurnStartError" }),
         json!({ "_tag": "ClaudeAgentSdkQueryRunnerError" }),
+        json!({ "_tag": "ProviderAdapterProtocolError", "reason": "previous_turn_active" }),
         json!({}),
     ];
     for _ in 0..CASES {
         let gone = draw.below(2) == 0;
         let mut error = if gone {
-            json!({ "_tag": "ClaudeConversationNotFoundError" })
+            draw.pick(&[
+                json!({ "_tag": "ClaudeConversationNotFoundError" }),
+                json!({ "_tag": "ProviderAdapterProtocolError", "reason": "session_lost" }),
+            ])
+            .clone()
         } else {
             draw.pick(&plain).clone()
         };

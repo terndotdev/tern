@@ -41,6 +41,7 @@ use super::batch::{Batch, Outcome, Priority};
 use super::children::{self, Children, Routing};
 use super::ids;
 use super::ingest;
+use super::stale::{attempt_under_way, stop_ended_turn};
 use super::start::{run_current, write_events};
 use super::stream::{Filter, Mode};
 use super::write::{self, Writer};
@@ -108,6 +109,10 @@ struct State {
     failed_turn_id: String,
     /// A stored terminal calls for a new reading of the instance's limits.
     refresh_usage: Option<UsageRefresh>,
+    /// Its turn opened.
+    turn_opened: bool,
+    /// Its turn, when it opened after the run had ended, which is to be stopped.
+    opened_late: Option<String>,
 }
 
 enum UsageRefresh {
@@ -182,6 +187,8 @@ fn initial_state(run: &Run, driver: &str, mode: Mode) -> State {
         runtime_lost: false,
         failed_turn_id: ids::failed_provider_turn(driver, &run.attempt),
         refresh_usage: None,
+        turn_opened: false,
+        opened_late: None,
     }
 }
 
@@ -295,6 +302,22 @@ async fn consume(
             }
             if let Some(attempt) = started_attempt {
                 turns.deliver_parked_steers(&run.thread_id, &attempt);
+            }
+            if let Some(turn) = lock(&state)
+                .map_err(|error| error.to_string())?
+                .opened_late
+                .take()
+            {
+                tracing::warn!(
+                    run = run.id(),
+                    turn,
+                    "a run's turn opened after it had ended"
+                );
+                // Its end comes on the stream read here.
+                let (session, run) = (session.clone(), run.clone());
+                tokio::spawn(async move {
+                    stop_ended_turn(&session, &run.provider_thread, &turn).await;
+                });
             }
             if should_stop(&*lock(&state).map_err(|error| error.to_string())?) {
                 break;
@@ -503,6 +526,12 @@ fn process(
     event: &Value,
 ) -> rusqlite::Result<()> {
     let event = decide::with_status(event);
+    // Once its turn ended, `ingest_delivered` checks that the run still has the thread.
+    let event = if state.root_terminal_seen {
+        event
+    } else {
+        decide::as_run_holds(run, event)
+    };
     let event: &Value = &event;
     let now = Timestamp::now().as_millisecond();
     let delivered = state.filter.filter(event, now);
@@ -521,6 +550,15 @@ fn process(
                 false,
             )?;
             state.reserved.insert(id.to_owned());
+        }
+    }
+    if !state.turn_opened
+        && let Some(turn) = decide::opened_turn(run, event)
+    {
+        state.turn_opened = true;
+        // Stop settles a run whose turn has not opened at once, with nothing to interrupt.
+        if !attempt_under_way(transaction, run.id(), run.attempt_id())? {
+            state.opened_late = Some(turn.to_owned());
         }
     }
     if decide::root_thread_update(run, event) && stored > 0 {

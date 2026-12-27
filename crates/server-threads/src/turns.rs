@@ -35,6 +35,7 @@ mod run;
 pub mod selection;
 mod sessions;
 mod side_chat;
+mod stale;
 mod start;
 pub mod steer;
 pub(crate) mod stores;

@@ -1,19 +1,21 @@
 //! Invariants for `turns::run`: only snapshots take the batcher, a terminal without a status
-//! fails, a run stops reading only once its turn ended and no work it waits for is left, it owns
+//! fails, an earlier turn that ends late does not take the root thread back, a run stops reading only once its turn ended and no work it waits for is left, it owns
 //! its provider thread only while its attempt and run are the thread's, a settlement writes its
 //! events in order with the turn's status and the reason it stopped, only a run that ended its
 //! turn records a checkpoint, the queue behind a completed run waits for it, and work outliving a
 //! lost process fails with it.
+
+use std::borrow::Cow;
 
 use serde_json::{Map, Value, json};
 
 use super::{CASES, Draw};
 use crate::turns::children::{Children, Open, Routing};
 use crate::turns::run::{
-    Derive, Outlived, Run, STOPPED_BY_PROVIDER, Settled, adapter_thread, broken, checkpoint,
-    child_items, closed_by_settlement, end_outlived, ended_early, final_events,
-    owns_provider_thread, queue_now, reports_pending_work, retries_continuation, route,
-    should_stop, snapshot_key, subagent_nodes, with_status,
+    Derive, Outlived, Run, STOPPED_BY_PROVIDER, Settled, adapter_thread, as_run_holds, broken,
+    checkpoint, child_items, closed_by_settlement, end_outlived, ended_early, final_events,
+    opened_turn, owns_provider_thread, queue_now, reports_pending_work, retries_continuation,
+    route, should_stop, snapshot_key, subagent_nodes, with_status,
 };
 
 type Record = Map<String, Value>;
@@ -92,6 +94,46 @@ fn invariant_a_terminal_without_a_status_fails_and_nothing_else_changes() {
         } else {
             assert_eq!(*ingested, event);
         }
+    }
+}
+
+#[test]
+fn invariant_an_earlier_runs_late_report_leaves_the_root_thread_with_the_run_that_has_it() {
+    let mut draw = Draw::new(0x2B17_000C);
+    let run = run();
+    for _ in 0..CASES {
+        let id = *draw.pick(&["p1", "p2"]);
+        let status = *draw.pick(&["idle", "active", "error"]);
+        let last = draw
+            .pick(&[json!(2), json!(3), json!(4), Value::Null])
+            .clone();
+        let event = json!({ "type": "provider_thread.updated", "providerThread":
+            { "id": id, "status": status, "lastRunOrdinal": last, "contextUsage": 7 } });
+        let held = as_run_holds(&run, Cow::Borrowed(&event));
+        let mut expected = event.clone();
+        if id == "p1" && last == 2 {
+            expected["providerThread"]["lastRunOrdinal"] = json!(3);
+            // An unusable thread stays one.
+            if status == "idle" {
+                expected["providerThread"]["status"] = json!("active");
+            }
+        }
+        assert_eq!(*held, expected);
+    }
+}
+
+#[test]
+fn invariant_a_run_opens_only_with_its_own_running_turn() {
+    let mut draw = Draw::new(0x2B17_000D);
+    let run = run();
+    for _ in 0..CASES {
+        let kind = *draw.pick(&["provider_turn.updated", "turn.terminal"]);
+        let status = *draw.pick(&["running", "completed"]);
+        let attempt = draw.pick(&[json!("a1"), json!("a2"), Value::Null]).clone();
+        let event = json!({ "type": kind, "providerTurn":
+            { "id": "turn1", "status": status, "runAttemptId": attempt } });
+        let opens = kind == "provider_turn.updated" && status == "running" && attempt == "a1";
+        assert_eq!(opened_turn(&run, &event), opens.then_some("turn1"));
     }
 }
 
