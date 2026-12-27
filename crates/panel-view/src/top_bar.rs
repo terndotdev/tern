@@ -33,14 +33,15 @@ const BAR_TEXT: Rems = Rems(0.875);
 
 /// What the bar shows.
 pub struct TopBar {
+    /// The application menu on desktops without a native menu bar.
+    pub menu: Option<AnyElement>,
     pub sidebar: Sidebar,
     pub place: Place,
     pub panel: Panel,
     /// The buttons of the thread's tools. `None` on a page that lists pull
     /// requests or issues, which has the panel's button only.
     pub tools: Option<Tools>,
-    /// Whether no button works, as while the window is held to its start
-    /// screen.
+    /// Whether the workspace tools are locked on the start screen.
     pub locked: bool,
 }
 
@@ -135,11 +136,10 @@ fn left_part(shown: bool, cx: &App) -> Div {
 }
 
 /// The bar over a page that has a column of its own below, `column` wide, and
-/// no thread, such as the settings page. The left part stays empty, as wide
-/// as that column and with its border, so the bar still lines up with it.
-pub fn over_page<H: Host>(column: Pixels, cx: &App) -> AnyElement {
+/// no thread, such as the settings page. Keep the application menu in place.
+pub fn over_page<H: Host>(column: Pixels, menu: Option<AnyElement>, cx: &App) -> AnyElement {
     bar::<H>()
-        .leading(column, left_part(true, cx))
+        .leading(column, left_part(true, cx).children(menu))
         .into_any_element()
 }
 
@@ -156,6 +156,7 @@ pub fn top_bar<H: Host>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let TopBar {
+        menu,
         sidebar,
         place,
         panel,
@@ -203,6 +204,7 @@ pub fn top_bar<H: Host>(
     let left = left_part(sidebar.width.is_some(), cx)
         .gap_1()
         .pr_2()
+        .children(menu)
         .child(
             h_flex().when(cfg!(windows), |this| this.occlude()).child(
                 look::icon_button(

@@ -111,7 +111,11 @@ pub fn primary_modifier(modifiers: Modifiers) -> bool {
 
 /// Every command tern binds, in the order the settings list them, with the
 /// shortcut tern gives it. The ids are upstream's where it has the command.
-pub static SHORTCUTS: [Shortcut; 85] = [
+pub static SHORTCUTS: &[Shortcut] = &[
+    // Only macOS draws the native menus GPUI installs.
+    #[cfg(any(target_os = "linux", windows))]
+    shortcut!(General, "app.menu", Some("f10"), None, ToggleAppMenu, |t| t
+        .app_menu),
     shortcut!(
         General,
         "app.quit",
@@ -989,7 +993,7 @@ mod tests {
     fn shortcut_contexts_parse() {
         let terminal = tern_terminal_view::CONTEXT;
         let find = tern_terminal_view::FIND_CONTEXT;
-        for shortcut in &SHORTCUTS {
+        for shortcut in SHORTCUTS {
             let exclusion = format!("!{terminal} && !{find}");
             let context = match shortcut.command.context {
                 Some(context) => {

@@ -37,6 +37,7 @@ impl Workspace {
         let changed = locked != self.node_lock.is_some();
         self.node_lock = lock;
         if changed {
+            self.app_menu = None;
             if locked {
                 self.return_to_start(cx);
             }
@@ -148,6 +149,7 @@ impl Workspace {
             }
         };
         v_flex()
+            .on_action(cx.listener(Self::toggle_app_menu))
             .track_focus(&self.focus_handle)
             .child(self.presence.pointer_listener())
             .size_full()
