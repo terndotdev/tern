@@ -146,13 +146,21 @@ pub fn android(
     backend: &Backend,
     session: tern_backend::Session,
     device: String,
+    host: String,
 ) -> tokio::sync::mpsc::Receiver<crate::android::Update> {
     let (send, read) = tokio::sync::mpsc::channel(1);
     backend.with(move |watched: &mut Watched, endpoint, _| {
         if !session.is_connected() || send.is_closed() {
             return;
         }
-        let url = crate::device::android_hub_url(&endpoint.origin, &watched.hub_base_path, &device);
+        let Some(url) = crate::device::android_hub_url(
+            &endpoint.origin,
+            &watched.hub_base_path,
+            &device,
+            &host,
+        ) else {
+            return;
+        };
         let token = endpoint.bearer_token.clone();
         tokio::spawn(async move {
             tokio::select! {
@@ -167,12 +175,13 @@ pub fn android(
 }
 
 /// Whether an iOS simulator's live view is available on this computer.
-pub const LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
+pub const IOS_LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
 
 /// Takes a picture of `device`'s screen through the hub, as a PNG.
 /// The hub captures the still directly, independent of the video stream.
 pub fn screenshot(
     backend: &Backend,
+    host: String,
     device: String,
     platform: DevicePlatform,
 ) -> impl Future<Output = Result<Vec<u8>, ScreenshotError>> + use<> {
@@ -184,7 +193,7 @@ pub fn screenshot(
             if reply.is_closed() || !connection.is_connected() {
                 return;
             }
-            let Some(url) = crate::device::screenshot_url(
+            let Some(mut url) = crate::device::screenshot_url(
                 &endpoint.origin,
                 &watched.hub_base_path,
                 &device,
@@ -193,6 +202,10 @@ pub fn screenshot(
                 let _ = reply.send(Err(ScreenshotError::Failed));
                 return;
             };
+            if platform == DevicePlatform::Android {
+                url.push_str("&hostId=");
+                url.push_str(&crate::device::encode(&host));
+            }
             let token = endpoint.bearer_token.clone();
             // ureq blocks; the backend's thread must not wait on it. If the
             // worker cannot start, dropping its closure closes the reply.
@@ -425,7 +438,7 @@ mod hub {
     }
 }
 
-/// Follows `device` through the hub, in place of any other, or stops
+/// Follows an iOS simulator through the hub, in place of any other, or stops
 /// following. Its pictures arrive as [`DeviceEvent::Frame`] and its screen
 /// changes as [`DeviceEvent::Screen`].
 pub fn watch(backend: &Backend, device: Option<Watch>) {
@@ -469,15 +482,16 @@ impl Watched {
         {
             // Dropping the old stream stops it before the new one starts.
             self.stream = None;
-            self.stream = id.map(|watch| {
-                crate::device_stream::DeviceStream::start(
-                    endpoint,
-                    &self.hub_base_path,
-                    watch.device,
-                    watch.platform,
-                    events.clone(),
-                )
-            });
+            self.stream = id
+                .filter(|watch| watch.platform == DevicePlatform::Ios)
+                .map(|watch| {
+                    crate::device_stream::DeviceStream::start(
+                        endpoint,
+                        &self.hub_base_path,
+                        watch.device,
+                        events.clone(),
+                    )
+                });
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (endpoint, events);
@@ -632,6 +646,7 @@ mod screenshot_tests {
     async fn a_screenshot_completes_when_the_backend_is_offline() {
         let result = screenshot(
             &Backend::unconnected(),
+            "local".into(),
             "fixture".into(),
             DevicePlatform::Ios,
         )

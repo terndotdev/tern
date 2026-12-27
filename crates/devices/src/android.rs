@@ -66,7 +66,10 @@ fn text(bytes: Vec<u8>) -> Message {
 async fn connected(url: &str, token: &str, updates: &mpsc::Sender<Update>) -> Result<(), Problem> {
     let failed = Problem::Disconnected;
     let mut request = url.into_client_request().map_err(|_| failed)?;
-    let bearer = format!("Bearer {token}").parse().map_err(|_| failed)?;
+    let mut bearer =
+        tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| failed)?;
+    bearer.set_sensitive(true);
     request.headers_mut().insert(AUTHORIZATION, bearer);
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_PACKET))
@@ -77,7 +80,8 @@ async fn connected(url: &str, token: &str, updates: &mpsc::Sender<Update>) -> Re
         .map_err(|_| failed)?;
     let mut video = Video::default();
     let (mut input, mut inputs) = mpsc::channel(256);
-    let mut first = Some(tokio::time::Instant::now() + TIMEOUT);
+    let mut first = tokio::time::Instant::now() + TIMEOUT;
+    let mut streaming = false;
     let mut asked = tokio::time::Instant::now();
     timeout(TIMEOUT, socket.send(text(android_keyframe_request())))
         .await
@@ -87,12 +91,12 @@ async fn connected(url: &str, token: &str, updates: &mpsc::Sender<Update>) -> Re
         let send = tokio::select! {
             message = socket.next() => match message {
                 Some(Ok(Message::Binary(bytes))) => {
-                    let picture = timeout(TIMEOUT,video.push(&bytes)).await.map_err(|_| Problem::Decoder)??;
+                    let picture = timeout(TIMEOUT, video.push(&bytes)).await.map_err(|_| Problem::Decoder)??;
                     if let Some(frame) = picture {
-                        if updates.send(Update::Frame(frame,input.clone())).await.is_err() {
+                        if updates.send(Update::Frame(frame, input.clone())).await.is_err() {
                             return Ok(());
                         }
-                        first = None;
+                        streaming = true;
                         None
                     } else if asked.elapsed() >= RETRY {
                         asked = tokio::time::Instant::now();
@@ -102,10 +106,11 @@ async fn connected(url: &str, token: &str, updates: &mpsc::Sender<Update>) -> Re
                     }
                 }
                 Some(Ok(Message::Text(message))) if is_video_session(&message) => {
-                    (input,inputs) = mpsc::channel(256);
+                    (input, inputs) = mpsc::channel(256);
                     video = Video::default();
-                    if first.is_none() {
-                        first = Some(tokio::time::Instant::now()+TIMEOUT);
+                    if streaming {
+                        streaming = false;
+                        first = tokio::time::Instant::now() + TIMEOUT;
                         if updates.send(Update::Offline(failed)).await.is_err() {
                             return Ok(());
                         }
@@ -116,7 +121,7 @@ async fn connected(url: &str, token: &str, updates: &mpsc::Sender<Update>) -> Re
                 Some(Ok(_)) => None,
             },
             Some(bytes) = inputs.recv() => Some(bytes),
-            () = async { if let Some(until) = first { tokio::time::sleep_until(until).await; } }, if first.is_some() => return Err(failed),
+            () = tokio::time::sleep_until(first), if !streaming => return Err(failed),
         };
         if let Some(bytes) = send {
             timeout(TIMEOUT, socket.send(text(bytes)))
@@ -184,5 +189,49 @@ impl Decoder {
         .map_err(|_| Problem::Decoder)?;
         self.0 = Some(decoder);
         Ok(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    #[tokio::test]
+    async fn a_restarted_encoder_waits_for_a_new_keyframe_and_a_close_reports_offline() {
+        timeout(Duration::from_secs(5), async {
+            let hub = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let url = format!("ws://{}/fixture", hub.local_addr().unwrap());
+            let (send, mut updates) = mpsc::channel(1);
+            let client = tokio::spawn(async move {
+                follow(url, "fixture-only".into(), &send).await;
+            });
+            let (socket, _) = hub.accept().await.unwrap();
+            let mut socket = accept_async(socket).await.unwrap();
+            let request = text(android_keyframe_request());
+            assert_eq!(socket.next().await.unwrap().unwrap(), request);
+            socket
+                .send(Message::Binary(vec![0, 0, 1, 0x41, 1].into()))
+                .await
+                .unwrap();
+            socket
+                .send(Message::Text(
+                    r#"{"type":"video-session","size":{"width":720,"height":360}}"#.into(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(socket.next().await.unwrap().unwrap(), request);
+            assert!(updates.try_recv().is_err());
+            socket.close(None).await.unwrap();
+            assert!(matches!(
+                updates.recv().await,
+                Some(Update::Offline(Problem::Disconnected))
+            ));
+            client.abort();
+            assert!(client.await.unwrap_err().is_cancelled());
+        })
+        .await
+        .unwrap();
     }
 }

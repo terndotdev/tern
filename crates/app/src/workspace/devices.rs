@@ -217,7 +217,19 @@ impl Workspace {
         let wanted =
             wanted.filter(|watch| self.panel.closed_device.as_ref() != Some(&watch.device));
         let shown = self.device.as_ref().map(|(device, _, _)| device.clone());
-        if wanted.as_ref().map(|watch| &watch.device) == shown.as_ref() {
+        // Different Android hosts can both have an emulator-5554.
+        let changed_host = wanted
+            .as_ref()
+            .is_some_and(|watch| watch.platform == tern_protocol::device::DevicePlatform::Android)
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|(_, panel, _)| Some(panel.read(cx).host_id()) != host_id.as_deref());
+        if !changed_host && wanted.as_ref().map(|watch| &watch.device) == shown.as_ref() {
+            // The backend can reconnect while the same device stays open.
+            if let Some((_, panel, _)) = &self.device {
+                panel.update(cx, |panel, cx| panel.follow_android(cx));
+            }
             self.show_device_tab(cx);
             return;
         }
@@ -231,7 +243,7 @@ impl Workspace {
             let name = state
                 .devices
                 .iter()
-                .find(|row| row.id == device)
+                .find(|row| row.id == device && Some(&row.host_id) == host_id.as_ref())
                 .map(|row| row.name.clone())
                 .unwrap_or_else(|| tern_devices_view::text::t(cx).device.into());
             let host_id = host_id.unwrap_or_default();

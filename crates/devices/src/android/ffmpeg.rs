@@ -5,7 +5,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::process::{Child, Command};
+use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::sync::oneshot;
 
 use super::Problem;
 use crate::device::decoder_config;
@@ -61,7 +62,9 @@ fn executable_file(path: &Path) -> bool {
 }
 
 pub(super) struct Decoder {
-    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    _stop: oneshot::Sender<()>,
     packet: Vec<u8>,
 }
 
@@ -82,7 +85,7 @@ impl Decoder {
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         // BMP carries the decoded dimensions with each picture. Flip the
         // rows so its bottom-up storage gives GPUI the first row first.
-        let child = command
+        let mut child = command
             .args([
                 "-nostdin",
                 "-loglevel",
@@ -118,14 +121,32 @@ impl Decoder {
                 "1",
                 "pipe:1",
             ])
-            .env_remove("FFREPORT")
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| Problem::Missing)?;
-        Ok(Self { child, packet })
+        let stdin = child.stdin.take().ok_or(Problem::Decoder)?;
+        let stdout = child.stdout.take().ok_or(Problem::Decoder)?;
+        let (stop, stopped) = oneshot::channel();
+        // The socket task can be cancelled in the middle of a read. Reap
+        // the decoder separately even then, and on every change of size.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = child.wait() => {}
+                _ = stopped => {
+                    let _ = tokio::time::timeout(DEADLINE,child.kill()).await;
+                }
+            }
+        });
+        Ok(Self {
+            stdin,
+            stdout,
+            _stop: stop,
+            packet,
+        })
     }
 
     pub(super) async fn decode(&mut self, mut bytes: &[u8]) -> Result<Option<Frame>, Problem> {
@@ -145,13 +166,8 @@ impl Decoder {
     }
 
     async fn picture(&mut self) -> Option<Frame> {
-        self.child
-            .stdin
-            .as_mut()?
-            .write_all(&self.packet)
-            .await
-            .ok()?;
-        let output = self.child.stdout.as_mut()?;
+        self.stdin.write_all(&self.packet).await.ok()?;
+        let output = &mut self.stdout;
         let mut header = [0; HEADER];
         output.read_exact(&mut header).await.ok()?;
         let (width, height, len) = dimensions(&header)?;
@@ -184,6 +200,8 @@ fn dimensions(header: &[u8; HEADER]) -> Option<(u32, u32, usize)> {
         || field(14)? != 40
         || header[26..30] != [1, 0, 32, 0]
         || field(30)? != 0
+        || width > 8192
+        || height > 8192
         || count == 0
         || count > MAX_PIXELS
         || field(2)? != HEADER as u32 + 4 * count
