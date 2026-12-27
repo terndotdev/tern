@@ -140,7 +140,33 @@ pub enum ScreenshotError {
     Failed,
 }
 
-/// Whether the client can show the hub's live video and forward its input.
+/// An Android feed belongs to one view and one authenticated connection.
+/// Closing the view drops the receiver, even during a dial, decode or retry.
+pub fn android(
+    backend: &Backend,
+    session: tern_backend::Session,
+    device: String,
+) -> tokio::sync::mpsc::Receiver<crate::android::Update> {
+    let (send, read) = tokio::sync::mpsc::channel(1);
+    backend.with(move |watched: &mut Watched, endpoint, _| {
+        if !session.is_connected() || send.is_closed() {
+            return;
+        }
+        let url = crate::device::android_hub_url(&endpoint.origin, &watched.hub_base_path, &device);
+        let token = endpoint.bearer_token.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = send.closed() => {}
+                () = session.disconnected() => {}
+                () = crate::android::follow(url, token, &send) => {}
+            }
+        });
+    });
+    read
+}
+
+/// Whether an iOS simulator's live view is available on this computer.
 pub const LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
 
 /// Takes a picture of `device`'s screen through the hub, as a PNG.

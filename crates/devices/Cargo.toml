@@ -23,18 +23,17 @@ tern-backend.workspace = true
 tern-core.workspace = true
 tern-protocol.workspace = true
 # The hub's streams the tools read reach the view on channels.
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "process"] }
 ureq.workspace = true
-
-# The device stream follows the hub over its own WebSocket and decodes H.264
-# with VideoToolbox into CoreVideo surfaces.
-[target.'cfg(target_os = "macos")'.dependencies]
 futures-util.workspace = true
+tokio-tungstenite.workspace = true
+
+# macOS decodes the hub's H.264 with VideoToolbox into CoreVideo surfaces.
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"
 objc2-core-media = { version = "0.3", features = ["CMFormatDescription", "CMBlockBuffer", "CMSampleBuffer", "CMTime", "CMTimeRange", "CMSync", "objc2-core-video"] }
 objc2-core-video = "0.3"
 objc2-video-toolbox = { version = "0.3", features = ["VTDecompressionSession", "VTDecompressionProperties", "VTPixelRotationSession", "VTPixelRotationProperties", "VTSession", "VTErrors", "objc2-core-media", "objc2-core-video"] }
-tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 # The server's tests ask a backend that never connected.
