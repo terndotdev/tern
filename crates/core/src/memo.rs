@@ -1,0 +1,139 @@
+use crate::Unique;
+
+/// A value with a fresh revision on every mutable borrow. Do not keep a value
+/// that can change through a shared reference here. A memo would miss it.
+pub struct Kept<T> {
+    value: T,
+    revision: Unique,
+}
+
+impl<T: Default> Default for Kept<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
+impl<T> Kept<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            value,
+            revision: Unique::fresh(),
+        }
+    }
+
+    pub fn get(&self) -> &T {
+        &self.value
+    }
+
+    pub fn change(&mut self) -> &mut T {
+        self.revision = Unique::fresh();
+        &mut self.value
+    }
+}
+
+// Only these inputs tie every mutable borrow to a fresh revision.
+mod sealed {
+    pub trait Sealed {}
+
+    impl<T> Sealed for super::Kept<T> {}
+    impl<A: super::Inputs, B: super::Inputs> Sealed for (A, B) {}
+}
+
+/// The inputs of a [`Memo`], either one [`Kept`] or a pair of inputs.
+/// Nest pairs to track more than two values.
+pub trait Inputs: sealed::Sealed + 'static {
+    type Refs<'a>;
+    type Revisions: PartialEq;
+
+    fn revisions(refs: &Self::Refs<'_>) -> Self::Revisions;
+}
+
+impl<T: 'static> Inputs for Kept<T> {
+    type Refs<'a> = &'a Self;
+    type Revisions = Unique;
+
+    fn revisions(refs: &&Self) -> Unique {
+        refs.revision
+    }
+}
+
+impl<A: Inputs, B: Inputs> Inputs for (A, B) {
+    type Refs<'a> = (A::Refs<'a>, B::Refs<'a>);
+    type Revisions = (A::Revisions, B::Revisions);
+
+    fn revisions(refs: &Self::Refs<'_>) -> Self::Revisions {
+        (A::revisions(&refs.0), B::revisions(&refs.1))
+    }
+}
+
+/// Caches one result until an input changes. The function is fixed at
+/// construction and cannot capture anything outside its inputs.
+///
+/// ```compile_fail,E0308
+/// use tern_core::{Kept, Memo};
+///
+/// let offset = 1;
+/// let sum = Memo::<Kept<i32>, i32>::new(|value| *value.get() + offset);
+/// ```
+pub struct Memo<I: Inputs, V> {
+    work_out: for<'a> fn(I::Refs<'a>) -> V,
+    last: Option<(I::Revisions, V)>,
+}
+
+impl<I: Inputs, V> Memo<I, V> {
+    pub fn new(work_out: for<'a> fn(I::Refs<'a>) -> V) -> Self {
+        Self {
+            work_out,
+            last: None,
+        }
+    }
+
+    pub fn of(&mut self, inputs: I::Refs<'_>) -> &V {
+        let now = I::revisions(&inputs);
+        if self.last.as_ref().is_some_and(|(at, _)| *at != now) {
+            self.last = None;
+        }
+        let (_, value) = self
+            .last
+            .get_or_insert_with(|| (now, (self.work_out)(inputs)));
+        value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revisions_are_fresh_across_values_and_changes() {
+        let mut a = Kept::new(0);
+        let b = Kept::<u8>::default();
+        let first = a.revision;
+        assert_ne!(first, b.revision);
+        *a.change() = 0;
+        assert_ne!(a.revision, first);
+        assert_ne!(a.revision, b.revision);
+    }
+
+    #[test]
+    fn memo_reuses_its_result_until_either_input_changes_or_is_replaced() {
+        let mut a = Kept::new(1);
+        let mut b = Kept::new(2);
+        // A fresh identity distinguishes two computations of the same sum.
+        let mut sum =
+            Memo::<(Kept<i32>, Kept<i32>), _>::new(|(a, b)| (a.get() + b.get(), Unique::fresh()));
+        let first = *sum.of((&a, &b));
+        assert_eq!(first.0, 3);
+        assert_eq!(*sum.of((&a, &b)), first);
+        *a.change() += 1;
+        let second = *sum.of((&a, &b));
+        assert_eq!(second.0, 4);
+        assert_eq!(*sum.of((&a, &b)), second);
+        *b.change() += 2;
+        let third = *sum.of((&a, &b));
+        assert_eq!(third.0, 6);
+        assert_eq!(*sum.of((&a, &b)), third);
+        b = Kept::new(4);
+        assert_ne!(sum.of((&a, &b)).1, third.1);
+    }
+}
