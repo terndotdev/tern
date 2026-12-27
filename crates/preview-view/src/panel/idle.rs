@@ -21,7 +21,7 @@ pub(super) struct Idle {
     scroll: Option<(f64, f64)>,
     parked: Option<Target>,
     pub(super) restoring: bool,
-    renewing: Option<Task<()>>,
+    pub(super) renewing: Option<Task<()>>,
     pub(super) source: Option<(Backend, CreateAssetUrlInput)>,
 }
 
@@ -241,6 +241,7 @@ impl PreviewPanel {
                     () = timer => None,
                 };
                 let _ = this.update_in(cx, |this, window, cx| {
+                    this.idle.renewing = None;
                     if let Some(url) = url
                         && let Some((_, page)) = &mut this.served
                     {

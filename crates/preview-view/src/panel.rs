@@ -16,6 +16,7 @@ mod chrome;
 mod dialog;
 mod files;
 mod find_bar;
+mod first_page;
 mod idle;
 mod servers;
 mod surface;
@@ -177,6 +178,8 @@ pub struct PreviewPanel {
     locale: Locale,
     events: Option<Task<()>>,
     idle: idle::Idle,
+    /// Waits for the first page to show what it drew.
+    first_paint: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     raster_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -255,6 +258,7 @@ impl PreviewPanel {
             locale,
             events: None,
             idle: idle::Idle::default(),
+            first_paint: None,
             #[cfg(target_os = "linux")]
             raster_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
@@ -474,7 +478,11 @@ impl PreviewPanel {
             self.pick_files(request, cx);
         }
         let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
+        let first = event == HostEvent::Committed && self.session.borrow().awaits_page();
         let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));
+        if first {
+            self.wait_for_first_paint(cx);
+        }
         self.finish_restore();
         self.start_idle_timer(cx);
         if let Some(url) = elsewhere {
@@ -803,6 +811,7 @@ impl Render for PreviewPanel {
             (None, dialog)
         };
         let body = self.render_body(cx);
+        let first_page = self.render_first_page(cx);
         v_flex()
             .id("preview-panel")
             .key_context(CONTEXT)
@@ -835,6 +844,7 @@ impl Render for PreviewPanel {
                     .flex_1()
                     .min_h_0()
                     .child(body)
+                    .children(first_page)
                     .children(floating_find_bar)
                     .children(over),
             )
