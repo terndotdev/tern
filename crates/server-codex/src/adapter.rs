@@ -27,6 +27,8 @@ mod requests;
 mod runtime;
 #[cfg(test)]
 mod shadow_tests;
+#[cfg(test)]
+mod stop_tests;
 mod thread_config;
 
 const NAME: &str = "codex";
