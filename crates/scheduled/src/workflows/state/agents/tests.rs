@@ -4,7 +4,7 @@ use tern_protocol::workflow::WorkflowStepStatus;
 use super::*;
 use crate::testing::{
     WORKER, change_workflow_run, open_workflow_run, receive_older_workflow_run, shaped_workflows,
-    split,
+    split, workflow_library,
 };
 use crate::workflows::Done;
 use crate::workflows::state::tests::{
@@ -423,7 +423,7 @@ fn a_step_that_failed_is_tried_again_by_another_agent() {
     assert_eq!(changed(&workflows), ["implementation"]);
 
     // Both this and resuming have the run go on, so only one is sent.
-    let resume = workflows.resume().unwrap();
+    let resume = workflows.resume(&id(SEQUENCE)).unwrap();
     let resumed = workflows.begin(resume.clone()).unwrap();
     assert!(!workflows.can_pick_agent());
     assert_eq!(workflows.change_agents(), None);
@@ -472,7 +472,7 @@ fn looking_without_picking_leaves_nothing() {
 #[test]
 fn an_older_server_changes_no_agent_and_pauses_no_run() {
     let mut workflows = at("fix-2");
-    assert!(workflows.pause().is_some());
+    assert!(workflows.pause(&id(ROUNDS)).is_some());
     receive_older_workflow_run(&mut workflows);
     let detail = workflows.open_run().unwrap().detail().unwrap();
     let agents = steps(detail).into_iter();
@@ -480,7 +480,7 @@ fn an_older_server_changes_no_agent_and_pauses_no_run() {
     assert_eq!(agents.next(), None);
     assert!(!workflows.can_pick_agent());
     assert!(workflows.steps_of_role().is_empty());
-    assert_eq!(workflows.pause(), None);
+    assert_eq!(workflows.pause(&id(ROUNDS)), None);
     pick(&mut workflows, "opus");
     assert_eq!(workflows.agent_edit(), None);
 }
@@ -488,7 +488,7 @@ fn an_older_server_changes_no_agent_and_pauses_no_run() {
 #[test]
 fn a_run_is_paused_while_it_goes_on() {
     let mut workflows = at("fix-2");
-    let pause = workflows.pause().unwrap();
+    let pause = workflows.pause(&id(ROUNDS)).unwrap();
     assert_eq!(pause.run(), Some(&id(ROUNDS)));
     let command = workflows.begin(pause).unwrap();
     let failed = refused(WorkflowErrorReason::Failed);
@@ -499,10 +499,19 @@ fn a_run_is_paused_while_it_goes_on() {
     change_workflow_run(&mut workflows, |detail| {
         detail.run.status = WorkflowRunStatus::Paused;
     });
-    assert_eq!(workflows.pause(), None);
+    assert_eq!(workflows.pause(&id(ROUNDS)), None);
     assert!(workflows.can_pick_agent());
     pick(&mut workflows, "opus");
     assert_eq!(changed(&workflows), ["fix-2"]);
+}
+
+#[test]
+fn a_run_that_is_not_open_is_paused_where_definitions_are_kept() {
+    // Its steps did not come, and an older server does not say.
+    assert_eq!(at("fix-2").pause(&id(SEQUENCE)), None);
+    let workflows = workflow_library(now());
+    let pause = workflows.pause(&id(SEQUENCE)).unwrap();
+    assert_eq!(pause.run(), Some(&id(SEQUENCE)));
 }
 
 #[test]

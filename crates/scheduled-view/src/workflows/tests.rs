@@ -163,16 +163,16 @@ impl Host for FakeHost {
         });
     }
 
-    fn resume(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.resume()));
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.resume(run)));
     }
 
-    fn pause(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.pause()));
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.pause(run)));
     }
 
-    fn cancel(&self, cx: &mut App) {
-        self.update(cx, |fake| fake.send(|workflows| workflows.cancel()));
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.cancel(run)));
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {

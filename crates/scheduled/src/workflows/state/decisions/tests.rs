@@ -332,15 +332,16 @@ fn an_answer_that_failed_leaves_the_question_to_be_answered_again() {
 #[test]
 fn ending_a_run_is_bound_to_the_question_it_was_decided_on() {
     let mut workflows = loaded();
-    let Some(Command::Cancel(cancel)) = workflows.cancel() else {
+    let run = id("run-1");
+    let Some(Command::Cancel(cancel)) = workflows.cancel(&run) else {
         panic!("the run has not ended");
     };
-    assert_eq!(cancel.run_id, id("run-1"));
+    assert_eq!(cancel.run_id, run);
     assert_eq!(cancel.question.unwrap().question_id, question(ASKED));
 
     // Someone answered meanwhile. The run goes on, which the refusal of the
     // cancel says beside the answer.
-    let sent = workflows.begin(workflows.cancel().unwrap()).unwrap();
+    let sent = workflows.begin(workflows.cancel(&run).unwrap()).unwrap();
     assert!(matches!(stage(&workflows), Stage::Sent(Command::Cancel(_))));
     finish(&mut workflows, sent, Err(already_decided()));
     assert!(matches!(
@@ -350,20 +351,20 @@ fn ending_a_run_is_bound_to_the_question_it_was_decided_on() {
     assert_eq!(workflows.failed_answer(&question(ASKED)), None);
     assert_eq!(workflows.failures().len(), 1);
 
-    // Without a question it ends whatever the run is at.
-    workflows.open(Some(id("run-2")));
-    let Some(Command::Cancel(cancel)) = workflows.cancel() else {
+    // Without a question it ends whatever the run is at, also of one that is
+    // not open.
+    let Some(Command::Cancel(cancel)) = workflows.cancel(&id("run-2")) else {
         panic!("the run has not ended");
     };
-    assert_eq!(cancel.question, None);
-    workflows.open(Some(id("run-4")));
-    assert_eq!(workflows.cancel(), None);
+    assert_eq!((cancel.run_id, cancel.question), (id("run-2"), None));
+    assert_eq!(workflows.cancel(&id("run-4")), None);
 }
 
 #[test]
 fn a_run_that_ends_takes_its_question_along() {
     let mut workflows = loaded();
-    let sent = workflows.begin(workflows.cancel().unwrap()).unwrap();
+    let cancel = workflows.cancel(&id("run-1")).unwrap();
+    let sent = workflows.begin(cancel).unwrap();
     finish(&mut workflows, sent, Ok(Done::Cancelled));
     assert_eq!(stage(&workflows), Stage::Closed);
     let mut ended = decided_runs(11);
@@ -376,20 +377,18 @@ fn a_run_that_ends_takes_its_question_along() {
 #[test]
 fn only_a_paused_run_whose_workflow_is_there_goes_on() {
     let mut workflows = loaded();
-    assert_eq!(workflows.resume(), None, "it waits for an answer");
-    workflows.open(Some(id("run-3")));
+    let waits = workflows.resume(&id("run-1"));
+    assert_eq!(waits, None, "it waits for an answer");
+    let run = id("run-3");
     let resume = Command::Resume(WorkflowRunRef {
-        run_id: id("run-3"),
+        run_id: run.clone(),
     });
-    assert_eq!(workflows.resume(), Some(resume));
+    assert_eq!(workflows.resume(&run), Some(resume));
     let mut retired = runs(11);
-    let run = retired
-        .runs
-        .iter_mut()
-        .find(|run| run.run_id == id("run-3"));
-    run.unwrap().retired = true;
+    let listed = retired.runs.iter_mut().find(|listed| listed.run_id == run);
+    listed.unwrap().retired = true;
     receive(&mut workflows, retired);
-    assert_eq!(workflows.resume(), None);
+    assert_eq!(workflows.resume(&run), None);
 }
 
 #[test]

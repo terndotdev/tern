@@ -147,12 +147,12 @@ pub trait Host {
     fn write_reason(&self, question: &WorkflowQuestionId, reason: String, cx: &mut App);
     /// Sends an answer, unless it still needs a reason (`Workflows::answer`).
     fn answer(&self, question: &WorkflowQuestionId, choice: &str, cx: &mut App);
-    /// Has the open run go on (`Workflows::resume`).
-    fn resume(&self, cx: &mut App);
-    /// Has the open run start no further step (`Workflows::pause`).
-    fn pause(&self, cx: &mut App);
-    /// Ends the open run (`Workflows::cancel`).
-    fn cancel(&self, cx: &mut App);
+    /// Has `run` go on (`Workflows::resume`).
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App);
+    /// Has `run` start no further step (`Workflows::pause`).
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App);
+    /// Ends `run` (`Workflows::cancel`).
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App);
     /// Takes in what the user does about the agent of the picked step
     /// (`Workflows::edit_agent`).
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App);

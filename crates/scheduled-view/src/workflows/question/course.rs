@@ -7,6 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
+use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{WorkflowRun, WorkflowRunStatus, WorkflowStep};
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::state::agents::AgentEditing;
@@ -50,7 +51,7 @@ impl Decisions {
             Some(at) => (page(cx).resumes)(&timestamps::ahead_now(at, tern_ui::text::locale(cx))),
             None => text.waits_for_you.to_owned(),
         };
-        let resume = workflows.resume().map(|_| {
+        let resume = workflows.resume(open.id()).map(|_| {
             let effect = match open.steps_to_rerun() {
                 Some(steps) => listed(&steps, names).map_or_else(
                     || text.resumes_next.to_owned(),
@@ -62,7 +63,7 @@ impl Decisions {
                 matches!(command, Command::Resume(_))
             });
             let busy = is_sent(workflows, open, |_| true);
-            let app = self.app.clone();
+            let (app, run) = (self.app.clone(), open.id().clone());
             let button = Button::new("workflow-resume")
                 .primary()
                 .small()
@@ -70,7 +71,7 @@ impl Decisions {
                 .accessibility_label(format!("{}. {effect}", text.resume))
                 .loading(sent)
                 .disabled(busy || !workflows.can_decide())
-                .on_click(move |_, _, cx| app.resume(cx));
+                .on_click(move |_, _, cx| app.resume(&run, cx));
             let ready = !busy && workflows.can_decide() && !open.is_stale();
             v_flex().gap_2().child(aside(&effect, cx)).child(
                 h_flex()
@@ -235,7 +236,8 @@ fn is_sent(workflows: &Workflows, open: &OpenRun, which: impl Fn(&Command) -> bo
 pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
     let open = workflows.open_run()?;
-    workflows.pause()?;
+    let run = open.id().clone();
+    workflows.pause(&run)?;
     let text = t(cx);
     let sent = is_sent(workflows, open, |command| {
         matches!(command, Command::Pause(_))
@@ -252,7 +254,7 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
         .accessibility_label(format!("{}. {}", text.pause_run, text.pause_means))
         .loading(sent)
         .disabled(busy || !workflows.can_decide())
-        .on_click(move |_, _, cx| app.pause(cx));
+        .on_click(move |_, _, cx| app.pause(&run, cx));
     Some(button)
 }
 
@@ -261,8 +263,9 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
 pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
     let open = workflows.open_run()?;
+    let run = open.id().clone();
     // A run that has ended has no command that ends it.
-    workflows.cancel()?;
+    workflows.cancel(&run)?;
     let sent = is_sent(workflows, open, |command| {
         matches!(command, Command::Cancel(_))
     });
@@ -273,14 +276,13 @@ pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
         .label(t(cx).cancel_run)
         .loading(sent)
         .disabled(!ready)
-        .on_click(move |_, window, cx| confirm_cancel(app.clone(), window, cx));
+        .on_click(move |_, window, cx| confirm_cancel(app.clone(), run.clone(), window, cx));
     Some(button)
 }
 
-/// Asks before the run ends, and names the agents that stop as they start and
-/// finish meanwhile.
-fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
-    let run = open_id(&*app, cx);
+/// Asks before the open `run` ends, and names the agents that stop as they start
+/// and finish meanwhile.
+fn confirm_cancel(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &mut App) {
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let workflows = app.workflows(cx);
@@ -302,15 +304,15 @@ fn confirm_cancel(app: Rc<dyn Host>, window: &mut Window, cx: &mut App) {
             .show_cancel(true)
             .on_ok(move |_, _, cx| {
                 // Another run can have come on screen, from a notification.
-                if open_id(&*app, cx) == run {
-                    app.cancel(cx);
+                if open_id(&*app, cx).as_ref() == Some(&run) {
+                    app.cancel(&run, cx);
                 }
                 true
             })
     });
 }
 
-fn open_id(app: &dyn Host, cx: &App) -> Option<tern_protocol::ids::WorkflowRunId> {
+fn open_id(app: &dyn Host, cx: &App) -> Option<WorkflowRunId> {
     let open = app.workflows(cx)?.open_run()?;
     Some(open.id().clone())
 }

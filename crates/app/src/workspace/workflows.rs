@@ -520,21 +520,21 @@ impl Host for WorkspaceHost {
         });
     }
 
-    fn resume(&self, cx: &mut App) {
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.resume(), cx)
+            workspace.send_workflow_command(|workflows| workflows.resume(run), cx)
         });
     }
 
-    fn pause(&self, cx: &mut App) {
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.pause(), cx)
+            workspace.send_workflow_command(|workflows| workflows.pause(run), cx)
         });
     }
 
-    fn cancel(&self, cx: &mut App) {
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |workspace, cx| {
-            workspace.send_workflow_command(|workflows| workflows.cancel(), cx)
+            workspace.send_workflow_command(|workflows| workflows.cancel(run), cx)
         });
     }
 

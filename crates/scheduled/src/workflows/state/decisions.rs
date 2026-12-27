@@ -1,5 +1,5 @@
-//! What a person decides about the open run: the answers to its questions,
-//! and whether it goes on or ends.
+//! What a person decides about a run: the answers to the open one's
+//! questions, and whether one goes on or ends.
 //!
 //! - What is written for a question stays while the question is open: while
 //!   the run's steps load, across a lost connection, and when the person
@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 
 use serde_json::Value;
-use tern_protocol::ids::WorkflowQuestionId;
+use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowQuestion,
     WorkflowQuestionRef, WorkflowRunRef, WorkflowRunStatus, WorkflowStep, WorkflowStepKind,
@@ -235,11 +235,11 @@ impl Workflows {
         }))
     }
 
-    /// The command that ends the open run. With a question open on it, the
-    /// server takes it only while that question still is, so a run that went
-    /// on with someone else's answer meanwhile does not end unseen.
-    pub fn cancel(&self) -> Option<Command> {
-        let run = self.run(self.open_id()?).filter(|run| !has_ended(run))?;
+    /// The command that ends `run`. With a question open on it, the server
+    /// takes it only while that question still is, so a run that went on with
+    /// someone else's answer meanwhile does not end unseen.
+    pub fn cancel(&self, run: &WorkflowRunId) -> Option<Command> {
+        let run = self.run(run).filter(|run| !has_ended(run))?;
         let asked = self.questions().find(|asked| asked.run_id == run.run_id);
         Some(Command::Cancel(WorkflowCancelInput {
             run_id: run.run_id.clone(),
@@ -250,10 +250,10 @@ impl Workflows {
         }))
     }
 
-    /// The command that has the open run go on. `None` unless it is paused
-    /// and its server still has its workflow.
-    pub fn resume(&self) -> Option<Command> {
-        self.run(self.open_id()?)
+    /// The command that has `run` go on. `None` unless it is paused and its
+    /// server still has its workflow.
+    pub fn resume(&self, run: &WorkflowRunId) -> Option<Command> {
+        self.run(run)
             .filter(|run| run.status == WorkflowRunStatus::Paused && !run.retired)
             .map(|run| {
                 Command::Resume(WorkflowRunRef {

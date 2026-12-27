@@ -570,21 +570,21 @@ impl Host for ExampleHost {
         });
     }
 
-    fn resume(&self, cx: &mut App) {
+    fn resume(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.resume(), cx);
+            example.send(|workflows| workflows.resume(run), cx);
         });
     }
 
-    fn pause(&self, cx: &mut App) {
+    fn pause(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.pause(), cx);
+            example.send(|workflows| workflows.pause(run), cx);
         });
     }
 
-    fn cancel(&self, cx: &mut App) {
+    fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.send(|workflows| workflows.cancel(), cx);
+            example.send(|workflows| workflows.cancel(run), cx);
         });
     }
 
