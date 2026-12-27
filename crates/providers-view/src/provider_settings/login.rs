@@ -239,7 +239,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_local_cli_profiles_offer_the_external_terminal() {
+    fn external_terminal_is_only_offered_when_the_launch_adapter_exists() {
         let mut state = ProvidersState {
             connected: true,
             local: true,
@@ -263,6 +263,13 @@ mod tests {
             assert!(!offered(&state, service, &provider, true));
             state.connected = true;
             if service != Service::Claude {
+                let command = settings::login_command(
+                    service,
+                    Some("/opt/fake tools/provider"),
+                    tern_providers::shell::Shell::Posix,
+                )
+                .expect("the CLI fallback has a command");
+                assert!(command.starts_with("'/opt/fake tools/provider' "));
                 state.saved.insert(
                     provider.instance_id.clone(),
                     serde_json::json!({

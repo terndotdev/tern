@@ -1716,6 +1716,8 @@ impl ProvidersView {
         if state.local
             && service == Service::Google
             && self.launcher.is_none()
+            && enabled
+            && provider.installed
             && matches!(account.line, AccountLine::SignIn)
             && settings::runs_own_agy(state.saved.get(instance), Some(provider))
         {
