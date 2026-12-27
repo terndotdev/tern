@@ -1,5 +1,6 @@
 pub struct LocalAcp {
     pub add: &'static str,
+    pub custom: &'static str,
     pub omp: &'static str,
     pub edit: &'static str,
     pub name: &'static str,
@@ -28,7 +29,8 @@ pub struct LocalAcp {
 
 pub const EN: LocalAcp = LocalAcp {
     add: "Add agent",
-    omp: "Set up omp",
+    omp: "Add omp",
+    custom: "Add local ACP agent",
     edit: "Edit agent",
     name: "Display name (optional)",
     command: "Executable",
@@ -56,7 +58,8 @@ pub const EN: LocalAcp = LocalAcp {
 
 pub const KO: LocalAcp = LocalAcp {
     add: "에이전트 추가",
-    omp: "omp 설정",
+    omp: "omp 추가",
+    custom: "로컬 ACP 추가",
     edit: "에이전트 편집",
     name: "표시 이름 (선택)",
     command: "실행 파일",

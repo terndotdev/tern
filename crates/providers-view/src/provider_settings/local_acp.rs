@@ -3,6 +3,7 @@
 
 use super::*;
 use gpui_kit::component::Sizable as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use settings::local_acp::{self as acp, Draft, Error, Variable};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_ui::surfaces;
@@ -11,24 +12,27 @@ fn words(cx: &App) -> &'static crate::text::LocalAcp {
     &t(cx).local_acp
 }
 
-pub(super) fn add_controls(state: &ProvidersState, cx: &mut Context<ProvidersView>) -> AnyElement {
+pub(super) fn add_menu(state: &ProvidersState, cx: &App) -> AnyElement {
     let text = words(cx);
-    let add = |omp, label: &'static str| {
-        let server = AccountServer::local_agent(state, None);
-        Button::new(if omp { "acp-omp" } else { "acp-add" })
-            .outline()
-            .small()
-            .label(label)
-            .on_click(move |_, window, cx| {
-                open(server.clone(), None, omp, false, window, cx);
-            })
-    };
-    h_flex()
-        .justify_end()
-        .gap_2()
-        .flex_wrap()
-        .child(add(true, text.omp))
-        .child(add(false, text.add).icon(Lucide::Plus))
+    let server = AccountServer::local_agent(state, None);
+    Button::new("acp-add")
+        .outline()
+        .size_7()
+        .p_0()
+        .rounded(px(14.))
+        .icon(Lucide::Plus)
+        .tooltip(text.add)
+        .accessibility_label(text.add)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let item = |label: &'static str, omp| {
+                let server = server.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    open(server.clone(), None, omp, false, window, cx);
+                })
+            };
+            menu.item(item(text.omp, true))
+                .item(item(text.custom, false))
+        })
         .into_any_element()
 }
 
@@ -260,7 +264,7 @@ fn open(
         } else if state.editing.is_some() {
             text.edit
         } else {
-            text.add
+            text.custom
         };
         let save = form.clone();
         surfaces::dialog(dialog, title, form.clone(), cx)

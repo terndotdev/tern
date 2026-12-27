@@ -296,7 +296,26 @@ impl ProvidersView {
         v_flex()
             .w_full()
             .gap_3()
-            .pt_2()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(div().text_sm().font_semibold().child(pt(cx).section))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(pt(cx).section_help),
+                            )
+                            .children(local.map(|state| local_acp::add_menu(state, cx))),
+                    ),
+            )
             .children((!known && !pending).then(|| disconnected(cx)))
             .children(services.iter().map(|&service| {
                 match (pending, service) {
@@ -310,7 +329,6 @@ impl ProvidersView {
                 }
             }))
             .children(agents)
-            .children(local.map(|state| local_acp::add_controls(state, cx)))
             .into_any_element()
     }
 

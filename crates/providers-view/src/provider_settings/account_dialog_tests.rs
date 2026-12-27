@@ -767,7 +767,12 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
         visual.run_until_parked();
     };
     visual.update(|window, _| {
+        let first = find(window, &[], &"local-agent-first".into()).unwrap();
         let row = find(window, &[], &"local-agent-second".into()).unwrap();
+        let built_in = find(window, &[], &"accounts-claudeAgent".into()).unwrap();
+        assert!(built_in.bounds().origin.y < first.bounds().origin.y);
+        assert!(first.bounds().origin.y < row.bounds().origin.y);
+        assert!(find(window, &[], &"acp-add".into()).is_some());
         assert_eq!(row.role(), Some(gpui_kit::Role::Button));
         assert!(row.label().unwrap().starts_with("Oh My Pi. "));
         assert!(find(window, &[], &"acp-edit-second".into()).is_none());
@@ -776,6 +781,7 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
     visual.update(|window, _| {
         assert!(find(window, &[], &"acp-edit-second".into()).is_some());
         assert!(find(window, &[], &"acp-edit-first".into()).is_none());
+        assert!(find(window, &[], &"acp-add".into()).is_none());
     });
     click(visual, "back-to-providers");
     click(visual, "local-agent-first");
@@ -792,5 +798,6 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
         assert!(find(window, &[], &"local-agent-second".into()).is_none());
         assert!(find(window, &[], &"acp-edit-second".into()).is_none());
         assert!(find(window, &[], &"accounts-codex".into()).is_some());
+        assert!(find(window, &[], &"acp-add".into()).is_none());
     });
 }
