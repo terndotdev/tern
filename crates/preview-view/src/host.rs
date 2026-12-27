@@ -47,9 +47,8 @@ pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", w
 /// hides while one is open.
 pub const COMPOSITED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
-/// A page takes a size of its own while its tab does not show. Linux lays a
-/// page out as it draws it.
-pub const SIZED_HIDDEN: bool = cfg!(target_os = "macos");
+/// Each supported engine takes a frame even before its tab first shows.
+pub const SIZED_HIDDEN: bool = SUPPORTED;
 
 /// Each page can be light or dark by itself. WebKitGTK uses one app setting,
 /// and WebView2 sets the preference on the profile shared by the tabs.

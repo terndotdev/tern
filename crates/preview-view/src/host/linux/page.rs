@@ -90,6 +90,11 @@ impl Surface {
         if self.size.replace(size) != size {
             self.window.set_default_size(size.0, size.1);
             self.display.send(Command::Resize(size.0, size.1));
+            // An unmapped window gets no GTK layout pass. Size the WebView
+            // directly without presenting the window or taking focus.
+            if !self.view.is_mapped() {
+                self.view.allocate(size.0, size.1, -1, None);
+            }
         }
     }
 

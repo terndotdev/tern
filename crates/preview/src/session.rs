@@ -194,11 +194,10 @@ impl Session {
                 if let Some(dark) = self.dark {
                     self.view.set_dark(dark);
                 }
-                if let Some(frame) = self.frame {
-                    self.view.set_frame(frame);
-                }
                 if self.viewport.0.is_some() {
-                    self.view.set_viewport(self.viewport.0, self.viewport.1);
+                    self.apply_viewport();
+                } else if let Some(frame) = self.frame {
+                    self.view.set_frame(frame);
                 }
                 let mut focus = false;
                 for call in std::mem::take(&mut self.pending) {
@@ -484,16 +483,35 @@ impl Session {
 
     /// Gives the page a size of its own ([`WebView::set_viewport`]).
     pub fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
-        if self.readiness != Readiness::Ready || self.viewport == (size, scale) {
+        if self.viewport == (size, scale) {
             return;
         }
         self.viewport = (size, scale);
-        self.view.set_viewport(size, scale);
+        if self.readiness == Readiness::Ready {
+            self.apply_viewport();
+        }
+    }
+
+    // A hidden tab gets no layout passes. Give it its own unscaled frame
+    // without overwriting the last frame the window gave it.
+    fn apply_viewport(&mut self) {
+        self.view.set_viewport(self.viewport.0, self.scale());
+        let frame = match (self.shown, self.viewport.0) {
+            (false, Some((width, height))) => Some(Frame {
+                width: width as f32,
+                height: height as f32,
+                ..Frame::default()
+            }),
+            _ => self.frame,
+        };
+        if let Some(frame) = frame {
+            self.view.set_frame(frame);
+        }
     }
 
     /// How large the page is drawn, against its own size.
     pub fn scale(&self) -> f64 {
-        self.viewport.1
+        if self.shown { self.viewport.1 } else { 1. }
     }
 
     /// Loads the page again. After a failure it tries the address that
@@ -546,7 +564,9 @@ impl Session {
             return;
         }
         self.frame = frame;
-        if let (Readiness::Ready, Some(frame)) = (self.readiness, frame) {
+        if let (Readiness::Ready, Some(frame)) = (self.readiness, frame)
+            && (self.shown || self.viewport.0.is_none())
+        {
             self.view.set_frame(frame);
         }
         self.sync_visible();
@@ -555,8 +575,19 @@ impl Session {
     /// Whether the tab shows with nothing over it, such as a menu or a
     /// dialog, which the page would cover.
     pub fn set_shown(&mut self, shown: bool) {
+        if self.shown == shown {
+            return;
+        }
         self.shown = shown;
-        self.sync_visible();
+        if !shown {
+            self.sync_visible();
+        }
+        if self.readiness == Readiness::Ready && self.viewport.0.is_some() {
+            self.apply_viewport();
+        }
+        if shown {
+            self.sync_visible();
+        }
     }
 
     pub fn set_dark(&mut self, dark: bool) {

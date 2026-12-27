@@ -155,18 +155,24 @@ impl PreviewPanel {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let size = viewport.size();
-        let shows = self.state().visible;
-        // A tab with no page yet only keeps the size for one.
-        let page = self.has_page().is_ok();
-        if size.is_some() && page && !shows && !crate::host::SIZED_HIDDEN {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
+        }
+        if size.is_some() && !self.shown && !crate::host::SIZED_HIDDEN {
             return Task::ready(Err(
-                "On Linux a page takes a size only while its tab shows. Nothing was changed. Show the tab with preview_open, or ask the user to open this thread."
+                "This browser cannot resize a hidden tab. Show the tab with preview_open first."
                     .to_owned(),
             ));
         }
+        let blank = self.session.borrow().is_blank();
+        if !blank && let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
+        }
         self.set_viewport(viewport, cx);
-        if !page {
-            return Task::ready(Ok(()));
+        // Even a blank tab must have a working host to keep the setting.
+        if blank {
+            return wait_for_host(readiness, deadline, cx);
         }
         cx.spawn(async move |this, cx| {
             let Some((width, height)) = size else {
