@@ -32,9 +32,14 @@ const THREADS_SECTION: &str = r##"- `tern_thread_launch` and `create_threads` ma
 - Adding or changing an MCP server for tern's agents: `tern_mcp_server_update`, never settings.json.
 - tern tools may load late. Try the name once before you call it absent."##;
 
+/// Unlike upstream's, only what has to be drawn goes in a page, and a picture that exists and all
+/// explanation go in the reply: in a page, text is not the conversation's, and the image viewer
+/// opens no picture.
 const VISUALS_SECTION: &str = r##"### Visuals and preview
 
-- Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to `html_preview`, then `html_render`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a `.png` file and its path, never `html_render`.
+- Answer data with a trend or comparison with a chart and show any visual the user asks for here. A path or a text description doesn't show it.
+- A picture that exists, such as a screenshot: a Markdown image in your reply, by its absolute path. The user can open and zoom it there. Never put it in a page.
+- What you draw or lay out, such as a chart, a diagram or a mockup: pass an HTML file path or inline HTML to `html_preview`, then `html_render`. The page holds only the drawing and its own labels. Headings, captions and explanations are text of your messages. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a `.png` file and its path, never `html_render`.
 - Never use `preview_*` unasked to verify or show your own edit. Use them when the current request asks for browser work or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened with `tern_preview_close` before you reply, unless the user asked for it or uses it.
 - Asked to open or show something in the right panel (side panel), such as a file, the diff, the explorer, search, source control, the pull request, Docker, a terminal or a side chat: call `tern_panel_open`, not only a link. If it isn't loaded, find it with your tool search."##;
 
