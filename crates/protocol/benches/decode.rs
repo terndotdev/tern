@@ -11,10 +11,11 @@ use std::fmt::Display;
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use harness::{Benchmark, Measured, Workload, expect};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tern_protocol::rpc::{Exit, ServerMessage, decode_frame};
 use tern_protocol::shell::ShellStreamItem;
@@ -22,14 +23,14 @@ use tern_protocol::thread::{
     GetTurnItemResult, ThreadChange, ThreadStreamItem, TurnItem, TurnItemContent,
 };
 
-/// The shape of the printed document, which `scripts/benchmark.py` reads.
-const FORMAT: u32 = 1;
-/// Goes up when this file times its workloads another way, such as with more of
-/// the work inside the timed region. Older results then no longer compare.
-const VERSION: u32 = 1;
+#[path = "support/harness.rs"]
+mod harness;
 
-const WARM_UP: usize = 10;
-const SAMPLES: usize = 50;
+const BENCHMARK: Benchmark = Benchmark {
+    name: "tern-protocol/decode",
+    version: 1,
+    source: "crates/protocol/benches/decode.rs",
+};
 
 const FIXTURES: &str = "crates/protocol/tests/fixtures";
 
@@ -105,67 +106,14 @@ struct Located<T> {
     what: T,
 }
 
-#[derive(Serialize)]
-struct Report {
-    format: u32,
-    benchmark: &'static str,
-    version: u32,
-    workloads: Vec<Workload>,
-}
-
-#[derive(Serialize)]
-struct Workload {
-    id: String,
-    version: u32,
-    fixture: String,
-    counts: Counts,
-    unit: &'static str,
-    warm_up: usize,
-    passes: u32,
-    samples: Vec<u128>,
-}
-
-/// What one pass decodes.
-#[derive(Clone, Copy, Serialize)]
-struct Counts {
-    frames: usize,
-    bytes: usize,
-    items: usize,
-}
-
 fn main() -> ExitCode {
-    match run() {
-        Ok(report) => {
-            println!("{report}");
-            ExitCode::SUCCESS
-        }
-        Err(problem) => {
-            eprintln!("{problem}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run() -> Result<String, String> {
-    if cfg!(debug_assertions) {
-        return Err(
-            "This benchmark was built without optimizations, so its times would not \
-             count. Run it with `cargo bench`, without `--profile`."
-                .to_owned(),
-        );
-    }
-    let mut workloads = Vec::new();
-    workloads.extend(SHELL_STREAM.measure(shell_rows)?);
-    workloads.extend(THREAD_STREAM.measure(thread_rows)?);
-    workloads.extend(TURN_ITEMS.measure(turn_item_rows)?);
-    let report = Report {
-        format: FORMAT,
-        benchmark: "tern-protocol/decode",
-        version: VERSION,
-        workloads,
-    };
-    serde_json::to_string_pretty(&report)
-        .map_err(|error| format!("Could not write the result: {error}"))
+    BENCHMARK.run(|| {
+        let mut workloads = Vec::new();
+        workloads.extend(SHELL_STREAM.measure(shell_rows)?);
+        workloads.extend(THREAD_STREAM.measure(thread_rows)?);
+        workloads.extend(TURN_ITEMS.measure(turn_item_rows)?);
+        Ok(workloads)
+    })
 }
 
 fn shell_rows(item: &ShellStreamItem) -> usize {
@@ -235,16 +183,12 @@ impl Recording {
     fn measure<T: DeserializeOwned>(
         &self,
         rows: impl Fn(&T) -> usize,
-    ) -> Result<[Workload; 2], String> {
+    ) -> Result<[Measured; 2], String> {
         let frames = self.read()?;
         self.expect("frames", self.frames, frames.len())?;
-        let counts = Counts {
-            frames: self.frames,
-            bytes: frames.iter().map(|frame| frame.what.len()).sum(),
-            items: self.items,
-        };
+        let bytes = frames.iter().map(|frame| frame.what.len()).sum();
 
-        let envelopes = self.sample(|| {
+        let envelopes = self.workload("envelope", bytes).measure(|| {
             let mut decoded = Vec::with_capacity(frames.len());
             let start = Instant::now();
             for frame in &frames {
@@ -259,7 +203,7 @@ impl Recording {
             &frames,
             frames.iter().map(|frame| decode_frame(&frame.what)),
         )?;
-        let typed = self.sample(|| {
+        let typed = self.workload("values", bytes).measure(|| {
             let inputs: Vec<Value> = values.iter().map(|value| value.what.clone()).collect();
             let mut decoded = Vec::with_capacity(inputs.len());
             let start = Instant::now();
@@ -276,41 +220,20 @@ impl Recording {
             Ok(elapsed)
         })?;
 
-        Ok([
-            self.workload("envelope", counts, envelopes),
-            self.workload("values", counts, typed),
-        ])
+        Ok([envelopes, typed])
     }
 
-    /// Runs `pass`, which times itself, for the warm-up and then the samples.
-    /// A sample is the time of its passes added up, in nanoseconds.
-    fn sample(
-        &self,
-        mut pass: impl FnMut() -> Result<Duration, String>,
-    ) -> Result<Vec<u128>, String> {
-        let mut samples = Vec::with_capacity(SAMPLES);
-        for index in 0..WARM_UP + SAMPLES {
-            let mut total = Duration::ZERO;
-            for _ in 0..self.passes {
-                total += pass()?;
-            }
-            if index >= WARM_UP {
-                samples.push(total.as_nanos());
-            }
-        }
-        Ok(samples)
-    }
-
-    fn workload(&self, part: &str, counts: Counts, samples: Vec<u128>) -> Workload {
+    fn workload(&self, part: &str, bytes: usize) -> Workload {
         Workload {
             id: format!("{}/{part}", self.name),
             version: self.version,
-            fixture: self.path(),
-            counts,
-            unit: "ns",
-            warm_up: WARM_UP,
+            fixture: Some(self.path()),
+            counts: vec![
+                ("frames", self.frames),
+                ("bytes", bytes),
+                ("items", self.items),
+            ],
             passes: self.passes,
-            samples,
         }
     }
 
@@ -382,10 +305,7 @@ impl Recording {
     }
 
     fn expect(&self, what: &str, expected: usize, found: usize) -> Result<(), String> {
-        if found == expected {
-            return Ok(());
-        }
-        Err(self.problem(format!("expected {expected} {what}, got {found}")))
+        expect(format!("the {what}"), expected, found).map_err(|problem| self.problem(problem))
     }
 
     fn problem_at(&self, line: usize, problem: impl Display) -> String {
@@ -396,9 +316,7 @@ impl Recording {
         let path = self.path();
         format!(
             "{path}: {problem}\n\
-             If the file is damaged, restore it with `git checkout -- {path}`. If it or what tern \
-             reads of it changed on purpose, update the counts in crates/protocol/benches/decode.rs \
-             and raise the workload's version."
+             If the file is damaged, restore it with `git checkout -- {path}`."
         )
     }
 }
