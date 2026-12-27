@@ -29,6 +29,7 @@ use tern_ui::pictures::decode::{self, Fit, Head};
 use tern_ui::pictures::{self, unreadable};
 use tern_ui::textures::drop_image;
 
+mod external;
 mod known;
 
 use known::Known;
@@ -612,19 +613,9 @@ fn open_externally(item: &ViewerItem, image: Arc<Image>, window: AnyWindowHandle
     let name = file_name_for(item, &image);
     let failure = t(cx).image_open_failed;
     crate::desktop::launch(window, failure, cx, move |runtime| {
-        if let Some(path) = path {
-            return runtime.block_on(crate::desktop::open_image(&path));
-        }
-        let directory = tempfile::Builder::new().prefix("tern-image-").tempdir()?;
-        let name = Path::new(&name).file_name().map_or_else(
-            || format!("image.{}", image.format.extension()).into(),
-            |name| name.to_os_string(),
-        );
-        let path = directory.path().join(name);
-        std::fs::write(&path, &image.bytes)?;
-        runtime.block_on(crate::desktop::open_image(&path))?;
-        let _ = directory.keep();
-        Ok(())
+        external::open(path.as_deref(), &name, &image, |path| {
+            runtime.block_on(crate::desktop::open_image(path))
+        })
     });
 }
 

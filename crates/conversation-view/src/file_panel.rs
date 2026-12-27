@@ -959,9 +959,7 @@ pub fn is_page(path: &str) -> bool {
     })
 }
 
-/// Opens a file in the system's default web browser. Where tern cannot find
-/// that browser, as on Windows so far, a page opens in the app the system
-/// opens pages with, which is the browser unless the user changed it.
+/// Opens a file in the default web browser, even if an editor owns HTML files.
 pub fn open_in_browser(path: &Path, window: &mut Window, cx: &mut App) {
     if !crate::desktop::FINDS_BROWSER && is_page(&path.to_string_lossy()) {
         return cx.open_with_system(path);
