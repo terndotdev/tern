@@ -16,13 +16,11 @@ pub(super) fn add_menu(state: &ProvidersState, cx: &App) -> AnyElement {
     let text = words(cx);
     let server = AccountServer::local_agent(state, None);
     Button::new("acp-add")
-        .outline()
-        .size_7()
-        .p_0()
-        .rounded(px(14.))
+        .primary()
+        .small()
+        .flex_none()
         .icon(Lucide::Plus)
-        .tooltip(text.add)
-        .accessibility_label(text.add)
+        .label(text.add)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let item = |label: &'static str, omp| {
                 let server = server.clone();
