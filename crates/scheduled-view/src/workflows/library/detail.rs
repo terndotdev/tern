@@ -7,6 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::timestamps;
+use tern_protocol::server::ConfirmPublishing;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::{
     WorkflowDefinition, WorkflowDefinitionMark, WorkflowInputKind, WorkflowPath, WorkflowPlan,
@@ -32,7 +33,7 @@ use super::super::rows::Place;
 use super::super::run::{WIDTH, fact, fact_over, facts, heading, note, section, skeleton};
 use super::super::steps::stands_for;
 use super::super::text::t as page;
-use super::super::{Leave, flow, launcher, list, marks, names, open_pane, tabs};
+use super::super::{Host, Leave, flow, launcher, list, marks, names, open_pane, tabs};
 use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
 use crate::{host, pickers};
@@ -45,6 +46,8 @@ struct Shown<'a> {
     template: &'a WorkflowTemplate,
     /// The models the server can run now.
     models: Vec<ModelChoice>,
+    /// When a person confirms what the server publishes.
+    confirm: ConfirmPublishing,
 }
 
 impl Shown<'_> {
@@ -97,7 +100,7 @@ impl Shown<'_> {
                 [text.you_decide.into(), (text.choice_count)(choices)]
             }
             WorkflowStepKind::Step => {
-                let does = publishes(step, text).unwrap_or(text.only_reads);
+                let does = publishes(step, self.confirm, text).unwrap_or(text.only_reads);
                 [kind(), does.into()]
             }
             _ => [kind(), String::new()],
@@ -130,11 +133,16 @@ fn mode_label(id: Option<&str>, cx: &App) -> String {
 }
 
 /// What is to be known of a `step` that can send something where others see it.
-/// The server itself only does right after a person confirmed what goes out.
-fn publishes(step: &WorkflowPlanStep, text: &Text) -> Option<&'static str> {
+/// The server itself only does once what goes out was confirmed, by a person or
+/// by their settings.
+fn publishes(
+    step: &WorkflowPlanStep,
+    confirm: ConfirmPublishing,
+    text: &Text,
+) -> Option<&'static str> {
     let access = step.access.as_ref().filter(|access| access.publishes);
     access.map(|_| match step.kind {
-        WorkflowStepKind::Step => text.publishes_confirmed,
+        WorkflowStepKind::Step => (text.publishes_confirmed)(confirm),
         _ => text.publishes,
     })
 }
@@ -195,7 +203,10 @@ impl LibraryPane {
             return div().into_any_element();
         };
         let entry = workflows.entry(open.workflow());
-        if let Some((plan, shown)) = entry.as_ref().and_then(|entry| shown(entry, open, cx)) {
+        if let Some((plan, shown)) = entry
+            .as_ref()
+            .and_then(|entry| shown(entry, open, &*self.app, cx))
+        {
             return self.render_steps(plan, &shown, room.size, window, cx);
         }
         // None of another workflow's are left for the keys to go to.
@@ -239,7 +250,7 @@ impl LibraryPane {
         open: &OpenEntry,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let drawn = shown(entry, open, cx);
+        let drawn = shown(entry, open, &*self.app, cx);
         let drawn = drawn.as_ref().map(|(plan, shown)| (*plan, shown));
         let mut content = Vec::new();
         // Without the steps, it stands in their place.
@@ -535,6 +546,7 @@ impl LibraryPane {
             names: names(open.workflow(), cx),
             template: &content.template,
             models: Vec::new(),
+            confirm: self.app.autonomy(cx).confirm_publishing,
         };
         let sent = workflows.command_on_definition(&definition.name);
         let sent = sent.filter(|sent| sent.failure().is_none());
@@ -707,7 +719,7 @@ impl LibraryPane {
         let picked = shown.open.step() == Some(&step.name);
         let name = shown.names.step(&step.name).into_owned();
         let [may, who] = shown.lines(step, cx);
-        let publishes = publishes(step, text);
+        let publishes = publishes(step, shown.confirm, text);
         let kind = (page(cx).step_kind)(step.kind).to_owned();
         let mut said = vec![name.clone(), kind, may.clone(), who.clone()];
         said.dedup();
@@ -818,6 +830,7 @@ fn opened(workflows: &Workflows) -> Option<(&Workflows, &Library, &OpenEntry)> {
 fn shown<'a>(
     entry: &Entry<'a>,
     open: &'a OpenEntry,
+    app: &dyn Host,
     cx: &App,
 ) -> Option<(&'a WorkflowPlan, Shown<'a>)> {
     let shown = Shown {
@@ -825,6 +838,7 @@ fn shown<'a>(
         names: names(open.workflow(), cx),
         template: template(entry, open)?,
         models: host::task_choices(cx).models,
+        confirm: app.autonomy(cx).confirm_publishing,
     };
     Some((open.plan()?, shown))
 }
@@ -984,7 +998,8 @@ fn render_picked(step: &WorkflowPlanStep, workers: Option<String>, shown: &Shown
         (text.place, place),
         (
             text.publishing,
-            publishes(step, text).map(|words| div().text_color(theme.warning).child(words)),
+            publishes(step, shown.confirm, text)
+                .map(|words| div().text_color(theme.warning).child(words)),
         ),
         (text.question, asked),
         (text.choices, choices),
@@ -1070,7 +1085,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::text::{EN, KO};
-    use super::{WorkflowPlanStep, publishes};
+    use super::{ConfirmPublishing, WorkflowPlanStep, publishes};
 
     #[test]
     fn a_step_says_whether_it_publishes_and_whether_a_person_confirms_it() {
@@ -1079,13 +1094,17 @@ mod tests {
             let step = json!({ "name": "open", "kind": kind, "access": access, "next": [] });
             serde_json::from_value(step).unwrap()
         };
+        use ConfirmPublishing::{Always, ExceptDrafts, Never};
         for text in [&EN, &KO] {
-            assert_eq!(publishes(&step("step", false), text), None);
-            assert_eq!(publishes(&step("agent", false), text), None);
-            let confirmed = publishes(&step("step", true), text);
-            assert_eq!(confirmed, Some(text.publishes_confirmed));
-            let unasked = publishes(&step("agent", true), text);
-            assert_eq!(unasked, Some(text.publishes));
+            let says = [Always, ExceptDrafts, Never].map(|confirm| {
+                assert_eq!(publishes(&step("step", false), confirm, text), None);
+                assert_eq!(publishes(&step("agent", false), confirm, text), None);
+                // Nobody confirms what an agent itself sends, whatever is set.
+                let unasked = publishes(&step("agent", true), confirm, text);
+                assert_eq!(unasked, Some(text.publishes));
+                publishes(&step("step", true), confirm, text).unwrap()
+            });
+            assert!(says[0] != says[1] && says[1] != says[2] && says[0] != says[2]);
         }
     }
 }

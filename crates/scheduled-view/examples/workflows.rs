@@ -32,6 +32,7 @@ use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
 use tern_protocol::scheduled_task::ScheduledTaskList;
+use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
@@ -477,6 +478,10 @@ impl Host for ExampleHost {
     fn is_on(&self, cx: &App) -> bool {
         let shown = self.0.upgrade().map(|example| example.read(cx).server);
         shown != Some(Server::Off)
+    }
+
+    fn autonomy(&self, _: &App) -> WorkflowAutonomy {
+        WorkflowAutonomy::default()
     }
 
     fn open_setting(&self, _: &mut Window, cx: &mut App) {

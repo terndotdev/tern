@@ -286,7 +286,10 @@ impl Launcher {
             let _ = this.update_in(cx, |this, window, cx| {
                 let startable = match this.purpose {
                     Purpose::Start => answer,
-                    _ => answer.and_then(Startable::on_schedule),
+                    _ => {
+                        let autonomy = this.app.autonomy(cx);
+                        answer.and_then(|startable| startable.on_schedule(autonomy))
+                    }
                 };
                 let form = startable.map(|startable| Form::new(startable, this, window, cx));
                 this.form = Some(form);
@@ -453,7 +456,7 @@ impl Launcher {
         let line = match unready {
             Unready::Gone => text.gone.to_owned(),
             Unready::NeedsProject => text.needs_project.to_owned(),
-            Unready::ManualOnly => text.manual_only.to_owned(),
+            Unready::ManualOnly => (text.manual_only)(self.app.is_on(cx)).to_owned(),
             Unready::Failed(Failure::Offline | Failure::Unanswered) => {
                 (text.offline)(self.is_scheduled()).to_owned()
             }

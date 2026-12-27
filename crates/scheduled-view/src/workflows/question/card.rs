@@ -17,6 +17,7 @@ use tern_ui::look::{self, Lucide, SkeletonShape};
 use super::Decisions;
 use super::text::t;
 use crate::workflows::said::{coded, words};
+use crate::workflows::text::t as page;
 
 /// How much of a step's result shows until the user asks for all of it.
 const RESULT_LINES: usize = 4;
@@ -409,9 +410,9 @@ fn render_decided(
 ) -> Div {
     let text = t(cx);
     let theme = cx.theme();
-    let who = match &decision.by {
+    let who = match page(cx).decided_by(decision) {
         _ if own => Some(text.decided_here.to_owned()),
-        Some(by) => Some((text.decided_by)(by)),
+        Some(who) => Some(who),
         // How it ended says that nobody answered.
         None if decision.choice.is_none() => None,
         None => Some(text.decided_elsewhere.to_owned()),

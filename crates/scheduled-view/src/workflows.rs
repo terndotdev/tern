@@ -30,6 +30,7 @@ use gpui_kit::*;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
+use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::{self, EntryId};
@@ -112,6 +113,9 @@ pub trait Host {
     /// Whether the active server starts runs and goes on with them, which is
     /// its setting ([`setting`]).
     fn is_on(&self, cx: &App) -> bool;
+    /// What the active server's workflows do without a person, which are its
+    /// settings too. As little as there is where the server does not say.
+    fn autonomy(&self, cx: &App) -> WorkflowAutonomy;
     /// Opens the settings where that is turned on.
     fn open_setting(&self, window: &mut Window, cx: &mut App);
     /// The servers tern follows, in their order.

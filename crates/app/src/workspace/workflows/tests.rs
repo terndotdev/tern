@@ -1,3 +1,4 @@
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
@@ -15,11 +16,11 @@ use tern_sidebar_view::footer::{Host as _, Page, Shown};
 use tern_ui::text::ChosenLocale;
 
 use super::WorkspaceHost;
-use crate::OpenWorkflows;
 use crate::workspace::test_support::{
     self, SERVER, fake_server, open_window, receive_workflows, turn_workflows,
 };
 use crate::workspace::{Links, Workspace, install_listings, thread_title};
+use crate::{OpenWorkflows, keymap};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -347,4 +348,79 @@ fn offered_in_scratch(cx: &mut TestAppContext) {
         host.open_setting(window, cx);
         assert_eq!(workspace.read(cx).shown(), Shown::Settings);
     });
+}
+
+const SECTION: &str = "settings-section-Workflows";
+
+/// What of the workflows' settings is on screen: their own section in the
+/// list, what it holds, and the switch in Labs.
+fn settings_shown(cx: &mut VisualTestContext) -> [bool; 3] {
+    cx.run_until_parked();
+    let [holds, switch] = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let ids = ["workflows-agents-start", "workflows-enabled"];
+        ids.map(|id| window.try_find(id).is_some())
+    });
+    [cx.debug_bounds(SECTION).is_some(), holds, switch]
+}
+
+#[test]
+fn the_settings_have_the_workflows_section_only_while_they_are_on() {
+    run("section_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn section_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let host = WorkspaceHost(workspace.downgrade());
+    cx.update(|window, cx| {
+        keymap::apply(cx);
+        window.activate_window();
+        host.open_setting(window, cx);
+    });
+    let turn = |on, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| turn_workflows(on, &workspace, cx));
+        settings_shown(cx)
+    };
+    let open = |cx: &mut VisualTestContext| {
+        let row = cx.debug_bounds(SECTION).unwrap().center();
+        cx.simulate_click(row, Default::default());
+        settings_shown(cx)
+    };
+    const LABS: [bool; 3] = [false, false, true];
+    const LABS_WHILE_ON: [bool; 3] = [true, false, true];
+    const WORKFLOWS: [bool; 3] = [true, true, false];
+
+    // Not before the server said so, nor while they are off.
+    assert_eq!(settings_shown(cx), LABS);
+    assert_eq!(turn(false, cx), LABS);
+    // Turning them on brings the section, and leaves the user where they are.
+    assert_eq!(turn(true, cx), LABS_WHILE_ON);
+    assert_eq!(open(cx), WORKFLOWS);
+
+    // It goes with them, to where they are turned on again, and does not take the
+    // user back by itself.
+    assert_eq!(turn(false, cx), LABS);
+    assert_eq!(turn(true, cx), LABS_WHILE_ON);
+
+    // Another server that has not said, or has them off, has none either.
+    assert_eq!(open(cx), WORKFLOWS);
+    let switch = |to: &str, cx: &mut VisualTestContext| {
+        let to = ServerKey(to.into());
+        workspace.update(cx, |this, cx| this.switch_to(&to, cx));
+        settings_shown(cx)
+    };
+    assert_eq!(switch(OTHER, cx), LABS);
+    assert_eq!(switch(SERVER, cx), LABS_WHILE_ON);
+
+    // What had the focus went with the section, and Esc still leaves the settings.
+    assert_eq!(open(cx), WORKFLOWS);
+    cx.update(|window, cx| window.click("workflows-confirm-publishing", cx));
+    assert_eq!(turn(false, cx), LABS);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        workspace.read_with(cx, |this, _| this.shown()),
+        Shown::Thread
+    );
 }

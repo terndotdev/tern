@@ -37,7 +37,8 @@ pub(super) struct Text {
     // Why there is nothing to fill in.
     pub gone: &'static str,
     pub needs_project: &'static str,
-    pub manual_only: &'static str,
+    /// The setting for it is only there while workflows are on, as the flag says.
+    pub manual_only: fn(bool) -> &'static str,
     pub unread: fn(&str) -> String,
     // Why nothing can be sent, or came of it. What takes a flag says it of a
     // schedule for `true`, and else of a run.
@@ -94,7 +95,14 @@ static EN: Text = Text {
     try_again: "Try again",
     gone: "The server has no version of this workflow that can start.",
     needs_project: "Add a project to this server and connect an agent first.",
-    manual_only: "This workflow can't start on a schedule. It doesn't allow one, or a step may push or post, which you confirm each time.",
+    manual_only: |on| match on {
+        true => {
+            "This workflow can't start on a schedule. It doesn't allow one, or a step may push or post. Schedules can start those too once you allow it in Settings > Workflows."
+        }
+        false => {
+            "This workflow can't start on a schedule. It doesn't allow one, or a step may push or post. Schedules can start those too once you turn workflows on in Settings > Labs and allow it in Settings > Workflows."
+        }
+    },
     unread: |reason| format!("Couldn't load what the workflow needs. {reason}"),
     offline: |scheduled| match scheduled {
         true => "Not connected to the server. You can save once it's back.",
@@ -151,7 +159,14 @@ static KO: Text = Text {
     try_again: "다시 시도",
     gone: "서버에 시작할 수 있는 버전이 없어요.",
     needs_project: "이 서버에 프로젝트를 추가하고 에이전트를 먼저 연결하세요.",
-    manual_only: "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어서 직접 시작해야 해요.",
+    manual_only: |on| match on {
+        true => {
+            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 ‘워크플로우’에서 허용하세요."
+        }
+        false => {
+            "이 워크플로우는 일정으로 시작할 수 없어요. 일정을 허용하지 않거나 외부에 게시하는 단계가 있어요. 외부에 게시하는 워크플로우도 일정으로 시작하려면 설정의 ‘실험실’에서 워크플로우를 켠 뒤 ‘워크플로우’에서 허용하세요."
+        }
+    },
     unread: |reason| format!("필요한 내용을 불러오지 못했어요. {reason}"),
     offline: |scheduled| match scheduled {
         true => "서버와 연결이 끊겼어요. 다시 연결되면 저장할 수 있어요.",

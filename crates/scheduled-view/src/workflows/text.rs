@@ -5,6 +5,7 @@ use gpui_kit::App;
 use jiff::Timestamp;
 use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
+use tern_protocol::server::ConfirmPublishing;
 use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, WorkflowStepKind};
 use tern_scheduled::workflows::activity::What;
 use tern_scheduled::workflows::names::Names;
@@ -36,6 +37,13 @@ pub struct Text {
     pub(super) schedules: &'static str,
     pub(super) setting_help: &'static str,
     pub(super) setting_unknown: &'static str,
+    pub(super) setting_unsupported: &'static str,
+    pub(super) setting_section_help: &'static str,
+    /// Each a label, what the setting does, and words it is also found by.
+    pub(super) setting_agents_start: [&'static str; 3],
+    pub(super) setting_triggers_start: [&'static str; 3],
+    pub(super) setting_confirm: [&'static str; 3],
+    pub(super) confirms: fn(ConfirmPublishing) -> &'static str,
     pub(super) filters: &'static str,
     pub(super) filter: fn(Filter) -> &'static str,
     pub(super) nothing: fn(Filter) -> &'static str,
@@ -110,6 +118,9 @@ pub struct Text {
     queued_behind: fn(u32) -> String,
     asked: &'static str,
     chose: fn(&str) -> String,
+    /// Who decided: a person, on the client named, or the user's settings.
+    decided_on: fn(&str) -> String,
+    decided_by_settings: &'static str,
     pub(super) ahead: &'static str,
     pub(super) decision: &'static str,
     pub(super) withdrawn: &'static str,
@@ -171,6 +182,15 @@ impl Text {
         }
     }
 
+    /// Who decided a question, where that is known.
+    pub(super) fn decided_by(&self, decision: &WorkflowDecision) -> Option<String> {
+        match &decision.by {
+            _ if decision.automatic => Some(self.decided_by_settings.to_owned()),
+            Some(client) => Some((self.decided_on)(client)),
+            None => None,
+        }
+    }
+
     /// What happened to a step, beside its name, or to the run.
     pub(super) fn happened(&self, what: &What, names: Names) -> String {
         match what {
@@ -205,6 +225,28 @@ static EN: Text = Text {
     schedules: "Schedules",
     setting_help: "Run several agents step by step and decide yourself where it counts. While this is off, runs that haven't ended wait until it's on again.",
     setting_unknown: "Shown once the server sends its settings.",
+    setting_unsupported: "Update the server to use this setting.",
+    setting_section_help: "Choose how far publishing workflows run on their own",
+    setting_agents_start: [
+        "Allow agent publishing",
+        "Agents can start and resume approved workflows that push or open pull requests, within their own thread's permissions.",
+        "workflow agent autonomy automatic publish push pull request permission",
+    ],
+    setting_triggers_start: [
+        "Scheduled & GitHub publishing",
+        "Approved publishing workflows also start on a schedule or from GitHub issues and pull requests. Agents may push while you're away.",
+        "workflow schedule trigger github autonomy automatic publish push pull request",
+    ],
+    setting_confirm: [
+        "Confirm pull requests",
+        "Review pull requests before they are opened or updated. Ones published automatically are marked in the run.",
+        "workflow autonomy automatic publish draft pull request approval ask",
+    ],
+    confirms: |confirm| match confirm {
+        ConfirmPublishing::Always => "Every time",
+        ConfirmPublishing::ExceptDrafts => "Except drafts",
+        ConfirmPublishing::Never => "Never",
+    },
     filters: "Which runs",
     filter: |filter| match filter {
         Filter::NeedsYou => "Needs review",
@@ -338,6 +380,8 @@ static EN: Text = Text {
     queued_behind: |ahead| format!("Queued, {ahead} ahead"),
     asked: "Asked for an answer",
     chose: |choice| format!("Decision: {choice}"),
+    decided_on: |client| format!("Decided on {client}"),
+    decided_by_settings: "Your settings allow it, so nobody was asked",
     ahead: "Ahead in the queue",
     decision: "Decision",
     withdrawn: "Closed without an answer",
@@ -371,6 +415,28 @@ static KO: Text = Text {
     schedules: "일정",
     setting_help: "여러 에이전트에게 일을 단계별로 맡기고 중요한 결정은 직접 해요. 꺼 두면 끝나지 않은 워크플로우는 다시 켤 때까지 기다려요.",
     setting_unknown: "서버에서 설정을 받으면 표시돼요.",
+    setting_unsupported: "서버를 업데이트하면 이 설정을 사용할 수 있어요.",
+    setting_section_help: "푸시나 풀 리퀘스트를 여는 워크플로우를 어디까지 자동으로 허용할지 정해요",
+    setting_agents_start: [
+        "에이전트 게시 허용",
+        "승인된 워크플로우 중 푸시하거나 풀 리퀘스트를 여는 작업도 에이전트가 시작하고 재개할 수 있어요. 자기 스레드의 권한을 넘지는 못해요.",
+        "워크플로우 에이전트 자율 자동 게시 푸시 풀 리퀘스트 권한 workflow agent autonomy publish",
+    ],
+    setting_triggers_start: [
+        "일정과 GitHub 게시 허용",
+        "승인된 게시 워크플로우를 일정이나 GitHub 이슈, 풀 리퀘스트로 자동 시작해요. 자리를 비운 사이에도 푸시될 수 있어요.",
+        "워크플로우 일정 트리거 자율 자동 게시 푸시 풀 리퀘스트 workflow schedule github autonomy publish",
+    ],
+    setting_confirm: [
+        "풀 리퀘스트 확인",
+        "풀 리퀘스트를 열거나 업데이트하기 전에 내용을 확인해요. 확인 없이 게시한 항목은 진행 상황에 표시돼요.",
+        "워크플로우 자율 자동 게시 초안 풀 리퀘스트 승인 확인 workflow autonomy publish draft",
+    ],
+    confirms: |confirm| match confirm {
+        ConfirmPublishing::Always => "매번 확인",
+        ConfirmPublishing::ExceptDrafts => "초안은 확인 안 함",
+        ConfirmPublishing::Never => "확인 안 함",
+    },
     filters: "보여 줄 워크플로우",
     filter: |filter| match filter {
         Filter::NeedsYou => "확인 필요",
@@ -499,6 +565,8 @@ static KO: Text = Text {
     queued_behind: |ahead| format!("순서 대기 중, 앞에 {ahead}개"),
     asked: "답변 요청",
     chose: |choice| format!("결정: {choice}"),
+    decided_on: |client| format!("{client}에서 결정했어요"),
+    decided_by_settings: "설정에 따라 묻지 않고 진행했어요",
     ahead: "앞선 작업",
     decision: "결정",
     withdrawn: "답 없이 닫음",

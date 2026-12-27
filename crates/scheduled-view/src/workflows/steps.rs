@@ -268,10 +268,12 @@ impl WorkflowsPage {
         let when = |at: &str| timestamps::day_aware_now(at, tern_ui::text::locale(cx));
         let decision = |decision: &WorkflowDecision| {
             let line = text.decision_line(decision, names(&shown.run.workflow, cx));
-            match &decision.reason {
-                Some(reason) => format!("{line}\n{reason}"),
-                None => line,
-            }
+            let lines = [
+                Some(line),
+                decision.reason.clone(),
+                text.decided_by(decision),
+            ];
+            lines.into_iter().flatten().collect::<Vec<_>>().join("\n")
         };
         let kind = facts(
             [(text.kind, Some((text.step_kind)(step.kind).to_owned()))],

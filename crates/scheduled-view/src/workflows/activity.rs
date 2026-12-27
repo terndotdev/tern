@@ -44,11 +44,13 @@ fn render_event(event: &Event, names: Names, cx: &App) -> AnyElement {
     let text = t(cx);
     let theme = cx.theme();
     let what = text.happened(&event.what, names);
-    let reason = match event.what {
-        What::Decided(decision) => decision.reason.as_deref(),
-        _ => None,
+    let decided = match event.what {
+        What::Decided(decision) => [
+            decision.reason.as_deref().map(Cow::Borrowed),
+            text.decided_by(decision).map(Cow::Owned),
+        ],
+        _ => [None, None],
     };
-    let reason = reason.map(Cow::Borrowed);
     let why = event.why.map(|why| names.detail(why));
     let when = timestamps::day_aware_now(event.at, tern_ui::text::locale(cx));
     let what = div().min_w_0().child(what);
@@ -77,7 +79,7 @@ fn render_event(event: &Event, names: Names, cx: &App) -> AnyElement {
                         .child(what.text_color(theme.muted_foreground)),
                     None => what,
                 })
-                .children([reason, why].into_iter().flatten().map(|why| {
+                .children(decided.into_iter().chain([why]).flatten().map(|why| {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)

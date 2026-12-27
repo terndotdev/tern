@@ -2,6 +2,7 @@
 //! reads.
 
 use gpui_kit::App;
+use tern_protocol::server::ConfirmPublishing;
 use tern_protocol::workflow::{WorkflowDefinitionMark, WorkflowStartKind};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled::workflows::state::library::DefinitionState;
@@ -64,8 +65,10 @@ pub(super) struct Text {
     pub mode_later: &'static str,
     pub in_worktree: &'static str,
     pub in_project: &'static str,
+    /// What an agent's step may do that can publish something.
     pub publishes: &'static str,
-    pub publishes_confirmed: &'static str,
+    /// When the server itself publishes a pull request, as the user has it.
+    pub publishes_confirmed: fn(ConfirmPublishing) -> &'static str,
     pub for_steps: fn(&str) -> String,
     // Which content shows.
     pub sides: &'static str,
@@ -194,7 +197,13 @@ pub(super) static EN: Text = Text {
     in_worktree: "In a worktree of its own",
     in_project: "In the project's own folder",
     publishes: "May push or post without asking you",
-    publishes_confirmed: "Posts what you confirm",
+    publishes_confirmed: |confirm| match confirm {
+        ConfirmPublishing::Always => "Posts what you confirm",
+        ConfirmPublishing::ExceptDrafts => {
+            "Posts drafts without asking, and the rest once you confirm"
+        }
+        ConfirmPublishing::Never => "Posts without asking you, as your settings allow",
+    },
     for_steps: |steps| format!("Steps: {steps}"),
     sides: "Content",
     draft_side: "File now",
@@ -295,7 +304,11 @@ pub(super) static KO: Text = Text {
     in_worktree: "따로 만든 워크트리에서 작업해요",
     in_project: "프로젝트 폴더에서 바로 작업해요",
     publishes: "묻지 않고 푸시하거나 외부에 게시할 수 있어요",
-    publishes_confirmed: "확인한 내용만 게시해요",
+    publishes_confirmed: |confirm| match confirm {
+        ConfirmPublishing::Always => "확인한 내용만 게시해요",
+        ConfirmPublishing::ExceptDrafts => "초안은 묻지 않고, 나머지는 확인한 내용만 게시해요",
+        ConfirmPublishing::Never => "설정에 따라 묻지 않고 게시해요",
+    },
     for_steps: |steps| format!("단계: {steps}"),
     sides: "보여 줄 내용",
     draft_side: "현재 파일",
