@@ -13,10 +13,12 @@ use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
 
+use super::Shows;
 use super::display::{Command, Display};
 use super::input;
 use super::menu::Menu;
 use super::options::Options;
+use super::zoom::Zoom;
 
 /// The longest side a page is drawn at.
 pub(crate) const MAX_SIZE: i32 = 4096;
@@ -26,6 +28,7 @@ pub(super) struct Surface {
     window: gtk::Window,
     paintable: gtk::WidgetPaintable,
     pub(super) menu: Menu,
+    pub(super) zoom: Option<Zoom>,
     pub options: Rc<Options>,
     pub display: Display,
     damage: Sender<()>,
@@ -41,7 +44,7 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>) -> Self {
+    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>, shows: Shows) -> Self {
         let overlay = gtk::Overlay::builder().child(&view).build();
         let options = Options::new(&overlay, &view);
         let window = gtk::Window::builder()
@@ -63,6 +66,7 @@ impl Surface {
             window,
             paintable,
             menu: Menu::default(),
+            zoom: (shows == Shows::Tab).then(Zoom::default),
             options,
             display,
             damage,
@@ -87,6 +91,12 @@ impl Surface {
 
     pub(super) fn redraw(&self) {
         let _ = self.damage.try_send(());
+    }
+
+    pub(super) fn set_viewport_scale(&self, scale: f64) {
+        use webkit6::prelude::WebViewExt as _;
+        let scale = self.zoom.as_ref().map_or(scale, |zoom| zoom.fit(scale));
+        self.view.set_zoom_level(scale);
     }
 
     fn set_scale(&self, scale: f32) {
@@ -117,6 +127,9 @@ impl Surface {
             }
         } else if self.window.is_visible() {
             self.menu.close();
+            if let Some(zoom) = &self.zoom {
+                zoom.pinch(TouchPhase::Ended, 0.);
+            }
             self.focus(false);
             self.window.set_visible(false);
             let _ = self.damage.try_send(());
@@ -367,6 +380,12 @@ impl Page {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_zoom(&self) -> f64 {
+        use webkit6::prelude::WebViewExt as _;
+        self.surface.upgrade().unwrap().view.zoom_level()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_menu_shown(&self) -> bool {
         self.surface
             .upgrade()
@@ -404,9 +423,16 @@ impl Page {
                     width: f32::from(rect.size.width),
                     height: f32::from(rect.size.height),
                 });
-                clip
+                let pinch = surface
+                    .upgrade()
+                    .filter(|surface| surface.zoom.is_some())
+                    .map(|_| window.insert_hitbox(clip, HitboxBehavior::Normal));
+                (clip, pinch)
             },
-            move |rect, clip, window, _| {
+            move |rect, (clip, pinch), window, _| {
+                if let Some(hitbox) = pinch {
+                    input::pinch(dragged.clone(), hitbox, window);
+                }
                 if let Some(image) = image.borrow().clone() {
                     let _ = window.paint_image(clip, rect, Corners::default(), image, 0, false);
                 }

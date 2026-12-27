@@ -126,7 +126,13 @@ pub(super) fn element(
         .on_key_down(move |event, _, cx| {
             if let Some(surface) = keys.upgrade().filter(|surface| surface.visible()) {
                 surface.focus(true);
-                if !surface.options.handle_key(&event.keystroke.key) {
+                if let Some(zoom) = surface
+                    .zoom
+                    .as_ref()
+                    .filter(|_| reset_zoom(&event.keystroke))
+                {
+                    surface.view.set_zoom_level(zoom.reset());
+                } else if !surface.options.handle_key(&event.keystroke.key) {
                     key(&surface, &event.keystroke, KeyState::Pressed);
                 }
                 cx.stop_propagation();
@@ -140,7 +146,9 @@ pub(super) fn element(
 
     let keys_up = surface.clone();
     page = page.on_key_up(move |event, _, _| {
-        if let Some(surface) = keys_up.upgrade().filter(|surface| surface.focused()) {
+        if let Some(surface) = keys_up.upgrade().filter(|surface| surface.focused())
+            && (surface.zoom.is_none() || !reset_zoom(&event.keystroke))
+        {
             key(&surface, &event.keystroke, KeyState::Released);
         }
     });
@@ -160,6 +168,30 @@ pub(super) fn element(
             });
     }
     page
+}
+
+fn reset_zoom(key: &Keystroke) -> bool {
+    key.key == "0"
+        && tern_ui::shortcut::primary_only(key.modifiers)
+        && !key.modifiers.alt
+        && !key.modifiers.shift
+}
+
+/// Div::on_pinch ignores the pointer after a keypress, even Escape to
+/// dismiss a menu. Hit-test the gesture itself, respecting overlays.
+pub(super) fn pinch(surface: Weak<Surface>, hitbox: Hitbox, window: &mut Window) {
+    window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+        if phase.bubble()
+            && hitbox.is_hovered_at(event.position, window)
+            && let Some(surface) = surface.upgrade().filter(|surface| surface.visible())
+            && let Some(zoom) = &surface.zoom
+        {
+            if let Some(level) = zoom.pinch(event.phase, event.delta) {
+                surface.view.set_zoom_level(level);
+            }
+            cx.stop_propagation();
+        }
+    });
 }
 
 fn location(

@@ -130,6 +130,16 @@ impl Menu {
             if has_content_action {
                 menu = menu.separator();
             }
+            if surface.zoom.as_ref().is_some_and(|zoom| zoom.changed()) {
+                let weak = Rc::downgrade(surface);
+                menu = menu.item(PopupMenuItem::new(t.zoom_reset).on_click(move |_, _, _| {
+                    if let Some(surface) = weak.upgrade()
+                        && let Some(zoom) = &surface.zoom
+                    {
+                        surface.view.set_zoom_level(zoom.reset());
+                    }
+                }));
+            }
             if surface.view.can_go_back() {
                 let view = surface.view.clone();
                 menu =

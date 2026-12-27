@@ -10,6 +10,7 @@ mod page;
 pub(crate) use page::PendingPage;
 mod signals;
 mod storage;
+mod zoom;
 
 use super::Shows;
 
@@ -119,7 +120,7 @@ impl LinuxWebView {
         }
         let state = signals::State::connect(&view, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
-        let surface = Rc::new(page::Surface::new(view, display, damage));
+        let surface = Rc::new(page::Surface::new(view, display, damage, shows));
         if shows == Shows::Tab {
             menu::Menu::connect(&surface, state.clone());
         } else {
@@ -218,7 +219,7 @@ impl WebView for LinuxWebView {
 
     // The tab gives the page its room, so the zoom alone makes it the size.
     fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
-        self.surface.view.set_zoom_level(scale);
+        self.surface.set_viewport_scale(scale);
     }
 
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {

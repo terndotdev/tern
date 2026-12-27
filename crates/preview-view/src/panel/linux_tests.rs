@@ -211,6 +211,15 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
+                window.pinch(cx, point(px(320.), px(12.)), 0.5);
+                assert_eq!(window.zoom(cx), 1.);
+                let over_page = point(px(320.), px(190.));
+                window.pinch(cx, over_page, 0.5);
+                assert_eq!(window.zoom(cx), 1.5);
+                window.pinch(cx, over_page, -0.5);
+                assert_eq!(window.zoom(cx), 0.75);
+                window.key(cx, "ctrl-0", None).unwrap();
+                assert_eq!(window.zoom(cx), 1.);
                 window
                     .scroll(cx, ScrollDelta::Lines(point(0., -3.)))
                     .unwrap();
@@ -441,6 +450,35 @@ impl PreviewWindow {
                 );
             })
             .map_err(|error| error.to_string())
+    }
+
+    fn pinch(&self, cx: &mut AsyncApp, position: Point<Pixels>, delta: f32) {
+        self.handle
+            .update(cx, |_, window, cx| {
+                for (phase, delta) in [
+                    (TouchPhase::Started, 0.),
+                    (TouchPhase::Moved, delta),
+                    (TouchPhase::Ended, 0.),
+                ] {
+                    window.dispatch_event(
+                        PlatformInput::Pinch(PinchEvent {
+                            position,
+                            phase,
+                            delta,
+                            modifiers: Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                }
+            })
+            .unwrap();
+    }
+
+    fn zoom(&self, cx: &mut AsyncApp) -> f64 {
+        self.update(cx, |panel, _, _| {
+            panel.raster.as_ref().unwrap().0.test_zoom()
+        })
+        .unwrap()
     }
 
     fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<(), String> {
