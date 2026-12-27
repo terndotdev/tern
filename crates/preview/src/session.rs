@@ -615,6 +615,11 @@ impl Session {
         self.visible == Some(true)
     }
 
+    /// A native child would sit over the window's own dialog.
+    pub fn dialog_needs_picture(&self) -> bool {
+        self.dialog().is_some() && self.view.covers()
+    }
+
     /// Hands input to the window while a menu or dialog covers a child
     /// view. Only a page already on screen can supply its picture.
     pub fn cover(&mut self, picture: Option<crate::host::Answer<Vec<u8>>>) {

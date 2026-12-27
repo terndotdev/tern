@@ -16,14 +16,15 @@ fn child(cx: &mut TestAppContext) -> (Child, &mut VisualTestContext) {
     init(cx);
     let (send, pictures) = mpsc::unbounded_channel();
     let (mut view, calls) = FakeWebView::new();
+    view.covers = true;
     view.pictures = Some(send);
     let (events, receiver) = mpsc::unbounded_channel();
-    events.send(HostEvent::Ready).unwrap();
     let (panel, cx) = cx.add_window_view(|window, cx| {
         tern_ui::theme::install(cx);
         PreviewPanel::with_view(Box::new(view), None, receiver, window, cx)
     });
     panel.update_in(cx, |panel, window, cx| {
+        panel.receive(HostEvent::Ready, window, cx);
         panel.set_shown(true, cx);
         panel.open(target(), window, cx);
         panel.session.borrow_mut().set_frame(Some(Frame {
@@ -31,9 +32,11 @@ fn child(cx: &mut TestAppContext) -> (Child, &mut VisualTestContext) {
             height: 300.,
             ..Frame::default()
         }));
+        assert!(!panel.session.borrow().page_shows());
         panel.receive(HostEvent::Committed, window, cx);
         panel.focus_page(window, cx);
     });
+    drop(events);
     cx.run_until_parked();
     calls.borrow_mut().clear();
     (
@@ -44,6 +47,45 @@ fn child(cx: &mut TestAppContext) -> (Child, &mut VisualTestContext) {
         },
         cx,
     )
+}
+
+#[gpui_kit::test]
+fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) {
+    use tern_protocol::preview_automation::{Dialog, DialogKind};
+    let (mut child, cx) = child(cx);
+    child.panel.update_in(cx, |panel, window, cx| {
+        panel.receive(
+            HostEvent::Dialog(Dialog {
+                kind: DialogKind::Prompt,
+                message: "Name this draft".into(),
+                default_value: "Field notes".into(),
+            }),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    child.pictures.try_recv().unwrap().send(Ok(png())).unwrap();
+    cx.run_until_parked();
+    child.panel.update_in(cx, |panel, _, cx| {
+        panel.set_visibility(true, true, cx);
+        panel.set_visibility(true, false, cx);
+        assert!(panel.overlay.as_ref().unwrap().image.is_some());
+        assert!(child.pictures.try_recv().is_err());
+        assert!(
+            !child
+                .calls
+                .borrow()
+                .iter()
+                .any(|call| call == "cover false")
+        );
+        assert!(panel.answer_dialog(false, None, cx));
+    });
+    cx.run_until_parked();
+    child.panel.update_in(cx, |panel, _, _| {
+        assert!(panel.overlay.is_none());
+        assert!(panel.session.borrow().page_shows());
+    });
 }
 
 fn png() -> Vec<u8> {

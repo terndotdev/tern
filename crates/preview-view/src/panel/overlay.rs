@@ -21,7 +21,7 @@ impl PreviewPanel {
     /// to close gives the native child back its input.
     pub(super) fn sync_overlay(&mut self, cx: &mut Context<Self>) {
         let mut session = self.session.borrow_mut();
-        let dialog = !crate::host::COMPOSITED && session.dialog().is_some();
+        let dialog = session.dialog_needs_picture();
         if dialog && !self.idle.selected {
             // A pending prompt goes with its tab. Keep its picture for
             // when the user comes back, but never leave the child on top.
