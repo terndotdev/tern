@@ -12,6 +12,9 @@ pub const DEFAULT: f32 = MIN;
 /// The width of the footer's row of buttons, which keep their size and places:
 /// the pages' six, 32 wide and 4 apart, from 8 in, then an update's after the
 /// same gap, 4 from the sidebar's border of 1.
+///
+/// The tabs over the list need less: 235 in English and 213 in Korean on macOS,
+/// with both labels whole beside two counts of 99+ at the default text size.
 pub const MIN: f32 = 8. + 6. * (32. + 4.) + 32. + 4. + 1.;
 /// The room the main area keeps beside the sidebar.
 pub const MAIN_MIN: f32 = 640.;

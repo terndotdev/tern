@@ -21,6 +21,18 @@ pub enum Tab {
     Workflows,
 }
 
+/// The most runs a tab counts. What a screen reader says and the tooltip have
+/// the exact number, as the headings over the runs do.
+const MOST: usize = 99;
+
+/// `count` as a tab shows it, so that the label beside it always has room.
+fn shown(count: usize) -> String {
+    match count {
+        0..=MOST => count.to_string(),
+        _ => format!("{MOST}+"),
+    }
+}
+
 /// How many workflow runs go on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Live {
@@ -52,6 +64,14 @@ impl Live {
     }
 }
 
+/// What a screen reader says of a tab, with the runs that go on in `words`.
+fn spoken(label: &str, words: Option<&str>) -> String {
+    match words {
+        Some(words) => format!("{label}. {words}"),
+        None => label.to_owned(),
+    }
+}
+
 /// The tabs, with `current` on. A press on one calls `show`.
 pub(crate) fn tabs(
     current: Tab,
@@ -78,10 +98,7 @@ pub(crate) fn tabs(
             .id(selector)
             .debug_selector(|| selector.into())
             .role(Role::Tab)
-            .aria_label(match &words {
-                Some(words) => format!("{label}. {words}"),
-                None => label.to_owned(),
-            })
+            .aria_label(spoken(label, words.as_deref()))
             .aria_selected(chosen)
             .tab_index(0)
             // One with marks takes the room it needs from the other.
@@ -142,7 +159,7 @@ fn marks(live: Live, cx: &App) -> Div {
             .font_medium()
             .text_color(color)
             .child(mark)
-            .child(count.to_string())
+            .child(shown(count))
     };
     h_flex()
         .flex_none()
