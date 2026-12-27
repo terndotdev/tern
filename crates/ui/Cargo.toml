@@ -21,6 +21,10 @@ ureq.workspace = true
 # Reads a vector's own size, which gpui's SVG renderer keeps to itself.
 usvg.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# GPUI offers only text to other X11 and Wayland clients.
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = "0.3"
 
