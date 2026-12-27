@@ -67,6 +67,60 @@ pub(super) struct SchedulesPane {
     view: Bounds<Pixels>,
 }
 
+/// Whether the schedule `id` can be changed now.
+pub(super) fn is_ready(workflows: &Workflows, id: &WorkflowTriggerId) -> bool {
+    let sent = workflows.command_on_schedule(id);
+    workflows.can_schedule() && sent.is_none_or(|sent| sent.failure().is_some())
+}
+
+/// Whether there is a form for `trigger`. It has no fields for what on GitHub
+/// starts its runs yet.
+pub(super) fn can_edit(trigger: &WorkflowTrigger) -> bool {
+    trigger.github.is_none()
+}
+
+/// Opens the form that changes `trigger`, which then opens from `pane`.
+pub(super) fn edit<P: EventEmitter<Go>>(
+    app: Rc<dyn Host>,
+    trigger: WorkflowTrigger,
+    pane: WeakEntity<P>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(workflows) = app.workflows(cx) else {
+        return;
+    };
+    let workflow = trigger.workflow.clone();
+    let title = workflow_title(workflows, &workflow, cx).to_owned();
+    let purpose = Purpose::Edit(Box::new(trigger));
+    launcher::open(app, workflow, title.into(), purpose, pane, window, cx);
+}
+
+/// Asks before `trigger` is deleted.
+pub(super) fn confirm_delete(
+    app: Rc<dyn Host>,
+    trigger: &WorkflowTrigger,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (id, name) = (trigger.trigger_id.clone(), trigger.title.clone());
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let text = t(cx);
+        let (app, id) = (app.clone(), id.clone());
+        surfaces::alert(alert, cx)
+            .title((text.delete_title)(&name))
+            .description(text.delete_about)
+            .ok_text(text.delete)
+            .cancel_text(text.keep)
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                app.delete_schedule(&id, cx);
+                true
+            })
+    });
+}
+
 impl EventEmitter<Go> for SchedulesPane {}
 
 impl SchedulesPane {
@@ -382,9 +436,7 @@ impl SchedulesPane {
     ) -> Div {
         let text = t(cx);
         let state = ScheduleState::of(trigger);
-        let sent = workflows.command_on_schedule(&trigger.trigger_id);
-        let busy = sent.is_some_and(|sent| sent.failure().is_none());
-        let ready = workflows.can_schedule() && !busy;
+        let ready = is_ready(workflows, &trigger.trigger_id);
         let (app, id) = (self.app.clone(), trigger.trigger_id.clone());
         let switch = Switch::new("workflow-schedule-switch")
             .checked(trigger.enabled)
@@ -392,51 +444,27 @@ impl SchedulesPane {
             .on_change(move |on: &bool, _, cx| app.switch_schedule(&id, *on, cx));
         let switch = self.stops.group("workflow-schedule-switch", switch, cx);
         let (app, pane, edited) = (self.app.clone(), cx.weak_entity(), trigger.clone());
-        let title = workflow_title(workflows, &trigger.workflow, cx).to_owned();
         let edit = Button::new("workflow-schedule-edit")
             .outline()
             .small()
             .label(text.edit)
             .disabled(!ready)
             .on_click(move |_, window, cx| {
-                let purpose = Purpose::Edit(Box::new(edited.clone()));
-                let (app, workflow) = (app.clone(), edited.workflow.clone());
-                let title = SharedString::from(title.clone());
-                launcher::open(app, workflow, title, purpose, pane.clone(), window, cx);
+                edit(app.clone(), edited.clone(), pane.clone(), window, cx)
             });
-        let deleting =
-            sent.is_some_and(|sent| busy && matches!(sent.command(), Command::DeleteTrigger(_)));
-        let (app, id, name) = (
-            self.app.clone(),
-            trigger.trigger_id.clone(),
-            trigger.title.clone(),
-        );
+        let sent = workflows.command_on_schedule(&trigger.trigger_id);
+        let deleting = sent.is_some_and(|sent| {
+            sent.failure().is_none() && matches!(sent.command(), Command::DeleteTrigger(_))
+        });
+        let (app, deleted) = (self.app.clone(), trigger.clone());
         let delete = Button::new("workflow-schedule-delete")
             .outline()
             .small()
             .label(text.delete)
             .loading(deleting)
             .disabled(!ready)
-            .on_click(move |_, window, cx| {
-                let (app, id, name) = (app.clone(), id.clone(), name.clone());
-                window.open_alert_dialog(cx, move |alert, _, cx| {
-                    let text = t(cx);
-                    let (app, id) = (app.clone(), id.clone());
-                    surfaces::alert(alert, cx)
-                        .title((text.delete_title)(&name))
-                        .description(text.delete_about)
-                        .ok_text(text.delete)
-                        .cancel_text(text.keep)
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true)
-                        .on_ok(move |_, _, cx| {
-                            app.delete_schedule(&id, cx);
-                            true
-                        })
-                });
-            });
-        // The form has no fields for what on GitHub starts its runs yet.
-        let edit = trigger.github.is_none().then_some(edit);
+            .on_click(move |_, window, cx| confirm_delete(app.clone(), &deleted, window, cx));
+        let edit = can_edit(trigger).then_some(edit);
         let buttons = h_flex()
             .flex_none()
             .gap_2()

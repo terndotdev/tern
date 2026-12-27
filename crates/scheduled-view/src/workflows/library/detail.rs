@@ -2,6 +2,8 @@
 //! for beside them what a person approves of it, the step that is picked, and
 //! what else there is to know, such as what a start gives it.
 
+use std::rc::Rc;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::*;
@@ -123,6 +125,56 @@ impl Shown<'_> {
         };
         step.next.iter().map(way).collect()
     }
+}
+
+/// Whether `workflow` can have a run now that starts as `start` says. `None` for
+/// one that does not start so: a definition no one approved, or one that says
+/// so.
+pub(in super::super) fn starts(
+    app: &dyn Host,
+    workflow: &str,
+    start: WorkflowStartKind,
+    cx: &App,
+) -> Option<bool> {
+    let workflows = app.workflows(cx)?;
+    let offered = workflows.offered(workflow)?;
+    let allowed = match start {
+        WorkflowStartKind::Manual => app.is_on(cx),
+        _ => workflows.can_schedule(),
+    };
+    let ready = allowed && workflows.can_start(workflow, start);
+    offered.starts.contains(&start).then_some(ready)
+}
+
+/// Whether the definition `name` can be deleted now.
+pub(in super::super) fn can_delete(workflows: &Workflows, name: &str) -> bool {
+    let sent = workflows.command_on_definition(name);
+    workflows.can_remove() && sent.is_none_or(|sent| sent.failure().is_some())
+}
+
+/// Asks before the definition `name`, which goes by `title`, is deleted.
+pub(in super::super) fn confirm_delete(
+    app: Rc<dyn Host>,
+    name: String,
+    title: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let text = t(cx);
+        let (app, name) = (app.clone(), name.clone());
+        surfaces::alert(alert, cx)
+            .title((text.delete_title)(&title))
+            .description(text.delete_about)
+            .ok_text(text.delete_ok)
+            .cancel_text(text.keep)
+            .ok_variant(ButtonVariant::Danger)
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                app.remove_definition(&name, cx);
+                true
+            })
+    });
 }
 
 /// What the access mode `id` is called.
@@ -364,25 +416,15 @@ impl LibraryPane {
     ) -> Option<Div> {
         let text = t(cx);
         let workflow = entry.workflow().to_owned();
-        let (id, label, start, ready) = match purpose {
-            Purpose::Start => (
-                "workflow-start",
-                text.start,
-                WorkflowStartKind::Manual,
-                self.app.is_on(cx),
-            ),
+        let (id, label, start) = match purpose {
+            Purpose::Start => ("workflow-start", text.start, WorkflowStartKind::Manual),
             _ => (
                 "workflow-schedule",
                 text.schedule,
                 WorkflowStartKind::Schedule,
-                workflows.can_schedule(),
             ),
         };
-        let offered = workflows.offered(&workflow)?;
-        if !offered.starts.contains(&start) {
-            return None;
-        }
-        let ready = ready && workflows.can_start(&workflow, start);
+        let ready = starts(&*self.app, &workflow, start, cx)?;
         // The approval is what a change is read for.
         let first = start == WorkflowStartKind::Manual && !workflows.can_approve();
         let button = Button::new(id).small();
@@ -412,32 +454,17 @@ impl LibraryPane {
     ) -> Div {
         let sent = workflows.command_on_definition(&definition.name);
         let sent = sent.filter(|sent| sent.failure().is_none());
-        let deleting = sent.map(|sent| matches!(sent.command(), Command::RemoveDefinition(_)));
+        let deleting = sent.is_some_and(|it| matches!(it.command(), Command::RemoveDefinition(_)));
         let title = definition_title(definition).to_owned();
         let (app, name) = (self.app.clone(), definition.name.clone());
         let button = Button::new("workflow-delete")
             .outline()
             .small()
             .label(t(cx).delete)
-            .loading(deleting == Some(true))
-            .disabled(sent.is_some() || !workflows.can_remove())
+            .loading(deleting)
+            .disabled(!can_delete(workflows, &definition.name))
             .on_click(move |_, window, cx| {
-                let (app, name, title) = (app.clone(), name.clone(), title.clone());
-                window.open_alert_dialog(cx, move |alert, _, cx| {
-                    let text = t(cx);
-                    let (app, name) = (app.clone(), name.clone());
-                    surfaces::alert(alert, cx)
-                        .title((text.delete_title)(&title))
-                        .description(text.delete_about)
-                        .ok_text(text.delete_ok)
-                        .cancel_text(text.keep)
-                        .ok_variant(ButtonVariant::Danger)
-                        .show_cancel(true)
-                        .on_ok(move |_, _, cx| {
-                            app.remove_definition(&name, cx);
-                            true
-                        })
-                });
+                confirm_delete(app.clone(), name.clone(), title.clone(), window, cx)
             });
         self.fixed.button("workflow-delete", button, cx)
     }

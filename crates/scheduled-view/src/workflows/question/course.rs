@@ -51,7 +51,7 @@ impl Decisions {
             Some(at) => (page(cx).resumes)(&timestamps::ahead_now(at, tern_ui::text::locale(cx))),
             None => text.waits_for_you.to_owned(),
         };
-        let resume = workflows.resume(open.id()).map(|_| {
+        let resume = course(workflows, open.id()).resume.map(|ready| {
             let effect = match open.steps_to_rerun() {
                 Some(steps) => listed(&steps, names).map_or_else(
                     || text.resumes_next.to_owned(),
@@ -59,10 +59,9 @@ impl Decisions {
                 ),
                 None => text.reruns_failed.to_owned(),
             };
-            let sent = is_sent(workflows, open, |command| {
+            let sent = is_sent(workflows, open.id(), |command| {
                 matches!(command, Command::Resume(_))
             });
-            let busy = is_sent(workflows, open, |_| true);
             let (app, run) = (self.app.clone(), open.id().clone());
             let button = Button::new("workflow-resume")
                 .primary()
@@ -70,9 +69,9 @@ impl Decisions {
                 .label(text.resume)
                 .accessibility_label(format!("{}. {effect}", text.resume))
                 .loading(sent)
-                .disabled(busy || !workflows.can_decide())
+                .disabled(!ready)
                 .on_click(move |_, _, cx| app.resume(&run, cx));
-            let ready = !busy && workflows.can_decide() && !open.is_stale();
+            let ready = ready && !open.is_stale();
             v_flex().gap_2().child(aside(&effect, cx)).child(
                 h_flex()
                     .flex_wrap()
@@ -172,8 +171,22 @@ impl Decisions {
     }
 }
 
-/// That the command `sent` came to nothing, or may have, and why: as `refused`
-/// says, or else as the server does. A button puts it away.
+/// What the command `sent` was to do, and why it came to nothing, or may have:
+/// as `refused` says, or else as the server does. `None` for one that did not
+/// fail.
+fn said_of(sent: &Sent, refused: Option<&str>, cx: &App) -> Option<(&'static str, String)> {
+    let text = t(cx);
+    let failure = sent.failure()?;
+    let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
+    let heading = match failure {
+        Failure::Unanswered => (text.unsure)(sent.command()),
+        _ => (text.failed)(sent.command()),
+    };
+    Some((heading, cause))
+}
+
+/// That the command `sent` came to nothing, or may have, and why
+/// ([`said_of`]). A button puts it away.
 pub(crate) fn failure_card(
     app: &Rc<dyn Host>,
     stops: &Stops,
@@ -182,18 +195,13 @@ pub(crate) fn failure_card(
     refused: Option<&str>,
     cx: &App,
 ) -> Option<Stateful<Div>> {
-    let text = t(cx);
     let theme = cx.theme();
-    let failure = sent.failure()?;
-    let cause = refused.map_or_else(|| text.cause(failure), str::to_owned);
-    let heading = match failure {
-        Failure::Unanswered => (text.unsure)(sent.command()),
-        _ => (text.failed)(sent.command()),
-    };
+    let (heading, cause) = said_of(sent, refused, cx)?;
     let (app, command) = (app.clone(), sent.id());
     let id = ("workflow-dismiss", index);
-    let dismiss = look::row_icon_button(id, IconName::Close, text.dismiss)
-        .accessibility_label(text.dismiss)
+    let label = t(cx).dismiss;
+    let dismiss = look::row_icon_button(id, IconName::Close, label)
+        .accessibility_label(label)
         .on_click(move |_, _, cx| app.dismiss(command, cx));
     let dismiss = stops.button(format!("workflow-dismiss-{index}"), dismiss, cx);
     let card = tinted(theme.danger)
@@ -223,27 +231,46 @@ fn listed(steps: &[&WorkflowStep], names: Names) -> Option<String> {
     Some(names.steps(steps)).filter(|names| !names.is_empty())
 }
 
-/// Whether one of the commands on the open run that `which` picks is on its
-/// way.
-fn is_sent(workflows: &Workflows, open: &OpenRun, which: impl Fn(&Command) -> bool) -> bool {
+/// Whether one of the commands on `run` that `which` picks is on its way.
+fn is_sent(workflows: &Workflows, run: &WorkflowRunId, which: impl Fn(&Command) -> bool) -> bool {
     workflows
-        .commands_on(open.id())
+        .commands_on(run)
         .any(|sent| sent.failure().is_none() && which(sent.command()))
+}
+
+/// What there is to do about the course of a run, each with whether it can be
+/// done now. `None` for what the run or its server does not take.
+struct Course {
+    pause: Option<bool>,
+    resume: Option<bool>,
+    cancel: Option<bool>,
+}
+
+/// The [`Course`] of `run`, which its buttons go by.
+fn course(workflows: &Workflows, run: &WorkflowRunId) -> Course {
+    let ready = |command: Option<Command>, holds_up: fn(&Command) -> bool| {
+        command.map(|_| workflows.can_decide() && !is_sent(workflows, run, holds_up))
+    };
+    Course {
+        pause: ready(workflows.pause(run), |sent| {
+            matches!(sent, Command::Pause(_) | Command::Cancel(_))
+        }),
+        resume: ready(workflows.resume(run), |_| true),
+        cancel: ready(workflows.cancel(run), |sent| {
+            matches!(sent, Command::Cancel(_))
+        }),
+    }
 }
 
 /// The button that has the open run start no further step. `None` unless a run
 /// that goes on is open, on a server that can pause it.
 pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
-    let open = workflows.open_run()?;
-    let run = open.id().clone();
-    workflows.pause(&run)?;
+    let run = workflows.open_run()?.id().clone();
+    let ready = course(workflows, &run).pause?;
     let text = t(cx);
-    let sent = is_sent(workflows, open, |command| {
+    let sent = is_sent(workflows, &run, |command| {
         matches!(command, Command::Pause(_))
-    });
-    let busy = is_sent(workflows, open, |command| {
-        matches!(command, Command::Pause(_) | Command::Cancel(_))
     });
     let button = Button::new("workflow-pause")
         .outline()
@@ -253,7 +280,7 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
         .tooltip(text.pause_means)
         .accessibility_label(format!("{}. {}", text.pause_run, text.pause_means))
         .loading(sent)
-        .disabled(busy || !workflows.can_decide())
+        .disabled(!ready)
         .on_click(move |_, _, cx| app.pause(&run, cx));
     Some(button)
 }
@@ -262,14 +289,11 @@ pub(crate) fn pause_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
 /// stops with it. `None` unless a run that can end is open.
 pub(crate) fn cancel_button(app: Rc<dyn Host>, cx: &App) -> Option<Button> {
     let workflows = app.workflows(cx)?;
-    let open = workflows.open_run()?;
-    let run = open.id().clone();
-    // A run that has ended has no command that ends it.
-    workflows.cancel(&run)?;
-    let sent = is_sent(workflows, open, |command| {
+    let run = workflows.open_run()?.id().clone();
+    let ready = course(workflows, &run).cancel?;
+    let sent = is_sent(workflows, &run, |command| {
         matches!(command, Command::Cancel(_))
     });
-    let ready = workflows.can_decide() && !sent;
     let button = Button::new("workflow-cancel")
         .outline()
         .small()
