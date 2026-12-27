@@ -125,7 +125,7 @@ pub async fn probe_local_agent(
 ) -> Result<Probed, Box<ProbeFailure>> {
     let Some(instance) = generic_local_instance(entry, host) else {
         return Err(ProbeFailure::probe_failed(
-            "tern runs a local ACP agent only from an absolute path to a plain ACP command.",
+            crate::instance::UNSUPPORTED_COMMAND,
         ));
     };
     let mut env = instance.env;

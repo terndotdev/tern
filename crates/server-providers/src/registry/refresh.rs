@@ -125,6 +125,17 @@ impl Registry {
     pub fn refresh_instance<'a>(self: &'a Arc<Self>, id: &'a str) -> BoxFuture<'a, Value> {
         Box::pin(async move {
             self.refresh_host_path().await;
+            // A missing local command at startup has no live instance to
+            // refresh. Retry this exact entry after the user fixes the file.
+            let retry_local = lock(&self.instances).unavailable.iter().any(|item| {
+                item.id == id
+                    && item.entry["driver"] == crate::drivers::acp_registry::DRIVER
+                    && item.entry["config"]["source"] == "local"
+                    && !item.parked
+            });
+            if retry_local {
+                self.rebuild(&[id.to_owned()]).await;
+            }
             if let Some(instance) = self.instance(id) {
                 let registry = self.clone();
                 let id = id.to_owned();

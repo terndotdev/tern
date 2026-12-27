@@ -2,12 +2,11 @@
 //! generic flavor of `makeAcpRegistryAdapterV2` for a `source: "local"` instance, spawned as
 //! `AcpRegistrySupport.resolve` spawns a local command.
 //!
-//! An instance from the ACP registry and a command that is not an absolute path to a file do not
+//! An instance from the ACP registry and a command that is not an absolute path to an executable do not
 //! run ([`refusal`]). Upstream gives some commands a flavor of their own (omp, OpenCode, Copilot,
 //! Kimi and others); tern runs them on the generic flavor like any other local agent.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use serde_json::Value;
 use tern_server_acp_core::flavor::LocalInstance;
@@ -18,9 +17,9 @@ pub const DRIVER: &str = "acpRegistry";
 
 /// Why an agent from the ACP registry does not run.
 pub const REGISTRY_AGENT: &str = "tern runs only local ACP agents.";
-/// Why a local agent whose command is not an absolute path to a file does not run.
+/// Why a local agent whose command is not an absolute path to an executable does not run.
 pub const UNSUPPORTED_COMMAND: &str =
-    "tern runs a local ACP agent only from an absolute path to a plain ACP command.";
+    "tern runs a local ACP agent only from an absolute path to an executable file.";
 
 /// The instance `entry` (a `providerInstances` value of the settings, secrets materialized) as
 /// the generic adapter runs it, or `None` when it does not run ([`refusal`]). `host` is the
@@ -36,19 +35,19 @@ pub(crate) fn generic_local_instance(
     if config["source"] != "local" {
         return None;
     }
-    let command_path = config["commandPath"].as_str()?.trim();
-    let command = PathBuf::from(command_path);
-    if command_path.is_empty() || !command.is_absolute() || !command.is_file() {
-        return None;
-    }
-    let args: Vec<String> = config["commandArgs"]
-        .as_array()
-        .map(|args| {
-            args.iter()
-                .filter_map(|arg| arg.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
+    let command = LocalInstance::executable(config["commandPath"].as_str()?)?;
+    let args = match &config["commandArgs"] {
+        Value::Null => Vec::new(),
+        Value::Array(args) => args
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .filter(|arg| !arg.contains('\0'))
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
     Some(LocalInstance {
         command,
         args,
@@ -83,7 +82,7 @@ pub(crate) fn refusal_advice(entry: &Value) -> &'static str {
             "tern runs only local ACP agents. Choose another provider for this thread."
         }
         _ => {
-            "tern runs a local ACP agent only from an absolute path to its program. Set the agent's command to that path in Settings, Providers, then try again."
+            "tern runs a local ACP agent only from an absolute path to its program. Set the agent's command to that path in Settings, Agents, then try again."
         }
     }
 }
@@ -110,6 +109,7 @@ fn custom_model_slugs(value: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use std::path::PathBuf;
     use tern_server_paths::testing::local;
 
     use super::*;
@@ -152,11 +152,24 @@ mod tests {
         let relative = entry("sh", json!([]));
         assert!(generic_local_instance(&relative, &host()).is_none());
         assert_eq!(refusal(&relative), Some(UNSUPPORTED_COMMAND));
-        assert!(refusal_advice(&relative).contains("Settings, Providers"));
+        assert!(refusal_advice(&relative).contains("Settings, Agents"));
         // A command upstream gives a flavor of its own runs on the generic one.
         let command_code = entry(&program(), json!(["/x/node_modules/command-code/bin.js"]));
         assert!(generic_local_instance(&command_code, &host()).is_some());
         assert_eq!(refusal(&command_code), None);
+    }
+
+    #[test]
+    fn a_non_executable_or_a_partial_argument_list_never_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("notes.txt");
+        std::fs::write(&data, "not a program").unwrap();
+        for path in [dir.path(), &data] {
+            assert!(!runs_local_agent(&entry(path.to_str().unwrap(), json!([]))));
+        }
+        for args in [json!("acp"), json!(["acp", 3]), json!(["acp\0"])] {
+            assert!(!runs_local_agent(&entry(&program(), args)));
+        }
     }
 
     #[test]
