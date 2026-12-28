@@ -51,8 +51,9 @@ impl Render for Thread {
                 div().h(height(row) * wraps).w_full()
             })
             // Some are a third too high and some a third too low.
-            .estimate_heights(move |row, width| {
-                height(row) * (px(600.) / width) * [0.7, 1., 1.3][row % 3]
+            .estimate_heights(move |row| {
+                let height = height(row) * [0.7, 1., 1.3][row % 3];
+                Box::new(move |width| height * (px(600.) / width))
             })
             .size_full(),
         )

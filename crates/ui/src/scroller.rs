@@ -482,7 +482,11 @@ fn reading_row(
     }
 }
 
-type RowEstimate = dyn Fn(usize, Pixels) -> Pixels;
+/// Tells about how high a row is at a width.
+pub type HeightAt = Box<dyn Fn(Pixels) -> Pixels>;
+
+/// Reads the row at an index for that.
+type RowEstimate = dyn Fn(usize) -> HeightAt;
 
 /// Draws the row at an index.
 type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static>;
@@ -522,11 +526,11 @@ impl Scroller {
     }
 
     /// Approximate the height of an unvisited row without rendering it.
-    /// Called once per row when a drag first moves.
-    pub fn estimate_heights(
-        mut self,
-        estimate: impl Fn(usize, Pixels) -> Pixels + 'static,
-    ) -> Self {
+    /// `estimate` reads the row at an index and gives what tells its height at
+    /// a width. It reads each row once as a drag first moves, and in a list
+    /// that holds the end of a whole, once until the row changes. What it
+    /// gives is asked at every new width, so it has to be quick.
+    pub fn estimate_heights(mut self, estimate: impl Fn(usize) -> HeightAt + 'static) -> Self {
         self.estimate = Some(Box::new(estimate));
         self
     }
@@ -692,7 +696,7 @@ mod tests {
     use gpui_kit::component::scroll::ScrollbarHandle as _;
     use gpui_kit::point;
 
-    use super::{ScrollbarMoves, Scroller, ScrollerState, reading_row};
+    use super::{HeightAt, ScrollbarMoves, Scroller, ScrollerState, reading_row};
 
     #[test]
     fn the_row_read_is_the_first_past_the_line_below_the_top() {
@@ -763,9 +767,9 @@ mod tests {
                     )
             });
             let list = match self.hint {
-                Some(hint) => {
-                    list.estimate_heights(move |index, _| if index == 90 { hint } else { height })
-                }
+                Some(hint) => list.estimate_heights(move |index| {
+                    Box::new(move |_| if index == 90 { hint } else { height })
+                }),
                 None => list,
             };
             div()
@@ -1152,7 +1156,7 @@ mod tests {
             top: px(500.),
             max: px(500.),
         };
-        let (width, estimate) = (px(600.), |_, _| px(100.));
+        let (width, estimate) = (px(600.), |_| Box::new(|_| px(100.)) as HeightAt);
         let drag = Drag::new(&handle.list, thumb, 0, width, Some(&estimate), &mut height);
         drag.seek(&handle.list, px(50.), 0, px(8.), &mut height);
         assert_eq!(measured.len(), 2);

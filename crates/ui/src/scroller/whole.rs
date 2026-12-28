@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use gpui_kit::{Pixels, px};
 
-use super::RowEstimate;
+use super::{HeightAt, RowEstimate};
 
 /// What a row counts for in a list that estimates none.
 const HEIGHT: Pixels = px(100.);
@@ -29,7 +29,11 @@ pub(super) struct Whole {
     /// As last told: whole parts, where `above` can end amid one.
     told: usize,
     pages: Vec<Page>,
-    /// The estimated height of each row, once it is asked for.
+    /// What tells each row's height at any width, once it is asked for. A
+    /// window's edge that is dragged brings another width every frame, and to
+    /// read every row again would hold each of them up.
+    estimates: Vec<Option<HeightAt>>,
+    /// The heights they tell at `width`.
     heights: Vec<Option<Pixels>>,
     width: Pixels,
     /// The rows a splice put at the start and those it put at the end, until
@@ -45,6 +49,7 @@ impl Whole {
             above: above as f32,
             told: above,
             pages: vec![Page { rows, parts: 0. }],
+            estimates: (0..rows).map(|_| None).collect(),
             heights: vec![None; rows],
             width: px(0.),
             landed: 0,
@@ -74,7 +79,9 @@ impl Whole {
         if self.pages.iter().any(|page| page.rows > 0) {
             self.pages.retain(|page| page.rows > 0);
         }
-        self.heights.splice(old, std::iter::repeat_n(None, count));
+        self.heights
+            .splice(old.clone(), std::iter::repeat_n(None, count));
+        self.estimates.splice(old, (0..count).map(|_| None));
     }
 
     /// Says how many parts there are now, once the rows changed.
@@ -144,10 +151,13 @@ impl Whole {
             self.width = width;
             self.heights.fill(None);
         }
-        for (index, height) in self.heights.iter_mut().enumerate() {
+        let rows = self.heights.iter_mut().zip(&mut self.estimates);
+        for (index, (height, at)) in rows.enumerate() {
             height.get_or_insert_with(|| {
                 estimate
-                    .map_or(HEIGHT, |estimate| estimate(index, width))
+                    .map_or(HEIGHT, |estimate| {
+                        at.get_or_insert_with(|| estimate(index))(width)
+                    })
                     .max(px(1.))
             });
         }
@@ -155,6 +165,7 @@ impl Whole {
 
     /// Asks for the heights in `rows` again, which changed.
     pub(super) fn forget(&mut self, rows: Range<usize>) {
+        self.estimates[rows.clone()].fill_with(|| None);
         self.heights[rows].fill(None);
     }
 
@@ -238,7 +249,10 @@ impl Whole {
 
 #[cfg(test)]
 mod tests {
-    use super::{Whole, px};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use super::{HeightAt, Pixels, Whole, px};
 
     /// Rows of uneven heights, by the number each has from the end.
     fn whole(rows: usize, above: usize, held: usize) -> Whole {
@@ -249,7 +263,10 @@ mod tests {
 
     fn estimate(whole: &mut Whole) {
         let rows = whole.heights.len();
-        let high = move |row: usize, _| px([60., 900., 60., 200.][(rows - row) % 4]);
+        let high = move |row: usize| {
+            let height = px([60., 900., 60., 200.][(rows - row) % 4]);
+            Box::new(move |_| height) as HeightAt
+        };
         whole.estimate(px(600.), Some(&high));
     }
 
@@ -325,6 +342,27 @@ mod tests {
         assert!(whole.place(0, 0.) == 0. && whole.place(5, 0.) == 0.);
         assert_eq!(whole.find(0.), Some((5, 0.)));
         assert!(near(whole.total(), 2.));
+    }
+
+    #[test]
+    fn a_new_width_reads_no_row_again() {
+        let read = Rc::new(Cell::new(0));
+        let reads = read.clone();
+        let high = move |row: usize| {
+            reads.set(reads.get() + 1);
+            Box::new(move |width: Pixels| width * (row + 1) as f32) as HeightAt
+        };
+        let mut whole = Whole::new(20, 70, 10);
+        for width in [600., 380., 900.] {
+            whole.estimate(px(width), Some(&high));
+            assert_eq!(whole.high(3..5), px(width * 9.));
+        }
+        assert_eq!(read.get(), 20);
+        // Only those that changed or came are.
+        whole.forget(19..20);
+        whole.splice(0..0, 5);
+        whole.estimate(px(380.), Some(&high));
+        assert_eq!(read.get(), 26);
     }
 
     #[test]

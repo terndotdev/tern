@@ -35,7 +35,7 @@ impl Drag {
                 top = total + anchor.offset_in_item;
                 height(index)
             } else if let Some(estimate) = estimate {
-                estimate(index, width)
+                estimate(index)(width)
             } else if (start..start + 16).contains(&index) {
                 height(index)
             } else {
