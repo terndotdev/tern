@@ -335,19 +335,30 @@ fn sweeps_at_once_start_an_occurrence_once() {
         assert!(skipped(&engine, "t").is_empty());
         assert_eq!(fake.called("ask"), 1);
 
-        // The clock is set back, and the schedule turned off and on: 10:00 comes again.
-        clock.set("2026-12-20T09:00:00Z");
-        for enabled in [false, true] {
-            engine.switch_trigger("t", enabled).await.unwrap();
+        // The clock is set back, and the schedule turned off and on: 10:00 comes again. Its run
+        // does not, also once a person deleted it.
+        for left in [1, 0] {
+            if left == 0 {
+                let run = trigger(&engine, "t").last_run.unwrap().run_id;
+                engine.store.delete_run(&run).unwrap();
+            }
+            clock.set("2026-12-20T09:00:00Z");
+            for enabled in [false, true] {
+                engine.switch_trigger("t", enabled).await.unwrap();
+            }
+            clock.advance(HOUR);
+            sweep(&engine).await;
+            assert_eq!(started_for(&engine, "t").len(), left);
+            assert!(skipped(&engine, "t").is_empty());
+            assert_eq!(
+                next(&engine, "t").as_deref(),
+                Some("2026-12-20T11:00:00.000Z")
+            );
         }
+        // The next one starts as ever.
         clock.advance(HOUR);
         sweep(&engine).await;
-        assert_eq!(started_for(&engine, "t").len(), 1);
-        assert!(skipped(&engine, "t").is_empty());
-        assert_eq!(
-            next(&engine, "t").as_deref(),
-            Some("2026-12-20T11:00:00.000Z")
-        );
+        assert_eq!(started_for(&engine, "t"), ["2026-12-20T11:00:00.000Z"]);
     });
 }
 

@@ -2,6 +2,8 @@
 //! person approved, whatever restarts come between. Whom the server trusts, and what a label does,
 //! is tested where that is decided (`tern_server_workflow_model::github`).
 
+use std::sync::atomic::AtomicBool;
+
 use tern_server_workflow_model::github::{
     Boxed, Event, Filter, GitHub, History, Item, Unread, Updated,
 };
@@ -38,6 +40,8 @@ fn triage() -> Value {
 /// The repository `acme/demo` of the project `p`, which `owner` alone can write to.
 #[derive(Default)]
 struct Hub {
+    /// Whether the project has another repository now.
+    moved: AtomicBool,
     items: Mutex<Vec<Item>>,
     fails: Mutex<Option<Unread>>,
     asked: AtomicUsize,
@@ -75,7 +79,9 @@ impl Hub {
 
 impl GitHub for Hub {
     fn repository<'a>(&'a self, project: &'a str) -> Boxed<'a, Option<String>> {
-        Box::pin(async move { (project == "p").then(|| "acme/demo".to_owned()) })
+        let moved = self.moved.load(Ordering::SeqCst);
+        let repository = if moved { "acme/moved" } else { "acme/demo" };
+        Box::pin(async move { (project == "p").then(|| repository.to_owned()) })
     }
 
     fn updated<'a>(
@@ -246,6 +252,39 @@ fn each_issue_starts_one_run_whatever_happens_to_it_and_to_the_server() {
         hub.updates(3, clock.now());
         look(&engine, &clock).await;
         assert_eq!(runs(&engine).len(), 2);
+        assert_eq!(skips(&engine), []);
+    });
+}
+
+#[test]
+fn an_issue_whose_run_a_person_deleted_starts_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hub, fake, clock) = (Arc::new(Hub::default()), Fake::new(), TestClock::new());
+    github_life(dir.path(), &hub, &fake, &clock, async |engine| {
+        project(&engine).await;
+        define(&engine, triage(), true).await;
+        saved(&engine, watching(WORKFLOW)).await;
+        clock.advance(MINUTE);
+        hub.opens(1, "owner", clock.now());
+        look(&engine, &clock).await;
+        let run = trigger(&engine).last_run.unwrap().run_id;
+        engine.store.delete_run(&run).unwrap();
+
+        // The project has another repository for a while, so the trigger no longer knows what it
+        // started.
+        for moved in [true, false] {
+            hub.moved.store(moved, Ordering::SeqCst);
+            let version = trigger(&engine).version;
+            let again = engine.save_trigger("t", Some(version), watching(WORKFLOW));
+            again.await.unwrap();
+        }
+        clock.advance(MINUTE);
+        hub.items.lock().unwrap().clear();
+        hub.opens(1, "owner", clock.now());
+        hub.opens(2, "owner", clock.now());
+        look(&engine, &clock).await;
+        look(&engine, &clock).await;
+        assert_eq!(runs(&engine), ["acme/demo#2"]);
         assert_eq!(skips(&engine), []);
     });
 }

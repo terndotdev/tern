@@ -615,6 +615,7 @@ impl From<StoreError> for WorkflowRequestError {
             }
             StoreError::Ended { .. } => WorkflowErrorReason::Ended,
             StoreError::Unfinished(_)
+            | StoreError::Deleted(_)
             | StoreError::StepCompleted { .. }
             | StoreError::StaleAttempt { .. } => WorkflowErrorReason::Invalid,
             // What the database said, and what a record holds, is for the server's log.
