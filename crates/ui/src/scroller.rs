@@ -124,14 +124,15 @@ impl ScrollerState {
     }
 
     /// Whether a scroll calls for one more page. Ask only when no page
-    /// is in flight, so a burst of wheel events consumes one request.
+    /// is in flight, so a burst of wheel events makes one request. Observers
+    /// hear when to ask again after a page that landed was laid out.
     pub fn take_older_request(&self) -> bool {
         if self.falls_short {
             return true;
         }
         let distance = -self.list_state.scroll_px_offset_for_scrollbar().y;
         let near = !self.is_following_tail() && distance <= self.viewport().size.height * 2.;
-        self.scrollbar.borrow_mut().paging.take_request(near)
+        self.scrollbar.borrow_mut().take_request(near)
     }
 
     /// Stop an outstanding gesture when its conversation goes away.
@@ -978,6 +979,11 @@ mod tests {
             s.scroll_by(px(-500.), cx);
             assert!(s.logical_scroll_top().item_ix > 3);
             assert!(s.take_older_request());
+            // It goes on calling for pages until enough is above the reader.
+            assert!(s.take_older_request());
+            s.scroll_to_item(30, cx);
+            assert!(!s.take_older_request());
+            s.scroll_to_item(3, cx);
             assert!(!s.take_older_request());
         });
     }

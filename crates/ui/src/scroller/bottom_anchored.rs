@@ -59,8 +59,7 @@ pub(super) fn bottom_anchored_list(
                         !std::mem::replace(&mut state.falls_short, true)
                     });
                     if turned {
-                        let state = state.clone();
-                        cx.defer(move |cx| state.update(cx, |_, cx| cx.notify()));
+                        tell_observers(&state, cx);
                     }
                 }
             }
@@ -121,11 +120,19 @@ pub(super) fn bottom_anchored_list(
             let origin = bounds.origin + point(px(0.), inset);
             let size = size(list_width, bounds.size.height - inset);
             list.prepaint_as_root(origin, size.into(), window, cx);
-            scrollbar.after_layout(bounds.size.width, window, cx);
+            if scrollbar.after_layout(bounds.size.width, window, cx) {
+                tell_observers(&state, cx);
+            }
             list
         },
         |_, mut list, window, cx| list.paint(window, cx),
     )
     .size_full()
     .min_h_0()
+}
+
+/// Tells the observers of `state` what a layout found, after the frame.
+fn tell_observers(state: &Entity<ScrollerState>, cx: &mut App) {
+    let state = state.clone();
+    cx.defer(move |cx| state.update(cx, |_, cx| cx.notify()));
 }

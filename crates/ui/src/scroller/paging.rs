@@ -1,4 +1,5 @@
 //! Demand for older rows comes from an input, never a layout alone.
+//! A wheel's lasts until enough rows are above the reader.
 //! A fast upward drag can get a few pages ahead. Only holding the
 //! top of the track moves the reader into those rows without more input.
 
@@ -69,10 +70,13 @@ impl Paging {
     }
 
     pub(super) fn take_request(&mut self, near: bool) -> bool {
-        let approaching = std::mem::take(&mut self.approaching);
         if self.motion.is_none() {
-            return approaching && near;
+            // A page too low to take the reader away from the top brings
+            // the next, whether or not the wheel went on meanwhile.
+            self.approaching &= near;
+            return self.approaching;
         }
+        let approaching = std::mem::take(&mut self.approaching);
         if approaching && near {
             self.pages = self.pages.max(1);
         }

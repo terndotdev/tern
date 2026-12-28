@@ -67,6 +67,8 @@ pub(super) struct Position {
     drag: Option<Drag>,
     first: usize,
     seed: bool,
+    /// Whether a request for an older page waits for `seed`.
+    waiting: bool,
     reset: bool,
     keep_thumb: bool,
 }
@@ -99,6 +101,15 @@ impl Position {
             && self.thumb.top < self.thumb.max;
         self.seed |= new_page;
         self.reset = true;
+    }
+
+    /// Whether to ask for an older page now. The rows of a page that just
+    /// landed count for nothing above the reader until a layout gives them
+    /// room, so the wheel's request waits for it. A drag has its own limit.
+    pub(super) fn take_request(&mut self, near: bool) -> bool {
+        let wanted = self.paging.take_request(near);
+        self.waiting = wanted && self.seed && !self.dragging;
+        wanted && !self.waiting
     }
 }
 
@@ -214,8 +225,9 @@ impl ScrollbarMoves {
         }
     }
 
-    /// `width` is the rows' own, as in `before_layout`.
-    pub(super) fn after_layout(&self, width: Pixels, window: &mut Window, cx: &mut App) {
+    /// `width` is the rows' own, as in `before_layout`. Returns whether a
+    /// request for an older page waited for this layout.
+    pub(super) fn after_layout(&self, width: Pixels, window: &mut Window, cx: &mut App) -> bool {
         let mut p = self.position.borrow_mut();
         let size = size(width, self.list.viewport_bounds().size.height);
         p.list = Range::of(&self.list);
@@ -239,6 +251,7 @@ impl ScrollbarMoves {
             p.thumb = p.list.at_tail(size.height);
             p.reset = false;
         }
+        !p.seed && std::mem::take(&mut p.waiting)
     }
 }
 

@@ -199,6 +199,77 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
     }
     assert_eq!(top(cx), 0);
     assert_eq!(*asked.borrow(), ["c1"]);
+    // The events that went on meanwhile ask for no page after it.
+    let older = page(prompts("older", 0..20, 8), Some("c2"));
+    answer(&view, "c1", Ok(older), cx);
+    assert_eq!(*asked.borrow(), ["c1"]);
+}
+
+#[gpui_kit::test]
+fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContext) {
+    let (view, asked, _subscription, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
+    let scroller = view.read_with(cx, |view, _| view.scroller().clone());
+    let up = |distance: f32, cx: &mut VisualTestContext| {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    };
+    let jump = |row: usize, cx: &mut VisualTestContext| {
+        scroller.update(cx, |state, cx| state.scroll_to_item(row, cx));
+        cx.run_until_parked();
+    };
+    // The row at the top of the view, counted from the newest, and its place.
+    let reading = |cx: &mut VisualTestContext| {
+        scroller.read_with(cx, |state, _| {
+            let row = state.logical_scroll_top().item_ix;
+            let bounds = state.item_bounds(row).unwrap();
+            (state.item_count() - row, bounds.top())
+        })
+    };
+
+    // A flick that goes on while the page is on its way.
+    while asked.borrow().is_empty() {
+        up(100., cx);
+    }
+    for _ in 0..5 {
+        up(100., cx);
+    }
+    let place = reading(cx);
+    let tall = page(prompts("tall", 0..20, 8), Some("c2"));
+    answer(&view, "c1", Ok(tall), cx);
+    assert_eq!(*asked.borrow(), ["c1"]);
+    assert_eq!(reading(cx), place);
+
+    // A jump near the top asks for nothing, and the least scroll there does.
+    jump(2, cx);
+    assert_eq!(asked.borrow().len(), 1);
+    up(1., cx);
+    assert_eq!(*asked.borrow(), ["c1", "c2"]);
+    // Pages of one low row follow each other with no more scrolling, until
+    // the reader is two screens from the top.
+    let place = reading(cx);
+    let mut landed = 1;
+    while asked.borrow().len() > landed {
+        landed += 1;
+        let (cursor, next) = (format!("c{landed}"), format!("c{}", landed + 1));
+        let low = page(prompts(&cursor, 0..1, 0), Some(&next));
+        answer(&view, &cursor, Ok(low), cx);
+        assert!(asked.borrow().len() <= landed + 1);
+        assert_eq!(reading(cx), place);
+    }
+    assert!((4..20).contains(&landed), "{landed} pages");
+
+    // A reader who left the top meanwhile needs no page after the one asked.
+    jump(2, cx);
+    up(1., cx);
+    assert_eq!(asked.borrow().len(), landed + 1);
+    scroller.update(cx, |state, cx| state.scroll_to_end(cx));
+    let low = page(prompts("last", 0..1, 0), Some("next"));
+    answer(&view, &format!("c{}", landed + 1), Ok(low), cx);
+    assert_eq!(asked.borrow().len(), landed + 1);
 }
 
 #[gpui_kit::test]
