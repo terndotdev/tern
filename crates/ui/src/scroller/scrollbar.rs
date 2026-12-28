@@ -132,6 +132,7 @@ pub(super) struct ScrollbarMoves {
     pub(super) list: ListState,
     position: Rc<RefCell<Position>>,
     pub(super) moved: Rc<Cell<bool>>,
+    scrolls: Rc<Cell<usize>>,
 }
 
 impl ScrollbarMoves {
@@ -140,7 +141,13 @@ impl ScrollbarMoves {
             list: state.list_state.clone(),
             position: state.scrollbar.clone(),
             moved: state.scrollbar_moved.clone(),
+            scrolls: state.scrolls.clone(),
         }
+    }
+
+    fn scrolled(&self) {
+        self.moved.set(true);
+        self.scrolls.set(self.scrolls.get() + 1);
     }
 
     pub(super) fn advance(&self, state: &Entity<ScrollerState>, window: &mut Window, cx: &mut App) {
@@ -176,7 +183,7 @@ impl ScrollbarMoves {
                 item_ix: 0,
                 offset_in_item: px(0.),
             });
-            self.moved.set(true);
+            self.scrolled();
         }
     }
 
@@ -298,7 +305,7 @@ impl ScrollbarHandle for ScrollbarMoves {
         }
         p.pending.get_or_insert(from);
         p.thumb.top = top;
-        self.moved.set(true);
+        self.scrolled();
     }
 
     fn content_size(&self) -> Size<Pixels> {
