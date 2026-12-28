@@ -345,7 +345,7 @@ pub static SHORTCUTS: [Shortcut; 85] = [
         Some(RENAME_KEY),
         Some(workspace::RENAME_CONTEXT),
         RenameThread,
-        |locale l| tern_sidebar_view::text::text(l).rename_selected_thread
+        |locale l| tern_sidebar_view::text::text(l).rename_selected
     ),
     shortcut!(
         Threads,
