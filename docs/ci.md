@@ -91,7 +91,7 @@ Each job says what it guarantees once it passes. Its name starts with the platfo
 - **package** (`.github/workflows/ci-windows-package.yml`), not part of `check`: a release build of tern for Windows with the packed adapter, as a folder to try on a PC ([Windows](windows.md)). Neither program needs a Visual C++ runtime DLL, and `tern.exe`, started from a folder with a space and Hangul in its path on a scratch profile, starts its server, keeps its files in `%LOCALAPPDATA%\tern`, and takes the server down with it (`scripts/smoke-windows.py`). A release build takes much longer than the jobs `check` waits for, so it runs by hand on a branch, and by itself only when a pull request changes how the folder or installer is made. The same job builds and tests two installer versions and keeps them in a separate test artifact for 14 days.
 - **check**: the required status above.
 
-Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
+Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`. When the crates include the app, `clippy` checks it twice ([The app's second check](#the-apps-second-check)).
 
 `common-bridge` also loads the packaged web build through `tern-server`'s HTTP
 listener. It packs that build in a temporary folder behind a symlink, as macOS's
@@ -100,6 +100,24 @@ macOS release smoke reads the client from the app bundle, and the Linux smoke
 reads it from each installed package. These checks open the entry, load its
 scripts and styles, follow an SPA route, and check that the descriptor, auth, API
 and WebSocket routes keep their responses.
+
+## The app's second check
+
+rustc says nothing of a `pub` item of a library that no other crate uses. `tern-state` holds what the window knows ([Window state](state.md)), and there an input nobody sends or a method nobody calls is a mistake. So the app is checked twice:
+
+- **As it ships**, with its default feature `split`: `tern-state` is a crate, and an edit to it rebuilds only that crate and the app.
+- **With `--no-default-features`:** `crates/app/src/main.rs` takes the source of `tern-state` as a private module, `state`. There rustc reports what nobody uses of it, and `-D warnings` fails.
+
+`scripts/ci-rust.sh clippy` runs the second right after the first whenever the crates it is given include `tern`, on Linux, macOS and Windows, and `scripts/verify` does so before a push. A change to `tern-state` selects `tern`, which uses it.
+
+What this asks of the code:
+
+- `crates/app` says `crate::state::...`, never `tern_state`.
+- Paths inside `crates/state` start with `super::`, not `crate::`, and what it depends on is in the `Cargo.toml` of `crates/app` too.
+- A public item of `tern-state` takes `#[allow]`, not `#[expect]`: a lint that fires in one of the two checks leaves `#[expect]` unfulfilled in the other.
+- What only one system uses is reported on the others. Put it behind the same `cfg` as its caller.
+
+The second check names the same crates and targets as the first and only turns the default features off, which no crate but the app has. So Cargo finds everything else built and checks the app alone again, which takes 8 to 10 seconds on an M-series Mac. Naming only the app, or leaving out the tests, makes Cargo choose other features for what the app uses and check 42 to 55 more crates, in 16 to 59 seconds. The tests hide nothing, since Cargo checks the app without them too. Each build keeps its own files in the target folder, so neither makes the other start over.
 
 ## The wire schema
 

@@ -6,7 +6,9 @@ the staged, unstaged and untracked files. Each file belongs to the crate whose
 folder holds it.
 
   Stage 0  rustfmt on the changed .rs files, which it formats in place, then
-           clippy on the changed crates.
+           clippy on the changed crates, and once more for the app with
+           tern-state built as a module of it (docs/ci.md, "The app's second
+           check"). So a change to tern-state is one to the app too.
   Stage 1  the changed crates' tests, on a scratch HOME with TERN_KEYCHAIN=off
            and without the variables that lead to a person's own accounts. They
            run with cargo-nextest, or with `cargo test` when it is missing.
@@ -70,6 +72,10 @@ PRIVATE = {
     "XDG_STATE_HOME",
 }
 KEPT = {"TERN_NODE"}
+
+APP = "tern"
+# Built into the app as a module by the app's second check.
+STATE = "tern-state"
 
 
 class Problem(Exception):
@@ -364,10 +370,12 @@ def lint(files, changed, notes):
             notes.append(f"rustfmt changed {os.path.relpath(path, ROOT)}; commit it")
         if not passed:
             return False
-    return build(
-        [cargo(), "clippy", *packages(changed), "--all-targets", "--locked"]
-        + ["--", "-D", "warnings"]
-    )
+    command = [cargo(), "clippy", *packages(changed)]
+    options = ["--all-targets", "--locked", "--", "-D", "warnings"]
+    if not build([*command, *options]):
+        return False
+    # Only the app has default features, so nothing else is built again.
+    return APP not in changed or build([*command, "--no-default-features", *options])
 
 
 def test(changed, nextest):
@@ -470,7 +478,10 @@ def verify(base_ref):
     }
     owned = [path for path in files if owners[path]]
     others = [path for path in files if not owners[path]]
-    changed = sorted({owners[path] for path in owned})
+    changed = {owners[path] for path in owned}
+    if STATE in changed:
+        changed.add(APP)
+    changed = sorted(changed)
     sources = [
         path for path in owned if path.endswith(".rs") and os.path.isfile(os.path.join(ROOT, path))
     ]
