@@ -10,8 +10,9 @@ use gpui_kit::*;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::{self, Entry, EntryId};
 use tern_scheduled::workflows::older::Older;
+use tern_scheduled::workflows::sidebar::SidebarRun;
 use tern_scheduled::workflows::state::{Standing, Workflows};
-use tern_scheduled::workflows::{Failure, Filter, Listed};
+use tern_scheduled::workflows::{Failure, Filter};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
 
 use super::menus::{self, Press};
@@ -57,7 +58,7 @@ pub(super) fn state(
     if is_on_its_way(workflows, graphs) {
         return loading();
     }
-    if !entries::list(workflows, graphs, Filter::All).is_empty() {
+    if !entries::is_empty(workflows, graphs) {
         return None;
     }
     let words = coordination::text::t(cx);
@@ -243,7 +244,7 @@ pub(super) fn notice(
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
     let graphs = app.coordination(cx);
-    let lists = !entries::list(workflows, graphs, Filter::All).is_empty();
+    let lists = !entries::is_empty(workflows, graphs);
     let is_stale = workflows.is_stale() || (lists && *workflows.standing() != Standing::Loaded);
     let graphs = graphs.filter(|graphs| lists && !graphs.is_on_its_way());
     let text = t(cx);
@@ -401,11 +402,11 @@ impl Row {
 }
 
 /// The row of a run.
-fn run_row(workflows: &Workflows, listed: &Listed, cx: &App) -> Row {
+fn run_row(workflows: &Workflows, of: &SidebarRun, cx: &App) -> Row {
     let text = t(cx);
+    let (listed, state) = (&of.listed, of.state());
     let run = listed.run;
     let names = names(&run.workflow, cx);
-    let state = listed.state();
     let at = match run.current_steps.is_empty() {
         // Once it ended it says why, in as many lines as it takes.
         true => {
@@ -447,7 +448,7 @@ impl WorkflowsPage {
         let app = self.app.clone();
         let graphs = app.coordination(cx);
         let filter = self.filter.unwrap_or(Filter::All);
-        let entries = entries::list(workflows, graphs, filter);
+        let entries = entries::list(workflows, graphs, &[], filter);
         let open = open_entry(workflows, graphs);
         let keys = entries.iter().map(Entry::id).collect();
         let focuses = self
@@ -458,7 +459,7 @@ impl WorkflowsPage {
             .zip(focuses)
             .map(|(entry, focus)| {
                 let row = match entry {
-                    Entry::Run(listed) => run_row(workflows, listed, cx),
+                    Entry::Run(run) => run_row(workflows, run, cx),
                     Entry::Graph(graph) => coordination::row(graph, cx),
                 };
                 let id = entry.id();

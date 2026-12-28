@@ -492,22 +492,6 @@ impl Workflows {
         listed.into_iter().map(|(_, listed)| listed).collect()
     }
 
-    /// The filter a list opens with, as upstream's: what needs a person, else
-    /// what is under way, else every run. With a run open, the first of those
-    /// that shows it.
-    pub fn opening_filter(&self) -> Filter {
-        let opening = |filter: &Filter| match &self.open {
-            Some(open) => self
-                .listed(&open.id)
-                .is_some_and(|listed| filter.shows(listed.group())),
-            None => !self.list(*filter).is_empty(),
-        };
-        [Filter::NeedsYou, Filter::Running]
-            .into_iter()
-            .find(opening)
-            .unwrap_or(Filter::All)
-    }
-
     /// The questions still open on all runs, the first asked first.
     pub fn questions(&self) -> impl Iterator<Item = &WorkflowQuestion> {
         self.runs
