@@ -110,6 +110,11 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
+    /// An asynchronous host can refuse the change, including a return
+    /// to the tab's own size. Other hosts apply it during layout.
+    fn viewport_ready(&self) -> Result<bool, &'static str> {
+        Ok(true)
+    }
     /// Sends the wheel over the page where `wheel` says, to the page or to
     /// what the page is in ([`crate::wheel`]), or all of it to the page without
     /// one. A web view that takes the wheel from the system reports what is

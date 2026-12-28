@@ -349,19 +349,8 @@ impl WindowsWebView {
             surface.place(frame, self.visible);
             return;
         }
-        let visible = self.visible && !frame.is_empty();
-        if !self.viewport.place(&self.native, visible) {
-            return;
-        }
-        let _ = self.native().set_bounds(wry::Rect {
-            position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
-            size: wry::dpi::LogicalSize::new(
-                f64::from(frame.width.max(0.)),
-                f64::from(frame.height.max(0.)),
-            )
-            .into(),
-        });
-        let _ = self.native().set_visible(visible);
+        self.viewport
+            .place(&self.native, frame, self.visible && !frame.is_empty());
     }
 
     fn page(&self) -> ICoreWebView2 {
@@ -374,6 +363,7 @@ impl WindowsWebView {
         }
         let child = self.native().raw();
         if covered {
+            self.viewport.defer_focus(false);
             let _ = child.focus_parent();
         }
         // SAFETY: Wry owns this child HWND on the calling UI thread.
@@ -733,12 +723,13 @@ impl WebView for WindowsWebView {
     }
 
     fn focus(&mut self) {
-        if !self.state.covered.get() {
+        if !self.state.covered.get() && !self.viewport.defer_focus(true) {
             let _ = self.native().raw().focus();
         }
     }
 
     fn blur(&mut self) {
+        self.viewport.defer_focus(false);
         let _ = self.native().raw().focus_parent();
     }
 
@@ -749,6 +740,10 @@ impl WebView for WindowsWebView {
             let _ = self.native().set_zoom(scale);
             self.viewport.resize(&self.native, size);
         }
+    }
+
+    fn viewport_ready(&self) -> Result<bool, &'static str> {
+        self.viewport.ready()
     }
 
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {

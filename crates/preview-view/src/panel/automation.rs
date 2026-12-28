@@ -172,11 +172,31 @@ impl PreviewPanel {
         self.set_viewport(viewport, cx);
         // Even a blank tab must have a working host to keep the setting.
         let ready = wait_for_host(readiness, deadline, cx);
-        if blank {
-            return ready;
-        }
         cx.spawn(async move |this, cx| {
             ready.await?;
+            loop {
+                let applied = this
+                    .read_with(cx, |this, _| {
+                        if this.viewport.size() != size {
+                            return Err("The tab was given another size.");
+                        }
+                        this.session.borrow().viewport_ready()
+                    })
+                    .map_err(|_| CLOSED)??;
+                if applied {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(
+                        "The browser did not confirm the viewport change in time.".to_owned()
+                    );
+                }
+                cx.background_executor().timer(POLL.min(remaining)).await;
+            }
+            if blank {
+                return Ok(());
+            }
             let Some((width, height)) = size else {
                 // The tab gives the page its room with the next frame.
                 cx.background_executor().timer(POLL).await;
@@ -357,7 +377,7 @@ impl PreviewPanel {
         // At once, since a tab that does not show draws no frame that would.
         let size = self.viewport.size();
         let scale = size.map_or(1., |size| f64::from(fit(size, self.pane.get())));
-        self.session.borrow_mut().set_viewport(size, scale);
+        self.session.borrow_mut().request_viewport(size, scale);
         cx.notify();
     }
 

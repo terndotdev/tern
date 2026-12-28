@@ -483,13 +483,22 @@ impl Session {
 
     /// Gives the page a size of its own ([`WebView::set_viewport`]).
     pub fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
-        if self.viewport == (size, scale) {
-            return;
+        if self.viewport != (size, scale) {
+            self.request_viewport(size, scale);
         }
+    }
+
+    /// An explicit request can retry a rejected size. Layout passes above
+    /// only update a size or scale that changed.
+    pub fn request_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
         self.viewport = (size, scale);
         if self.readiness == Readiness::Ready {
             self.apply_viewport();
         }
+    }
+
+    pub fn viewport_ready(&self) -> Result<bool, &'static str> {
+        self.view.viewport_ready()
     }
 
     // A hidden tab gets no layout passes. Give it its own unscaled frame

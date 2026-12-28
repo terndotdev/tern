@@ -545,4 +545,38 @@ fn resizing_a_background_page_checks_the_document_without_selecting_it(cx: &mut 
     );
 }
 
+#[gpui_kit::test]
+fn a_rejected_resize_or_fill_never_reports_success_even_on_a_blank_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let (mut view, calls) = FakeWebView::new();
+    view.viewport_error = Some("The browser refused the change.");
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        PreviewPanel::with_view(Box::new(view), None, receiver, window, cx)
+    });
+    let phone = Viewport::Freeform {
+        width: 390,
+        height: 844,
+    };
+    for size in [phone.clone(), phone, Viewport::Fill, Viewport::Fill] {
+        calls.borrow_mut().clear();
+        let answer = panel.update_in(cx, |panel, _, cx| {
+            panel.agent_resize(size, Instant::now() + Duration::from_secs(1), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            pin!(answer).poll(&mut PollContext::from_waker(Waker::noop())),
+            Poll::Ready(Err("The browser refused the change.".to_owned()))
+        );
+        assert!(
+            calls
+                .borrow()
+                .iter()
+                .any(|call| call.starts_with("viewport "))
+        );
+    }
+}
+
 mod overlay;
