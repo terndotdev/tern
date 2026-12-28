@@ -132,6 +132,7 @@ mod open_in_editor;
 mod own_panel;
 mod palette;
 mod panel_agents;
+mod perf;
 mod performance;
 mod preview_agents;
 mod previews;
