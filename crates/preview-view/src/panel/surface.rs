@@ -66,7 +66,7 @@ pub(super) fn surface(panel: &PreviewPanel, cx: &Context<PreviewPanel>) -> AnyEl
                     if let Some(current) = this.overlay.as_ref().and_then(|o| o.image.as_ref())
                         && Arc::ptr_eq(current, &image)
                     {
-                        this.session.borrow_mut().set_shown(false);
+                        this.session.borrow_mut().hide_for_overlay();
                     }
                 });
             });

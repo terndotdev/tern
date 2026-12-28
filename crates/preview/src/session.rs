@@ -88,8 +88,9 @@ pub struct Session {
     readiness: Readiness,
     pending: Vec<Call>,
     frame: Option<Frame>,
-    /// The tab shows and nothing covers it.
+    /// A selected tab still gets layout passes under a menu.
     shown: bool,
+    covered: bool,
     dark: Option<bool>,
     /// Whether the page shows now, as last told to the web view.
     visible: Option<bool>,
@@ -129,6 +130,7 @@ impl Session {
             pending: Vec::new(),
             frame: None,
             shown: false,
+            covered: false,
             dark: None,
             visible: None,
             target: None,
@@ -581,10 +583,18 @@ impl Session {
         self.sync_visible();
     }
 
-    /// Whether the tab shows with nothing over it, such as a menu or a
-    /// dialog, which the page would cover.
+    /// Hide only the child under an overlay. Keep the tab's layout and
+    /// zoom until it actually leaves the screen.
+    pub fn hide_for_overlay(&mut self) {
+        self.covered = true;
+        self.sync_visible();
+    }
+
+    /// Whether the tab shows without an overlay.
     pub fn set_shown(&mut self, shown: bool) {
+        self.covered = false;
         if self.shown == shown {
+            self.sync_visible();
             return;
         }
         self.shown = shown;
@@ -680,7 +690,7 @@ impl Session {
             && self.dialog_over_child()
             && !self.view.clip_dialog(card, radius, menu)
         {
-            self.set_shown(false);
+            self.hide_for_overlay();
         }
     }
 
@@ -794,6 +804,7 @@ impl Session {
             return;
         }
         let visible = self.shown
+            && !self.covered
             && self.target.is_some()
             && self.failure.is_none()
             && !self.hides_until_first()

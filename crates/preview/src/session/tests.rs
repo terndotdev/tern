@@ -825,6 +825,11 @@ fn a_hidden_resize_leaves_the_visible_frame_and_focus_alone() {
             "visible true"
         ]
     );
+    tab.hide_for_overlay();
+    assert_eq!(tab.scale(), 0.5);
+    assert_eq!(taken(&calls), ["visible false"]);
+    tab.set_shown(true);
+    assert_eq!(taken(&calls), ["visible true"]);
     tab.set_shown(false);
     tab.set_viewport(None, 1.);
     assert_eq!(

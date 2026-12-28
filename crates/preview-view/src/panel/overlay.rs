@@ -86,7 +86,7 @@ impl PreviewPanel {
                     if let Some(overlay) = &mut this.overlay {
                         // If capture failed the overlay must still be usable.
                         if image.is_none() {
-                            this.session.borrow_mut().set_shown(false);
+                            this.session.borrow_mut().hide_for_overlay();
                         }
                         overlay.image = image;
                         cx.notify();
@@ -95,7 +95,7 @@ impl PreviewPanel {
             }));
         } else {
             // Do not show a view that is starting up through an open menu.
-            session.set_shown(false);
+            session.hide_for_overlay();
         }
         self.overlay = Some(overlay);
     }

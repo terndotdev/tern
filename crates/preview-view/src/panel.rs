@@ -496,7 +496,7 @@ impl PreviewPanel {
         {
             // An old document's picture must never cover its successor.
             *overlay = overlay::Overlay::default();
-            self.session.borrow_mut().set_shown(false);
+            self.session.borrow_mut().hide_for_overlay();
         }
         if event == HostEvent::Committed {
             self.watch_edits();
