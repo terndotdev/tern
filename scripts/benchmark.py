@@ -66,9 +66,12 @@ Problem = seed_target.Problem
 
 # The shape of what a target prints and of what this script keeps.
 FORMAT = 1
-# Times in nanoseconds, and memory, whose workloads say which measure of it.
-UNITS = ("ns", "bytes")
-# The counts the table divides the time by, with the heading of each.
+# Times in nanoseconds, how often memory was asked for, and amounts of memory, whose
+# workloads say which measure of it.
+UNITS = ("ns", "allocations", "bytes")
+# The measure of the memory a workload asked for, which the benchmarks count.
+ALLOCATED = "allocated bytes"
+# The counts the table divides a pass by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
 
 # What cargo builds for a benchmark. `script` is None for a `[[bench]]` target, which
@@ -410,8 +413,17 @@ def check(workload):
     if not isinstance(samples, list) or not samples:
         raise Invalid("it has no samples")
     for sample in samples:
-        if type(sample) not in (int, float) or not math.isfinite(sample) or sample <= 0:
+        if counted(workload):
+            if type(sample) is not int or sample < 0:
+                raise Invalid(f"a sample is {sample!r}, not a whole number from 0 up")
+        elif type(sample) not in (int, float) or not math.isfinite(sample) or sample <= 0:
             raise Invalid(f"a sample is {sample!r}, not a positive number")
+
+
+def counted(workload):
+    """Whether its samples count what the work did, which may be nothing. They differ
+    only when the work does, whatever else the machine is doing."""
+    return workload["unit"] == "allocations" or workload.get("measure") == ALLOCATED
 
 
 def check_whole(holder, field, least):
@@ -432,8 +444,31 @@ def duration(nanoseconds):
 
 
 def amount(value, unit):
-    """A time or an amount of memory as a person reads it."""
-    return duration(value) if unit == "ns" else f"{value / 1e6:.2f} MB"
+    """A time, a count or an amount of memory as a person reads it."""
+    if unit == "ns":
+        return duration(value)
+    if unit == "bytes":
+        for name, size in (("MB", 1e6), ("kB", 1e3)):
+            if value >= size:
+                return f"{value / size:.2f} {name}"
+    number = f"{value:,.0f}" if value == round(value) else f"{value:,.3f}"
+    return f"{number} B" if unit == "bytes" else number
+
+
+def title(workload):
+    """What the table of a workload's measure is called."""
+    if workload.get("measure") == ALLOCATED:
+        return "Allocated bytes"
+    return {"ns": "Time", "allocations": "Allocations", "bytes": "Memory"}[workload["unit"]]
+
+
+def varies(samples):
+    """How far apart any two counts of the same work are, or that none are."""
+    apart = max(samples) - min(samples)
+    if not apart:
+        return "none"
+    share = apart / max(samples)
+    return "varies by " + (f"{share:.1%}" if share >= 0.001 else "less than 0.1%")
 
 
 def spread(samples):
@@ -453,7 +488,7 @@ def row(benchmark, workload):
         ", ".join(f"{count:,} {name}" for name, count in counts.items()),
         amount(one_pass, unit),
         *(amount(one_pass / counts[name], unit) if counts.get(name) else "-" for name in RATES),
-        spread(workload["samples"]),
+        (varies if counted(workload) else spread)(workload["samples"]),
     ]
     return f"| {' | '.join(cells)} |"
 
@@ -466,21 +501,24 @@ def table(report):
         f"Commit {on['commit']}{changes}, {on['cpu']}, {on['os']} {on['arch']}{runner}, "
         f"{on['rustc']}."
     ]
-    if report["benchmarks"]:
-        rates = " | ".join(RATES.values())
+    # A table for each measure, so that no two units stand below each other.
+    rows = {}
+    for benchmark in report["benchmarks"]:
+        for workload in benchmark["workloads"]:
+            rows.setdefault(title(workload), []).append(row(benchmark, workload))
+    rates = " | ".join(RATES.values())
+    for heading, found in rows.items():
         lines += [
+            "",
+            f"### {heading}",
             "",
             f"| Benchmark | Workload | One pass | Median | {rates} | Spread |",
             f"| --- | --- | --- | ---: |{' ---: |' * len(RATES)} ---: |",
+            *found,
         ]
-        lines += [
-            row(benchmark, workload)
-            for benchmark in report["benchmarks"]
-            for workload in benchmark["workloads"]
-        ]
-        lines += measured(
-            workload for benchmark in report["benchmarks"] for workload in benchmark["workloads"]
-        )
+    lines += measured(
+        workload for benchmark in report["benchmarks"] for workload in benchmark["workloads"]
+    )
     if report["invalid"]:
         lines += ["", "Invalid, so these have no numbers:", ""]
         lines += [
@@ -491,8 +529,8 @@ def table(report):
 
 
 def measured(workloads):
-    """The line under a table that says what its memory is, or none without any."""
-    measures = sorted({work["measure"] for work in workloads if work.get("measure")})
+    """The line that says what the memory of processes is, or none without any."""
+    measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED})
     return ["", f"Memory is the {' and the '.join(measures)} of each process."] if measures else []
 
 

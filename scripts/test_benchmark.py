@@ -105,10 +105,24 @@ class Results(unittest.TestCase):
         self.refused(result(workload(counts={"frames": 0})), "it counts no work")
         self.refused(result(workload(counts={"frames": 1, "items": 2.5})), "items is 2.5")
 
+    def test_a_count_may_be_nothing_but_is_never_a_part(self):
+        for kind in ({"unit": "allocations"}, {"unit": "bytes", "measure": benchmark.ALLOCATED}):
+            with self.subTest(**kind):
+                nothing = result(workload(samples=[0, 0], **kind))
+                self.assertEqual(benchmark.read(json.dumps(nothing), NAME), nothing)
+                for sample in (-1, 2.5, True):
+                    self.refused(
+                        result(workload(samples=[0, sample], **kind)), f"a sample is {sample!r}"
+                    )
+
     def test_memory_says_which_measure_of_it_the_bytes_are(self):
         self.refused(result(workload(unit="bytes")), "measure is None")
+        self.refused(result(workload(unit="bytes", measure="")), "measure is ''")
         memory = result(workload(unit="bytes", measure="physical footprint"))
         self.assertEqual(benchmark.read(json.dumps(memory), NAME), memory)
+        # A process always holds some.
+        held = workload(unit="bytes", measure="physical footprint", samples=[0])
+        self.refused(result(held), "a sample is 0")
 
 
 class Programs(unittest.TestCase):
@@ -448,6 +462,44 @@ class Table(unittest.TestCase):
         self.assertIn("| 2 threads | 122.00 MB | - | - |", shown)
         self.assertIn("\n\nMemory is the footprint of each process.\n", shown)
         self.assertIn(f"- {NAME} loaded/app: it opens no thread\n", shown)
+
+    def test_counts_are_whole_and_memory_is_shown_in_the_unit_it_fits(self):
+        for value, unit, text in (
+            (0, "allocations", "0"),
+            (12_345, "allocations", "12,345"),
+            (0.1244, "allocations", "0.124"),
+            (0, "bytes", "0 B"),
+            (999, "bytes", "999 B"),
+            (12_345, "bytes", "12.35 kB"),
+            (121_000_000, "bytes", "121.00 MB"),
+        ):
+            with self.subTest(value=value, unit=unit):
+                self.assertEqual(benchmark.amount(value, unit), text)
+
+    def test_each_measure_has_a_table_of_its_own(self):
+        made = {"warm_up": 0, "passes": 1}
+        same = workload(id="a/allocations", unit="allocations", samples=[1000, 1000], **made)
+        other = workload(id="b/allocations", unit="allocations", samples=[1000, 1010], **made)
+        size = workload(
+            id="a/allocated-bytes",
+            unit="bytes",
+            measure=benchmark.ALLOCATED,
+            samples=[100_000, 100_001],
+            **made,
+        )
+        on = {"commit": "a", "uncommitted_changes": False, "cpu": "A CPU", "os": "Linux"}
+        on.update(arch="x86_64", runner_image=None, rustc="rustc 1.99.0")
+        found = result(workload(id="a"), same, size, workload(id="b"), other)
+        shown = benchmark.table({"metadata": on, "benchmarks": [found], "invalid": []})
+        _, time, allocations, allocated = shown.split("\n### ")
+        self.assertEqual((time.splitlines()[0], time.count("4.00 us")), ("Time", 2))
+        self.assertEqual(allocations.splitlines()[0], "Allocations")
+        self.assertIn("| a/allocations v1 |", allocations)
+        self.assertIn("| 1,000 | 250 | 1 | none |\n", allocations)
+        # One that does not allocate the same every time says so, however little it is.
+        self.assertIn("| 1,005 | 251.250 | 1.005 | varies by 1.0% |", allocations)
+        self.assertEqual(allocated.splitlines()[0], "Allocated bytes")
+        self.assertIn("| 100.00 kB | 25.00 kB | 100.001 B | varies by less than 0.1% |", allocated)
 
 
 if __name__ == "__main__":
