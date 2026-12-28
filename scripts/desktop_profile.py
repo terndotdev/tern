@@ -4,7 +4,7 @@ and the projects and threads of someone who has used tern.
 
 tern gets a home, a temporary folder and a PATH made here, of the person's own
 variables only those in KEPT, and a proxy that answers nothing, so it fetches nothing
-either. What still reaches the person's own is in docs/performance.md, "Isolation".
+either. What still reaches the person's own is in docs/performance.md too.
 """
 
 import contextlib

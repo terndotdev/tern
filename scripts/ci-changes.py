@@ -158,10 +158,10 @@ RULES = [
             "scripts/seed-target.py",
             "scripts/measure-loop.py",
             # Run and compare the benchmarks, which no job of ci.yml does.
-            "scripts/benchmark.py",
-            "scripts/benchmark_report.py",
             "scripts/benchmark-desktop.py",
             "scripts/desktop_*.py",
+            "scripts/benchmark.py",
+            "scripts/benchmark_report.py",
             ".claude/*",
         ),
         (LINT,),
