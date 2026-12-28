@@ -21,6 +21,11 @@ on:
         description: The build before it (A), named the same way. Empty takes the commit where the candidate left main.
         type: string
         required: false
+      desktop:
+        description: Whether to compare how tern starts and the memory it holds too, which builds tern twice and takes over an hour.
+        type: choice
+        options: [with, without, only]
+        default: with
 
 run-name: Benchmarks of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
 
@@ -91,6 +96,7 @@ jobs:
 
   compare:
     needs: revisions
+    if: inputs.desktop != 'only'
     name: ${{ matrix.system }}
     strategy:
       # A system that fails says nothing about the others.
@@ -152,6 +158,80 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: benchmarks-${{ matrix.system }}
+          path: |
+            results/
+            results.md
+          if-no-files-found: error
+
+  # How soon tern can be used and the memory it holds (docs/performance.md,
+  # "Desktop benchmarks"), which open its window. A job of its own, since it
+  # builds tern twice as it ships. No system is left out: where a runner has no
+  # display or GPU it gets a virtual one and a renderer in software, and what
+  # cannot be measured there is reported as invalid.
+  desktop:
+    needs: revisions
+    if: inputs.desktop != 'without'
+    name: ${{ matrix.system }} desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        # The images of `compare`.
+        include:
+          - system: macOS
+            image: macos-26
+            python: python3
+          - system: Linux
+            image: ubuntu-24.04
+            python: python3
+          - system: Windows
+            image: windows-2025-vs2026
+            python: python
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      TERN_CARGO_SLOTS: "0"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revisions.outputs.reference }}
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revisions.outputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      # tern's server and Claude adapter run on it, and npm packs the adapter.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Install the desktop libraries, a display and a renderer
+        if: runner.os == 'Linux'
+        run: |
+          tools/scripts/ci-gpui-packages.sh start run
+          tools/scripts/ci-gpui-packages.sh wait
+      - name: Build both and measure them by turns
+        run: ${{ matrix.python }} tools/scripts/benchmark-desktop.py --ab reference candidate --output results
+      - name: Compare them
+        if: ${{ !cancelled() }}
+        run: |
+          ${{ matrix.python }} tools/scripts/benchmark_report.py \
+            --reference results/*-reference.json --candidate results/*-candidate.json |
+            tee results.md "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmarks-desktop-${{ matrix.system }}
           path: |
             results/
             results.md

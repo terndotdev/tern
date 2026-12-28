@@ -3,6 +3,8 @@
 # Linux runners: `start` installs them in the background, so the install
 # overlaps the cache restore that follows it, and `wait` waits for it and
 # fails as the install failed. Add new desktop library dependencies to the list.
+# `start run` installs what a runner without a display and a GPU needs to open
+# the app as well.
 #
 # The install takes under a minute, but now and then a mirror takes 6 to 20
 # minutes for the same files. So a download is stopped after a limit and tried
@@ -10,11 +12,17 @@
 # install's log when every try failed, when the install stopped without saying
 # how it ended, or when it is not done after `limit` seconds.
 #
-# usage: scripts/ci-gpui-packages.sh start|wait
+# usage: scripts/ci-gpui-packages.sh start [run]
+#        scripts/ci-gpui-packages.sh wait
 set -euo pipefail
 
 packages=(pkg-config libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev
 	libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libgtk-4-dev libwebkitgtk-6.0-dev)
+# A virtual display, a window manager and a bus, and a Vulkan device in software
+# with the tool that names it, as scripts/check-linux-packages.sh installs them.
+if [[ "${2:-}" == run ]]; then
+	packages+=(xvfb xauth openbox dbus fonts-dejavu-core mesa-vulkan-drivers vulkan-tools)
+fi
 state="${RUNNER_TEMP:-/tmp}/gpui-packages"
 # GitHub's images list the mirrors apt uses here, the preferred one first.
 mirrors=/etc/apt/apt-mirrors.txt
@@ -56,7 +64,7 @@ fail() {
 
 case "${1:-}" in
 start)
-	nohup "$0" install > "$state.log" 2>&1 &
+	nohup "$0" install "${2:-}" > "$state.log" 2>&1 &
 	echo "$!" > "$state.pid"
 	;;
 install)
@@ -80,7 +88,7 @@ wait)
 	grep -E '^(Fetched|Download) ' "$state.log" || true
 	;;
 *)
-	echo "usage: $0 start|wait" >&2
+	echo "usage: $0 start [run] | wait" >&2
 	exit 2
 	;;
 esac
