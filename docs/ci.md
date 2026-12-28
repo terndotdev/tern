@@ -156,7 +156,7 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `.claude/` | common-lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `scripts/benchmark-desktop.py`, `scripts/desktop_app.py`, `scripts/desktop_profile.py`, `.claude/` | common-lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |
@@ -226,10 +226,12 @@ The optional Claude Code platform packages are never installed. The adapter runs
 ```sh
 gh workflow run ci-benchmarks.yml -f candidate=<branch>
 gh workflow run ci-benchmarks.yml -f candidate=refs/pull/<number>/head -f reference=<commit>
+gh workflow run ci-benchmarks.yml -f candidate=<branch> -f desktop=only
 ```
 
 - **candidate** is a branch, a tag, a commit or `refs/pull/<number>/head`, which is how a fork's pull request is named.
 - **reference** is named the same way. Left empty, it is the commit where the candidate left `main`, its merge base. A commit already on `main` is its own merge base, so the run warns that it compares one build with itself: name the commit before it, `<commit>^`. A comparison of a build with itself on purpose shows the noise of the runners.
+- **desktop** says whether to compare how tern starts and the memory it holds as well: `with` the other benchmarks, which it is when left alone, `without` it, or `only` it. That takes over an hour on each system, and the others a few minutes ([The desktop benchmarks](#the-desktop-benchmarks)).
 
 `revisions` turns both into commits, so every system builds the same two even when a branch moves. Then each system has a job on an image the workflow names, which does all of this on the one runner:
 
@@ -252,6 +254,18 @@ The runners share their hardware, so what a run can see depends on the system. A
 A loop added to `decode_frame` for a test was compared four times as well. The two workloads it cost about a tenth or less were called slower in 7 of 8 rows on Linux, 5 of 8 on Windows and none on macOS, and the one it about doubled in 11 of 12 over all three. So "within noise" does not say that nothing changed, least of all on macOS, where a slowdown of a tenth does not show. For a smaller one, compare the two builds [on a computer of your own](performance.md#comparing-two-builds).
 
 `scripts/test_benchmark_report.py` runs the comparison on written results, and the choice of the two commits without GitHub.
+
+### The desktop benchmarks
+
+Each system has a second job, `<system> desktop`, which measures how soon tern can be used and how much memory it holds ([Desktop benchmarks](performance.md#desktop-benchmarks)). It goes as the first one does, with `scripts/benchmark-desktop.py --ab` in place of `scripts/benchmark.py --ab`: a table in the run's summary, and the results as the artifact `benchmarks-desktop-<system>`.
+
+- **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which takes a release 25 to 40 minutes. The two share the folder their dependencies are compiled in, and each keeps its own programs, so the candidate, which comes second, builds in less time than the reference.
+- **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
+- **What it shows.** Compared are two builds on one runner, whose screen nobody sees, so the numbers say whether a change made tern slower, not how fast it is on a person's computer.
+
+A reference from before [#1213](https://github.com/terndotdev/tern/issues/1213) opens no thread when asked, so the workloads that need one are named as not compared, and the job fails with the rest of the table in place.
+
+`scripts/test_benchmark_desktop.py` runs the script on stand-ins for tern, its server and the reader of their memory.
 
 ## Tests that need Node
 
