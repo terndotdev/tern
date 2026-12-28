@@ -4,9 +4,10 @@
 //!
 //! The app is checked a second time with this file as a private module of its
 //! own, where rustc finds what nobody uses (docs/ci.md, "The app's second
-//! check"). So the paths in here start with `super::`, not `crate::`, and a
-//! public item takes `#[allow]`, not `#[expect]`: a lint that fires in only
-//! one of the two checks leaves `#[expect]` unfulfilled in the other.
+//! check"). So the paths in here start with `super::`, not `crate::`, and where
+//! a lint on a public item fires in only one of the two checks and has to be
+//! silenced, that takes `#[allow]`: the other check would leave `#[expect]`
+//! unfulfilled.
 #![deny(
     clippy::match_wildcard_for_single_variants,
     clippy::wildcard_enum_match_arm

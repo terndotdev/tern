@@ -1,3 +1,5 @@
+# crates/app has a clippy.toml of its own, which Clippy reads instead of this one.
+# Change both.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true

@@ -17,7 +17,7 @@ The rules every Rust change in tern follows, for people and agents. `CLAUDE.md` 
 
 ## Do not hide a problem
 
-- Do not silence lints with `#[allow(...)]` or `#[expect(...)]`. The only exceptions are the documented `unsafe_code` allowance, the single-lint `#[expect(..., reason = "...")]` for a proven invariant above, and `clippy::disallowed_methods` in `crates/app` as [Window state](state.md#checks-and-migration) says. Do not loosen lint or test settings, delete tests or mark them `#[ignore]`.
+- Do not silence lints with `#[allow(...)]` or `#[expect(...)]`. The only exceptions are the documented `unsafe_code` allowance, the single-lint `#[expect(..., reason = "...")]` for a proven invariant above, `clippy::disallowed_methods` in `crates/app` as [Window state](state.md#checks-and-migration) says, and a single-lint `#[allow(..., reason = "...")]` on a public item of `tern-state` when the lint fires in only one of [the app's two checks](ci.md#the-apps-second-check). Do not loosen lint or test settings, delete tests or mark them `#[ignore]`.
 - Do not delete or change existing features or a person's data unless the issue asks for it.
 
 ## What is enforced today

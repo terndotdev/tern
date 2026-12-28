@@ -114,7 +114,7 @@ What this asks of the code:
 
 - `crates/app` says `crate::state::...`, never `tern_state`.
 - Paths inside `crates/state` start with `super::`, not `crate::`, and what it depends on is in the `Cargo.toml` of `crates/app` too.
-- A public item of `tern-state` takes `#[allow]`, not `#[expect]`: a lint that fires in one of the two checks leaves `#[expect]` unfulfilled in the other.
+- A lint that fires on a public item of `tern-state` in only one of the two checks, and has to be silenced, takes `#[allow]` with its reason. `#[expect]` would be unfulfilled in the other check.
 - What only one system uses is reported on the others. Put it behind the same `cfg` as its caller.
 
 The second check names the same crates and targets as the first and only turns the default features off, which no crate but the app has. So Cargo finds everything else built and checks the app alone again, which takes 8 to 10 seconds on an M-series Mac. Naming only the app, or leaving out the tests, makes Cargo choose other features for what the app uses and check 42 to 55 more crates, in 16 to 59 seconds. The tests hide nothing, since Cargo checks the app without them too. Each build keeps its own files in the target folder, so neither makes the other start over.
