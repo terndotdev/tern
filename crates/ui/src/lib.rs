@@ -23,6 +23,7 @@ pub mod markdown_style;
 pub mod one_line;
 pub mod pictures;
 pub mod redraw;
+pub mod rename_dialog;
 pub mod resize;
 pub mod room;
 pub mod scroller;

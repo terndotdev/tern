@@ -2,14 +2,12 @@
 //! and the questions before a thread is deleted or a project is removed.
 //! The caller sends what the user chose to the server.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::*;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::*;
+use tern_ui::rename_dialog::{self, Words};
 
 use crate::text::t;
 
@@ -34,8 +32,6 @@ pub fn rename_project(
     rename(t(cx).rename_project, title, window, cx, save);
 }
 
-/// Asks for a new title in a dialog, with `title` selected, and passes what
-/// the user saves to `save`.
 fn rename(
     heading: &'static str,
     title: SharedString,
@@ -43,53 +39,14 @@ fn rename(
     cx: &mut App,
     save: impl Fn(&str, &mut App) + 'static,
 ) {
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
-    let focus = Cell::new(true);
-    let save = Rc::new(save);
-    // Return can open the dialog, from the sidebar or its menu, and also saves
-    // in it. Held a moment too long it repeats, which must not save the old
-    // title and close the dialog again, so it saves only once it was let go.
-    let held = window.last_input_was_keyboard() && !window.modifiers().modified();
-    let held = Rc::new(Cell::new(held));
-    window.open_dialog(cx, move |dialog, window, cx| {
-        if focus.replace(false) {
-            input.focus_handle(cx).focus(window, cx);
-            // Typing replaces the old title, as in other rename fields.
-            input.update(cx, |input, cx| input.select_all(window, cx));
-        }
-        let field = div()
-            .capture_key_up({
-                let held = held.clone();
-                move |_, _, _| held.set(false)
-            })
-            .child(Input::new(&input));
-        let held = held.clone();
-        let (input, save) = (input.clone(), save.clone());
-        let confirm = move |window: &mut Window, cx: &mut App| {
-            let value = input.read(cx).value();
-            save(&value, cx);
-            window.close_dialog(cx);
-        };
-        let on_button = confirm.clone();
-        tern_ui::surfaces::dialog(dialog, heading, field, cx)
-            // A plain dialog draws no buttons of its own, but Enter confirms it.
-            .on_ok(move |_, window, cx| {
-                if !held.get() {
-                    confirm(window, cx);
-                }
-                false
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(tern_ui::surfaces::dialog_cancel(t(cx).cancel))
-                    .child(
-                        Button::new("rename")
-                            .primary()
-                            .label(t(cx).save)
-                            .on_click(move |_, window, cx| on_button(window, cx)),
-                    ),
-            )
-    });
+    let t = t(cx);
+    let words = Words {
+        heading,
+        save: t.save,
+        cancel: t.cancel,
+        placeholder: SharedString::default(),
+    };
+    rename_dialog::open(words, title, window, cx, save);
 }
 
 /// Asks before the thread titled `title` is deleted, and calls `delete` when
