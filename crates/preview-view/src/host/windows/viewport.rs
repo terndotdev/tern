@@ -1,7 +1,7 @@
-//! Giving a never-shown WebView2 child bounds can make its document
-//! visible even while the controller and HWND stay hidden. Size only the
-//! page until the first presentation. From then on native bounds work
-//! even when the tab is hidden again.
+//! Changing a hidden WebView2 child's bounds can expose a never-shown
+//! document or leave a previously shown one at the first of several
+//! sizes. Use page metrics while hidden. Only place the native child
+//! once the page is back at its own size.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -27,7 +27,7 @@ enum Status {
 
 #[derive(Default)]
 pub(super) struct Viewport {
-    presented: Cell<bool>,
+    visible: Cell<bool>,
     waiting: Cell<Option<Frame>>,
     focus: Cell<bool>,
     size: Cell<Size>,
@@ -48,7 +48,7 @@ impl Viewport {
     }
 
     pub(super) fn resize(self: &Rc<Self>, view: &View, size: Size) {
-        let native = self.presented.get() || self.waiting.get().is_some();
+        let native = self.visible.get() || self.waiting.get().is_some();
         if self.request(if native { None } else { size }) {
             self.send(view);
         }
@@ -58,23 +58,22 @@ impl Viewport {
         if !visible {
             self.waiting.set(None);
             self.focus.set(false);
-            if !self.presented.get() {
-                return;
+            if self.visible.replace(false)
+                && let Some(native) = view.get()
+            {
+                let _ = native.set_visible(false);
             }
-        } else {
-            // Clear restores the bounds WebView2 had when emulation began.
-            // Applying native bounds before its reply can lose the first
-            // frame, especially if a resize is still in flight.
-            self.waiting.set(Some(frame));
-            if self.request(None) {
-                self.send(view);
-                return;
-            }
-            if self.ready() == Ok(false) {
-                return;
-            }
+            return;
         }
-        self.apply(view, frame, visible);
+        // Clear restores the bounds WebView2 had when emulation began.
+        // Applying native bounds before its reply can lose the first
+        // frame, especially if a resize is still in flight.
+        self.waiting.set(Some(frame));
+        if self.request(None) {
+            self.send(view);
+        } else if self.ready() == Ok(true) {
+            self.apply(view, frame);
+        }
     }
 
     pub(super) fn defer_focus(&self, focus: bool) -> bool {
@@ -83,10 +82,10 @@ impl Viewport {
         waiting
     }
 
-    fn apply(&self, view: &View, frame: Frame, visible: bool) {
+    fn apply(&self, view: &View, frame: Frame) {
         let Some(native) = view.get() else { return };
         self.waiting.set(None);
-        self.presented.set(true);
+        self.visible.set(true);
         let _ = native.set_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
             size: wry::dpi::LogicalSize::new(
@@ -95,8 +94,8 @@ impl Viewport {
             )
             .into(),
         });
-        let _ = native.set_visible(visible);
-        if self.focus.replace(false) && visible {
+        let _ = native.set_visible(true);
+        if self.focus.replace(false) {
             let _ = native.raw().focus();
         }
     }
@@ -123,7 +122,7 @@ impl Viewport {
             && self.waiting.get().is_some()
             && self.status.get() == Status::Pending
         {
-            // First show has no agent waiting to retry a transient failure.
+            // Showing the tab has no agent waiting to retry a transient failure.
             Status::Retrying
         } else {
             Status::Failed
@@ -139,8 +138,8 @@ impl Viewport {
         let pending = self.clone();
         let weak = Rc::downgrade(view);
         if sent.is_some() && self.original.get().is_none() {
-            // No panel layout exists yet. Remember this controller's own
-            // CSS size, not the selected tab's frame or a device preset.
+            // Remember this controller's own layout. It may be the last
+            // frame it showed, or its initial size before the first frame.
             measure(&page, move |original| {
                 let Some(view) = weak.upgrade() else { return };
                 pending.original.set(original);
@@ -196,7 +195,7 @@ impl Viewport {
         if self.finished(sent, success) {
             self.send(view);
         } else if let Some(frame) = self.waiting.take() {
-            self.apply(view, frame, true);
+            self.apply(view, frame);
         }
     }
 }
@@ -261,6 +260,34 @@ mod tests {
         assert!(tab.ready().is_err());
         assert!(tab.request(None));
         assert!(!tab.finished(None, true));
+        assert_eq!(tab.ready(), Ok(true));
+    }
+
+    #[test]
+    fn hiding_again_returns_to_page_metrics_and_fill_checks_the_last_layout() {
+        let tab = Rc::new(Viewport::default());
+        let view = View::default();
+        let frame = Frame {
+            width: 760.,
+            height: 918.,
+            ..Frame::default()
+        };
+        tab.visible.set(true);
+        tab.resize(&view, Some((390, 844)));
+        assert_eq!(tab.size.get(), None);
+        tab.place(&view, frame, false);
+        let original = Some((760, 918));
+        tab.original.set(original);
+        let first = Some((560, 700));
+        let last = Some((400, 850));
+        tab.resize(&view, first);
+        tab.resize(&view, last);
+        assert!(tab.finished(first, true));
+        assert_eq!(tab.size.get(), last);
+        assert!(!tab.finished(last, true));
+        tab.resize(&view, None);
+        assert_eq!(tab.ready(), Ok(false));
+        tab.cleared(&view, original);
         assert_eq!(tab.ready(), Ok(true));
     }
 
