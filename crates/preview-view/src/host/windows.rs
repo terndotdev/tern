@@ -4,6 +4,7 @@
 #![allow(unsafe_code)] // WebView2 interfaces are UI-thread-only and COM owns their callbacks.
 
 mod files;
+pub(crate) mod inline;
 mod keyboard;
 mod overlay;
 mod scripts;
@@ -40,6 +41,7 @@ pub(super) enum OpenError {
 }
 
 pub(super) struct WindowsWebView {
+    pub(super) raster: Option<inline::PendingPage>,
     native: Rc<OnceCell<gpui_webview::WebView>>,
     _startup: Task<()>,
     state: Rc<State>,
@@ -95,6 +97,7 @@ impl Drop for PendingDialog {
 
 struct State {
     events: HostEvents,
+    inline: Option<Rc<inline::Surface>>,
     files: files::Files,
     loading: Cell<Option<u64>>,
     requested: RefCell<Option<String>>,
@@ -113,6 +116,9 @@ impl State {
     }
 
     fn decision(&self, uri: &str, main: bool) -> Decision {
+        if self.inline.is_some() {
+            return navigation::decide_staying(uri, main);
+        }
         if files::Files::private(uri) {
             return if self.files.address(uri).is_some() {
                 Decision::Allow
@@ -167,11 +173,15 @@ impl WindowsWebView {
         window: &mut Window,
         cx: &mut App,
         events: HostEvents,
+        shows: super::Shows,
     ) -> Result<Self, OpenError> {
         if let Err(error) = wry::webview_version() {
             return Err(open_error(error));
         }
+        let native = Rc::new(OnceCell::new());
+        let (inline, raster) = inline::Surface::new(shows, &native, events.clone(), cx);
         let state = Rc::new(State {
+            inline,
             events,
             files: files::Files::default(),
             loading: Cell::new(None),
@@ -180,7 +190,6 @@ impl WindowsWebView {
             covered: Cell::new(false),
             dialog: PendingDialog::default(),
         });
-        let native = Rc::new(OnceCell::new());
         let pending = Rc::downgrade(&native);
         let ready = state.clone();
         let mut window = window.to_async(cx);
@@ -207,6 +216,12 @@ impl WindowsWebView {
             let event = match result {
                 Ok(view) => {
                     let _ = native.set(view);
+                    if let Some(surface) = &ready.inline
+                        && let Some(view) = native.get()
+                    {
+                        surface.start(&view.raw().webview());
+                        return;
+                    }
                     HostEvent::Ready
                 }
                 Err(OpenError::MissingRuntime) => HostEvent::WebView2Missing,
@@ -215,6 +230,7 @@ impl WindowsWebView {
             ready.send(event);
         });
         Ok(Self {
+            raster,
             native,
             _startup: startup,
             state,
@@ -241,6 +257,9 @@ impl WindowsWebView {
             .with_download_started_handler(|_, _| false)
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
             .with_new_window_req_handler(move |uri, features| {
+                if opening.inline.is_some() {
+                    return NewWindowResponse::Deny;
+                }
                 match opening.decision(&uri, true) {
                     Decision::Allow => {
                         // SAFETY: Wry dispatches this handler on the opener
@@ -255,10 +274,13 @@ impl WindowsWebView {
                 }
                 NewWindowResponse::Deny
             });
-        let builder = state
-            .files
-            .register(builder)
-            .map_err(|_| OpenError::Unavailable)?;
+        let builder = match &state.inline {
+            Some(surface) => surface.register(builder),
+            None => state
+                .files
+                .register(builder)
+                .map_err(|_| OpenError::Unavailable)?,
+        };
         builder.build_as_child(parent).map_err(open_error)
     }
 
@@ -284,6 +306,10 @@ impl WindowsWebView {
                 .map_err(|_| OpenError::Unavailable)?;
         }
         connect(&page, state.clone()).map_err(|_| OpenError::Unavailable)?;
+        if let Some(surface) = &state.inline {
+            surface.prepare(&page).map_err(|_| OpenError::Unavailable)?;
+            return Ok(native);
+        }
         keyboard::attach(&native.raw().controller(), window, cx)
             .map_err(|_| OpenError::Unavailable)?;
         let focused = state.clone();
@@ -316,6 +342,10 @@ impl WindowsWebView {
 
     fn place(&self) {
         let frame = self.frame;
+        if let Some(surface) = &self.state.inline {
+            surface.place(frame, self.visible);
+            return;
+        }
         let _ = self.native().set_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
             size: wry::dpi::LogicalSize::new(
@@ -353,8 +383,12 @@ impl WindowsWebView {
         world: World,
         finish: impl FnOnce(Result<String, String>) + 'static,
     ) {
+        let Some(view) = self.native.get() else {
+            finish(Err("WebView2 is not ready.".into()));
+            return;
+        };
         scripts::evaluate(
-            self.page(),
+            view.raw().webview(),
             body,
             world,
             self.state.document.clone(),
@@ -533,6 +567,10 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
         page.add_ScriptDialogOpening(
             &ScriptDialogOpeningEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
+                if dialog.inline.is_some() {
+                    // Returning without Accept or a deferral dismisses the dialog.
+                    return Ok(());
+                }
                 let mut kind = Default::default();
                 args.Kind(&mut kind)?;
                 let kind = match kind {
@@ -605,7 +643,7 @@ impl WebView for WindowsWebView {
     }
 
     fn covers(&self) -> bool {
-        true
+        self.state.inline.is_none()
     }
 
     fn cover(&mut self, picture: Option<Answer<Vec<u8>>>) {
@@ -623,7 +661,12 @@ impl WebView for WindowsWebView {
     }
 
     // WebView2's preferred color scheme belongs to the shared profile.
-    fn set_dark(&mut self, _: bool) {}
+    // Only a private page can change it without affecting other pages.
+    fn set_dark(&mut self, dark: bool) {
+        if let Some(surface) = &self.state.inline {
+            surface.set_dark(dark);
+        }
+    }
 
     fn load(&mut self, target: &Target) {
         let uri = match target {
@@ -639,7 +682,11 @@ impl WebView for WindowsWebView {
         }
     }
 
-    fn load_page(&mut self, _: &str) {}
+    fn load_page(&mut self, html: &str) {
+        if let Some(surface) = &self.state.inline {
+            surface.load(html);
+        }
+    }
 
     fn go_back(&mut self) {
         // SAFETY: Calls go to the live, UI-thread-owned view.
@@ -684,14 +731,24 @@ impl WebView for WindowsWebView {
     }
 
     fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
-        let _ = self.native().set_zoom(scale);
+        if let Some(surface) = &self.state.inline {
+            surface.zoom(scale);
+        } else {
+            let _ = self.native().set_zoom(scale);
+        }
     }
 
-    // The browser tab receives mouse input through its child HWND. Inline
-    // pages use the fallback host and never call these hooks on WebView2.
-    fn share_wheel(&mut self, _: Option<SharedWheel>) {}
+    fn share_wheel(&mut self, wheel: Option<SharedWheel>) {
+        if let Some(surface) = &self.state.inline {
+            surface.wheel.replace(wheel);
+        }
+    }
 
-    fn point(&mut self, _: Pointer) {}
+    fn point(&mut self, pointer: Pointer) {
+        if let Some(surface) = &self.state.inline {
+            surface.point(pointer);
+        }
+    }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
         self.script(script, world, move |result| {
@@ -700,10 +757,18 @@ impl WebView for WindowsWebView {
     }
 
     fn picture(&mut self, detail: Detail, answer: Answer<Screenshot>) {
-        scripts::picture(self.page(), detail, self.native().zoom(), answer);
+        if let Some(surface) = &self.state.inline {
+            surface.picture(answer);
+        } else {
+            scripts::picture(self.page(), detail, self.native().zoom(), answer);
+        }
     }
 
-    fn still(&mut self, _: Frame, answer: Answer<Still>) {
+    fn still(&mut self, part: Frame, answer: Answer<Still>) {
+        if let Some(surface) = &self.state.inline {
+            surface.still(part, answer);
+            return;
+        }
         let _ = answer.send(Err(
             "Inline rendering is unavailable in the Windows browser preview.".into(),
         ));
@@ -722,10 +787,11 @@ impl WebView for WindowsWebView {
             Edit::Paste => "paste",
             Edit::SelectAll => "selectAll",
         };
-        let _ = self
-            .native()
-            .raw()
-            .evaluate_script(&format!("document.execCommand('{command}');"));
+        if let Some(view) = self.native.get() {
+            let _ = view
+                .raw()
+                .evaluate_script(&format!("document.execCommand('{command}');"));
+        }
     }
 }
 
@@ -735,5 +801,8 @@ impl Drop for WindowsWebView {
             .document
             .set(self.state.document.get().wrapping_add(1));
         self.state.dialog.answer(false, None);
+        if let Some(surface) = &self.state.inline {
+            surface.close();
+        }
     }
 }

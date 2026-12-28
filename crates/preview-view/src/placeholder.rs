@@ -29,7 +29,7 @@ pub struct Placeholder {
     key: SharedString,
     outlined: bool,
     picture: Option<Picture>,
-    failed: Option<(SharedString, Button)>,
+    failed: Option<(SharedString, Option<Button>)>,
 }
 
 impl Placeholder {
@@ -55,9 +55,13 @@ impl Placeholder {
         self
     }
 
-    /// Says `why` the page did not load, over the button that loads it `again`.
-    pub(crate) fn failed(mut self, why: impl Into<SharedString>, again: Button) -> Self {
-        self.failed = Some((why.into(), again));
+    /// Says why the page did not load. Only offer a retry if the host can load it.
+    pub(crate) fn failed(
+        mut self,
+        why: impl Into<SharedString>,
+        again: impl Into<Option<Button>>,
+    ) -> Self {
+        self.failed = Some((why.into(), again.into()));
         self
     }
 
@@ -127,7 +131,7 @@ impl Placeholder {
     fn mark(self, cx: &App) -> AnyElement {
         let mark = v_flex().max_w_full().gap_2().items_center();
         if let Some((why, again)) = self.failed {
-            return mark.child(why).child(again).into_any_element();
+            return mark.child(why).children(again).into_any_element();
         }
         let color = cx.theme().muted_foreground;
         let spinner = Spinner::new().with_size(SPINNER).color(color);

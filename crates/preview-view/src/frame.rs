@@ -29,7 +29,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::textures::while_drawn;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{Host, PAGE_APPEARANCE, Shows};
+use crate::host::{Host, INLINE_APPEARANCE, Shows};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
 use crate::placeholder::Placeholder;
 use crate::text::t;
@@ -41,10 +41,10 @@ const SHORTEST: f32 = 80.;
 /// The most it is given. Past it the page scrolls in itself, which also stops
 /// one that grows with its frame. Under it the page never scrolls up and down
 /// in itself ([`page::scrolls`]).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 const TALLEST: f32 = 20_000.;
-#[cfg(target_os = "linux")]
-const TALLEST: f32 = crate::host::linux::MAX_SIZE as f32;
+#[cfg(any(target_os = "linux", windows))]
+const TALLEST: f32 = crate::host::raster::MAX_SIZE as f32;
 /// How far a line of the wheel goes, as GPUI's lists take it.
 const LINE: Pixels = px(20.);
 /// How long a page that was drawn waits for its web view to say it shows
@@ -160,15 +160,18 @@ enum State {
     Loading,
     Shown,
     /// Why the page shows no more, as a sentence.
-    Failed(SharedString),
+    Failed {
+        why: SharedString,
+        retry: bool,
+    },
 }
 
 pub struct PageFrame {
     view: Rc<RefCell<Box<dyn WebView>>>,
     page: Option<NativeView>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     raster: Option<(
-        crate::host::linux::Page,
+        crate::host::raster::Page,
         FocusHandle,
         Task<()>,
         [Subscription; 3],
@@ -246,7 +249,7 @@ impl PageFrame {
         cx: &mut Context<Self>,
     ) -> Self {
         // Only a page tern draws itself follows the window.
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = window;
         let follow = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
@@ -258,7 +261,7 @@ impl PageFrame {
         let this = Self {
             view: Rc::new(RefCell::new(host.web_view)),
             page: host.page,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             raster: host.raster.map(|raster| {
                 let (page, damage, subscriptions) = raster.attach(window, cx);
                 (page, cx.focus_handle(), damage, subscriptions)
@@ -329,7 +332,7 @@ impl PageFrame {
 
     /// Whether the page has the keys.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some((_, focus, ..)) = &self.raster {
             return focus.is_focused(window);
         }
@@ -359,12 +362,14 @@ impl PageFrame {
         match &frame.state {
             State::Shown => None,
             State::Loading => Some(placeholder.behind(frame.stand_in.clone())),
-            State::Failed(why) => {
-                let loads = this.clone();
-                let reload = Button::new(("page-reload", this.entity_id()))
-                    .small()
-                    .label(t(cx).reload)
-                    .on_click(move |_, _, cx| loads.update(cx, |this, cx| this.load(cx)));
+            State::Failed { why, retry } => {
+                let reload = retry.then(|| {
+                    let loads = this.clone();
+                    Button::new(("page-reload", this.entity_id()))
+                        .small()
+                        .label(t(cx).reload)
+                        .on_click(move |_, _, cx| loads.update(cx, |this, cx| this.load(cx)))
+                });
                 Some(placeholder.failed(why.clone(), reload))
             }
         }
@@ -548,7 +553,7 @@ impl PageFrame {
         self.wheel.borrow_mut().answers(false);
         let mut view = self.view.borrow_mut();
         view.share_wheel(Some(self.wheel.clone()));
-        if PAGE_APPEARANCE {
+        if INLINE_APPEARANCE {
             view.set_dark(self.theme.dark);
         }
         view.set_visible(true);
@@ -565,9 +570,9 @@ impl PageFrame {
             HostEvent::Dialog(_) => self.view.borrow_mut().answer_dialog(false, None),
             // Dropped, which tells the page that nothing was picked.
             HostEvent::Files(_) => {}
-            HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), cx),
-            HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), cx),
-            HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), cx),
+            HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), true, cx),
+            HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), false, cx),
+            HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), false, cx),
             HostEvent::Navigation(_)
             | HostEvent::NonGet
             | HostEvent::OpenElsewhere(_)
@@ -576,7 +581,7 @@ impl PageFrame {
         }
     }
 
-    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+    fn fail(&mut self, why: String, retry: bool, cx: &mut Context<Self>) {
         self.listening = None;
         self.showing.clear();
         self.press = None;
@@ -586,7 +591,10 @@ impl PageFrame {
             self.pictured(None, cx);
         }
         self.stand_in = None;
-        self.state = State::Failed(why.into());
+        self.state = State::Failed {
+            why: why.into(),
+            retry,
+        };
         cx.notify();
     }
 
@@ -751,7 +759,7 @@ impl PageFrame {
             return;
         }
         let mut view = self.view.borrow_mut();
-        if PAGE_APPEARANCE {
+        if INLINE_APPEARANCE {
             view.set_dark(self.theme.dark);
         }
         let (answer, _) = oneshot::channel();
@@ -823,8 +831,12 @@ impl PageFrame {
     }
 
     fn render_page(&self) -> Option<AnyElement> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some((page, focus, ..)) = &self.raster {
+            #[cfg(windows)]
+            if !self.paints {
+                page.stream();
+            }
             let view = self.view.clone();
             let place = move |frame| view.borrow_mut().set_frame(frame);
             return Some(page.element(place, focus.clone()));
@@ -846,7 +858,7 @@ impl Render for PageFrame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.theme();
         let frame = div().relative().w_full().h(px(self.tall() * self.zoom));
-        if matches!(self.state, State::Failed(_)) {
+        if matches!(self.state, State::Failed { .. }) {
             return frame;
         }
         let (this, pressed) = (cx.weak_entity(), self.is_pressed());

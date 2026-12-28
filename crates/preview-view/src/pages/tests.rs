@@ -228,7 +228,7 @@ fn host(web_view: FakeWebView) -> crate::host::Host {
     crate::host::Host {
         web_view: Box::new(web_view),
         page: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         raster: None,
     }
 }

@@ -137,6 +137,8 @@ struct Live {
 struct Painter {
     frame: Entity<PageFrame>,
     _told: Subscription,
+    /// Whether this web view can load another attachment without sharing storage.
+    reusable: bool,
     /// The page it pictures now, and what ends that after [`PAINTS`].
     page: Option<(SharedString, Task<()>)>,
 }
@@ -386,6 +388,13 @@ impl Pages {
             });
         });
         let painting = Some((page, late));
+        if self
+            .painter
+            .as_ref()
+            .is_some_and(|painter| !painter.reusable)
+        {
+            self.painter = None;
+        }
         match &mut self.painter {
             Some(painter) => {
                 painter.page = painting;
@@ -403,6 +412,7 @@ impl Pages {
                 self.painter = Some(Painter {
                     frame,
                     _told: told,
+                    reusable: crate::host::REUSE_PAINTER,
                     page: painting,
                 });
             }
