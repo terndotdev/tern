@@ -650,48 +650,25 @@ fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn the_marks_start_around_the_middle_and_stay_as_others_join_them(cx: &mut TestAppContext) {
+fn the_marks_stay_around_the_middle_as_others_join_them(cx: &mut TestAppContext) {
     let ask = |ids: Range<usize>| -> Vec<Value> {
         ids.map(|i| asked(i, &format!("q{i}"), "Question"))
             .collect()
     };
     let (view, cx) = view(ask(20..32), Some("page"), cx);
     cx.simulate_resize(size(px(800.), px(400.)));
-    let middle =
-        |marks: &[Bounds<Pixels>]| (marks[0].center().y + marks.last().unwrap().center().y) / 2.;
-    let opened = marks(cx);
-    assert_eq!((opened.len(), middle(&opened)), (12, px(200.)));
-
+    let place = |cx: &mut VisualTestContext| {
+        let marks = marks(cx);
+        let (first, last) = (marks[0].center().y, marks[marks.len() - 1].center().y);
+        (marks.len(), (first + last) / 2.)
+    };
+    assert_eq!(place(cx), (12, px(200.)));
     // Older history joins above them, and a new question below.
     view.update(cx, super::load_older);
     older(&view, "page", Ok((ask(12..20), Some("more"))), cx);
-    let older_too = marks(cx);
-    assert_eq!(older_too.len(), 20);
-    assert_eq!(older_too[8..], opened);
+    assert_eq!(place(cx), (20, px(200.)));
     receive(&view, ask(12..33), Some("more"), cx);
-    let asked_too = marks(cx);
-    assert_eq!(asked_too.len(), 21);
-    assert_eq!(asked_too[..20], older_too);
-
-    // They move once the ones above need more room than there is, which ends
-    // where the button over them starts.
-    view.update(cx, super::load_older);
-    older(&view, "more", Ok((ask(0..12), None)), cx);
-    let full = marks(cx);
-    assert_eq!((full.len(), full[0].top()), (33, px(31.)));
-    receive(&view, ask(0..34), None, cx);
-    assert_eq!(marks(cx)[..33], full);
-
-    // Neither a short pane nor another thread leaves them off the middle.
-    cx.simulate_resize(size(px(800.), px(200.)));
-    assert!(marks(cx).len() < 34);
-    cx.simulate_resize(size(px(800.), px(400.)));
-    assert_eq!(middle(&marks(cx)), px(200.));
-    receive(&view, ask(0..20), None, cx);
-    assert_ne!(middle(&marks(cx)), px(200.));
-    view.update(cx, |view, _| view.conversation.reset());
-    receive(&view, ask(0..12), None, cx);
-    assert_eq!(middle(&marks(cx)), px(200.));
+    assert_eq!(place(cx), (21, px(200.)));
 }
 
 #[gpui_kit::test]
@@ -703,7 +680,7 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
             view.width = width;
             view.clicked.clear();
             // The marks may still be growing from the turn before.
-            view.conversation.rail.reset();
+            view.conversation.rail.dismiss();
             cx.notify();
         });
         cx.simulate_resize(size(px(window), px(400.)));

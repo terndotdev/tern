@@ -159,7 +159,7 @@ impl Conversation {
     /// are read again.
     pub fn reset(&mut self) {
         self.thread = Thread::default();
-        self.rail.reset();
+        self.rail.dismiss();
         self.closed = None;
         self.retrying = None;
         self.expanded = Rc::default();

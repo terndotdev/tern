@@ -23,8 +23,6 @@ const STRIP: Pixels = px(28.);
 const MARK_INSET: Pixels = px(2.);
 const REST_LENGTH: f32 = 8.;
 const LONGEST: f32 = 24.;
-/// From one mark to the next, while all of them fit.
-const STEP: Pixels = px(8.);
 const GAP: Pixels = px(10.);
 const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
@@ -36,9 +34,6 @@ pub(super) struct Rail {
     /// Rebuilt on splices only, never on a scroll or a streaming text update.
     questions: Vec<usize>,
     by_id: HashMap<SharedString, usize>,
-    /// How far the first mark was from the middle of the pane's height as
-    /// the marks were drawn last. Unset, they stand around the middle.
-    top: Option<Pixels>,
     hover: Option<Hover>,
     selection: Option<Selection>,
     motion: Motion,
@@ -59,13 +54,7 @@ struct Hover {
 }
 
 impl Rail {
-    /// Has the marks of the thread that opens next around the middle.
-    pub(super) fn reset(&mut self) {
-        self.dismiss();
-        self.top = None;
-    }
-
-    fn dismiss(&mut self) {
+    pub(super) fn dismiss(&mut self) {
         self.hover = None;
         self.selection = None;
         self.motion = Motion::default();
@@ -73,7 +62,7 @@ impl Rail {
 
     pub(super) fn read(&mut self, rows: &[Row]) {
         self.questions.clear();
-        let before = std::mem::take(&mut self.by_id);
+        self.by_id.clear();
         for (index, row) in rows.iter().enumerate() {
             if let Row::Message {
                 author: Author::User,
@@ -85,14 +74,6 @@ impl Rail {
                 self.questions.push(index);
             }
         }
-        // The marks on screen stay where they are, as those of older history
-        // join above them and those of new questions below.
-        self.top = self.top.and_then(|top| {
-            before.iter().find_map(|(id, &was)| {
-                let now = *self.by_id.get(id)?;
-                Some(top + STEP * (was as f32 - now as f32))
-            })
-        });
         if self
             .hover
             .as_ref()
@@ -190,15 +171,13 @@ struct Layout {
 }
 
 impl Layout {
-    /// `gutter` is the least room at each side of the text, and `held` where
-    /// the first mark stays, from the middle of the pane's height.
+    /// `gutter` is the least room at each side of the text.
     fn new(
         area: Size<Pixels>,
         width: Option<Pixels>,
         gutter: Rems,
         rem: Pixels,
         count: usize,
-        held: Option<Pixels>,
     ) -> Option<Self> {
         let least = gutter.to_pixels(rem);
         let margin = width.map_or(least, |w| ((area.width - w) / 2.).max(least));
@@ -210,17 +189,14 @@ impl Layout {
             return None;
         }
         let marks = count.min((room / px(5.)) as usize);
-        let step = (room / marks as f32).min(STEP);
-        let half = step * marks as f32 / 2.;
-        let slack = (room / 2. - half).max(px(0.));
-        let first = held.map_or(-half, |top| top.clamp(-half - slack, slack - half));
+        let step = (room / marks as f32).min(px(8.));
         // At the narrowest a mark rests midway between the pane's side and
         // the text.
         let midway = (least - px(REST_LENGTH)) / 2. - MARK_INSET;
         let left = (margin - STRIP - GAP).max(midway);
         Some(Self {
             left,
-            top: area.height / 2. + first,
+            top: (area.height - step * marks as f32) / 2.,
             step,
             marks,
             width: STRIP.min(margin - left),
@@ -362,13 +338,10 @@ pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl I
             let conversation = view.conversation_mut();
             let rail = &mut conversation.rail;
             let count = rail.questions.len();
-            let Some(layout) = Layout::new(area.size, width, gutter, rem, count, rail.top) else {
-                rail.reset();
+            let Some(layout) = Layout::new(area.size, width, gutter, rem, count) else {
+                rail.dismiss();
                 return div();
             };
-            // Closer together, the marks fill the room and have no place of
-            // their own to keep.
-            rail.top = (layout.step == STEP).then(|| layout.top - area.size.height / 2.);
             let state = conversation.scroller.read(cx);
             let top = state.logical_scroll_top();
             rail.moved(top);
@@ -721,7 +694,7 @@ mod tests {
     fn the_rail_needs_two_questions_and_room_and_groups_without_omissions() {
         let layout = |width: f32, height: f32, gutter, count| {
             let area = size(px(width), px(height));
-            Layout::new(area, Some(px(736.)), gutter, px(16.), count, None)
+            Layout::new(area, Some(px(736.)), gutter, px(16.), count)
         };
         let area = size(px(832.), px(400.));
         assert!(layout(832., 400., GUTTER, 1).is_none());
@@ -760,7 +733,7 @@ mod tests {
         for rem in [12., 16., 20.] {
             for margin in [0., 24., 30., 47., 48., 200.] {
                 let (area, rem) = (size(px(736. + margin * 2.), px(400.)), px(rem));
-                let layout = Layout::new(area, Some(px(736.)), GUTTER, rem, 9, None).unwrap();
+                let layout = Layout::new(area, Some(px(736.)), GUTTER, rem, 9).unwrap();
                 let text = px(margin).max(GUTTER.to_pixels(rem));
                 assert!(layout.left + layout.width <= text);
                 let arrow = layout.left - button_overhang(rem);
