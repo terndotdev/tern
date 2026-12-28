@@ -47,6 +47,7 @@ def kept(samples, commit="a" * 40):
             "rustc": "rustc 1.99.0",
             "compiler_flags": "",
             "python": "3.14.0",
+            "node": "v26.13.1",
             "os": "Linux 6.8",
             "arch": "x86_64",
             "cpu": "A CPU",
@@ -225,6 +226,15 @@ class Refusals(Report):
         for run in self.candidate:
             run["metadata"]["compiler_flags"] = "RUSTFLAGS=-Ctarget-cpu=native"
         self.refused("compiler_flags is")
+
+    def test_another_node_is_not_compared_when_it_drove_the_program(self):
+        for run in self.candidate:
+            run["metadata"]["node"] = "v27.0.0"
+        # It has no part in the times of a target that Cargo runs.
+        self.assertEqual(self.report()[0], 0)
+        for run in (*self.reference, *self.candidate):
+            benchmark_of(run)["benchmark"] = "tern-server/reads"
+        self.refused("the Node that ran it is v26.13.1 in the reference's 1-reference.json and v27")
 
     def test_runs_of_two_builds_are_not_one_side(self):
         self.reference[1]["metadata"]["commit"] = "c" * 40

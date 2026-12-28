@@ -4,9 +4,9 @@ reference (A) and the candidate (B), and prints the difference as Markdown.
 
 Each side is one or more results the script kept, all of one commit. They have to
 come from one machine, and a workload is compared only with itself: the same
-versions, unit, counts, fixture and build profile (docs/performance.md,
-"Comparing two results"). What cannot be compared is named under the table with
-the reason, and has no numbers.
+versions, unit, counts, fixture and build profile, and the same Node when a
+script drove the program (docs/performance.md, "Comparing two results"). What
+cannot be compared is named under the table with the reason, and has no numbers.
 
 A time is the median of every sample of its side. The noise is how far apart the
 middle half of a side's samples is, or its runs' medians, whichever is most. A
@@ -72,6 +72,7 @@ class Run:
             self.uncommitted = kept["metadata"]["uncommitted_changes"]
             self.flags = kept["metadata"]["compiler_flags"]
             self.rustc = kept["metadata"]["rustc"]
+            self.node = kept["metadata"].get("node")
             self.measured = {found["benchmark"]: found for found in kept["benchmarks"]}
             self.invalid = {failed["benchmark"]: failed["reason"] for failed in kept["invalid"]}
         except (KeyError, TypeError) as error:
@@ -181,6 +182,9 @@ def compare(name, reference, candidate):
     results = {run: run.result(name) for run in runs}
     for field in BUILD:
         agree(runs, f"its {field}", lambda run: results[run].get(field))
+    if name in benchmark.DRIVEN:
+        # Part of every time is the script's own, and so Node's.
+        agree(runs, "the Node that ran it", lambda run: run.node)
     works = {
         run: {work["id"]: work for work in result["workloads"]} for run, result in results.items()
     }

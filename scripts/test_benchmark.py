@@ -125,13 +125,27 @@ class Programs(unittest.TestCase):
             artifact("bench", "decode", "/target/decode"),
             json.dumps({"reason": "build-finished", "success": True}),
         ]
-        program, profile = benchmark.built("\n".join(lines), "decode")
+        target = benchmark.Target("tern-protocol", "decode")
+        program, profile = benchmark.built("\n".join(lines), target)
         self.assertEqual(program, "/target/decode")
         self.assertEqual(profile, {"name": "bench", "opt_level": "3", "debug_assertions": False})
         with self.assertRaises(benchmark.Invalid):
-            benchmark.built("\n".join(lines[:3]), "decode")
+            benchmark.built("\n".join(lines[:3]), target)
 
-    def test_only_bench_targets_are_benchmarks(self):
+    def test_a_driven_program_is_the_binary_that_ships(self):
+        artifact = {
+            "reason": "compiler-artifact",
+            "target": {"kind": ["bin"], "name": "tern-server"},
+            "profile": {"opt_level": "3"},
+            "executable": "/target/release/tern-server",
+        }
+        program, profile = benchmark.built(
+            json.dumps(artifact), benchmark.DRIVEN["tern-server/reads"]
+        )
+        self.assertEqual(program, "/target/release/tern-server")
+        self.assertEqual(profile, {"name": "release", "opt_level": "3"})
+
+    def test_bench_targets_and_driven_programs_are_benchmarks(self):
         packages = [
             {
                 "name": "tern-protocol",
@@ -143,9 +157,18 @@ class Programs(unittest.TestCase):
             },
             {"name": "tern", "targets": [{"name": "tern", "kind": ["bin"]}]},
         ]
+        decode = {NAME: benchmark.Target("tern-protocol", "decode")}
+        self.assertEqual(benchmark.targets({"packages": packages}), decode)
+        # A build from before the script has the program too.
+        server = [{"name": "it", "kind": ["test"]}, {"name": "tern-server", "kind": ["bin"]}]
+        packages.append({"name": "tern-server", "targets": server})
         self.assertEqual(
-            benchmark.targets({"packages": packages}), {NAME: ("tern-protocol", "decode")}
+            benchmark.targets({"packages": packages}), {**decode, **benchmark.DRIVEN}
         )
+
+    def test_every_script_is_there(self):
+        for target in benchmark.DRIVEN.values():
+            self.assertTrue(SCRIPT.with_name(target.script[0]).is_file())
 
 
 class Environment(unittest.TestCase):
@@ -165,7 +188,7 @@ class Environment(unittest.TestCase):
             for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_TOKEN", "TERN_TOKEN"):
                 self.assertNotIn(name, env)
             self.assertEqual((env["HOME"], env["USERPROFILE"]), (scratch, scratch))
-            for name in ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"):
+            for name in ("APPDATA", "LOCALAPPDATA", "TMPDIR", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"):
                 self.assertTrue(Path(env[name]).is_dir())
                 self.assertIn(Path(scratch), Path(env[name]).parents)
             self.assertEqual(env["TERN_KEYCHAIN"], "off")
@@ -191,11 +214,15 @@ class Script(unittest.TestCase):
             return {"root": root, "target_directory": str(self.folder / "target")}
 
         def targets(metadata):
-            return {name: tuple(name.split("/")) for name in checkouts[metadata["root"]]}
+            return {
+                name: benchmark.DRIVEN.get(name) or benchmark.Target(*name.split("/"))
+                for name in checkouts[metadata["root"]]
+            }
 
-        def build(package, target, env, root):
+        def build(target, env, root):
             self.built.append((root, env.get("CARGO_TARGET_DIR")))
-            program = checkouts[root][f"{package}/{target}"]
+            name = f"{target.package}/{target.script[1] if target.script else target.name}"
+            program = checkouts[root][name]
             if program is None:
                 raise benchmark.Invalid("it did not build")
             return program, {"name": "bench"}
@@ -206,6 +233,9 @@ class Script(unittest.TestCase):
             if command[1:] == ["--bench"]:
                 command = [sys.executable, "-c", command[0]]
                 options["cwd"] = self.folder
+            elif command[2:3] == [str(SCRIPT.with_name("benchmark-server.mjs"))]:
+                # A driver's stand-in is told what its script would be.
+                command = [sys.executable, "-c", *command[3:]]
             return finish(command, *rest, **options)
 
         printed, errors = io.StringIO(), io.StringIO()
@@ -297,6 +327,13 @@ class OneCheckout(Script):
         self.assertEqual(code, 1)
         self.assertIn("did not end within 0.5 seconds", kept["invalid"][0]["reason"])
 
+    def test_a_driven_benchmark_needs_node(self):
+        driven = {"tern-server/reads": self.printing({}), NAME: self.printing(result())}
+        with mock.patch.object(benchmark, "node", lambda: None):
+            code, _, kept = self.run_script(driven)
+        self.assertEqual((code, len(kept["benchmarks"])), (1, 1))
+        self.assertIn("it needs Node", kept["invalid"][0]["reason"])
+
     def test_only_the_named_benchmarks_run(self):
         programs = {"tern-core/shell": "raise SystemExit(1)", NAME: self.printing(result())}
         code, _, kept = self.run_script(programs, NAME)
@@ -346,6 +383,20 @@ class TwoCheckouts(Script):
         ]
         self.assertEqual(digests[0], digests[3])
         self.assertNotEqual(digests[0], digests[1])
+
+    def test_a_driven_program_of_either_side_is_measured_on_the_same_data(self):
+        name = "tern-server/reads"
+        document = result(workload(fixture="README.md"), benchmark=name)
+        # Neither checkout has the file, only the one the script is in.
+        asked = "import sys; assert sys.argv[1:] == ['reads']; "
+        programs = {name: asked + self.printing(document)}
+        with mock.patch.object(benchmark, "node", lambda: "node"):
+            code, kept = self.run_ab(programs, programs)
+        self.assertEqual(code, 0)
+        digests = {
+            turn["benchmarks"][0]["workloads"][0]["fixture_sha256"] for turn in kept.values()
+        }
+        self.assertEqual(digests, {benchmark.digest("README.md", benchmark.ROOT)})
 
     def test_a_benchmark_one_side_lacks_or_cannot_build_does_not_stop_the_others(self):
         working = {NAME: self.printing(result())}
