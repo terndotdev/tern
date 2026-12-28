@@ -16,6 +16,7 @@ mod bottom_anchored;
 mod drag;
 mod paging;
 mod scrollbar;
+mod whole;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -56,8 +57,6 @@ pub struct ScrollerState {
     scrolls: Rc<Cell<usize>>,
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
-    /// What the rows left free beside them at the last layout.
-    beside: Pixels,
     /// The former first row whose top padding went away on prepend.
     prepended: Option<Prepend>,
     /// How far a wheel or a trackpad scrolled since the last layout.
@@ -115,7 +114,6 @@ impl ScrollerState {
             scrolls: Rc::default(),
             scrollbar: Rc::default(),
             row_width: px(0.),
-            beside: px(0.),
             prepended: None,
             travel: None,
             wheeled,
@@ -155,6 +153,22 @@ impl ScrollerState {
         self.scrollbar.borrow_mut().take_request(near)
     }
 
+    /// Says that the rows are the last `held` of parts of about the same size,
+    /// such as the turns of a conversation, with `above` more before them that
+    /// are not loaded. The scrollbar then stands for all of them. To be told
+    /// again whenever the rows change. It stands for the rows alone while none
+    /// were ever missing.
+    pub fn set_parts(&mut self, above: usize, held: usize) {
+        let rows = self.item_count();
+        self.scrollbar.borrow_mut().set_parts(rows, above, held);
+    }
+
+    /// Whether the scrollbar was moved to a place that is not loaded yet, and
+    /// pages load up to it.
+    pub fn is_seeking(&self) -> bool {
+        self.scrollbar.borrow().is_seeking()
+    }
+
     /// Stop an outstanding gesture when its conversation goes away.
     pub fn cancel_drag(&self) {
         self.scrollbar.borrow_mut().cancel();
@@ -181,6 +195,7 @@ impl ScrollerState {
 
     fn scrolled(&self) {
         self.scrolls.set(self.scrolls.get() + 1);
+        self.scrollbar.borrow_mut().stay();
     }
 
     /// The row at the top of the viewport and how far into it the list is.
@@ -212,10 +227,11 @@ impl ScrollerState {
         self.travel = None;
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
-        self.list_state.splice(old_range, count);
-        self.scrollbar
-            .borrow_mut()
-            .rows_changed(new_page, if prepend { count } else { 0 });
+        self.list_state.splice(old_range.clone(), count);
+        let mut scrollbar = self.scrollbar.borrow_mut();
+        scrollbar.rows_changed(new_page, if prepend { count } else { 0 });
+        scrollbar.splice(old_range, count, self.list_state.item_count());
+        drop(scrollbar);
         let top = self.list_state.logical_scroll_top();
         self.prepended = (prepend && top.item_ix == count && !self.is_following_tail())
             .then_some(Prepend { top, visible: None });
@@ -242,6 +258,7 @@ impl ScrollerState {
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
         self.rows_changed();
         self.list_state.remeasure();
+        self.scrollbar.borrow_mut().forget(0..self.item_count());
         cx.notify();
     }
 
@@ -252,7 +269,8 @@ impl ScrollerState {
             return false;
         }
         self.rows_changed();
-        self.list_state.remeasure_items(range);
+        self.list_state.remeasure_items(range.clone());
+        self.scrollbar.borrow_mut().forget(range);
         cx.notify();
         true
     }
@@ -464,7 +482,11 @@ fn reading_row(
     }
 }
 
-type RowEstimate = dyn Fn(usize, Pixels) -> Pixels;
+/// Tells about how high a row is at a width.
+pub type HeightAt = Box<dyn Fn(Pixels) -> Pixels>;
+
+/// Reads the row at an index for that.
+type RowEstimate = dyn Fn(usize) -> HeightAt;
 
 /// Draws the row at an index.
 type RowRenderer = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static>;
@@ -504,11 +526,11 @@ impl Scroller {
     }
 
     /// Approximate the height of an unvisited row without rendering it.
-    /// Called once per row when a drag first moves.
-    pub fn estimate_heights(
-        mut self,
-        estimate: impl Fn(usize, Pixels) -> Pixels + 'static,
-    ) -> Self {
+    /// `estimate` reads the row at an index and gives what tells its height at
+    /// a width. It reads each row once as a drag first moves, and in a list
+    /// that holds the end of a whole, once until the row changes. What it
+    /// gives is asked at every new width, so it has to be quick.
+    pub fn estimate_heights(mut self, estimate: impl Fn(usize) -> HeightAt + 'static) -> Self {
         self.estimate = Some(Box::new(estimate));
         self
     }
@@ -674,7 +696,7 @@ mod tests {
     use gpui_kit::component::scroll::ScrollbarHandle as _;
     use gpui_kit::point;
 
-    use super::{ScrollbarMoves, Scroller, ScrollerState, reading_row};
+    use super::{HeightAt, ScrollbarMoves, Scroller, ScrollerState, reading_row};
 
     #[test]
     fn the_row_read_is_the_first_past_the_line_below_the_top() {
@@ -745,9 +767,9 @@ mod tests {
                     )
             });
             let list = match self.hint {
-                Some(hint) => {
-                    list.estimate_heights(move |index, _| if index == 90 { hint } else { height })
-                }
+                Some(hint) => list.estimate_heights(move |index| {
+                    Box::new(move |_| if index == 90 { hint } else { height })
+                }),
                 None => list,
             };
             div()
@@ -1134,7 +1156,7 @@ mod tests {
             top: px(500.),
             max: px(500.),
         };
-        let (width, estimate) = (px(600.), |_, _| px(100.));
+        let (width, estimate) = (px(600.), |_| Box::new(|_| px(100.)) as HeightAt);
         let drag = Drag::new(&handle.list, thumb, 0, width, Some(&estimate), &mut height);
         drag.seek(&handle.list, px(50.), 0, px(8.), &mut height);
         assert_eq!(measured.len(), 2);

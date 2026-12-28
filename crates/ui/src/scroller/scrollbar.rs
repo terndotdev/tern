@@ -1,6 +1,9 @@
 //! Keep the thumb and the list in two coordinate systems. An input moves
 //! both. Layout can then move the pixel origin under the very same line of
 //! text, so it updates only the list side of that correspondence.
+//!
+//! Where only the end of a whole is loaded, the thumb stands for all of it.
+//! Its place is then the reader's in the whole, whatever moved the list.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,7 +12,7 @@ use std::time::Instant;
 use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::*;
 
-use super::{RowEstimate, ScrollerState, drag::Drag};
+use super::{RowEstimate, ScrollerState, drag::Drag, whole::Whole};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Range {
@@ -85,6 +88,15 @@ pub(super) struct Position {
     waiting: bool,
     reset: bool,
     keep_thumb: bool,
+    whole: Option<Whole>,
+    /// How high a part of the whole is, by the rows there were as the list got
+    /// its width, so the thumb keeps its length as pages land.
+    part: Option<Pixels>,
+    /// How many parts the viewport shows at the end.
+    screen: f32,
+    /// The place in the whole the thumb was moved to, for as long as it is held
+    /// or that place is not loaded.
+    target: Option<f32>,
 }
 
 impl Position {
@@ -95,7 +107,54 @@ impl Position {
         self.pending = None;
         self.drag = None;
         self.first = 0;
+        self.target = None;
         self.paging = Default::default();
+    }
+
+    /// Lets go of a place that is not loaded yet.
+    pub(super) fn stay(&mut self) {
+        if !self.dragging {
+            self.target = None;
+            self.cancellation = None;
+        }
+    }
+
+    pub(super) fn is_seeking(&self) -> bool {
+        let above = self.whole.as_ref().map_or(0., Whole::above);
+        self.target.is_some_and(|target| target < above)
+    }
+
+    pub(super) fn set_parts(&mut self, rows: usize, above: usize, held: usize) {
+        if let Some(whole) = &mut self.whole {
+            let before = whole.total();
+            whole.tell(above, held);
+            if whole.total() < before {
+                // The turns a rewind left can be of other heights.
+                self.part = None;
+            }
+        } else if above > 0 && rows > 0 {
+            self.whole = Some(Whole::new(rows, above, held));
+            self.part = None;
+        }
+        if above + held == 0 {
+            self.whole = None;
+            self.stay();
+        }
+    }
+
+    pub(super) fn splice(&mut self, old: std::ops::Range<usize>, count: usize, rows: usize) {
+        if rows == 0 {
+            self.whole = None;
+            self.stay();
+        } else if let Some(whole) = &mut self.whole {
+            whole.splice(old, count);
+        }
+    }
+
+    pub(super) fn forget(&mut self, rows: std::ops::Range<usize>) {
+        if let Some(whole) = &mut self.whole {
+            whole.forget(rows);
+        }
     }
 
     pub(super) fn rows_changed(&mut self, new_page: bool, prepend: usize) {
@@ -121,6 +180,9 @@ impl Position {
     /// landed count for nothing above the reader until a layout gives them
     /// room, so the wheel's request waits for it. A drag has its own limit.
     pub(super) fn take_request(&mut self, near: bool) -> bool {
+        if self.whole.is_some() && (self.dragging || self.target.is_some()) {
+            return self.is_seeking();
+        }
         let wanted = self.paging.take_request(near);
         self.waiting = wanted && self.seed && !self.dragging;
         wanted && !self.waiting
@@ -152,7 +214,7 @@ impl ScrollbarMoves {
 
     pub(super) fn advance(&self, state: &Entity<ScrollerState>, window: &mut Window, cx: &mut App) {
         let mut p = self.position.borrow_mut();
-        if p.dragging && p.cancellation.is_none() {
+        if (p.dragging || p.is_seeking()) && p.cancellation.is_none() {
             let source = window.window_handle();
             let weak = state.downgrade();
             let escape = cx.intercept_keystrokes(move |event, window, cx| {
@@ -166,7 +228,7 @@ impl ScrollbarMoves {
             });
             let activation = state.update(cx, |_, cx| {
                 cx.observe_window_activation(window, |state, window, cx| {
-                    if !window.is_window_active() {
+                    if !window.is_window_active() && state.scrollbar.borrow().dragging {
                         state.cancel_drag();
                         cx.notify();
                     }
@@ -174,7 +236,7 @@ impl ScrollbarMoves {
             });
             p.cancellation = Some((escape, activation));
         }
-        if p.dragging && p.first > 0 && p.paging.advance(window, cx) {
+        if p.whole.is_none() && p.dragging && p.first > 0 && p.paging.advance(window, cx) {
             // Rebase the next move at the newly loaded top. Ordinary
             // prepends keep the original drag map and the line in place.
             p.first = 0;
@@ -207,6 +269,11 @@ impl ScrollbarMoves {
             p.reset = true;
         }
         p.seed = false;
+        if let Some(whole) = &mut p.whole {
+            whole.estimate(size.width, estimate);
+            self.seek_whole(&mut p, height);
+            return;
+        }
         let pending = p.pending.take();
         let top = p.thumb.top;
         let first = p.first;
@@ -259,10 +326,14 @@ impl ScrollbarMoves {
             let view = window.current_view();
             cx.defer(move |cx| cx.notify(view));
         }
-        p.viewport = size;
+        let before = std::mem::replace(&mut p.viewport, size);
         if !p.dragging {
             p.drag = None;
             p.first = 0;
+        }
+        if p.whole.is_some() {
+            self.show_whole(&mut p, before);
+            return !p.seed && std::mem::take(&mut p.waiting);
         }
         if std::mem::take(&mut p.keep_thumb) && !p.dragging {
             // Rows that turned out lower than their hints do not make the
@@ -276,6 +347,84 @@ impl ScrollbarMoves {
             p.reset = false;
         }
         !p.seed && std::mem::take(&mut p.waiting)
+    }
+
+    /// Moves the list to where the thumb was put, once that is loaded. Until
+    /// then the reader stays.
+    fn seek_whole(&self, p: &mut Position, mut height: impl FnMut(usize) -> Pixels) {
+        let Some(whole) = &p.whole else {
+            return;
+        };
+        let moved = p.pending.take().is_some();
+        if moved {
+            let share = p.thumb.top / p.thumb.max;
+            p.target = Some((whole.total() - p.screen) * share);
+        }
+        let Some(target) = p.target else {
+            return;
+        };
+        let at_end = (moved || p.dragging) && p.thumb.top == p.thumb.max;
+        let row = whole.find(target);
+        if at_end || row.is_some_and(|(row, _)| row >= self.list.item_count()) {
+            let end = self.list.max_offset_for_scrollbar().y;
+            self.list.set_offset_from_scrollbar(point(px(0.), -end));
+        } else if let Some((row, fraction)) = row {
+            self.list.scroll_to(ListOffset {
+                item_ix: row,
+                offset_in_item: (height(row) * fraction * 64.).round() / 64.,
+            });
+        } else {
+            return;
+        }
+        p.stay();
+    }
+
+    /// Puts the thumb at the reader's place in the whole. One that is held or
+    /// waits for its place to load stays there. The viewport was `before` until
+    /// this layout.
+    fn show_whole(&self, p: &mut Position, before: Size<Pixels>) {
+        let Some(whole) = &p.whole else {
+            return;
+        };
+        let height = p.viewport.height;
+        let top = self.list.logical_scroll_top();
+        let at_end = self.list.is_following_tail()
+            || self.list.is_scrolled_to_end() == Some(true)
+            || top.item_ix >= self.list.item_count();
+        let row = self.list.bounds_for_item(top.item_ix);
+        let fraction = row.map_or(0., |row| top.offset_in_item / row.size.height.max(px(1.)));
+        let place = whole.place(top.item_ix, fraction.clamp(0., 1.));
+        let total = whole.total();
+        if at_end {
+            p.screen = total - place;
+        } else if p.part.is_none() {
+            p.screen = whole.last(height);
+        } else if before.height != height {
+            p.screen *= whole.last(height) / whole.last(before.height).max(f32::EPSILON);
+        }
+        if before.width != p.viewport.width {
+            p.part = None;
+        }
+        let part = *p.part.get_or_insert_with(|| whole.height() / total);
+        if p.dragging {
+            return;
+        }
+        let all_shows = whole.above() == 0. && self.list.max_offset_for_scrollbar().y <= px(0.);
+        let max = if all_shows {
+            px(0.)
+        } else {
+            (part * total - height).max(px(1.))
+        };
+        let last = (total - p.screen).max(f32::EPSILON);
+        let share = match p.target {
+            Some(target) => target / last,
+            None if at_end => 1.,
+            None => place / last,
+        };
+        p.thumb = Range {
+            top: max * share.clamp(0., 1.),
+            max,
+        };
     }
 }
 
@@ -300,7 +449,7 @@ impl ScrollbarHandle for ScrollbarMoves {
         }
         // Resolve the latest motion in layout, where row sizes are available.
         let from = p.thumb;
-        if p.dragging {
+        if p.dragging && p.whole.is_none() {
             p.paging.moved(from.top, top, from.max, Instant::now());
         }
         p.pending.get_or_insert(from);
@@ -331,3 +480,6 @@ impl ScrollbarHandle for ScrollbarMoves {
         p.paging = Default::default();
     }
 }
+
+#[cfg(test)]
+mod tests;

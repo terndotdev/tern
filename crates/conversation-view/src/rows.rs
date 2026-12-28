@@ -16,7 +16,7 @@ use tern_conversation::Author;
 use tern_conversation::user_message::{Attribution, SteerMark};
 use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::thread::{ApprovalOption, RuntimeRequestKind};
-use tern_ui::scroller::{Scroller, ScrollerState};
+use tern_ui::scroller::{HeightAt, Scroller, ScrollerState};
 
 use crate::chip_text::ChipText;
 use crate::find::{Drawn, FindPaint};
@@ -299,16 +299,14 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
         .pb(rows[index].gap(rows.get(index + 1)))
         .into_any_element()
     })
-    .estimate_heights(move |index, available| {
-        let lane = width.map_or(available, |max| max.min(available));
-        estimate_height(&estimates[index], lane, &open)
-    })
+    .estimate_heights(move |index| estimate_height(&estimates[index], width, &open))
 }
 
 // The drag needs relative distances, not a second layout of the transcript.
 // Count wrapped lines in approximate Latin character widths. A three-byte
-// CJK character occupies about twice the space of a Latin character.
-fn estimate_height(row: &Row, width: Pixels, expanded: &HashSet<SharedString>) -> Pixels {
+// CJK character occupies about twice the space of a Latin character. The text
+// is read once, and its lines are wrapped anew at each width.
+fn estimate_height(row: &Row, lane: Option<Pixels>, expanded: &HashSet<SharedString>) -> HeightAt {
     let (text, user, can_fold) = match row {
         Row::Message {
             text,
@@ -322,7 +320,7 @@ fn estimate_height(row: &Row, width: Pixels, expanded: &HashSet<SharedString>) -
                 .is_some()
             {
                 if !expanded.contains(id) {
-                    return px(90.);
+                    return Box::new(|_| px(90.));
                 }
                 (text, true, false)
             } else {
@@ -335,21 +333,28 @@ fn estimate_height(row: &Row, width: Pixels, expanded: &HashSet<SharedString>) -
         }
         Row::Message { text, .. } => (text, false, false),
         Row::Plan { markdown, .. } => (markdown, false, false),
-        Row::Page { height, .. } => return px(*height),
-        _ => return px(60.),
+        Row::Page { height, .. } => {
+            let height = px(*height);
+            return Box::new(move |_| height);
+        }
+        _ => return Box::new(|_| px(60.)),
     };
-    let columns = (f32::from(width) * if user { 0.8 } else { 1. } / 7.5).max(1.) as usize;
-    let lines = text
+    let cells: Box<[usize]> = text
         .lines()
-        .map(|line| {
-            let cells = (line.len() + line.chars().count()) / 2;
-            cells.div_ceil(columns).max(1)
-        })
-        .sum::<usize>();
-    if can_fold && lines >= 16 {
-        return px(280.);
-    }
-    px(23. * lines as f32 + if user { 76. } else { 48. })
+        .map(|line| (line.len() + line.chars().count()) / 2)
+        .collect();
+    Box::new(move |available| {
+        let width = lane.map_or(available, |max| max.min(available));
+        let columns = (f32::from(width) * if user { 0.8 } else { 1. } / 7.5).max(1.) as usize;
+        let lines = cells
+            .iter()
+            .map(|cells| cells.div_ceil(columns).max(1))
+            .sum::<usize>();
+        if can_fold && lines >= 16 {
+            return px(280.);
+        }
+        px(23. * lines as f32 + if user { 76. } else { 48. })
+    })
 }
 
 /// `content` centered in a column at most `width` wide, as upstream's chat

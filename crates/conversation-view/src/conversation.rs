@@ -351,6 +351,7 @@ impl Conversation {
             if let Some((gone, count)) = relayout.spliced {
                 scroller.splice(gone, count, cx);
             }
+            scroller.set_parts(self.rail.not_loaded(), self.rail.loaded());
             // Rows that only changed keep their place and get a new height.
             if let Some(resized) = relayout.resized {
                 scroller.remeasure_items(resized, cx);
@@ -392,9 +393,11 @@ impl Conversation {
     }
 
     /// Stops loading the pages up to a question the reader picked on the
-    /// message rail, as for one who sent a message meanwhile.
-    pub fn stay_here(&mut self) {
+    /// message rail, or to where they moved the scrollbar, as for one who sent
+    /// a message meanwhile.
+    pub fn stay_here(&mut self, cx: &App) {
         self.rail.stay();
+        self.scroller.read(cx).cancel_drag();
     }
 
     /// The status of older rows, while a page is on its way or after one
@@ -581,8 +584,17 @@ pub fn older_page<V: Host>(
         }
         Err(error) => {
             view.conversation_mut().thread.older_failed(cursor, error);
-            if view.conversation().thread.older_error().is_some() {
-                view.conversation().scroller.read(cx).cancel_drag();
+            let conversation = view.conversation();
+            if conversation.thread.older_error().is_some() {
+                conversation.scroller.update(cx, |scroller, cx| {
+                    let seeking = scroller.is_seeking();
+                    scroller.cancel_drag();
+                    // The pages up to where the scrollbar was moved end here,
+                    // where why shows, with the retry.
+                    if seeking {
+                        scroller.scroll_to_item(0, cx);
+                    }
+                });
             }
             rail::go_on(view, cx);
             finding::refresh(view, cx);
