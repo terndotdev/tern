@@ -1,6 +1,7 @@
-"""Tests for the budgets in scripts/check-layers.py: which lines count as
-non-test, when a crate is over its budget, that the list of crates allowed over
-it only shrinks, and that a crate's integration tests stay one binary.
+"""Tests for scripts/check-layers.py: which lines count as non-test, when a
+crate is over its budget, that a crate's integration tests stay one binary, what
+tern-state may use, and that the lists of crates allowed over their budget and of
+the window's fields outside tern-state only shrink.
 
 usage: python3 -B -m unittest discover -s scripts -p 'test_*.py'
 """
@@ -129,6 +130,140 @@ class ServerEdges(unittest.TestCase):
 
     def test_what_they_share_does_not_use_the_server(self):
         self.assertIsNotNone(self.why("tern-process-memory", "tern-server"))
+
+
+class State(unittest.TestCase):
+    TAGS = {
+        "tern": {"layer": "app"},
+        "tern-state": {"layer": "app"},
+        "tern-git": {"layer": "feature", "feature": "git", "part": "logic"},
+        "tern-git-view": {"layer": "feature", "feature": "git", "part": "view"},
+        "tern-sidebar-interface": {"layer": "feature", "feature": "sidebar", "part": "interface"},
+        "tern-core": {"layer": "core"},
+        "tern-backend": {"layer": "core"},
+        "tern-l10n": {"layer": "foundation"},
+        "tern-protocol": {"layer": "foundation"},
+        "tern-ui": {"layer": "foundation"},
+    }
+
+    def why(self, source, target, dev=False):
+        return check_layers.broken_rule(source, target, self.TAGS, dev)
+
+    def test_the_state_uses_the_features_logic_and_the_crates_below_it_without_gpui(self):
+        for target in ("tern-core", "tern-l10n", "tern-protocol", "tern-git"):
+            with self.subTest(target):
+                self.assertIsNone(self.why("tern-state", target))
+        for target in ("tern-ui", "tern-git-view", "tern-sidebar-interface", "tern-backend", "tern"):
+            for dev in (False, True):
+                with self.subTest(target, dev=dev):
+                    self.assertIn("tern-state uses only", self.why("tern-state", target, dev))
+
+    def test_only_the_app_uses_the_state(self):
+        self.assertIsNone(self.why("tern", "tern-state"))
+        self.assertIsNotNone(self.why("tern-git-view", "tern-state"))
+        self.assertIsNotNone(self.why("tern-core", "tern-state"))
+
+    def test_the_state_takes_no_gpui_from_outside_the_workspace(self):
+        def packages(state, app):
+            def package(name, uses):
+                return {"name": name, "dependencies": [{"name": on, "kind": None} for on in uses]}
+
+            return [package("tern-state", state), package("tern", app)]
+
+        self.assertEqual(check_layers.check_state(packages(["jiff"], ["gpui-kit"])), [])
+        problems = check_layers.check_state(packages(["gpui-kit", "jiff"], ["gpui-kit"]))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("tern-state depends on gpui-kit", problems[0])
+
+
+class OldState(unittest.TestCase):
+    """The window's fields that have not moved to tern-state."""
+
+    def check(self, fields, listed, base=None):
+        return check_layers.check_old_state(
+            set(fields), set(listed), None if base is None else set(base)
+        )
+
+    def assertProblem(self, problems, text):
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(text, problems[0])
+
+    def test_the_list_that_names_every_field_passes(self):
+        self.assertEqual(self.check(["Server.a"], ["Server.a"], ["Server.a"]), [])
+        # One that moved goes from the struct and the list, and the base still has it.
+        self.assertEqual(self.check(["Server.a"], ["Server.a"], ["Server.a", "Server.b"]), [])
+
+    def test_a_field_the_list_does_not_name_fails(self):
+        self.assertProblem(
+            self.check(["Server.a", "Server.b"], ["Server.a"], ["Server.a"]),
+            "Server.b is a new field",
+        )
+
+    def test_a_listed_field_that_is_gone_fails(self):
+        problems = self.check(["Server.a"], ["Server.a", "Server.b"], ["Server.a", "Server.b"])
+        self.assertProblem(problems, "Server.b is listed in scripts/old-state.txt but is no field")
+        # Gone or never there, it is said once.
+        self.assertEqual(len(self.check(["Server.a"], ["Server.a", "Server.b"], ["Server.a"])), 1)
+
+    def test_a_field_the_base_does_not_list_fails(self):
+        both = ["Server.a", "Server.b"]
+        self.assertProblem(self.check(both, both, ["Server.a"]), "Server.b was added to")
+
+    def test_without_a_base_to_compare_with_the_structs_are_compared_all_the_same(self):
+        self.assertEqual(self.check(["Server.a"], ["Server.a"]), [])
+        self.assertProblem(self.check(["Server.a", "Server.b"], ["Server.a"]), "new field")
+        self.assertProblem(self.check(["Server.a"], ["Server.a", "Server.b"]), "delete the line")
+
+    def test_a_line_names_a_field_of_a_struct_that_moves(self):
+        parse = check_layers.parse_old_state
+        self.assertEqual(
+            parse("# Why.\n\nWorkspace.a\nServer.b # until #1571\n", "list"),
+            {"Workspace.a", "Server.b"},
+        )
+        for line in ("Workspace", "Workspace a", "Workspace.a.b", "Workspace.a b", "Desk.a"):
+            with self.subTest(line), self.assertRaises(SystemExit):
+                parse(line, "list")
+
+    def test_every_field_of_a_struct_is_read(self):
+        source = """
+            struct Servers { other: u8 }
+            /// struct Server { said: u8 }
+            pub(crate) struct Server<T: Into<Vec<u8>>> {
+                /// A doc, with a comma: and a colon.
+                pub a: u8,
+                #[cfg(all(unix, target_os = "macos"))]
+                b: std::collections::HashMap<String, (T, fmt::Error)>,
+                #[allow(dead_code)] // why: because, well
+                pub(super) c: Rc<dyn Fn(A, B) -> Result<C, D>>,
+                r#type: [Subscription; 2],
+                _last: Option<(
+                    Entity<View<T>>,
+                    Subscription,
+                )>
+            }
+            struct After { not: u8 }
+        """
+        self.assertEqual(
+            check_layers.struct_fields(source, "Server"), ["a", "b", "c", "type", "_last"]
+        )
+        self.assertEqual(check_layers.struct_fields("struct Server {}", "Server"), [])
+        for none in ("struct Servers { a: u8 }", "struct Server;", "struct Server(u8);"):
+            with self.subTest(none):
+                self.assertIsNone(check_layers.struct_fields(none, "Server"))
+        with self.assertRaises(SystemExit):
+            check_layers.struct_fields("struct Server { a: u8, fields!() }", "Server")
+
+    def test_what_stays_in_the_app_is_not_to_move(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "workspace.rs")
+            with mock.patch.multiple(
+                check_layers, ROOT=folder, OLD_STRUCTS={"Workspace": "workspace.rs"}
+            ):
+                path.write_text("struct Workspace { state: State, stage: Stage, selected: u8 }")
+                self.assertEqual(check_layers.read_old_fields(), {"Workspace.selected"})
+                path.write_text("struct Desk { state: State }")
+                with self.assertRaises(SystemExit):
+                    check_layers.read_old_fields()
 
 
 class Pure(unittest.TestCase):
@@ -314,7 +449,7 @@ class IntegrationTests(unittest.TestCase):
 
 
 class Base(unittest.TestCase):
-    """The list is compared with the commit the branch left, or the one a queue entry is built on."""
+    """A list is compared with the commit the branch left, or the one a queue entry is built on."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -337,10 +472,10 @@ class Base(unittest.TestCase):
             ["git", *identity, *args], cwd=self.root, check=True, text=True, capture_output=True
         ).stdout.strip()
 
-    def commit(self, allowed):
-        path = self.root / check_layers.SIZES_ALLOWED
+    def commit(self, text, path=check_layers.SIZES_ALLOWED):
+        path = self.root / path
         path.parent.mkdir(exist_ok=True)
-        path.write_text(allowed)
+        path.write_text(text)
         self.git("add", ".")
         self.git("commit", "-q", "--allow-empty", "-m", "list")
         return self.git("rev-parse", "HEAD")
@@ -374,6 +509,15 @@ class Base(unittest.TestCase):
         self.assertIn("git fetch origin main", message.getvalue())
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.assertIsNone(check_layers.base_sizes_allowed())
+
+    def test_the_old_state_is_compared_once_the_base_lists_it(self):
+        # The branch that adds the list has nothing to compare it with.
+        self.git("update-ref", "refs/remotes/origin/main", self.commit("tern #462\n"))
+        base = self.commit("Server.token\n", check_layers.OLD_STATE)
+        self.assertIsNone(check_layers.base_old_state())
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.commit("Server.token\nServer.new\n", check_layers.OLD_STATE)
+        self.assertEqual(check_layers.base_old_state(), {"Server.token"})
 
 
 if __name__ == "__main__":

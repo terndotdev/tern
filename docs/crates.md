@@ -288,12 +288,23 @@ pure = true            # optional; a crate without I/O
 - points up a layer (app > feature > core > foundation), or comes from a crate with no tag;
 - goes from one feature to another feature's logic or view crate;
 - goes from a logic or interface crate to a view crate, or from a logic crate to `tern-ui`;
+- goes from `tern-state` to anything but `tern-core`, `tern-l10n`, `tern-protocol` or a feature's logic crate, a dev-dependency too;
 - goes from a server crate to anything but a server crate, `tern-protocol` or `tern-process-memory`, or from anything else to a server crate;
 - points up the server's tiers (app > feature > core).
 
-It also fails when more than one server crate is the app tier, and when a crate tagged `pure = true` does I/O: it depends on `tokio`, `tokio-*` or `rusqlite`, depends on a workspace crate that is not pure or turns on one's features (its default ones included), or names `std::fs`, `tokio` or `rusqlite` in its code outside comments and text. A test may still use them.
+It also fails when `tern-state` depends on GPUI, when more than one server crate is the app tier, and when a crate tagged `pure = true` does I/O: it depends on `tokio`, `tokio-*` or `rusqlite`, depends on a workspace crate that is not pure or turns on one's features (its default ones included), or names `std::fs`, `tokio` or `rusqlite` in its code outside comments and text. A test may still use them.
 
 A dev-dependency may also use another feature's logic crate for its `testing` fakes. An edge that breaks a rule would be listed in `scripts/layers-allowed.txt` (`from -> to`), and the check fails on a listed edge that no longer breaks one, so the list only shrinks. Each stage deleted the lines it fixed, and the file has been empty since stage 12. Keep it so: a new edge that breaks a rule is a design question, not a line to add.
+
+### The window's old fields
+
+The same script keeps the window's state from growing outside `tern-state` while it moves there ([Window state](state.md#checks-and-migration)). `scripts/old-state.txt` names each field still to move, as `Workspace.selected`: those of `Workspace`, its `Server` and `ThreadView`, and the two of `SettingsPage` that are state. The check reads the four structs from their source, so a field behind a `cfg` counts on every system, and fails on:
+
+- a field the list does not name. What the window knows goes to `tern-state` at once, in the group of its lifetime, even when its feature has not moved;
+- a listed field that is gone. The change that moves a field deletes its line;
+- a listed field the base branch does not list, so nobody adds one to pass.
+
+The fields that stay in the app are named in the script (`APP_FIELDS`): what `Workspace` is made of once it is `Desk`, and the entities, scroll positions, focus and subscriptions of the settings page.
 
 ### Budgets
 

@@ -1,6 +1,6 @@
 # Window state
 
-**Merged through [step 1](https://github.com/terndotdev/tern/issues/1568) of 18.** Only the shared types in `tern-core` and `tern-ui` are in place. The app still uses `Workspace`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
+**Merged through [step 2](https://github.com/terndotdev/tern/issues/1569) of 18.** `tern-state` holds the window's first field, its language, which one `Input` changes through `State::apply`. The checks below run. There is no queue yet, and everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
 
 The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
 
@@ -107,6 +107,6 @@ The app is linted in its shipping configuration and with `--no-default-features`
 
 Name every case in `route` and `apply`. Take apart `Followed`, `Open`, `Shown`, `Wakes` and view values by name. Avoid `_ =>`, `..` and `field: _`. Explain intentional no-ops in a comment. The compiler catches a missing choice. Review and tests still check lifetimes, routing, ordering, hidden mutation, global reads and cycles between views.
 
-Each step preserves visible behavior and adds each part of the flow with its first caller. Check for overlapping pull requests first and let them land. Move each field in full, removing it from `Workspace` or its `Server` in the same change. New window state goes straight to its lifetime group in `tern-state` once that crate exists. The list in `scripts/old-state.txt` only shrinks.
+Each step preserves visible behavior and adds each part of the flow with its first caller. Check for overlapping pull requests first and let them land. Move each field in full, removing it from `Workspace` or its `Server` in the same change. New window state goes straight to its lifetime group in `tern-state`. `scripts/old-state.txt` lists the fields still to move and [only shrinks](crates.md#the-windows-old-fields).
 
 During the move, old code reads through `&State` and sends inputs for changes. It keeps no second copy. For a shared event, `State::apply` runs first, then the remaining handler in its original order. Tests move with their logic into plain state tests. Wiring tests stay in the app. Keep this page and the crate map current as each step lands.

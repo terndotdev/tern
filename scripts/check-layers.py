@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fails when a dependency between workspace crates breaks the layer rules, a
-crate outgrows its budget, or its integration tests build more than one binary.
+crate outgrows its budget, its integration tests build more than one binary, or
+the window gains state outside tern-state.
 
 Every crate tags itself in its Cargo.toml:
 
@@ -32,6 +33,12 @@ nor `rusqlite` in its code.
 Cargo links each file of a crate's tests/ as a binary of its own. A crate keeps
 one: a lone tests/<name>.rs, or the modules of tests/it/main.rs, which must name
 each file beside it, as Cargo no longer finds them itself. See docs/crates.md.
+
+What the window knows moves to tern-state (docs/state.md), which uses no GPUI:
+only tern-core, tern-l10n, tern-protocol and the features' logic crates. The
+fields still to move are in scripts/old-state.txt, one `Struct.field` per line.
+That list only shrinks too: a field of those structs it does not name fails, and
+so do a listed field that is gone and one the base branch does not list.
 """
 
 import json
@@ -48,6 +55,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOWED = os.path.join(ROOT, "scripts", "layers-allowed.txt")
 HUBS = os.path.join(ROOT, "scripts", "hubs.txt")
 SIZES_ALLOWED = "scripts/sizes-allowed.txt"
+OLD_STATE = "scripts/old-state.txt"
 
 WARN_LINES = 12_000
 MAX_LINES = 20_000
@@ -69,6 +77,54 @@ UI = "tern-ui"
 # What the server shares with the app: the wire types, and how much memory a process uses, which
 # both show side by side.
 SHARED = ("tern-protocol", "tern-process-memory")
+# The window's state, and what it may use besides the features' logic crates.
+STATE = "tern-state"
+STATE_USES = ("tern-core", "tern-l10n", "tern-protocol")
+# The structs that hold window state still to move there, and the file of each.
+OLD_STRUCTS = {
+    "Workspace": "crates/app/src/workspace.rs",
+    "Server": "crates/app/src/workspace.rs",
+    "ThreadView": "crates/app/src/thread_view.rs",
+    "SettingsPage": "crates/app/src/settings_page.rs",
+}
+# Their fields that stay in the app: what Workspace is made of once it is Desk,
+# and what the settings page needs GPUI for.
+APP_FIELDS = {
+    "Workspace": {
+        "state",
+        "stage",
+        "open",
+        "shown",
+        "runs",
+        "wake",
+        "place",
+        "asks",
+        "door",
+    },
+    "SettingsPage": {
+        "focus_handle",
+        "search",
+        "xcode",
+        "docker_cli",
+        "node",
+        "shortcuts",
+        "git_cli",
+        "scheduled",
+        "providers",
+        "skills",
+        "mcp_servers",
+        "hooks",
+        "backup",
+        "source_control",
+        "new_threads",
+        "themes",
+        "scroll",
+        "provider_detail_scroll",
+        "star",
+        "performance",
+        "_changes",
+    },
+}
 
 
 def metadata():
@@ -134,6 +190,8 @@ def broken_rule(source, target, tags, dev):
         return "nothing outside the server may use it"
     if RANK[b["layer"]] > RANK[a["layer"]]:
         return f"points up from {a['layer']} to {b['layer']}"
+    if source == STATE and target not in STATE_USES and b.get("part") != "logic":
+        return f"{STATE} uses only {', '.join(STATE_USES)} and the features' logic crates"
     if a["layer"] == "feature" and b["layer"] == "feature" and a["feature"] != b["feature"]:
         # A test may use another feature's logic crate for its fakes.
         if b["part"] == "view" or (b["part"] == "logic" and not dev):
@@ -201,6 +259,18 @@ def check_pure(packages, tags):
     return problems
 
 
+def check_state(packages):
+    """Returns the problems with what tern-state uses from outside the workspace: GPUI."""
+    return [
+        f"{STATE} depends on {dep['name']}: what the window knows needs no GPUI; "
+        "keep what does in crates/app"
+        for package in packages
+        if package["name"] == STATE
+        for dep in package["dependencies"]
+        if dep["name"].startswith("gpui")
+    ]
+
+
 def edges(packages):
     """Yields (source, target, dev) for each dependency between workspace crates."""
     names = {package["name"] for package in packages}
@@ -249,19 +319,45 @@ def parse_sizes_allowed(text, source):
     return allowed
 
 
-def base_sizes_allowed():
-    """The base branch's sizes-allowed.txt, or None when there is none to compare with."""
-    base = base_commit.find(ROOT, f"{SIZES_ALLOWED} gained no crate")
+def parse_old_state(text, source):
+    """Returns the fields the list names, as `Workspace.selected`."""
+    listed = set()
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if not re.fullmatch(rf"(?:{'|'.join(OLD_STRUCTS)})\.\w+", line):
+            sys.exit(
+                f"{source}:{number}: expected `Struct.field`, of {', '.join(sorted(OLD_STRUCTS))}"
+            )
+        listed.add(line)
+    return listed
+
+
+def on_base(path, unchanged, parse):
+    """What `parse` makes of the base branch's `path`, or None when there is none to compare with.
+
+    `unchanged` says what is left to CI in that case, as in "gained no crate".
+    """
+    base = base_commit.find(ROOT, f"{path} {unchanged}")
     if base is None:
         return None
-    listed = base_commit.git(ROOT, "ls-tree", "--name-only", base, "--", SIZES_ALLOWED)
+    listed = base_commit.git(ROOT, "ls-tree", "--name-only", base, "--", path)
     if listed.returncode != 0:
         sys.exit(f"git could not read {base}: {listed.stderr.strip()}")
     if not listed.stdout:
         return None
-    return parse_sizes_allowed(
-        base_commit.git(ROOT, "show", f"{base}:{SIZES_ALLOWED}").stdout, f"{base}:{SIZES_ALLOWED}"
-    )
+    return parse(base_commit.git(ROOT, "show", f"{base}:{path}").stdout, f"{base}:{path}")
+
+
+def base_sizes_allowed():
+    """The base branch's sizes-allowed.txt, or None when there is none to compare with."""
+    return on_base(SIZES_ALLOWED, "gained no crate", parse_sizes_allowed)
+
+
+def base_old_state():
+    """The base branch's old-state.txt, or None when there is none to compare with."""
+    return on_base(OLD_STATE, "gained no field", parse_old_state)
 
 
 def count_dependents(packages):
@@ -350,6 +446,74 @@ def check_tests(name, folder):
     return problems
 
 
+FIELD = re.compile(
+    r"\s*(?:#\[[^\]]*\]\s*)*(?:pub\s*(?:\([^)]*\)\s*)?)?(?:r#)?(\w+)\s*:(?!:)"
+)
+
+
+def struct_fields(source, name):
+    """The fields of the struct `name` in a file's source, or None when it is not there."""
+    code = crate_size.blank(source)
+    struct = re.search(rf"\bstruct\s+{name}\b[^;{{]*{{", code)
+    if struct is None:
+        return None
+    body = code[struct.end() : crate_size.closing(code, struct.end() - 1)]
+    fields, depth, start = [], 0, 0
+    # The comma ends the last field, which may have none.
+    for index, mark in enumerate(body + ","):
+        if mark in "([{<":
+            depth += 1
+        elif mark in ")]}" or (mark == ">" and body[index - 1] != "-"):
+            depth -= 1  # The `>` of an arrow, as in `fn() -> T`, closes nothing.
+        elif mark == "," and depth == 0:
+            field = FIELD.match(body, start, index)
+            if field:
+                fields.append(field.group(1))
+            elif body[start:index].strip():
+                sys.exit(f"struct {name}: could not read a field in {body[start:index].strip()!r}")
+            start = index + 1
+    return fields
+
+
+def read_old_fields():
+    """The state still in the structs it leaves, as `Workspace.selected`."""
+    fields = set()
+    for name, path in OLD_STRUCTS.items():
+        with open(os.path.join(ROOT, path), encoding="utf-8") as file:
+            found = struct_fields(file.read(), name)
+        if found is None:
+            sys.exit(
+                f"{path} has no `struct {name}`; say in scripts/check-layers.py where it went"
+            )
+        fields |= {f"{name}.{field}" for field in found if field not in APP_FIELDS.get(name, ())}
+    return fields
+
+
+def check_old_state(fields, listed, base):
+    """Returns the problems with the window's state that is not in tern-state yet.
+
+    `fields` are the ones the structs have, `listed` the ones old-state.txt
+    names, and `base` those the base branch's names, or None when there is
+    nothing to compare with.
+    """
+    problems = [
+        f"{field} is a new field: what the window knows goes to {STATE}, in the group of its "
+        "lifetime (docs/state.md). One that needs GPUI and is no state is named in APP_FIELDS "
+        "in scripts/check-layers.py"
+        for field in sorted(fields - listed)
+    ]
+    problems += [
+        f"{field} is listed in {OLD_STATE} but is no field to move; delete the line"
+        for field in sorted(listed - fields)
+    ]
+    if base is not None:
+        problems += [
+            f"{field} was added to {OLD_STATE}, which only shrinks; put it in {STATE} instead"
+            for field in sorted((listed & fields) - base)
+        ]
+    return problems
+
+
 def main():
     packages = metadata()["packages"]
     tags, problems = read_tags(packages)
@@ -387,6 +551,10 @@ def main():
     )
     problems += size_problems
     problems += check_pure(packages, tags)
+    problems += check_state(packages)
+    with open(os.path.join(ROOT, OLD_STATE), encoding="utf-8") as file:
+        old_state = parse_old_state(file.read(), OLD_STATE)
+    problems += check_old_state(read_old_fields(), old_state, base_old_state())
     for package in packages:
         problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
 
@@ -399,7 +567,8 @@ def main():
         return 1
     print(
         f"Crate layers: {len(packages)} crates, {len(allowed)} allowed edges left, "
-        f"{len(sizes_allowed)} crates allowed over budget."
+        f"{len(sizes_allowed)} crates allowed over budget, "
+        f"{len(old_state)} fields to move to {STATE}."
     )
     return 0
 
