@@ -39,7 +39,7 @@ fn loading(cx: &mut TestAppContext) -> (Entity<View>, Calls, &mut VisualTestCont
         let host = Host {
             web_view: Box::new(web_view),
             page: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             raster: None,
         };
         let (_, events) = mpsc::unbounded_channel();

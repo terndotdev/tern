@@ -29,7 +29,7 @@ use tern_ui::look::{self, Lucide};
 use tern_ui::textures::while_drawn;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{Host, PAGE_APPEARANCE, Shows};
+use crate::host::{Host, INLINE_APPEARANCE, Shows};
 use crate::panel::{PAGE_CONTEXT, PageCopy, PageCut, PagePaste, PageRedo, PageSelectAll, PageUndo};
 use crate::placeholder::Placeholder;
 use crate::text::t;
@@ -41,10 +41,10 @@ const SHORTEST: f32 = 80.;
 /// The most it is given. Past it the page scrolls in itself, which also stops
 /// one that grows with its frame. Under it the page never scrolls up and down
 /// in itself ([`page::scrolls`]).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 const TALLEST: f32 = 20_000.;
-#[cfg(target_os = "linux")]
-const TALLEST: f32 = crate::host::linux::MAX_SIZE as f32;
+#[cfg(any(target_os = "linux", windows))]
+const TALLEST: f32 = crate::host::raster::MAX_SIZE as f32;
 /// How far a line of the wheel goes, as GPUI's lists take it.
 const LINE: Pixels = px(20.);
 /// How long a page that was drawn waits for its web view to say it shows
@@ -169,9 +169,9 @@ enum State {
 pub struct PageFrame {
     view: Rc<RefCell<Box<dyn WebView>>>,
     page: Option<NativeView>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     raster: Option<(
-        crate::host::linux::Page,
+        crate::host::raster::Page,
         FocusHandle,
         Task<()>,
         [Subscription; 3],
@@ -249,7 +249,7 @@ impl PageFrame {
         cx: &mut Context<Self>,
     ) -> Self {
         // Only a page tern draws itself follows the window.
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         let _ = window;
         let follow = cx.spawn(async move |this, cx| {
             while let Some(event) = events.recv().await {
@@ -261,7 +261,7 @@ impl PageFrame {
         let this = Self {
             view: Rc::new(RefCell::new(host.web_view)),
             page: host.page,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             raster: host.raster.map(|raster| {
                 let (page, damage, subscriptions) = raster.attach(window, cx);
                 (page, cx.focus_handle(), damage, subscriptions)
@@ -332,7 +332,7 @@ impl PageFrame {
 
     /// Whether the page has the keys.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some((_, focus, ..)) = &self.raster {
             return focus.is_focused(window);
         }
@@ -553,7 +553,7 @@ impl PageFrame {
         self.wheel.borrow_mut().answers(false);
         let mut view = self.view.borrow_mut();
         view.share_wheel(Some(self.wheel.clone()));
-        if PAGE_APPEARANCE {
+        if INLINE_APPEARANCE {
             view.set_dark(self.theme.dark);
         }
         view.set_visible(true);
@@ -759,7 +759,7 @@ impl PageFrame {
             return;
         }
         let mut view = self.view.borrow_mut();
-        if PAGE_APPEARANCE {
+        if INLINE_APPEARANCE {
             view.set_dark(self.theme.dark);
         }
         let (answer, _) = oneshot::channel();
@@ -831,8 +831,12 @@ impl PageFrame {
     }
 
     fn render_page(&self) -> Option<AnyElement> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some((page, focus, ..)) = &self.raster {
+            #[cfg(windows)]
+            if !self.paints {
+                page.stream();
+            }
             let view = self.view.clone();
             let place = move |frame| view.borrow_mut().set_frame(frame);
             return Some(page.element(place, focus.clone()));

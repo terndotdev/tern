@@ -15,7 +15,7 @@ use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR};
 
 use super::super::png;
 
-fn call(
+pub(super) fn call(
     page: &ICoreWebView2,
     method: &str,
     params: Value,

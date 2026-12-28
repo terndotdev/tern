@@ -12,7 +12,7 @@ use tern_preview::page::{self, LOOK, Look, Theme};
 use tern_protocol::preview_automation::{MAX_RENDER_HEIGHT, Rendered};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::host::{PAGE_APPEARANCE, Shows};
+use crate::host::{INLINE_APPEARANCE, Shows};
 
 /// The web view's height while the page is measured, as upstream's.
 const HEIGHT: u32 = 800;
@@ -50,11 +50,6 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<Rendered, String>> {
-    if crate::host::SUPPORTED && !crate::host::COMPOSITED {
-        return Task::ready(Err(
-            "This platform can show browser tabs but cannot render a page offscreen.".into(),
-        ));
-    }
     let (sender, mut events) = mpsc::unbounded_channel();
     let html = page::to_look_at(html, theme);
     let dark = theme.dark;
@@ -73,7 +68,7 @@ pub fn render(
         })
         .await?;
         drawn.update(cx, |drawn, _| {
-            if PAGE_APPEARANCE {
+            if INLINE_APPEARANCE {
                 drawn.view.set_dark(dark);
             }
             drawn.resize(width, HEIGHT);

@@ -165,7 +165,7 @@ impl PageFrame {
     }
 
     fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some((_, focus, ..)) = &self.raster {
             focus.focus(window, cx);
         }

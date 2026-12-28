@@ -3,7 +3,8 @@
 //!
 //! macOS hosts WKWebView as a GPUI `NativeView`. Linux renders WebKitGTK into
 //! an offscreen window and the panel paints its pixels. Both let GPUI draw
-//! its own UI above the page. Windows hosts WebView2 as a child window.
+//! its own UI above the page. Windows shows tabs in a child HWND and
+//! draws private pages from the hidden controller's pixels.
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
@@ -14,6 +15,19 @@ mod png;
 mod unavailable;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux as raster;
+#[cfg(windows)]
+pub(crate) use windows::inline as raster;
+
+/// Private WebView2 controllers can select their own appearance even though
+/// the ordinary browser tabs share a profile.
+pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE || cfg!(windows);
+
+/// A WebView2 controller keeps the same private profile for its entire
+/// lifetime, including navigations to other attachments at PAGE_URL.
+pub(crate) const REUSE_PAINTER: bool = !cfg!(windows);
 
 use gpui_kit::{App, NativeView, Window};
 use tern_preview::host::{HostEvents, WebView};
@@ -47,8 +61,8 @@ pub struct Host {
     pub web_view: Box<dyn WebView>,
     /// Painted where the page goes; none for a web view that places itself.
     pub page: Option<NativeView>,
-    #[cfg(target_os = "linux")]
-    pub(crate) raster: Option<linux::PendingPage>,
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) raster: Option<raster::PendingPage>,
 }
 
 /// What a web view is for, which every platform's follows alike.
@@ -120,20 +134,16 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
         use tern_preview::host::HostEvent;
         use windows::{OpenError, WindowsWebView};
 
-        // Inline and offscreen renderers cannot host a child HWND.
-        let event = if shows.storage() == Storage::Shared {
-            match WindowsWebView::open(window, cx, events.clone()) {
-                Ok(view) => {
-                    return Host {
-                        web_view: Box::new(view),
-                        page: None,
-                    };
-                }
-                Err(OpenError::MissingRuntime) => HostEvent::WebView2Missing,
-                Err(OpenError::Unavailable) => HostEvent::Unavailable,
+        let event = match WindowsWebView::open(window, cx, events.clone(), shows) {
+            Ok(mut view) => {
+                return Host {
+                    raster: view.raster.take(),
+                    web_view: Box::new(view),
+                    page: None,
+                };
             }
-        } else {
-            HostEvent::Unavailable
+            Err(OpenError::MissingRuntime) => HostEvent::WebView2Missing,
+            Err(OpenError::Unavailable) => HostEvent::Unavailable,
         };
         Box::new(Unavailable::with_event(events, event))
     };
@@ -144,7 +154,16 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
     Host {
         web_view,
         page: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         raster: None,
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[test]
+fn only_browser_tabs_share_storage() {
+    assert_eq!(Shows::Tab.storage(), Storage::Shared);
+    for shows in [Shows::Unseen, Shows::Conversation, Shows::WholeWindow] {
+        assert_eq!(shows.storage(), Storage::None);
     }
 }

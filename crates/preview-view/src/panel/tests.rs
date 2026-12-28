@@ -391,7 +391,7 @@ fn an_agent_waits_for_the_recreated_document_and_its_scroll(cx: &mut TestAppCont
     let host = crate::host::Host {
         web_view: Box::new(view),
         page: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         raster: None,
     };
     let (events, receiver) = tokio::sync::mpsc::unbounded_channel();

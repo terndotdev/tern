@@ -386,6 +386,9 @@ impl Pages {
             });
         });
         let painting = Some((page, late));
+        if !crate::host::REUSE_PAINTER {
+            self.painter = None;
+        }
         match &mut self.painter {
             Some(painter) => {
                 painter.page = painting;
