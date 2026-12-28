@@ -170,7 +170,7 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 `scripts/benchmark_report.py` refuses what breaks the first two of these, and names it.
 
 - Compare A and B only from the same OS, machine and runner image, one right after the other. No OS is the reference, and numbers from two OSes are never compared with each other. A tool that exists on one OS only is a limit of that tool, not a reason to measure on that OS alone.
-- Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
+- Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
 - Take the difference seriously only when it shows again in a second run of both.
 
 ## Isolation
