@@ -204,12 +204,15 @@ impl LibraryPane {
         let open = library.open().map(|open| open.workflow().to_owned());
         let keys = entries.iter().map(|entry| entry.workflow().to_owned());
         let count = library.definitions().len();
-        // The headings, and what there is to say without definitions.
-        let place = Place::Groups {
-            before: 1,
-            first: count,
-            between: if count == 0 { 2 } else { 1 },
+        // The headings, and what there is to say without definitions, are among
+        // them.
+        let headings = |index| match index < count {
+            true => 1,
+            false if count == 0 => 3,
+            false => 2,
         };
+        let place = (0..entries.len()).map(|index| index + headings(index));
+        let place = Place::At(place.collect());
         let mut focuses = self
             .entries
             .draw(keys.collect(), place, open.as_ref(), window, cx)

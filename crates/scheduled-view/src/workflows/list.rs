@@ -451,9 +451,8 @@ impl WorkflowsPage {
         let entries = entries::list(workflows, graphs, &[], filter);
         let open = open_entry(workflows, graphs);
         let keys = entries.iter().map(Entry::id).collect();
-        let focuses = self
-            .entries
-            .draw(keys, Place::After(0), open.as_ref(), window, cx);
+        let place = Place::At((0..entries.len()).collect());
+        let focuses = self.entries.draw(keys, place, open.as_ref(), window, cx);
         let rows: Vec<AnyElement> = entries
             .iter()
             .zip(focuses)
