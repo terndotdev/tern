@@ -140,13 +140,48 @@ pub enum ScreenshotError {
     Failed,
 }
 
-/// Whether the client can show the hub's live video and forward its input.
-pub const LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
+/// An Android feed belongs to one view and one authenticated connection.
+/// Closing the view drops the receiver, even during a dial, decode or retry.
+pub fn android(
+    backend: &Backend,
+    session: tern_backend::Session,
+    device: String,
+    host: String,
+) -> tokio::sync::mpsc::Receiver<crate::android::Update> {
+    let (send, read) = tokio::sync::mpsc::channel(1);
+    backend.with(move |watched: &mut Watched, endpoint, _| {
+        if !session.is_connected() || send.is_closed() {
+            return;
+        }
+        let Some(url) = crate::device::android_hub_url(
+            &endpoint.origin,
+            &watched.hub_base_path,
+            &device,
+            &host,
+        ) else {
+            return;
+        };
+        let token = endpoint.bearer_token.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                () = send.closed() => {}
+                () = session.disconnected() => {}
+                () = crate::android::follow(url, token, &send) => {}
+            }
+        });
+    });
+    read
+}
+
+/// Whether an iOS simulator's live view is available on this computer.
+pub const IOS_LIVE_VIEW_AVAILABLE: bool = cfg!(target_os = "macos");
 
 /// Takes a picture of `device`'s screen through the hub, as a PNG.
 /// The hub captures the still directly, independent of the video stream.
 pub fn screenshot(
     backend: &Backend,
+    host: String,
     device: String,
     platform: DevicePlatform,
 ) -> impl Future<Output = Result<Vec<u8>, ScreenshotError>> + use<> {
@@ -162,6 +197,7 @@ pub fn screenshot(
                 &endpoint.origin,
                 &watched.hub_base_path,
                 &device,
+                &host,
                 platform,
             ) else {
                 let _ = reply.send(Err(ScreenshotError::Failed));
@@ -399,7 +435,7 @@ mod hub {
     }
 }
 
-/// Follows `device` through the hub, in place of any other, or stops
+/// Follows an iOS simulator through the hub, in place of any other, or stops
 /// following. Its pictures arrive as [`DeviceEvent::Frame`] and its screen
 /// changes as [`DeviceEvent::Screen`].
 pub fn watch(backend: &Backend, device: Option<Watch>) {
@@ -443,15 +479,16 @@ impl Watched {
         {
             // Dropping the old stream stops it before the new one starts.
             self.stream = None;
-            self.stream = id.map(|watch| {
-                crate::device_stream::DeviceStream::start(
-                    endpoint,
-                    &self.hub_base_path,
-                    watch.device,
-                    watch.platform,
-                    events.clone(),
-                )
-            });
+            self.stream = id
+                .filter(|watch| watch.platform == DevicePlatform::Ios)
+                .map(|watch| {
+                    crate::device_stream::DeviceStream::start(
+                        endpoint,
+                        &self.hub_base_path,
+                        watch.device,
+                        events.clone(),
+                    )
+                });
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (endpoint, events);
@@ -606,6 +643,7 @@ mod screenshot_tests {
     async fn a_screenshot_completes_when_the_backend_is_offline() {
         let result = screenshot(
             &Backend::unconnected(),
+            "local".into(),
             "fixture".into(),
             DevicePlatform::Ios,
         )
@@ -623,14 +661,21 @@ mod screenshot_tests {
         .into_bytes();
         reply.extend_from_slice(png);
         let (origin, served) = serve_once(reply);
-        let url =
-            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Android)
-                .unwrap();
+        let url = crate::device::screenshot_url(
+            &origin,
+            "/test-hub",
+            "fixture",
+            "remote a",
+            DevicePlatform::Android,
+        )
+        .unwrap();
         assert_eq!(post_screenshot(&url, "fixture-only").unwrap(), png);
         let headers = served.join().unwrap();
         assert_eq!(
             headers.first().map(String::as_str),
-            Some("POST /test-hub/vendor/serve-emu/api/screenshot?device=fixture HTTP/1.1")
+            Some(
+                "POST /test-hub/vendor/serve-emu/api/screenshot?device=fixture&hostId=remote%20a HTTP/1.1"
+            )
         );
         assert!(
             headers
@@ -648,9 +693,14 @@ mod screenshot_tests {
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{address}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         let (origin, served) = serve_once(reply.into_bytes());
-        let url =
-            crate::device::screenshot_url(&origin, "/test-hub", "fixture", DevicePlatform::Ios)
-                .unwrap();
+        let url = crate::device::screenshot_url(
+            &origin,
+            "/test-hub",
+            "fixture",
+            "remote a",
+            DevicePlatform::Ios,
+        )
+        .unwrap();
         assert_eq!(
             post_screenshot(&url, "fixture-only"),
             Err(ScreenshotError::Status(307))

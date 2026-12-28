@@ -675,21 +675,25 @@ pub fn app_switcher_message() -> Vec<u8> {
     tagged(0x04, json!({ "button": "app_switcher" }))
 }
 
+// The server supplies the hub path. Keep authenticated requests on
+// the connected server's origin.
+fn valid_hub_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['\\', '?', '#'])
+        && !path.chars().any(char::is_whitespace)
+}
+
 /// Where the hub at `base_path` on the server at `origin` takes a picture
 /// of `device`'s screen, with a POST.
 pub fn screenshot_url(
     origin: &str,
     base_path: &str,
     device: &str,
+    host: &str,
     platform: DevicePlatform,
 ) -> Option<String> {
-    // The server supplies the hub path. Keep the authenticated request on
-    // the connected server's origin.
-    if !base_path.starts_with('/')
-        || base_path.starts_with("//")
-        || base_path.contains(['\\', '?', '#'])
-        || base_path.chars().any(char::is_whitespace)
-    {
+    if !valid_hub_path(base_path) {
         return None;
     }
     let http = origin
@@ -699,12 +703,17 @@ pub fn screenshot_url(
         DevicePlatform::Ios => "serve-sim",
         DevicePlatform::Android => "serve-emu",
     };
-    Some(format!(
+    let mut url = format!(
         "{}{}/vendor/{vendor}/api/screenshot?device={}",
         http.trim_end_matches('/'),
         base_path.trim_end_matches('/'),
         encode(device)
-    ))
+    );
+    if platform == DevicePlatform::Android {
+        url.push_str("&hostId=");
+        url.push_str(&encode(host));
+    }
+    Some(url)
 }
 
 pub use tern_protocol::device::extract_png;
@@ -753,16 +762,20 @@ pub fn hub_urls(origin: &str, base_path: &str, device: &str) -> HubUrls {
 
 /// Where the hub serves an Android device: one socket for its video and its
 /// input, with each frame's header so keyframes are known.
-pub fn android_hub_url(origin: &str, base_path: &str, device: &str) -> String {
+pub fn android_hub_url(origin: &str, base_path: &str, device: &str, host: &str) -> Option<String> {
+    if !valid_hub_path(base_path) {
+        return None;
+    }
     let ws = origin
         .replacen("http://", "ws://", 1)
         .replacen("https://", "wss://", 1);
-    format!(
-        "{}{}/vendor/serve-emu/ws?device={}&frame-meta=1",
+    Some(format!(
+        "{}{}/vendor/serve-emu/ws?device={}&frame-meta=1&hostId={}",
         ws.trim_end_matches('/'),
         base_path.trim_end_matches('/'),
-        encode(device)
-    )
+        encode(device),
+        encode(host)
+    ))
 }
 
 /// `SEMU`, the tag of a frame's header on the Android socket.
@@ -950,14 +963,21 @@ mod tests {
     fn a_screenshot_uses_the_connected_servers_origin() {
         let origin = "wss://example.invalid";
         assert_eq!(
-            screenshot_url(origin, "/api/device-hub/", "a/b", DevicePlatform::Android).as_deref(),
+            screenshot_url(
+                origin,
+                "/api/device-hub/",
+                "a/b",
+                "device & host",
+                DevicePlatform::Android
+            )
+            .as_deref(),
             Some(
-                "https://example.invalid/api/device-hub/vendor/serve-emu/api/screenshot?device=a%2Fb"
+                "https://example.invalid/api/device-hub/vendor/serve-emu/api/screenshot?device=a%2Fb&hostId=device%20%26%20host"
             )
         );
         for base in ["@other.invalid/path", "//other.invalid/path", "/api?query"] {
             assert_eq!(
-                screenshot_url(origin, base, "fixture", DevicePlatform::Ios),
+                screenshot_url(origin, base, "fixture", "local", DevicePlatform::Ios),
                 None
             );
         }
@@ -1541,9 +1561,26 @@ mod tests {
 
     #[test]
     fn android_input_and_its_socket() {
+        for path in [
+            "@other.invalid",
+            "//other.invalid",
+            "/path?hostId=wrong",
+            "/#fragment",
+        ] {
+            assert_eq!(
+                android_hub_url("ws://127.0.0.1:4317", path, "fixture", "local"),
+                None
+            );
+        }
         assert_eq!(
-            android_hub_url("ws://127.0.0.1:4317", "/api/device-hub", "Pixel 9"),
-            "ws://127.0.0.1:4317/api/device-hub/vendor/serve-emu/ws?device=Pixel%209&frame-meta=1"
+            android_hub_url(
+                "ws://127.0.0.1:4317",
+                "/api/device-hub",
+                "Pixel 9",
+                "phone & tablet"
+            )
+            .unwrap(),
+            "ws://127.0.0.1:4317/api/device-hub/vendor/serve-emu/ws?device=Pixel%209&frame-meta=1&hostId=phone%20%26%20tablet"
         );
         let touch: serde_json::Value =
             serde_json::from_slice(&android_touch_message(TouchPhase::Begin, 1.5, 0.25)).unwrap();

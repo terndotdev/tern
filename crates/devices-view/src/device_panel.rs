@@ -7,6 +7,7 @@
 //! the device's buttons, its settings, its tools, a screenshot, the panel's
 //! actions and the choice of view. The tools open beside the device.
 
+mod android;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 mod tools;
@@ -84,9 +85,9 @@ impl EventEmitter<OpenWindow> for DevicePanel {}
 
 #[cfg(target_os = "macos")]
 type Overlay = crate::device_art::Overlay;
-/// No frame is drawn off macOS, where there is no picture to frame.
+/// Xcode artwork is only available on macOS.
 #[cfg(not(target_os = "macos"))]
-type Overlay = std::convert::Infallible;
+type Overlay = &'static tern_devices::device_frame::ShapeProfile;
 
 pub struct DevicePanel {
     name: SharedString,
@@ -111,6 +112,9 @@ pub struct DevicePanel {
     tasks: Vec<Task<()>>,
     screen: Option<ScreenConfig>,
     status: Option<SharedString>,
+    android: android::Android,
+    #[cfg(not(target_os = "macos"))]
+    frame: Option<std::sync::Arc<RenderImage>>,
     #[cfg(target_os = "macos")]
     frame: Option<tern_devices::device_video::Frame>,
     /// How the device looks, from the Xcode on this Mac.
@@ -202,7 +206,7 @@ impl DevicePanel {
             tasks: Vec::new(),
             screen: None,
             status: None,
-            #[cfg(target_os = "macos")]
+            android: android::Android::new(cx),
             frame: None,
             #[cfg(target_os = "macos")]
             art: Arc::default(),
@@ -227,6 +231,7 @@ impl DevicePanel {
         };
         panel.read_art(cx);
         panel.read_settings(cx);
+        panel.follow_android(cx);
         panel
     }
 
@@ -281,17 +286,20 @@ impl DevicePanel {
         cx.notify();
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn set_frame(&mut self, frame: tern_devices::device_video::Frame, cx: &mut Context<Self>) {
+    pub fn set_frame(&mut self, frame: tern_devices::android::Frame, cx: &mut Context<Self>) {
         // An Android stream has no helper to report its screen: its frames
         // come upright, at the size the screen shows.
         if self.platform == DevicePlatform::Android {
+            #[cfg(target_os = "macos")]
             let (width, height) = frame.size();
+            #[cfg(not(target_os = "macos"))]
+            let (width, height) = (frame.width as f32, frame.height as f32);
             if self
                 .screen
                 .as_ref()
                 .is_none_or(|screen| (screen.width, screen.height) != (width, height))
             {
+                self.touching = false;
                 self.screen = Some(ScreenConfig {
                     width,
                     height,
@@ -299,7 +307,17 @@ impl DevicePanel {
                 });
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let frame = {
+            let Some(pixels) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+            else {
+                self.android_offline(tern_devices::android::Problem::Decoder, cx);
+                return;
+            };
+            std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+        };
         // A frame sent before a fold is from the screen that went dark.
+        #[cfg(target_os = "macos")]
         if self
             .screen
             .as_ref()
@@ -429,8 +447,18 @@ impl DevicePanel {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn look(&self, _: bool, _: Hsla) -> (FrameLayout, i32, Option<Overlay>) {
+    fn look(&self, framed: bool, _: Hsla) -> (FrameLayout, i32, Option<Overlay>) {
         let ((width, height), degrees) = self.sent();
+        if framed && self.platform == DevicePlatform::Android {
+            let aspect = width.min(height) / width.max(height).max(1.);
+            let profile =
+                tern_devices::device_frame::shape_profile(self.platform, &self.name, aspect);
+            return (
+                FrameLayout::profile(profile, width, height),
+                degrees,
+                Some(profile),
+            );
+        }
         (FrameLayout::bare(width, height), degrees, None)
     }
 
@@ -521,6 +549,9 @@ impl DevicePanel {
         bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if self.platform == DevicePlatform::Android && !self.android.live() {
+            return;
+        }
         let Some(screen) = &self.screen else {
             return;
         };
@@ -541,7 +572,7 @@ impl DevicePanel {
         // A drag that leaves the screen stops at its edge.
         let (x, y) = self.shown.screen_point(x, y);
         if self.platform == DevicePlatform::Android {
-            cx.emit(DeviceInput(android_touch_message(phase, x, y)));
+            self.android_send(android_touch_message(phase, x, y), cx);
             return;
         }
         let (_, degrees) = self.sent();
@@ -674,9 +705,11 @@ impl DevicePanel {
         };
         #[cfg(not(target_os = "macos"))]
         let outlined = {
-            let _ = (window, overlay);
-            false
+            let _ = window;
+            overlay.is_some()
         };
+        #[cfg(not(target_os = "macos"))]
+        let unit = tern_devices::device_frame::ShapeProfile::unit(screen.width, screen.height);
 
         let picture = div()
             .absolute()
@@ -687,14 +720,22 @@ impl DevicePanel {
             .when(!outlined, |this| this.rounded_md())
             .overflow_hidden()
             .bg(placeholder);
-        #[cfg(target_os = "macos")]
-        let picture = picture.when(self.frame.is_none(), |this| {
-            this.flex().items_center().justify_center().child(
-                tern_ui::look::Spinner::new()
-                    .small()
-                    .color(cx.theme().muted_foreground),
-            )
+        #[cfg(not(target_os = "macos"))]
+        let picture = picture.when_some(overlay, |picture, profile| {
+            picture.rounded(px(profile.screen_radius * unit))
         });
+        let available =
+            self.platform == DevicePlatform::Android || device_server::IOS_LIVE_VIEW_AVAILABLE;
+        let picture = picture.when(
+            available && self.frame.is_none() && self.status.is_none(),
+            |this| {
+                this.flex().items_center().justify_center().child(
+                    tern_ui::look::Spinner::new()
+                        .small()
+                        .color(cx.theme().muted_foreground),
+                )
+            },
+        );
         #[cfg(target_os = "macos")]
         let picture = picture.when_some(self.frame.clone(), |this, picture| {
             this.child(
@@ -703,7 +744,21 @@ impl DevicePanel {
                     .object_fit(ObjectFit::Fill),
             )
         });
-        let picture = picture.when(!device_server::LIVE_VIEW_AVAILABLE, |picture| {
+        #[cfg(not(target_os = "macos"))]
+        let picture = picture.when_some(self.frame.clone(), |this, image| {
+            this.child(
+                img(move |window: &mut Window, cx: &mut App| {
+                    tern_ui::textures::while_drawn(&image, window, cx);
+                    Some(Ok(image.clone()))
+                })
+                .size_full()
+                .when_some(overlay, |image, profile| {
+                    image.rounded(px(profile.screen_radius * unit))
+                })
+                .object_fit(ObjectFit::Fill),
+            )
+        });
+        let picture = picture.when(!available, |picture| {
             picture
                 .bg(cx.theme().muted)
                 .flex()
@@ -731,8 +786,24 @@ impl DevicePanel {
             .id("device-picture")
             .relative()
             .w(px(width))
-            .h(px(height))
-            .child(picture);
+            .h(px(height));
+        #[cfg(not(target_os = "macos"))]
+        let frame = frame.when_some(overlay, |frame, profile| {
+            let body = self.shown.body.scaled(scale);
+            frame.child(
+                div()
+                    .absolute()
+                    .left(px(body.x))
+                    .top(px(body.y))
+                    .w(px(body.width))
+                    .h(px(body.height))
+                    .rounded(px(profile.outer_radius() * unit))
+                    .border(px((unit * 0.012).max(1.)))
+                    .border_color(tern_ui::theme::device_metal())
+                    .bg(tern_ui::theme::device_glass()),
+            )
+        });
+        let frame = frame.child(picture);
         // The frame, with the screen's outline cut out of it, lies over the
         // video: a video surface takes no rounded corners.
         #[cfg(target_os = "macos")]
@@ -754,10 +825,14 @@ impl DevicePanel {
         });
         let down = place.bounds.clone();
         frame
+            .when(self.android.live(), |frame| self.keyboard(frame, cx))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.touch(TouchPhase::Begin, event.position, down.get(), cx)
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.touch(TouchPhase::Begin, event.position, down.get(), cx);
+                    if this.touching && this.android.live() {
+                        window.focus(&this.android.focus, cx);
+                    }
                 }),
             )
             .children(ax_frames)
@@ -802,10 +877,7 @@ fn ax_frame(element: &AxElement, cx: &App) -> Div {
 impl DevicePanel {
     /// What the controls rail reads.
     fn rail_input(&self, cx: &App) -> RailInput {
-        #[cfg(target_os = "macos")]
         let has_frame = self.frame.is_some();
-        #[cfg(not(target_os = "macos"))]
-        let has_frame = false;
         let streaming = has_frame && self.status.is_none();
         // An iOS device takes input once its helper socket reports the
         // screen; an Android one over the socket its video comes on.
@@ -815,7 +887,7 @@ impl DevicePanel {
                     .screen
                     .as_ref()
                     .is_some_and(|screen| !screen.input_unavailable),
-                DevicePlatform::Android => has_frame,
+                DevicePlatform::Android => self.android.live(),
             };
         RailInput {
             platform: Some(self.platform),
@@ -824,7 +896,9 @@ impl DevicePanel {
             streaming,
             settings: self.detail.as_ref().map(|detail| detail.settings.clone()),
             pending: self.pending,
-            screenshot_available: if device_server::LIVE_VIEW_AVAILABLE {
+            screenshot_available: if self.platform == DevicePlatform::Ios
+                && device_server::IOS_LIVE_VIEW_AVAILABLE
+            {
                 streaming
             } else {
                 self.backend.is_some()
@@ -989,7 +1063,12 @@ impl DevicePanel {
     }
 
     fn send_home_press(&mut self, press: HomePress, cx: &mut Context<Self>) {
-        cx.emit(DeviceInput(press.message(self.platform)));
+        let message = press.message(self.platform);
+        if self.platform == DevicePlatform::Android {
+            self.android_send(message, cx);
+        } else {
+            cx.emit(DeviceInput(message));
+        }
         self.foreground_went_home(cx);
     }
 
@@ -1014,7 +1093,12 @@ impl DevicePanel {
         if self.screenshot_pending {
             return;
         }
-        let shot = device_server::screenshot(backend, self.device.clone(), self.platform);
+        let shot = device_server::screenshot(
+            backend,
+            self.host_id.clone(),
+            self.device.clone(),
+            self.platform,
+        );
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis());
@@ -1144,8 +1228,8 @@ impl DevicePanel {
         if let Some(back) = rail.back {
             pill = pill.child(
                 rail_button("device-back", Lucide::ChevronLeft, r.back, back).on_click(
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(DeviceInput(android_button_message(AndroidButton::Back)))
+                    cx.listener(|this, _, _, cx| {
+                        this.android_send(android_button_message(AndroidButton::Back), cx)
                     }),
                 ),
             );
@@ -1153,8 +1237,8 @@ impl DevicePanel {
         if let Some(recents) = rail.recents {
             pill = pill.child(
                 rail_button("device-recents", Lucide::Square, r.recents, recents).on_click(
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(DeviceInput(android_button_message(AndroidButton::Recents)))
+                    cx.listener(|this, _, _, cx| {
+                        this.android_send(android_button_message(AndroidButton::Recents), cx)
                     }),
                 ),
             );
@@ -1439,6 +1523,10 @@ impl Render for DevicePanel {
                 .p_2()
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .text_center()
                         .rounded_md()
                         .bg(theme.background.opacity(0.85))
                         .px_2()

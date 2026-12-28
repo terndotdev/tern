@@ -164,6 +164,9 @@ pub struct RailStrings {
     /// picture, or no answer.
     pub screenshot_status: fn(u16) -> String,
     pub live_view_unavailable: &'static str,
+    pub android_missing_decoder: &'static str,
+    pub android_decode_failed: &'static str,
+    pub android_disconnected: &'static str,
     pub screenshot_incomplete: &'static str,
     pub screenshot_failed: &'static str,
     /// Where a screenshot was saved.
@@ -197,6 +200,9 @@ static EN_RAIL: RailStrings = RailStrings {
     fold: "Fold device",
     unfold: "Unfold device",
     live_view_unavailable: "Live device view is unavailable on this computer.",
+    android_missing_decoder: "To view and control Android live, install FFmpeg on this computer and restart tern. You can still save screenshots.",
+    android_decode_failed: "Couldn’t decode the Android screen. Input is paused. You can still save screenshots.",
+    android_disconnected: "Reconnecting to Android. Input is paused.",
     screenshot_status: |status| format!("Screenshot capture failed ({status}). Try again."),
     screenshot_incomplete: "The device returned an incomplete screenshot. Try again.",
     screenshot_failed: "Screenshot capture failed. Try again.",
@@ -230,6 +236,9 @@ static KO_RAIL: RailStrings = RailStrings {
     fold: "기기 접기",
     unfold: "기기 펼치기",
     live_view_unavailable: "이 컴퓨터에서는 기기 화면을 실시간으로 볼 수 없어요.",
+    android_missing_decoder: "Android 화면을 보면서 조작하려면 이 컴퓨터에 FFmpeg를 설치하고 tern을 다시 시작하세요. 스크린샷은 계속 저장할 수 있어요.",
+    android_decode_failed: "Android 화면을 불러오지 못해 입력을 멈췄어요. 스크린샷은 계속 저장할 수 있어요.",
+    android_disconnected: "Android에 다시 연결하는 동안 입력을 멈췄어요.",
     screenshot_status: |status| format!("스크린샷을 찍지 못했어요({status}). 다시 시도하세요."),
     screenshot_incomplete: "기기가 스크린샷을 끝까지 보내지 않았어요. 다시 시도하세요.",
     screenshot_failed: "스크린샷을 찍지 못했어요. 다시 시도하세요.",
@@ -498,7 +507,7 @@ static EN: Text = Text {
     setting_device_frame: "Device frame",
     setting_device_frame_help: mac_or(
         "Draw the device's frame around its screen: the frame Xcode installs for a simulator, or a plain one when there is none.",
-        "Device frames come from Xcode, so they show only in tern on a Mac.",
+        "Draw a plain frame around the Android screen.",
     ),
     setting_device_frame_keywords: "bezel chrome simulator",
     setting_auto_float: "Auto-show floating preview",
@@ -557,7 +566,7 @@ static KO: Text = Text {
     setting_device_frame: "에뮬레이터 프레임",
     setting_device_frame_help: mac_or(
         "에뮬레이터 화면 둘레에 테두리를 그려요. 시뮬레이터는 Xcode에 설치된 테두리를 쓰고 없으면 기본 테두리를 써요.",
-        "에뮬레이터 테두리는 Xcode에서 가져와서 Mac에서 실행한 tern에만 표시돼요.",
+        "Android 화면 둘레에 기본 테두리를 그려요.",
     ),
     setting_device_frame_keywords: "베젤 테두리 기기 시뮬레이터 bezel chrome simulator device",
     setting_auto_float: "화면 자동으로 띄우기",
@@ -1017,15 +1026,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_frames_are_promised_only_on_a_mac() {
-        for (locale, elsewhere) in [
-            (Locale::English, "only in tern on a Mac"),
-            (Locale::Korean, "Mac에서 실행한 tern에만"),
-        ] {
-            assert_eq!(
-                text(locale).setting_device_frame_help.contains(elsewhere),
-                !cfg!(target_os = "macos")
-            );
+    fn only_a_mac_offers_xcode_art_for_the_frame() {
+        for locale in [Locale::English, Locale::Korean] {
+            let help = text(locale).setting_device_frame_help;
+            assert_eq!(help.contains("Xcode"), cfg!(target_os = "macos"));
+            assert!(cfg!(target_os = "macos") || help.contains("Android"));
         }
     }
 }

@@ -25,6 +25,12 @@ Device support finds the SDK in this order and takes the first folder that holds
 
 The hub, `adb`, the emulator and the local `agent-device` daemon then run with `ANDROID_HOME` set to that folder and its `platform-tools` and `emulator` first on `PATH` (`crates/server-devices/src/local/android.rs`). An SSH host takes the same variables and folders, without `PATH`, in `crates/server-devices/src/ssh/environment.sh`.
 
+### Live Android screens
+
+On Linux and Windows the desktop client uses a local FFmpeg executable to decode H.264. Set `SERVE_EMU_FFMPEG` to its absolute path before starting tern, or put `ffmpeg` (`ffmpeg.exe` on Windows) on the client’s `PATH`. Only absolute search directories are used. The client sends video through pipes. It never downloads a codec or runs a command supplied by the device host. macOS uses VideoToolbox.
+
+The emulator host separately needs an FFmpeg build with the `libx264` encoder. Installing it only on a remote host leaves the client without a decoder. When live video is unavailable, input stops and the screenshot button still requests a PNG from the host.
+
 ## The Claude Agent SDK
 
 tern does not ship `@anthropic-ai/claude-agent-sdk`. Claude Code's adapter finds it in this order:

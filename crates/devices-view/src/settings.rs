@@ -9,7 +9,7 @@ use tern_ui::look;
 
 use crate::prefs;
 use crate::text::t;
-use crate::xcode::{XcodeCheck, XcodeSetting, XcodeStatus};
+use crate::xcode::XcodeSetting;
 
 /// One setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,16 +91,12 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
             .on_change(move |on, _, cx| save(*on, cx))
     };
     let control = match item {
-        // The frame comes from Xcode, so it waits for one with frames.
+        // The plain frame is available even without Xcode.
         Item::DeviceFrame => switch(
             "device-frame",
             prefs::get(cx).device_frame,
             prefs::set_device_frame,
-        )
-        .disabled(!matches!(
-            cx.try_global::<XcodeStatus>(),
-            Some(XcodeStatus(Some(XcodeCheck::Found { .. })))
-        )),
+        ),
         Item::AutoFloat => switch("auto-float", settings.auto_float, settings.save_auto_float),
         Item::Xcode => return settings.xcode.clone().into_any_element(),
         Item::MacAppAgents => {
