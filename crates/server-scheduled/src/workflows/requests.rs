@@ -35,14 +35,15 @@ use serde_json::{Map, Value, json};
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
     ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN,
-    DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION,
-    REMOVE_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_WORKTREE, RESUME_WORKFLOW_RUN,
-    RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_DRAFT, SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS,
-    SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
-    WorkflowAnswerInput, WorkflowCancelInput, WorkflowDecision, WorkflowErrorReason,
-    WorkflowHistoryInput, WorkflowPauseResult, WorkflowPlan, WorkflowPlanInput,
-    WorkflowRequestError, WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput,
-    WorkflowStartResult, WorkflowWithdrawInput, WorkflowWorktree, WorkflowWorktreeRef,
+    DELETE_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PIN_WORKFLOW_RUN,
+    PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_WORKTREE,
+    RENAME_WORKFLOW_RUN, RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_DRAFT,
+    SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS, SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW,
+    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowAnswerInput, WorkflowCancelInput,
+    WorkflowDecision, WorkflowErrorReason, WorkflowHistoryInput, WorkflowPauseResult,
+    WorkflowPinInput, WorkflowPlan, WorkflowPlanInput, WorkflowRenameInput, WorkflowRequestError,
+    WorkflowResumeResult, WorkflowRunRef, WorkflowStartInput, WorkflowStartResult,
+    WorkflowWithdrawInput, WorkflowWorktree, WorkflowWorktreeRef,
 };
 use tern_server_threads::threads::{Answer, Threads};
 use tern_server_threads::turns::intake::model_selection;
@@ -52,7 +53,7 @@ use tern_server_wire::schema::js_trim;
 use super::agents::{Agents, Assigned, When};
 use super::engine::{Engine, EngineError, Parameter, ParameterKind, Start, Template};
 use super::questions::{self, Person, QuestionError, Respondent};
-use super::store::{StoreError, cut};
+use super::store::{StoreError, WorkflowStore, cut};
 use super::views::{decision, view_plan, worktree};
 use super::workspace::{RemoveError, Workspaces};
 use super::{NewRun, Subject};
@@ -126,6 +127,23 @@ async fn answered(
         CANCEL_WORKFLOW_RUN => {
             let input = read(payload)?;
             exit(carried(async move { cancel(&engine, input, who).await }).await)
+        }
+        PIN_WORKFLOW_RUN => {
+            let WorkflowPinInput { run_id, pinned } = read(payload)?;
+            exit(edit(&engine, move |store| store.pin_run(run_id.as_str(), pinned)).await)
+        }
+        RENAME_WORKFLOW_RUN => {
+            let WorkflowRenameInput { run_id, title } = read(payload)?;
+            exit(
+                edit(&engine, move |store| {
+                    store.rename_run(run_id.as_str(), &title)
+                })
+                .await,
+            )
+        }
+        DELETE_WORKFLOW_RUN => {
+            let WorkflowRunRef { run_id } = read(payload)?;
+            exit(edit(&engine, move |store| store.delete_run(run_id.as_str())).await)
         }
         ANSWER_WORKFLOW_QUESTION => {
             let input = read(payload)?;
@@ -303,6 +321,15 @@ async fn cancel(engine: &Arc<Engine>, input: WorkflowCancelInput, who: Person) -
         }
     }
     Ok(())
+}
+
+/// Changes what a person made of a run, which the engine takes no part in. It is one transaction,
+/// which runs to its end also when whoever waits for it goes away.
+async fn edit(
+    engine: &Arc<Engine>,
+    change: impl FnOnce(&WorkflowStore) -> Result<(), StoreError> + Send + 'static,
+) -> Asked<()> {
+    Ok(engine.store().blocking(change).await?)
 }
 
 async fn answer(

@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tern_protocol::server::ServerConfig;
 use tern_protocol::workflow::{
     WorkflowAgentLock, WorkflowDecision, WorkflowErrorReason, WorkflowPauseResult, WorkflowPlan,
-    WorkflowPlanStep, WorkflowRequestError, WorkflowResumeResult, WorkflowRunDetail,
+    WorkflowPlanStep, WorkflowRequestError, WorkflowResumeResult, WorkflowRun, WorkflowRunDetail,
     WorkflowRunStatus, WorkflowRunsSnapshot, WorkflowStartResult, WorkflowStepKind, supersedes,
 };
 use tern_server::auth::access::{Client, Issue};
@@ -384,6 +384,9 @@ async fn a_session_reads_and_acts_only_as_far_as_its_scopes_go() -> TestResult {
         "pause",
         "resume",
         "cancel",
+        "setPinned",
+        "rename",
+        "delete",
         "setStepAgents",
         "retryWithAgents",
         "answer",
@@ -746,6 +749,57 @@ async fn a_step_to_come_gets_another_agent_while_its_run_is_paused() -> TestResu
         assert!(!seen.contains(&private));
     }
     assert!(!seen.contains("sessionId"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_client_sees_a_run_pinned_renamed_and_deleted() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let server = Server::start(root.path(), templates(), true).await?;
+    let (mut phone, _) = server.client("Phone", &[READ, OPERATE]).await?;
+    let (mut desk, _) = server.client("Desk", &[READ]).await?;
+    let (mut page, _) = server.client("Page", &[READ]).await?;
+    let input = start("approval", "k", json!({}));
+    let made: WorkflowStartResult =
+        success(&call(&mut phone, 1, "workflows.start", &input).await?)?;
+    let run = json!({ "runId": made.run_id });
+    let mut runs = Streamed::default();
+    start_stream(&mut desk, 1, "workflows.subscribe", &json!({})).await?;
+    let is_open = |snapshot: &WorkflowRunsSnapshot| !snapshot.questions.is_empty();
+    follow(&mut desk, 1, &mut runs, is_open).await?;
+    let mut open = Streamed::default();
+    start_stream(&mut page, 1, "workflows.subscribeRun", &run).await?;
+
+    let pin = json!({ "runId": made.run_id, "pinned": true });
+    success::<()>(&call(&mut phone, 2, "workflows.setPinned", &pin).await?)?;
+    let name = json!({ "runId": made.run_id, "title": "Release notes" });
+    success::<()>(&call(&mut phone, 3, "workflows.rename", &name).await?)?;
+    let is_named = |run: &WorkflowRun| run.title == "Release notes" && run.pinned_at.is_some();
+    let named = |snapshot: &WorkflowRunsSnapshot| is_named(&snapshot.runs[0]);
+    follow(&mut desk, 1, &mut runs, named).await?;
+    let named = |detail: &WorkflowRunDetail| is_named(&detail.run);
+    follow(&mut page, 1, &mut open, named).await?;
+
+    // It waits for a decision, so it goes on.
+    let error = failure(&call(&mut phone, 4, "workflows.delete", &run).await?)?;
+    assert_eq!(error.reason, WorkflowErrorReason::Invalid, "{error:?}");
+    success::<Value>(&call(&mut phone, 5, "workflows.cancel", &run).await?)?;
+    success::<()>(&call(&mut phone, 6, "workflows.delete", &run).await?)?;
+    let gone = |snapshot: &WorkflowRunsSnapshot| snapshot.runs.is_empty();
+    follow(&mut desk, 1, &mut runs, gone).await?;
+    use WorkflowErrorReason::{Invalid, NotFound};
+    for (id, method, input, reason) in [
+        (7, "subscribeRun", &run, NotFound),
+        (8, "delete", &run, NotFound),
+        (9, "rename", &name, NotFound),
+        (10, "setPinned", &pin, NotFound),
+        // The start that made it, sent again, makes no other.
+        (11, "start", &input, Invalid),
+    ] {
+        let exit = call(&mut phone, id, &format!("workflows.{method}"), input).await?;
+        let error = failure(&exit).map_err(|error| format!("{method}: {error}"))?;
+        assert_eq!(error.reason, reason, "{method}: {error:?}");
+    }
     Ok(())
 }
 

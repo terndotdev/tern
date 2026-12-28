@@ -115,6 +115,7 @@ method workBoard.issues takes work_board::WorkBoardIssuesInput gives work_board:
 method workflows.answer takes workflow::WorkflowAnswerInput gives workflow::WorkflowDecision
 method workflows.approveDefinition takes workflow::definitions::WorkflowApproveInput gives workflow::definitions::WorkflowDefinitionDetail
 method workflows.cancel takes workflow::WorkflowCancelInput
+method workflows.delete takes workflow::WorkflowRunRef
 method workflows.deleteTrigger takes workflow::triggers::WorkflowTriggerRef
 method workflows.history takes workflow::WorkflowHistoryInput gives workflow::WorkflowHistoryPage
 method workflows.pause takes workflow::WorkflowRunRef gives workflow::WorkflowPauseResult
@@ -122,10 +123,12 @@ method workflows.plan takes workflow::WorkflowPlanInput gives workflow::Workflow
 method workflows.readDefinition takes workflow::definitions::WorkflowDefinitionRef gives workflow::definitions::WorkflowDefinitionDetail
 method workflows.removeDefinition takes workflow::definitions::WorkflowDefinitionRef
 method workflows.removeWorktree takes workflow::WorkflowWorktreeRef gives workflow::WorkflowWorktree
+method workflows.rename takes workflow::WorkflowRenameInput
 method workflows.resume takes workflow::WorkflowRunRef gives workflow::WorkflowResumeResult
 method workflows.retryWithAgents takes workflow::agents::WorkflowStepAgentsInput
 method workflows.saveDraft takes workflow::definitions::WorkflowDraftInput gives workflow::definitions::WorkflowDefinitionDetail
 method workflows.saveTrigger takes workflow::triggers::WorkflowTriggerSaveInput gives workflow::triggers::WorkflowTrigger
+method workflows.setPinned takes workflow::WorkflowPinInput gives workflow::WorkflowRunsSnapshot
 method workflows.setStepAgents takes workflow::agents::WorkflowStepAgentsInput
 method workflows.setTriggerEnabled takes workflow::triggers::WorkflowTriggerSwitchInput gives workflow::triggers::WorkflowTrigger
 method workflows.start takes workflow::WorkflowStartInput gives workflow::WorkflowStartResult
@@ -2569,6 +2572,7 @@ type server::EnvironmentCapabilities (read) = {
   customHooks?: bool
   workflows?: bool
   workflowDefinitions?: bool
+  workflowRunEditing?: bool
   coordination?: bool
 }
 type server::EnvironmentDescriptor (read) = {
@@ -4118,6 +4122,10 @@ type workflow::WorkflowPath (read and written) = {
 type workflow::WorkflowPauseResult (read and written) = {
   paused: bool
 }
+type workflow::WorkflowPinInput (read and written) = {
+  runId: ids::WorkflowRunId
+  pinned: bool
+}
 type workflow::WorkflowPlan (read and written) = {
   start: array<string>
   steps: array<workflow::WorkflowPlanStep>
@@ -4171,6 +4179,10 @@ type workflow::WorkflowReference (read and written) = {
   thread?: workflow::WorkflowThread | null (as read)
   thread: workflow::WorkflowThread | null (as written)
 }
+type workflow::WorkflowRenameInput (read and written) = {
+  runId: ids::WorkflowRunId
+  title: string
+}
 type workflow::WorkflowRequestError (read and written) = {
   _tag?: one of {
     "WorkflowRequestError"
@@ -4191,6 +4203,10 @@ type workflow::WorkflowRun (read and written) = {
   workflow: string
   version: u32
   title: string
+  startedTitle?: string | null (as read)
+  startedTitle: string | null (as written)
+  pinnedAt?: string | null (as read)
+  pinnedAt: string | null (as written)
   subject?: workflow::WorkflowRunSubject | null (as read)
   subject: workflow::WorkflowRunSubject | null (as written)
   coordinator?: workflow::WorkflowThread | null (as read)
@@ -4249,6 +4265,8 @@ type workflow::WorkflowRunsSnapshot (read and written) = {
   runs: array<workflow::WorkflowRun>
   history?: workflow::WorkflowHistoryCursor | null (as read)
   history: workflow::WorkflowHistoryCursor | null (as written)
+  historyRevision?: u64 (as read)
+  historyRevision: u64 (as written)
   questions: array<workflow::WorkflowQuestion>
 }
 type workflow::WorkflowStartInput (read and written) = {

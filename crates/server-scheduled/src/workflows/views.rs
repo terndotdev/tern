@@ -39,7 +39,9 @@ use super::engine::{Engine, Template, Templates};
 use super::plan::{Ask, Choice, Each, Plan, PlanStep, Target, Transition};
 use super::questions::{self, Question};
 use super::returns::RETURNS;
-use super::store::{self, SUMMARY_COLUMNS, StoreError, kept, read_summary, revision};
+use super::store::{
+    self, SUMMARY_COLUMNS, StoreError, history_revision, kept, read_summary, revision,
+};
 use super::triggers::{self, SkipReason, Skipped, Trigger};
 use super::workspace::changes::PATCH;
 use super::workspace::{Worktree, worktrees};
@@ -50,15 +52,17 @@ use crate::schedule::iso;
 use crate::zone_name;
 
 impl Engine {
-    /// Every run that has not ended, the first page of those that have, and the open questions.
+    /// Every run that has not ended, those that have and are pinned, the first page of the others
+    /// that have, and the open questions.
     pub async fn overview(&self) -> Result<WorkflowRunsSnapshot, StoreError> {
         let read = self
             .store()
             .blocking(|store| {
                 store.snapshot(|transaction| {
                     Ok::<_, StoreError>((
-                        revision(transaction)?,
+                        (revision(transaction)?, history_revision(transaction)?),
                         unfinished(transaction)?,
+                        pinned(transaction)?,
                         ended(transaction, None)?,
                         questions::open_questions(transaction)?,
                         definitions::templates(transaction)?,
@@ -66,7 +70,8 @@ impl Engine {
                 })
             })
             .await?;
-        let (revision, unfinished, (ended, history), questions, defined) = read;
+        let (revisions, unfinished, pinned, (ended, history), questions, defined) = read;
+        let (revision, history_revision) = revisions;
         let templates = self.templates();
         Ok(WorkflowRunsSnapshot {
             revision,
@@ -78,10 +83,16 @@ impl Engine {
                 .collect(),
             runs: unfinished
                 .into_iter()
-                .chain(ended.into_iter().map(|summary| (summary, Vec::new())))
+                .chain(
+                    pinned
+                        .into_iter()
+                        .chain(ended)
+                        .map(|ended| (ended, Vec::new())),
+                )
                 .map(|(summary, steps)| run(summary, steps, templates))
                 .collect(),
             history,
+            history_revision,
             questions: questions.into_iter().map(question).collect(),
         })
     }
@@ -228,15 +239,29 @@ fn unfinished(transaction: &Transaction<'_>) -> Result<Vec<(RunSummary, Vec<Stri
         .collect())
 }
 
+/// The runs that have ended and are pinned, the last to end first.
+fn pinned(transaction: &Transaction<'_>) -> Result<Vec<RunSummary>, StoreError> {
+    Ok(transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs \
+             WHERE ended_at IS NOT NULL AND tern_pinned_at IS NOT NULL \
+             ORDER BY ended_at DESC, run_id DESC"
+        ))?
+        .query_map([], read_summary)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// The page of runs that have ended behind `before`, the last to end first, and where the next
 /// page goes on. Runs that end meanwhile are ahead of it, so the pages neither skip nor repeat one.
+/// The pinned ones are in none of them, as [`pinned`] has them.
 fn ended(
     transaction: &Transaction<'_>,
     before: Option<&WorkflowHistoryCursor>,
 ) -> Result<(Vec<RunSummary>, Option<WorkflowHistoryCursor>), StoreError> {
     let mut runs: Vec<RunSummary> = transaction
         .prepare_cached(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs WHERE ended_at IS NOT NULL \
+            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs \
+             WHERE ended_at IS NOT NULL AND tern_pinned_at IS NULL \
                AND (?1 IS NULL OR (ended_at, run_id) < (?1, ?2)) \
              ORDER BY ended_at DESC, run_id DESC LIMIT {}",
             // One more than the page, to know whether another follows it.
@@ -285,7 +310,9 @@ fn run(summary: RunSummary, current_steps: Vec<String>, templates: &Templates) -
         run_id: WorkflowRunId(summary.id),
         workflow: summary.workflow,
         version: summary.version,
-        title: summary.title,
+        started_title: summary.renamed.is_some().then(|| summary.title.clone()),
+        title: summary.renamed.unwrap_or(summary.title),
+        pinned_at: summary.pinned_at,
         subject: summary.subject.map(subject),
         coordinator: summary.coordinator.map(|thread_id| WorkflowThread {
             thread_id: ThreadId(thread_id),

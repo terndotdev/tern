@@ -109,6 +109,7 @@ impl Server {
                 workflows: Vec::new(),
                 runs: Vec::new(),
                 history: None,
+                history_revision: 0,
                 questions: Vec::new(),
             }))),
             Self::Failed => {

@@ -35,6 +35,7 @@ fn receive(workflows: &mut Workflows, ended: u32) {
         workflows: Vec::new(),
         runs: (ended - 2..=ended).rev().map(run).collect(),
         history: Some(cursor(ended - 2)),
+        history_revision: 0,
         questions: Vec::new(),
     };
     workflows.receive(WorkflowEvent::Runs(Box::new(snapshot)));

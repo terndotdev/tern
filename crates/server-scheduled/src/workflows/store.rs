@@ -648,6 +648,12 @@ pub(super) fn revision(transaction: &Transaction<'_>) -> rusqlite::Result<u64> {
     kept_revision(transaction, REVISION_KEY)
 }
 
+/// The revision at which a run that had ended was last pinned, unpinned, renamed or deleted: 0 when
+/// none ever was. A client reads its older pages of them again after it.
+pub(super) fn history_revision(transaction: &Transaction<'_>) -> rusqlite::Result<u64> {
+    kept_revision(transaction, HISTORY_KEY)
+}
+
 fn kept_revision(transaction: &Transaction<'_>, key: &str) -> rusqlite::Result<u64> {
     let revision: Option<i64> = transaction
         .prepare_cached("SELECT CAST(value_json AS INTEGER) FROM workflow_store WHERE key = ?1")?
