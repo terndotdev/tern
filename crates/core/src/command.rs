@@ -55,6 +55,9 @@ pub struct Refused {
     pub thread: Option<ThreadId>,
     /// The thread it was to start, when it was a fork of `thread`.
     pub fork: Option<ThreadId>,
+    /// The title generation it was to start on `thread`, by the id its
+    /// outcome would carry.
+    pub regeneration: Option<CommandId>,
 }
 
 impl Refused {
@@ -98,10 +101,15 @@ impl Refused {
             | Command::CheckpointRollback { thread_id, .. }
             | Command::RuntimeRequestRespond { thread_id, .. } => (thread_id, None),
         };
+        let regeneration = match command {
+            Command::ThreadRegenerateTitle { command_id, .. } => Some(command_id.clone()),
+            _ => None,
+        };
         Self {
             attempt: Attempt::of(command),
             thread: Some(thread.clone()),
             fork: fork.cloned(),
+            regeneration,
         }
     }
 
@@ -111,6 +119,7 @@ impl Refused {
             attempt,
             thread,
             fork: None,
+            regeneration: None,
         }
     }
 }
@@ -324,6 +333,7 @@ mod tests {
                 attempt: Attempt::Action,
                 thread: Some(thread()),
                 fork: Some(child),
+                regeneration: None,
             }
         );
         let start = Command::SubagentStart {

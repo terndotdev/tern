@@ -23,6 +23,7 @@ impl Workspace {
             attempt,
             thread,
             fork,
+            regeneration: _,
         } = refused;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.

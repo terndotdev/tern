@@ -40,7 +40,7 @@ use tern_protocol::command::{
 };
 use tern_protocol::diff::{GET_TURN_DIFF, GetTurnDiffInput, TurnDiff};
 use tern_protocol::git::{ActionProgressEvent, GIT_RUN_STACKED_ACTION, RunStackedActionInput};
-use tern_protocol::ids::{MessageId, ThreadId, TurnItemId, WorkflowRunId};
+use tern_protocol::ids::{CommandId, MessageId, ThreadId, TurnItemId, WorkflowRunId};
 use tern_protocol::mcp::{
     MCP_SIGN_IN_COMPLETE, MCP_SIGN_IN_START, McpSignInCompleteInput, McpSignInCompleteResult,
     McpSignInStartInput, McpSignInStartResult,
@@ -141,6 +141,9 @@ pub enum Event {
     /// The server refused a request that was not a message, with what it was
     /// meant to do, for which thread, and the reason.
     CommandFailed(Refused, String),
+    /// The server took this request for a new title, as the shell's change
+    /// with this sequence. How it ends shows on the thread's row.
+    RegenerationTaken(CommandId, u64),
     /// A message was not sent to its thread, or to the one it starts, with
     /// the reason.
     SendFailed(MessageId, ThreadId, String),
@@ -1739,6 +1742,7 @@ async fn session(
                             _ => None,
                         };
                         let refused = Refused::of(&command);
+                        let regeneration = refused.regeneration.clone();
                         let failed = |error: String| match &message {
                             Some((message, thread)) => {
                                 Event::SendFailed(message.clone(), thread.clone(), error)
@@ -1775,8 +1779,13 @@ async fn session(
                         let result = connection
                             .call::<DispatchResult>(DISPATCH_COMMAND, command)
                             .await;
-                        if let Err(error) = result {
-                            let _ = events.send(failed(error.to_string()));
+                        let event = match result {
+                            Ok(DispatchResult { sequence }) => regeneration
+                                .map(|request| Event::RegenerationTaken(request, sequence)),
+                            Err(error) => Some(failed(error.to_string())),
+                        };
+                        if let Some(event) = event {
+                            let _ = events.send(event);
                         }
                     });
                 }
