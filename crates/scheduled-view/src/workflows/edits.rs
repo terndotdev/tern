@@ -17,7 +17,7 @@ use tern_scheduled::workflows::state::Workflows;
 use tern_ui::rename_dialog::{self, Words};
 
 use super::question::is_sent;
-use super::{Host, names, on_this_server};
+use super::{Host, ShownServer, names, on_this_server};
 use text::t;
 
 pub(super) mod text;
@@ -79,12 +79,12 @@ pub fn rename(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &m
         cancel: text.cancel,
         placeholder: started,
     };
-    let asked = super::environment_of(&*app, cx);
+    let server = ShownServer::now(&app, cx);
     let current = title.clone();
     rename_dialog::open(words, title, window, cx, move |title, cx| {
         // Another server's can have come on screen meanwhile. The title of one of
         // tern's own workflows is in the user's language, which is no new title.
-        if super::environment_of(&*app, cx) == asked && title.trim() != current.as_ref() {
+        if server.is_shown(cx) && title.trim() != current.as_ref() {
             app.rename(&run, title, cx);
         }
     });

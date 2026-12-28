@@ -20,7 +20,7 @@ impl<'a> Shown<'a> {
         shown
     }
 
-    fn open_entry(&mut self) -> Option<String> {
+    pub(super) fn open_entry(&mut self) -> Option<String> {
         self.fake.read_with(self.cx, |fake, _| {
             let library = fake.workflows.as_ref()?.library()?;
             Some(library.open()?.workflow().to_owned())

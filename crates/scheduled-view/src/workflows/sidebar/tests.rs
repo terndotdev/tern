@@ -20,7 +20,7 @@ use super::{Host, Shown, runs};
 use crate::step_bar::step_bar;
 use crate::thread_panel::WorkflowsHost;
 use crate::workflows::tests::menus::{copies, items, pick, right_click};
-use crate::workflows::tests::{Fake as Page, FakeHost};
+use crate::workflows::tests::{Fake as Page, FakeHost, other_server};
 
 /// The app: the list, and the bar while a step's thread is on screen.
 struct Fake {
@@ -207,6 +207,39 @@ fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppCon
     press("step-bar-steps", cx);
     let row = "step-bar-thread-run-2-second-answer";
     assert!(cx.debug_bounds(row).is_some());
+}
+
+#[gpui_kit::test]
+fn the_menus_do_nothing_once_another_server_is_on_screen(cx: &mut TestAppContext) {
+    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let page = fake.read_with(cx, |fake, _| fake.page.clone());
+    let mut away = Some(other_server());
+    let mut switch = |cx: &mut VisualTestContext| {
+        page.update(cx, |page, _| std::mem::swap(&mut page.workflows, &mut away));
+    };
+    let first = "sidebar-step-run-2-first-answer";
+    press(first, cx);
+    for (row, item) in [
+        ("sidebar-run-run-2", "Open"),
+        (first, "Open Thread"),
+        (first, "Show in Run"),
+    ] {
+        right_click(row, cx);
+        switch(cx);
+        pick(item, cx);
+        switch(cx);
+    }
+    // The bar's stays the list of the threads, and opens none.
+    press("step-bar-steps", cx);
+    let threads = items(cx);
+    switch(cx);
+    right_click("step-bar-thread-run-2-second-answer", cx);
+    assert_eq!(items(cx), threads);
+    cx.simulate_keystrokes("down down enter");
+    assert!(items(cx).is_empty());
+    assert!(take_asked(&fake, cx).is_empty());
+    let thread = fake.read_with(cx, |fake, _| fake.thread.clone());
+    assert_eq!(thread, Some(ThreadId("run-2-first-answer".into())));
 }
 
 #[gpui_kit::test]

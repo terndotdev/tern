@@ -58,6 +58,26 @@ pub(in crate::workflows) fn copies(
 }
 
 impl Shown<'_> {
+    /// Picks each of `items` of the menu of `row` once another server is on
+    /// screen, which none of them does anything to.
+    fn does_nothing_elsewhere(&mut self, row: &'static str, items: &[&str]) {
+        for item in items {
+            self.menu(row);
+            self.switch_server();
+            self.pick(item);
+            assert!(menus::items(self.cx).is_empty(), "{item} was not picked");
+            assert_eq!(self.sent(), [], "{item}");
+            assert!(!self.is_open(), "{item}");
+            assert_eq!(self.asked(), [""; 0], "{item}");
+            assert_eq!((self.open_run(), self.picked()), (None, None), "{item}");
+            assert!(
+                self.fake
+                    .read_with(self.cx, |fake, _| fake.muted.is_empty())
+            );
+            self.switch_server();
+        }
+    }
+
     /// The items of the menu of what goes by `selector`, which stays open.
     pub(super) fn menu(&mut self, selector: &'static str) -> Vec<String> {
         right_click(selector, self.cx);
@@ -181,6 +201,85 @@ fn a_run_is_not_ended_on_a_server_that_came_on_screen_meanwhile(cx: &mut TestApp
         }
         shown.press("enter");
         assert_eq!(shown.sent().len(), ended);
+    }
+}
+
+#[gpui_kit::test]
+fn a_menu_that_is_still_open_does_nothing_on_the_next_server(cx: &mut TestAppContext) {
+    let mut shown = on_runs(cx);
+    let goes_on = [
+        "Open",
+        "Pause",
+        "Pin",
+        "Mute Notifications",
+        "Rename…",
+        "Cancel Run…",
+    ];
+    shown.does_nothing_elsewhere("workflow-run-run-2", &goes_on);
+    shown.does_nothing_elsewhere("workflow-run-run-3", &["Resume"]);
+    shown.does_nothing_elsewhere("workflow-run-run-4", &["Delete…"]);
+    // What it copies is of the run it was opened on.
+    shown.menu("workflow-run-run-2");
+    shown.switch_server();
+    assert_eq!(copies("Run ID", shown.cx).1, "run-2");
+    shown.switch_server();
+
+    // Its own server can be back by the time an item is picked.
+    shown.menu("workflow-run-run-2");
+    shown.switch_server();
+    shown.switch_server();
+    shown.pick("Pause");
+    assert!(matches!(shown.sent()[..], [Command::Pause(_)]));
+}
+
+#[gpui_kit::test]
+fn the_menus_of_workflows_and_schedules_do_nothing_on_the_next_server(cx: &mut TestAppContext) {
+    let mut shown = Shown::library(1100., cx);
+    shown.asked();
+    let row = "workflow-entry-custom/release-notes";
+    shown.does_nothing_elsewhere(row, &["Open", "Start…", "Delete…"]);
+    shown.switch_server();
+    assert_eq!(shown.open_entry(), None);
+    shown.switch_server();
+
+    shown.click("workflow-section-schedules");
+    let row = "workflow-schedule-nightly";
+    shown.does_nothing_elsewhere(row, &["Open", "Edit…", "Turn Off", "Delete…"]);
+    assert!(!shown.shows("workflow-schedule-switch"));
+    // Nor does the one that makes a schedule.
+    for opens in [false, true] {
+        shown.click("workflow-new-schedule");
+        let workflow = items(shown.cx).remove(0);
+        if !opens {
+            shown.switch_server();
+        }
+        shown.pick(&workflow);
+        assert_eq!(shown.is_open(), opens);
+        if !opens {
+            shown.switch_server();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_menus_of_threads_do_nothing_on_the_next_server(cx: &mut TestAppContext) {
+    let mut shown = beside_runs(1100., cx);
+    let row = "workflow-graph-coordinator-1";
+    shown.does_nothing_elsewhere(row, &["Open", "Open Thread"]);
+    assert!(!shown.shows("workflow-graph-title"));
+
+    // The other server has the same run open.
+    open(&mut shown, "run-1");
+    shown.switch_server();
+    open(&mut shown, "run-1");
+    shown.switch_server();
+    for item in ["Open Thread", "Show in Run"] {
+        shown.menu("workflow-step-compare");
+        shown.switch_server();
+        shown.pick(item);
+        assert_eq!(shown.asked(), [""; 0]);
+        assert_eq!(shown.picked(), None);
+        shown.switch_server();
     }
 }
 
