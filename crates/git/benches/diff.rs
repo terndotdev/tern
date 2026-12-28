@@ -39,6 +39,16 @@ fn main() -> ExitCode {
 struct Made {
     text: String,
     files: Vec<File>,
+    /// The lines of the file being written.
+    lines: Vec<Written>,
+}
+
+/// One line of a file's part, as it has to be read.
+struct Written {
+    kind: LineKind,
+    old: Option<u32>,
+    new: Option<u32>,
+    text: String,
 }
 
 /// What one file of a patch has to read as.
@@ -50,9 +60,7 @@ struct File {
     additions: u64,
     deletions: u64,
     /// Its lines with the hunks' headers and git's notes.
-    lines: usize,
-    /// The last line it had before the change and has after it, by number.
-    last: (Option<u32>, Option<u32>),
+    lines: Vec<Written>,
 }
 
 /// Times indexing the patch, and then the lines of every file in it.
@@ -63,7 +71,10 @@ fn measure(name: &str, made: Made, passes: u32) -> Result<[Measured; 2], String>
         fixture: None,
         counts: vec![
             ("files", made.files.len()),
-            ("lines", made.files.iter().map(|file| file.lines).sum()),
+            (
+                "lines",
+                made.files.iter().map(|file| file.lines.len()).sum(),
+            ),
             ("bytes", made.text.len()),
         ],
         passes,
@@ -116,30 +127,17 @@ fn check_files(made: &Made, patch: &Patch) -> Result<(), String> {
 
 fn check_lines(file: &File, patch: &Patch, lines: &[Line]) -> Result<(), String> {
     let path = &file.path;
-    expect(format!("the lines of {path}"), file.lines, lines.len())?;
-    let of = |kind| lines.iter().filter(|line| line.kind == kind).count() as u64;
     expect(
-        format!("the added and removed lines of {path}"),
-        (file.additions, file.deletions),
-        (of(LineKind::Added), of(LineKind::Removed)),
+        format!("the lines of {path}"),
+        file.lines.len(),
+        lines.len(),
     )?;
-    expect(
-        format!("the last numbers of {path}"),
-        file.last,
-        (
-            lines.iter().rev().find_map(|line| line.old),
-            lines.iter().rev().find_map(|line| line.new),
-        ),
-    )?;
-    // Each line says its own number after the change, or before it when removed.
-    for line in lines {
-        let Some(number) = line.new.or(line.old) else {
-            continue;
-        };
-        let text = patch.text(line);
-        if !text.ends_with(&format!(" // {number}")) {
-            return Err(format!("line {number} of {path} reads {text:?}"));
-        }
+    for (written, line) in file.lines.iter().zip(lines) {
+        expect(
+            format_args!("a line of {path}"),
+            (written.kind, written.old, written.new, &written.text[..]),
+            (line.kind, line.old, line.new, patch.text(line)),
+        )?;
     }
     Ok(())
 }
@@ -151,31 +149,53 @@ impl Made {
     }
 
     /// Adds a hunk that starts at `old` and `new` and holds `lines`, each its
-    /// sign with how often it comes, and returns the numbers of its last lines.
-    fn hunk(&mut self, old: u32, new: u32, lines: &[(char, u32)]) -> (u32, u32) {
+    /// sign with how often it comes.
+    fn hunk(&mut self, old: u32, new: u32, lines: &[(char, u32)]) {
         let count = |skipped| -> u32 {
             let counted = lines.iter().filter(|(sign, _)| *sign != skipped);
             counted.map(|(_, count)| count).sum()
         };
-        let sizes = (count('+'), count('-'));
-        let _ = writeln!(
-            self.text,
-            "@@ -{old},{} +{new},{} @@ fn changed()",
-            sizes.0, sizes.1
+        // Git names the function a hunk is in, which nothing comes before at
+        // the start of a file.
+        let function = if old > 1 { " fn changed()" } else { "" };
+        let header = format!(
+            "@@ -{old},{} +{new},{} @@{function}",
+            count('+'),
+            count('-')
         );
+        self.line("", LineKind::Hunk, (None, None), header);
         let (mut old, mut new) = (old, new);
         for &(sign, count) in lines {
             for _ in 0..count {
+                let (kind, numbers) = match sign {
+                    '+' => (LineKind::Added, (None, Some(new))),
+                    '-' => (LineKind::Removed, (Some(old), None)),
+                    _ => (LineKind::Context, (Some(old), Some(new))),
+                };
                 let number = if sign == '-' { old } else { new };
-                let _ = writeln!(
-                    self.text,
-                    "{sign}    let value_{number} = read(rows, {number})?; // {number}"
-                );
+                let text = format!("    let value_{number} = read(rows, {number})?; // {number}");
+                self.line(&sign.to_string(), kind, numbers, text);
                 old += u32::from(sign != '+');
                 new += u32::from(sign != '-');
             }
         }
-        (old.saturating_sub(1), new.saturating_sub(1))
+    }
+
+    /// Adds one line, which starts with `sign`, and what it has to be read as.
+    fn line(
+        &mut self,
+        sign: &str,
+        kind: LineKind,
+        (old, new): (Option<u32>, Option<u32>),
+        text: String,
+    ) {
+        let _ = writeln!(self.text, "{sign}{text}");
+        self.lines.push(Written {
+            kind,
+            old,
+            new,
+            text,
+        });
     }
 }
 
@@ -186,7 +206,7 @@ fn many_files(count: usize) -> Made {
         let name = format!("crates/area-{}/src/file_{index}.rs", index % 12);
         let file = match index % 6 {
             0 => modified(&mut made, name),
-            1 => added(&mut made, name),
+            1 => added(&mut made, name.replace("file_", "new file_")),
             2 => deleted(&mut made, name),
             3 => renamed(&mut made, name, index),
             4 => binary(&mut made, index),
@@ -202,7 +222,7 @@ fn modified(made: &mut Made, path: String) -> File {
     let rest = format!("index 1111111..2222222 100644\n--- {old}\n+++ {new}\n");
     made.header(&old, &new, &rest);
     made.hunk(10, 10, &[(' ', 3), ('-', 1), ('+', 2), (' ', 3)]);
-    let last = made.hunk(40, 41, &[(' ', 3), ('-', 1), ('+', 1), (' ', 3)]);
+    made.hunk(40, 41, &[(' ', 3), ('-', 1), ('+', 1), (' ', 3)]);
     File {
         path,
         old_path: None,
@@ -210,16 +230,17 @@ fn modified(made: &mut Made, path: String) -> File {
         binary: false,
         additions: 3,
         deletions: 2,
-        lines: 10 + 9,
-        last: (Some(last.0), Some(last.1)),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
+/// A new file whose name holds a space, which git ends with a tab on this line.
 fn added(made: &mut Made, path: String) -> File {
     let (old, new) = (format!("a/{path}"), format!("b/{path}"));
-    let rest = format!("new file mode 100644\nindex 0000000..2222222\n--- /dev/null\n+++ {new}\n");
+    let rest =
+        format!("new file mode 100644\nindex 0000000..2222222\n--- /dev/null\n+++ {new}\t\n");
     made.header(&old, &new, &rest);
-    let last = made.hunk(0, 1, &[('+', 30)]);
+    made.hunk(0, 1, &[('+', 30)]);
     File {
         path,
         old_path: None,
@@ -227,8 +248,7 @@ fn added(made: &mut Made, path: String) -> File {
         binary: false,
         additions: 30,
         deletions: 0,
-        lines: 31,
-        last: (None, Some(last.1)),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
@@ -237,7 +257,7 @@ fn deleted(made: &mut Made, path: String) -> File {
     let rest =
         format!("deleted file mode 100644\nindex 1111111..0000000\n--- {old}\n+++ /dev/null\n");
     made.header(&old, &new, &rest);
-    let last = made.hunk(1, 0, &[('-', 20)]);
+    made.hunk(1, 0, &[('-', 20)]);
     File {
         path,
         old_path: None,
@@ -245,8 +265,7 @@ fn deleted(made: &mut Made, path: String) -> File {
         binary: false,
         additions: 0,
         deletions: 20,
-        lines: 21,
-        last: (Some(last.0), None),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
@@ -258,7 +277,7 @@ fn renamed(made: &mut Made, path: String, index: usize) -> File {
          index 1111111..2222222 100644\n--- {old}\n+++ {new}\n"
     );
     made.header(&old, &new, &rest);
-    let last = made.hunk(5, 5, &[(' ', 3), ('-', 1), ('+', 1), (' ', 3)]);
+    made.hunk(5, 5, &[(' ', 3), ('-', 1), ('+', 1), (' ', 3)]);
     File {
         path,
         old_path: Some(before),
@@ -266,8 +285,7 @@ fn renamed(made: &mut Made, path: String, index: usize) -> File {
         binary: false,
         additions: 1,
         deletions: 1,
-        lines: 9,
-        last: (Some(last.0), Some(last.1)),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
@@ -283,8 +301,7 @@ fn binary(made: &mut Made, index: usize) -> File {
         binary: true,
         additions: 0,
         deletions: 0,
-        lines: 0,
-        last: (None, None),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
@@ -300,10 +317,12 @@ fn quoted(made: &mut Made, index: usize) -> File {
         })
         .collect();
     let (old, new) = (format!("\"a/{octal}\""), format!("\"b/{octal}\""));
-    let rest = format!("index 1111111..2222222 100644\n--- {old}\n+++ {new}\n");
+    // As in `added`, a tab after a name that holds a space.
+    let rest = format!("index 1111111..2222222 100644\n--- {old}\t\n+++ {new}\t\n");
     made.header(&old, &new, &rest);
-    let last = made.hunk(1, 1, &[(' ', 2), ('+', 1)]);
-    made.text += "\\ No newline at end of file\n";
+    made.hunk(1, 1, &[(' ', 2), ('+', 1)]);
+    let note = "\\ No newline at end of file".to_owned();
+    made.line("", LineKind::NoNewline, (None, None), note);
     File {
         path,
         old_path: None,
@@ -311,8 +330,7 @@ fn quoted(made: &mut Made, index: usize) -> File {
         binary: false,
         additions: 1,
         deletions: 0,
-        lines: 5,
-        last: (Some(last.0), Some(last.1)),
+        lines: std::mem::take(&mut made.lines),
     }
 }
 
@@ -323,12 +341,11 @@ fn large_file(hunks: u32) -> Made {
     let (old, new) = (format!("a/{path}"), format!("b/{path}"));
     let rest = format!("index 1111111..2222222 100644\n--- {old}\n+++ {new}\n");
     made.header(&old, &new, &rest);
-    let mut last = (0, 0);
     for hunk in 0..hunks {
         // Ten more lines come than go in each, which moves the next one down.
         let start = 1 + hunk * 200;
         let lines = [(' ', 30), ('-', 15), ('+', 25), (' ', 30)];
-        last = made.hunk(start, start + hunk * 10, &lines);
+        made.hunk(start, start + hunk * 10, &lines);
     }
     made.files.push(File {
         path,
@@ -337,8 +354,7 @@ fn large_file(hunks: u32) -> Made {
         binary: false,
         additions: u64::from(hunks) * 25,
         deletions: u64::from(hunks) * 15,
-        lines: hunks as usize * 101,
-        last: (Some(last.0), Some(last.1)),
+        lines: std::mem::take(&mut made.lines),
     });
     made
 }
