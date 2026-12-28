@@ -770,13 +770,18 @@ mod tests {
             + top.offset_in_item
     }
 
-    // gpui-kit's vertical thumb, with its 48px minimum and 4px inset.
-    fn thumb(handle: &ScrollbarMoves) -> (Pixels, Pixels) {
+    // gpui-kit's vertical thumb, with its 48px minimum and 4px inset: where
+    // its top is, the pixels of rows a pixel of it stands for, and its length.
+    fn thumb(handle: &ScrollbarMoves) -> (Pixels, Pixels, Pixels) {
         let height = handle.viewport_bounds().size.height;
         let content = handle.content_size().height;
-        let travel = height - (height * (height / content)).max(px(48.));
-        let scale = (content - height) / travel;
-        (px(4.) - handle.offset().y / scale, px(scale))
+        let length = (height * (height / content)).max(px(48.));
+        let scale = (content - height) / (height - length);
+        (
+            px(4.) - handle.offset().y / scale,
+            px(scale),
+            length - px(8.),
+        )
     }
 
     #[gpui_kit::test]
@@ -986,7 +991,7 @@ mod tests {
         let scroller = state(&rows, cx);
         let handle = scroller.read_with(cx, |state, _| ScrollbarMoves::of(state));
         let start = handle.offset().y;
-        let (_, scale) = thumb(&handle);
+        let scale = thumb(&handle).1;
         let draw = |cx: &mut VisualTestContext| {
             rows.update(cx, |_, cx| cx.notify());
             cx.run_until_parked();
@@ -1193,6 +1198,78 @@ mod tests {
         assert_eq!(draw(cx), before);
         state.update(cx, |state, cx| state.scroll_by(px(-60.), cx));
         assert!(draw(cx) < before);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_the_wheel_brings_shortens_the_thumb_from_below(cx: &mut TestAppContext) {
+        // Ten questions and their answers, then the rest of eighty. Rows are
+        // higher and lower than the 100px they count as before they are laid
+        // out. The last page of the low ones has fewer pixels than the pages
+        // before it turned out to lack.
+        for (height, first_page) in [(px(190.), 20), (px(60.), 5)] {
+            let (rows, cx) = list(20, cx);
+            rows.update(cx, |rows, _| (rows.height, rows.reply) = (height, height));
+            cx.simulate_resize(size(px(600.), px(900.)));
+            let state = state(&rows, cx);
+            let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+            let draw = |cx: &mut VisualTestContext| {
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                let (top, _, length) = thumb(&handle);
+                (top, length)
+            };
+            let mut last = draw(cx);
+            let mut pages = vec![first_page, 40, 40, 40];
+            while !pages.is_empty() || handle.list.logical_scroll_top().item_ix > 0 {
+                cx.update(|window, cx| window.dispatch_event(wheel(30.), cx));
+                let now = draw(cx);
+                assert!(now.0 <= last.0 && now.1 <= last.1, "{last:?} to {now:?}");
+                last = now;
+                if state.read_with(cx, |state, _| state.take_older_request())
+                    && let Some(count) = pages.pop()
+                {
+                    state.update(cx, |state, cx| state.splice(0..0, count, cx));
+                    let now = draw(cx);
+                    assert!((now.0 - last.0).abs() < px(0.01), "{last:?} to {now:?}");
+                    let shorter = now.1 < last.1 || now.1 == px(40.);
+                    let as_long = pages.is_empty() && now.1 == last.1;
+                    assert!(shorter || as_long, "{last:?} to {now:?}");
+                    last = now;
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_page_shortens_the_thumb_only_once_a_drag_ends(cx: &mut TestAppContext) {
+        for before_the_press in [false, true] {
+            let (rows, cx) = list(10, cx);
+            let state = state(&rows, cx);
+            let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+            let draw = |cx: &mut VisualTestContext| {
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                thumb(&handle).2
+            };
+            state.update(cx, |state, cx| state.scroll_by(px(-300.), cx));
+            let long = draw(cx);
+            if !before_the_press {
+                handle.start_drag();
+            }
+            state.update(cx, |state, cx| {
+                state.splice(0..0, 20, cx);
+                if before_the_press {
+                    handle.start_drag();
+                }
+            });
+            assert_eq!(draw(cx), long);
+            handle.set_offset(handle.offset() + point(px(0.), px(20.)));
+            assert_eq!(draw(cx), long);
+            handle.end_drag();
+            assert!(draw(cx) < long);
+            let loaded = px(400.) + handle.list.max_offset_for_scrollbar().y;
+            assert_eq!(handle.content_size().height, loaded);
+        }
     }
 
     #[gpui_kit::test]

@@ -41,6 +41,20 @@ impl Range {
         Self { top: max, max }
     }
 
+    // The shorter thumb of a list that now reaches to `max`, with its top edge
+    // still where the kit draws it. The thumb takes its share of the track,
+    // 48px at least, and its top moves over the rest.
+    fn extended(self, max: Pixels, height: Pixels) -> Self {
+        let travel = |max| height - (height * (height / (height + max))).max(px(48.));
+        if travel(max) <= px(0.) {
+            return self;
+        }
+        Self {
+            top: max * (self.top / self.max) * (travel(self.max) / travel(max)),
+            max,
+        }
+    }
+
     // Map each side of the current position separately. Both ends of the
     // track still reach their respective ends after a measurement.
     pub(super) fn map(self, top: Pixels, to: Self) -> Pixels {
@@ -93,8 +107,8 @@ impl Position {
                 self.first = 0;
             }
         }
-        // A wheel can request a page well before the top. Its arrival
-        // changes the list coordinates, not the direction of the wheel.
+        // A wheel can request a page well before the top. Its arrival makes
+        // the thumb shorter, but never moves it against the wheel.
         self.keep_thumb = prepend > 0
             && !self.dragging
             && self.thumb.top > px(0.)
@@ -243,8 +257,11 @@ impl ScrollbarMoves {
             p.drag = None;
             p.first = 0;
         }
-        if p.keep_thumb {
-            p.keep_thumb = false;
+        if std::mem::take(&mut p.keep_thumb) && !p.dragging {
+            // Rows that turned out lower than their hints do not make the
+            // thumb longer on the way up.
+            let max = p.list.max.max(p.thumb.max);
+            p.thumb = p.thumb.extended(max, size.height);
             p.reset = false;
         }
         if !p.dragging && (p.reset || self.list.is_following_tail() || p.list.top == px(0.)) {
