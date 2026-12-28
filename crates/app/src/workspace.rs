@@ -44,6 +44,7 @@ use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_interface::modes;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
+use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
@@ -1751,8 +1752,16 @@ impl Workspace {
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
         if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
+            let step_bar = self.render_step_bar(cx);
+            // The pane starts at the window's top, over both bars.
+            let above = match step_bar {
+                Some(_) => look::TOP_BAR_HEIGHT + step_bar::HEIGHT,
+                None => look::TOP_BAR_HEIGHT,
+            };
+            self.thread_view
+                .update(cx, |view, _| view.above = px(above));
             return main
-                .children(self.render_step_bar(cx))
+                .children(step_bar)
                 .child(div().flex_1().min_h_0().child(self.cached_thread_view()));
         }
         let t = t(cx);

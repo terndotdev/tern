@@ -29,6 +29,8 @@ use crate::{chip_text, mcp_sign_in, older};
 pub mod finding;
 mod rail;
 
+pub use rail::overlay as message_rail;
+
 #[cfg(test)]
 mod tests;
 
@@ -438,7 +440,6 @@ pub fn body<V: Host + rows::Host + older::Host>(
     view: &V,
     width: Option<Pixels>,
     beside: Pixels,
-    show_message_rail: bool,
     over: Option<AnyElement>,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -466,7 +467,6 @@ pub fn body<V: Host + rows::Host + older::Host>(
         .size_full()
         .child(div().absolute().inset_0().right(-beside).child(list))
         .children(over)
-        .children(show_message_rail.then(|| rail::overlay(width, cx)))
         .children(conversation.older_status(cx))
         .into_any_element()
 }

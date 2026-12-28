@@ -24,6 +24,10 @@ const MARK_INSET: Pixels = px(2.);
 const REST_LENGTH: f32 = 8.;
 const LONGEST: f32 = 24.;
 const GAP: Pixels = px(10.);
+/// What the marks leave free of the pane's height, and their room in a low
+/// one, as T3 Code's.
+const ENDS: Rems = rems(14.75);
+const LEAST_ROOM: Rems = rems(4.);
 const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
 const CARD_WIDTH: Pixels = px(320.);
@@ -171,9 +175,12 @@ struct Layout {
 }
 
 impl Layout {
+    /// Around the middle of the pane, which goes on `above` over `area` and
+    /// has the composer in it, so nothing that shows there moves the rail.
     /// `gutter` is the least room at each side of the text.
     fn new(
         area: Size<Pixels>,
+        above: Pixels,
         width: Option<Pixels>,
         gutter: Rems,
         rem: Pixels,
@@ -182,9 +189,13 @@ impl Layout {
         let least = gutter.to_pixels(rem);
         let margin = width.map_or(least, |w| ((area.width - w) / 2.).max(least));
         let narrow = margin < STRIP + GAP + px(10.);
+        let pane = area.height + above;
         // Reserve both buttons even when hidden so entering the rail never
-        // moves a mark.
-        let room = area.height - BUTTON * 2. - px(8.);
+        // moves a mark. They stay below the top bar in a low pane too.
+        let clear = pane - (above + BUTTON + px(4.)) * 2.;
+        let room = (pane - ENDS.to_pixels(rem))
+            .max(LEAST_ROOM.to_pixels(rem))
+            .min(clear);
         if count < 2 || narrow && gutter != GUTTER || room < px(10.) {
             return None;
         }
@@ -196,7 +207,7 @@ impl Layout {
         let left = (margin - STRIP - GAP).max(midway);
         Some(Self {
             left,
-            top: (area.height - step * marks as f32) / 2.,
+            top: (pane - step * marks as f32) / 2. - above,
             step,
             marks,
             width: STRIP.min(margin - left),
@@ -331,14 +342,21 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
     .size_full()
 }
 
-pub(super) fn overlay<V: Host>(width: Option<Pixels>, cx: &Context<V>) -> impl IntoElement {
+/// The message rail of a conversation with rows `width` wide, for its view to
+/// draw over the [`body`](super::body) and the composer, which keep the same
+/// room beside them. The pane goes on `above` over the view.
+pub fn overlay<V: Host>(
+    width: Option<Pixels>,
+    above: Pixels,
+    cx: &Context<V>,
+) -> impl IntoElement + use<V> {
     div().absolute().inset_0().child(in_room(cx.processor(
         move |view, area: Bounds<Pixels>, window, cx| {
             let (gutter, rem) = (view.gutter(), window.rem_size());
             let conversation = view.conversation_mut();
             let rail = &mut conversation.rail;
             let count = rail.questions.len();
-            let Some(layout) = Layout::new(area.size, width, gutter, rem, count) else {
+            let Some(layout) = Layout::new(area.size, above, width, gutter, rem, count) else {
                 rail.dismiss();
                 return div();
             };
@@ -434,6 +452,7 @@ fn controls<V: Host>(
     };
     let strip = div()
         .id("rail-marks")
+        .debug_selector(|| "rail-marks".into())
         .ml(overhang)
         .w(layout.width)
         .h(layout.strip().size.height)
@@ -649,7 +668,8 @@ fn preview<V: Host>(
 #[cfg(test)]
 mod tests {
     use super::{
-        ARROW_WIDTH, GUTTER, Layout, MARK_INSET, Motion, REST_LENGTH, button_overhang, visible,
+        ARROW_WIDTH, BUTTON, GUTTER, Layout, MARK_INSET, Motion, REST_LENGTH, button_overhang,
+        visible,
     };
     use gpui_kit::{Bounds, Pixels, point, px, rems, size};
     use std::time::{Duration, Instant};
@@ -694,7 +714,7 @@ mod tests {
     fn the_rail_needs_two_questions_and_room_and_groups_without_omissions() {
         let layout = |width: f32, height: f32, gutter, count| {
             let area = size(px(width), px(height));
-            Layout::new(area, Some(px(736.)), gutter, px(16.), count)
+            Layout::new(area, px(0.), Some(px(736.)), gutter, px(16.), count)
         };
         let area = size(px(832.), px(400.));
         assert!(layout(832., 400., GUTTER, 1).is_none());
@@ -703,14 +723,15 @@ mod tests {
         assert!(layout(831., 400., GUTTER, 2).is_some());
         assert!(layout(831., 400., rems(0.75), 2).is_none());
         assert!(layout(832., 400., rems(0.75), 2).is_some());
-        for n in [2, 26, 27, 300, 1000] {
+        // T3 Code's 14.75rem stay free at the ends.
+        for n in [2, 19, 20, 300, 1000] {
             let layout = layout(832., 400., GUTTER, n).unwrap();
             assert_eq!(
                 layout.top * 2. + layout.step * layout.marks as f32,
                 area.height
             );
             assert!((px(5.)..=px(8.)).contains(&layout.step));
-            if n <= 27 {
+            if n <= 20 {
                 assert_eq!(layout.step, px(8.));
                 assert_eq!(layout.marks, n);
             }
@@ -729,11 +750,28 @@ mod tests {
     }
 
     #[test]
+    fn the_rail_is_around_the_middle_of_the_pane_and_below_the_top_bar() {
+        let above = px(52.);
+        for height in [180., 260., 500., 960.] {
+            for count in [2, 10, 80, 300] {
+                let area = size(px(784.), px(height));
+                let layout =
+                    Layout::new(area, above, Some(px(736.)), GUTTER, px(16.), count).unwrap();
+                let strip = layout.strip();
+                let middle = above + strip.center().y;
+                assert_eq!(middle.round(), ((above + area.height) / 2.).round());
+                assert!(strip.top() - BUTTON >= px(0.));
+                assert!(strip.bottom() + BUTTON <= area.height);
+            }
+        }
+    }
+
+    #[test]
     fn the_rail_ends_before_the_text_in_any_margin() {
         for rem in [12., 16., 20.] {
             for margin in [0., 24., 30., 47., 48., 200.] {
                 let (area, rem) = (size(px(736. + margin * 2.), px(400.)), px(rem));
-                let layout = Layout::new(area, Some(px(736.)), GUTTER, rem, 9).unwrap();
+                let layout = Layout::new(area, px(0.), Some(px(736.)), GUTTER, rem, 9).unwrap();
                 let text = px(margin).max(GUTTER.to_pixels(rem));
                 assert!(layout.left + layout.width <= text);
                 let arrow = layout.left - button_overhang(rem);

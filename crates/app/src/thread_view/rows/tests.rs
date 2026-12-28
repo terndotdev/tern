@@ -176,8 +176,8 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
     assert!(asked.borrow().is_empty());
     // On the last mark, in the margin a pane this narrow leaves.
     let scroller = view.read_with(cx, |view, _| view.scroller().clone());
-    let middle = scroller.read_with(cx, |state, _| state.viewport().center().y);
-    let position = point(px(12.), middle + px(76.));
+    let marks = cx.debug_bounds("rail-marks").unwrap();
+    let position = point(px(12.), marks.bottom() - px(4.));
     cx.simulate_mouse_move(position, None, Default::default());
     cx.run_until_parked();
     assert!(cx.debug_bounds("preview-newest-19").is_some());

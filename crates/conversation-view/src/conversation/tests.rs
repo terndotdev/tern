@@ -98,7 +98,7 @@ impl Render for View {
             .size_full()
             .relative()
             .children(list)
-            .child(super::rail::overlay(self.width, cx))
+            .child(super::message_rail(self.width, px(0.), cx))
     }
 }
 
@@ -624,7 +624,7 @@ fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut 
             px(900.) * top.item_ix as f32 + top.offset_in_item
         })
     };
-    let (rail, card) = (point(px(76.), px(300.)), point(px(200.), px(300.)));
+    let (rail, card) = (point(px(76.), px(250.)), point(px(200.), px(250.)));
     for position in [rail, card] {
         view.update(cx, |v, cx| {
             let scroller = &v.conversation.scroller;

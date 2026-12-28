@@ -520,7 +520,8 @@ impl answers::Host for Example {
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = conversation::body(self, Some(px(680.)), px(0.), true, None, cx);
+        let body = conversation::body(self, Some(px(680.)), px(0.), None, cx);
+        let rail = conversation::message_rail(Some(px(680.)), px(0.), cx);
         let bar = self.conversation.find_bar(Empty, cx);
         let open = (!self.conversation.find_open()).then(|| {
             h_flex().p_2().child(
@@ -531,6 +532,7 @@ impl Render for Example {
             )
         });
         v_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -543,6 +545,7 @@ impl Render for Example {
                     .children(bar),
             )
             .children(open)
+            .child(rail)
     }
 }
 

@@ -17,7 +17,8 @@ use crate::thread_panel::WorkflowsHost;
 use crate::workflows::text::t;
 use crate::workflows::{marks, names, workflow_title};
 
-const HEIGHT: f32 = 36.;
+/// How tall the bar is.
+pub const HEIGHT: f32 = 36.;
 
 /// The bar over `thread`, which works for `origin`, among the `threads` and
 /// `workflows` of its server.

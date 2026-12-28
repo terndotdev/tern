@@ -1,15 +1,21 @@
-//! The conversation under and beside the pinned card.
+//! The conversation under and beside the pinned card, and the message rail
+//! in the pane.
 
 use gpui_kit::base::TextSelection;
 use gpui_kit::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
     TestAppContext, VisualTestContext, point, px, size,
 };
+use jiff::Timestamp;
+use serde_json::json;
+use tern_backend::Event;
+use tern_connections::servers::ServerKey;
 use tern_protocol::ids::ThreadId;
+use tern_scheduled::testing::step_threads;
 use tern_ui::scroller::ScrollerState;
 
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, answer, open_window};
+use crate::workspace::test_support::{self, SERVER, answer, open_window, receive_workflows};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -192,4 +198,109 @@ fn the_readers_place_in_scratch(cx: &mut TestAppContext) {
         assert!((part - before.1).abs() < 0.01, "{part} from {}", before.1);
         assert!(!scroller.read_with(cx, |state, _| state.is_following_tail()));
     }
+}
+
+/// Opens the thread `id` with `count` questions.
+fn ask(workspace: &Entity<Workspace>, id: &str, count: usize, cx: &mut VisualTestContext) {
+    let items: Vec<_> = (0..count)
+        .map(|position| {
+            let question = format!("{id}-question-{position}");
+            json!({
+                "position": position, "visibility": "local",
+                "sourceThreadId": id, "sourceItemId": question,
+                "item": {
+                    "id": question, "threadId": id, "ordinal": position,
+                    "status": "completed", "type": "user_message",
+                    "messageId": question, "inputIntent": "turn_start",
+                    "text": "A question"
+                }
+            })
+        })
+        .collect();
+    let snapshot = serde_json::from_value(json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": id },
+            "runs": [], "messages": [], "attempts": [],
+            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": items
+        }
+    }))
+    .unwrap();
+    workspace.update(cx, |this, cx| {
+        this.select(Some(ThreadId(id.into())), cx);
+        let thread = Event::Thread(ThreadId(id.into()), snapshot);
+        this.receive(&ServerKey(SERVER.into()), thread, cx);
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+}
+
+#[test]
+fn the_message_rail_stays_in_the_middle_of_the_pane() {
+    run("the_middle_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn the_middle_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let resize = |width: f32, height: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(width), px(height)));
+        for _ in 0..3 {
+            draw(cx);
+        }
+    };
+    // The top bar and the composer are of the pane too, which goes from the
+    // window's top to its bottom.
+    let assert_middle = |height: f32, cx: &mut VisualTestContext| {
+        let marks = cx.debug_bounds("rail-marks").unwrap();
+        assert_eq!(marks.center().y, px(height / 2.));
+        let [_, pane, composer] = places(&workspace, cx);
+        // With room for the buttons, the marks end below the top bar and
+        // before the window's bottom, and before the text and the composer.
+        assert!(marks.top() - px(24.) >= pane.top());
+        assert!(marks.bottom() + px(24.) <= px(height));
+        assert!(marks.left() > pane.left() && marks.right() <= composer.left());
+        marks.size.height
+    };
+    resize(1300., 900., cx);
+    for (count, long) in [(10, 80.), (30, 240.), (80, 640.), (200, 664.)] {
+        ask(&workspace, "a", count, cx);
+        assert_eq!(assert_middle(900., cx), px(long));
+    }
+    ask(&workspace, "a", 80, cx);
+
+    // The composer grows with what is typed.
+    let composer = places(&workspace, cx)[2];
+    cx.update(|window, cx| {
+        let view = workspace.read(cx).thread_view.clone();
+        view.update(cx, |view, cx| view.focus_composer(window, cx));
+    });
+    for _ in 0..6 {
+        cx.simulate_keystrokes("a shift-enter");
+    }
+    draw(cx);
+    let grown = places(&workspace, cx)[2];
+    assert!(grown.size.height > composer.size.height + px(60.));
+    assert_eq!(assert_middle(900., cx), px(640.));
+
+    pin(&workspace, true, cx);
+    assert_middle(900., cx);
+    // A narrow and low window has the marks in the room beside the text.
+    for (width, height) in [(700., 900.), (700., 420.)] {
+        resize(width, height, cx);
+        assert_middle(height, cx);
+    }
+
+    // The bar over a workflow step's thread counts for the pane as well.
+    resize(1300., 900., cx);
+    workspace.update(cx, |this, cx| {
+        let server = this.servers.active_mut().unwrap();
+        server.shell.threads.extend(step_threads(Timestamp::now()));
+        receive_workflows(this, &ServerKey(SERVER.into()), cx);
+    });
+    ask(&workspace, "run-2-first-answer", 30, cx);
+    assert!(cx.debug_bounds("step-bar").is_some());
+    assert_middle(900., cx);
 }

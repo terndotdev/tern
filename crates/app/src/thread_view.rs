@@ -143,6 +143,10 @@ pub struct ThreadView {
     /// the conversation's list reaches under. The workspace sets it as it
     /// draws, and a change of it draws the view again too.
     pub card_room: Pixels,
+    /// How far the pane goes on over the view, as under the window's top bar,
+    /// which the message rail's middle counts. The workspace sets it too, and
+    /// a change of it changes the view's height.
+    pub above: Pixels,
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
@@ -436,6 +440,7 @@ impl ThreadView {
             column: column_of(prefs::get(cx)),
             show_message_rail: prefs::get(cx).show_message_rail,
             card_room: px(0.),
+            above: px(0.),
             _prefs: prefs_changes,
             composer_controls: None,
             mention_menu,
@@ -799,6 +804,8 @@ impl Render for ThreadView {
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
             _ => self.conversation.blank(),
         };
+        let rail = (blank.is_none() && self.show_message_rail)
+            .then(|| conversation::message_rail(width, self.above, cx));
         let body = match blank {
             Some(blank) => {
                 let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
@@ -808,8 +815,7 @@ impl Render for ThreadView {
             None => {
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);
-                let (card, rail) = (self.card_room, self.show_message_rail);
-                conversation::body(self, width, card, rail, painter, cx)
+                conversation::body(self, width, self.card_room, painter, cx)
             }
         };
 
@@ -858,6 +864,7 @@ impl Render for ThreadView {
                     .px(conversation::Host::gutter(self))
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
+            .children(rail)
             .children(
                 self.viewer
                     .as_ref()
