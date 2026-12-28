@@ -6,7 +6,7 @@
 //! view of its own, with a button that shows it over the whole window, and
 //! goes back to a picture once the pointer has left it. The second page is
 //! too tall to picture, so it keeps its web view, and the third fails the
-//! first time, so Try again loads it. A web view needs macOS or Linux.
+//! first time, so Try again loads it. Windows uses WebView2.
 //! `TERN_EXAMPLE_ORIGIN=<x>,<y>` opens it there, in screen points.
 
 use std::collections::HashSet;
