@@ -416,6 +416,7 @@ The workflows the server has to start runs from, and where a person approves wha
 - **Agents that fit:** a picker offers only models whose provider has every access mode that the role's steps work in. A definition's own agent that cannot run on the server is left for the user to pick, never swapped in silence.
 - **Sending:** "시작" says what is missing beside it and puts the keys in that field. The dialog stays open until the server answers. Then the page goes to the run that started. After a failure everything stays as it was filled in, and sending it again unchanged never starts a second run, also when the first answer got lost.
 - **When it cannot be filled in,** the dialog says why in place of its fields: the approved version is gone, the server has no project or no agent, or it could not be read, with "다시 시도".
+- **When another server becomes active** while the dialog is open, for a start or for a schedule, it stays as it was filled in and says that the server changed. It still offers the projects and models of the server it was opened on (`host::ServerId`), and sends and reads nothing until that one is active again. What was sent before goes on there, and the page does not go to it from another server's.
 - **"일정 만들기…"** beside "시작…" opens the same dialog for a schedule (see Workflow schedules). It is there for a workflow that starts on one.
 
 ### Workflow schedules
