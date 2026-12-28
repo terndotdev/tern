@@ -10,11 +10,12 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_notifications::mode::NotificationMode;
-use tern_notifications_view::{notify, toast};
+use tern_notifications_view::{mutes, notify, toast};
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId};
 use tern_protocol::shell::{ShellStreamItem, ShellThreadStatus, ThreadLocation};
 use tern_protocol::workflow::WorkflowRunsSnapshot;
 use tern_scheduled::testing::workflow_runs;
+use tern_scheduled::workflows::Filter;
 use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
@@ -107,6 +108,32 @@ fn answered_in_scratch(cx: &mut TestAppContext) {
     let mut runs = asked(2);
     runs.questions.pop();
     receive(&workspace, runs, cx);
+    assert!(!shows(cx));
+}
+
+#[test]
+fn a_muted_run_tells_nothing_and_still_needs_the_user() {
+    run("muted_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn muted_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_beside_runs(cx);
+    let run = format!("{OTHER}#workflow#run-1");
+    cx.update(|_, cx| mutes::toggle(run.clone(), cx));
+    receive(&workspace, asked(1), cx);
+    assert!(!shows(cx));
+    let needs = workspace.read_with(cx, |this, _| {
+        let server = this.servers.get(&ServerKey(OTHER.into())).unwrap();
+        let listed = server.workflows.list(Filter::NeedsYou);
+        listed.iter().any(|row| row.run.run_id.as_str() == "run-1")
+    });
+    assert!(needs, "the list still says so");
+
+    // What came while it was muted is not told of afterwards.
+    cx.update(|_, cx| mutes::toggle(run, cx));
+    receive(&workspace, asked(2), cx);
     assert!(!shows(cx));
 }
 
@@ -330,12 +357,20 @@ fn cleanup_in_scratch(cx: &mut TestAppContext) {
         for key in [&local[..], &other, ASKED] {
             notify::delivered(key, cx);
         }
-        tern_notifications_view::mutes::toggle(local.clone(), cx);
+        mutes::toggle(local.clone(), cx);
         assert!(!notify::unseen(&local, cx));
         assert!(notify::unseen(&other, cx));
         assert!(notify::unseen(ASKED, cx));
 
-        tern_notifications_view::mutes::toggle(local.clone(), cx);
+        // A run goes with all that it needs.
+        let run = format!("{OTHER}#workflow#run-1");
+        mutes::toggle(run.clone(), cx);
+        assert!(!notify::unseen(ASKED, cx));
+        assert!(notify::unseen(&other, cx));
+        mutes::toggle(run, cx);
+        notify::delivered(ASKED, cx);
+
+        mutes::toggle(local.clone(), cx);
         notify::delivered(&local, cx);
         this.drop_server(&ServerKey(OTHER.into()), cx);
         assert!(!notify::unseen(&other, cx));

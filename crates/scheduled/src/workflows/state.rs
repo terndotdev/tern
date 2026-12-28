@@ -10,7 +10,8 @@
 //!   sent again by itself.
 //! - What a person writes for a question, and how the open run's questions
 //!   end, are kept in [`decisions`], and the agent they pick for one of its
-//!   steps in [`agents`]. The workflows there are to start are in
+//!   steps in [`agents`]. What they make of a run itself is in [`edits`]. The
+//!   workflows there are to start are in
 //!   [`library`], and what starts them by itself in [`schedules`].
 
 use std::collections::{HashMap, HashSet};
@@ -25,7 +26,7 @@ use tern_protocol::workflow::{
 
 use super::older::{Older, OlderPage, PageId};
 use super::server::Answer;
-use super::{Command, Done, Failure, Filter, Group, Listed, has_ended};
+use super::{Command, Done, Failure, Filter, Group, Listed, has_ended, in_group};
 
 use agents::{AgentEdit, Missed};
 use decisions::{Asked, Draft};
@@ -33,6 +34,7 @@ use library::Library;
 
 pub mod agents;
 pub mod decisions;
+pub mod edits;
 pub mod library;
 pub mod schedules;
 
@@ -224,10 +226,15 @@ pub struct Workflows {
     standing: Standing,
     /// The environment all of this is from.
     environment: Option<String>,
+    /// Whether the server can pin, rename and delete runs.
+    edits_runs: bool,
     runs: Option<WorkflowRunsSnapshot>,
     /// The runs that ended before those of `runs`.
     older: Older,
     open: Option<OpenRun>,
+    /// Whether to ask for the open run again, which a person may have changed or
+    /// deleted once it had ended.
+    recheck_open: bool,
     /// `None` on a server that keeps no definitions.
     library: Option<Library>,
     /// The schedules that start workflows, on a server that keeps definitions.
@@ -276,6 +283,7 @@ impl Workflows {
             self.forget();
         }
         self.environment = environment.cloned();
+        self.edits_runs = config.supports_workflow_run_editing();
         if !config.supports_workflows() {
             self.forget();
             self.standing = Standing::Unsupported;
@@ -327,8 +335,13 @@ impl Workflows {
             }
             WorkflowEvent::RunFailed(run, error) => {
                 if let Some(open) = self.open_as(&run) {
+                    let failure = Failure::said(&error);
+                    if failure.is_not_found() {
+                        // There is nothing left of it to show.
+                        open.detail = None;
+                    }
                     open.fresh = false;
-                    open.failure = Some(Failure::said(&error));
+                    open.failure = Some(failure);
                 }
             }
             WorkflowEvent::Definitions(definitions) => self.receive_definitions(*definitions),
@@ -356,6 +369,7 @@ impl Workflows {
                 .any(|question| question.question_id == *settled)
         });
         self.older.follow(self.runs.as_ref(), &runs);
+        self.recheck_open |= self.may_have_changed_open(&runs);
         self.runs = Some(runs);
         self.standing = Standing::Loaded;
         self.follow_questions();
@@ -393,6 +407,12 @@ impl Workflows {
     /// The runs that ended before those the server sends by itself.
     pub fn older(&self) -> &Older {
         &self.older
+    }
+
+    /// The runs as the server sent them last, for a fake one to go on from.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn sent_runs(&self) -> Option<&WorkflowRunsSnapshot> {
+        self.runs.as_ref()
     }
 
     /// Every run tern has, those of the server before the older ones.
@@ -449,7 +469,8 @@ impl Workflows {
     }
 
     /// The runs `filter` shows: those that need a person, those under way,
-    /// then those that ended, the last to change first in each.
+    /// then those that ended, in each the pinned ones first, then the last to
+    /// change.
     pub fn list(&self, filter: Filter) -> Vec<Listed<'_>> {
         let questions: Vec<&WorkflowQuestion> = self.questions().collect();
         let mut listed: Vec<(Group, Listed<'_>)> = self
@@ -465,11 +486,8 @@ impl Workflows {
             })
             .filter(|(group, _)| filter.shows(*group))
             .collect();
-        // The server writes every time the same way, so they sort as text.
         listed.sort_by(|(group, a), (other, b)| {
-            group
-                .cmp(other)
-                .then_with(|| b.run.updated_at.cmp(&a.run.updated_at))
+            group.cmp(other).then_with(|| in_group(a.run, b.run))
         });
         listed.into_iter().map(|(_, listed)| listed).collect()
     }
@@ -563,6 +581,7 @@ impl Workflows {
                             self.unscheduled(trigger);
                         }
                     }
+                    Done::Deleted => self.deleted(&sent.command),
                     _ => {}
                 }
                 Some(done)
@@ -645,7 +664,7 @@ impl Workflows {
 
     /// Takes in a page of older runs, or why it did not come.
     pub fn take_older(&mut self, page: OlderPage) {
-        self.older.finish(page);
+        self.older.finish(page, self.runs.as_ref());
     }
 
     /// Takes the next page of older runs as on its way and says where it goes

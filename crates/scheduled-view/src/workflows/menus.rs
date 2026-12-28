@@ -21,7 +21,7 @@ use tern_scheduled::workflows::sidebar::StepThread;
 use tern_scheduled::workflows::state::library::Entry;
 
 use super::launcher::{self, Purpose};
-use super::{Go, Host, environment_of, library, names, question, schedules};
+use super::{Go, Host, edits, environment_of, library, names, question, schedules};
 use crate::thread_panel::WorkflowsHost;
 use text::t;
 
@@ -60,9 +60,12 @@ pub(crate) fn of_run(
     cx: &mut App,
 ) -> PopupMenu {
     let workflows = app.workflows(cx);
-    let found = workflows.and_then(|it| Some((question::course(it, run), it.run(run)?.clone())));
+    let found = workflows.and_then(|it| {
+        let (course, edits) = (question::course(it, run), edits::edits(it, run));
+        Some((course, edits, it.run(run)?.clone()))
+    });
     // It can have gone since its row was drawn.
-    let Some((course, run)) = found else {
+    let Some((course, edits, run)) = found else {
         return menu;
     };
     let (text, buttons) = (t(cx), question::text::t(cx));
@@ -77,6 +80,29 @@ pub(crate) fn of_run(
         let label = (text.subject_link)(&subject.kind);
         Some((label, subject.url?))
     });
+    let pin = edits.pin.map(|(pinned, ready)| {
+        let (app, id) = (app.clone(), id.clone());
+        let label = if pinned { text.unpin } else { text.pin };
+        let item = PopupMenuItem::new(label).disabled(!ready);
+        item.on_click(move |_, _, cx| app.pin(&id, !pinned, cx))
+    });
+    // One that ended tells of nothing any more.
+    let mute = course.cancel.map(|_| {
+        let (muted, app, id) = (app.is_muted(&id, cx), app.clone(), id.clone());
+        let item = PopupMenuItem::new(text.mute).checked(muted);
+        item.on_click(move |_, _, cx| app.toggle_mute(&id, cx))
+    });
+    let asks = |label, ready: bool, ask: Ask| {
+        let (app, id) = (app.clone(), id.clone());
+        let item = PopupMenuItem::new(label).disabled(!ready);
+        item.on_click(move |_, window, cx| ask(app.clone(), id.clone(), window, cx))
+    };
+    let rename = edits.rename;
+    let rename = rename.map(|ready| asks(text.rename, ready, edits::rename));
+    let cancel = course.cancel;
+    let cancel = cancel.map(|ready| asks(text.cancel_run, ready, question::confirm_cancel));
+    let delete = edits.delete;
+    let delete = delete.map(|ready| asks(text.delete, ready, edits::confirm_delete));
     let copied = id.clone();
     let copies = PopupMenu::build(window, cx, move |menu, _, _| {
         menu.item(copy(text.title, title))
@@ -94,16 +120,16 @@ pub(crate) fn of_run(
                 app.resume(run, cx)
             }))
         })
+        .when_some(pin, PopupMenu::item)
+        .when_some(mute, PopupMenu::item)
         .separator()
         .item(PopupMenuItem::submenu(text.copy, copies))
-        .when_some(course.cancel, |menu, ready| {
-            let (app, id) = (app.clone(), id.clone());
-            let cancel = PopupMenuItem::new(text.cancel_run).disabled(!ready);
-            menu.separator().item(cancel.on_click(move |_, window, cx| {
-                question::confirm_cancel(app.clone(), id.clone(), window, cx)
-            }))
-        })
+        .when_some(rename, |menu, rename| menu.separator().item(rename))
+        .when_some(cancel.or(delete), |menu, end| menu.separator().item(end))
 }
+
+/// What asks about a run before anything is done.
+type Ask = fn(Rc<dyn Host>, WorkflowRunId, &mut Window, &mut App);
 
 /// What opens the thread of `row`, and what shows it as the step of its run, for
 /// the lists of such threads outside the page.

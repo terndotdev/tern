@@ -6,10 +6,11 @@ use tern_core::RpcError;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::{
     ANSWER_WORKFLOW_QUESTION, APPROVE_WORKFLOW_DEFINITION, CANCEL_WORKFLOW_RUN,
-    DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION,
-    REMOVE_WORKFLOW_DEFINITION, RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_TRIGGER,
-    SET_WORKFLOW_STEP_AGENTS, SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW,
-    WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY, WorkflowHistoryInput, WorkflowPauseResult,
+    DELETE_WORKFLOW_RUN, DELETE_WORKFLOW_TRIGGER, PAUSE_WORKFLOW_RUN, PIN_WORKFLOW_RUN,
+    PLAN_WORKFLOW, READ_WORKFLOW_DEFINITION, REMOVE_WORKFLOW_DEFINITION, RENAME_WORKFLOW_RUN,
+    RESUME_WORKFLOW_RUN, RETRY_WORKFLOW_STEPS, SAVE_WORKFLOW_TRIGGER, SET_WORKFLOW_STEP_AGENTS,
+    SET_WORKFLOW_TRIGGER_ENABLED, START_WORKFLOW, WITHDRAW_WORKFLOW_QUESTION, WORKFLOW_HISTORY,
+    WorkflowHistoryCursor, WorkflowHistoryInput, WorkflowHistoryPage, WorkflowPauseResult,
     WorkflowPlanInput, WorkflowResumeResult,
 };
 
@@ -52,15 +53,46 @@ pub fn load_older(
 ) -> Option<impl Future<Output = OlderPage> + use<>> {
     let session = backend.session()?;
     let (id, before) = workflows.begin_older()?;
+    let wanted = workflows.older().wanted();
     Some(async move {
-        let input = WorkflowHistoryInput {
-            before: Some(before),
-        };
-        OlderPage {
-            id,
-            result: session.call(WORKFLOW_HISTORY, input).await,
-        }
+        let result = older(&session, before, wanted).await;
+        OlderPage { id, result }
     })
+}
+
+/// The runs that ended before `before`, a page of them, or as many pages as it
+/// takes to have the `wanted` number.
+async fn older(
+    session: &Session,
+    before: WorkflowHistoryCursor,
+    wanted: usize,
+) -> Result<WorkflowHistoryPage, RpcError> {
+    let mut runs = Vec::new();
+    let mut before = Some(before);
+    loop {
+        let input = WorkflowHistoryInput { before };
+        let page: WorkflowHistoryPage = session.call(WORKFLOW_HISTORY, input).await?;
+        let is_empty = page.runs.is_empty();
+        runs.extend(page.runs);
+        if runs.len() >= wanted || is_empty || page.next.is_none() {
+            return Ok(WorkflowHistoryPage { runs, ..page });
+        }
+        before = page.next;
+    }
+}
+
+/// Asks again for what a person may have changed or deleted once it had ended,
+/// after the server sent its runs: the open run, and the older runs, which are
+/// taken in as [`load_older`]'s are. `None` when none of those are out of date.
+pub fn recheck(
+    workflows: &mut Workflows,
+    backend: &Backend,
+) -> Option<impl Future<Output = OlderPage> + use<>> {
+    if let Some(run) = workflows.take_recheck() {
+        backend.open_workflow_run(Some(run));
+    }
+    let outdated = workflows.older().is_outdated();
+    outdated.then(|| load_older(workflows, backend)).flatten()
 }
 
 /// Asks for the definitions again: after the server failed to send them, and
@@ -209,6 +241,18 @@ async fn carry_out(session: &Session, command: Command) -> Result<Done, RpcError
         Command::Cancel(input) => {
             let _: serde_json::Value = session.call(CANCEL_WORKFLOW_RUN, input).await?;
             Ok(Done::Cancelled)
+        }
+        Command::Pin(input) => {
+            let _: serde_json::Value = session.call(PIN_WORKFLOW_RUN, input).await?;
+            Ok(Done::Edited)
+        }
+        Command::Rename(input) => {
+            let _: serde_json::Value = session.call(RENAME_WORKFLOW_RUN, input).await?;
+            Ok(Done::Edited)
+        }
+        Command::Delete(input) => {
+            let _: serde_json::Value = session.call(DELETE_WORKFLOW_RUN, input).await?;
+            Ok(Done::Deleted)
         }
         Command::Answer(input) => {
             let decision = session.call(ANSWER_WORKFLOW_QUESTION, input).await?;

@@ -337,15 +337,15 @@ pub static SHORTCUTS: [Shortcut; 85] = [
         RegenerateTitle,
         |locale l| tern_sidebar_view::text::text(l).regenerate_title
     ),
-    // The sidebar's search field and buttons are in its context too, and keep
-    // the key (`workspace/sidebar/rename.rs`).
+    // The search field and buttons of the sidebar and of the Workflows page are
+    // in their contexts too, and keep the key (`workspace/sidebar/rename.rs`).
     shortcut!(
         Threads,
         "thread.rename",
         Some(RENAME_KEY),
-        Some(workspace::SIDEBAR_CONTEXT),
+        Some(workspace::RENAME_CONTEXT),
         RenameThread,
-        |locale l| tern_sidebar_view::text::text(l).rename_selected_thread
+        |locale l| tern_sidebar_view::text::text(l).rename_selected
     ),
     shortcut!(
         Threads,

@@ -24,6 +24,7 @@ A run tells the user when only they can move it on (`tern_notifications::workflo
 - The alert names the run's project, or its workflow when it is about none. It holds neither the run's title nor the question nor what an agent said: a title can be the prompt the run was started with, and others can read a banner.
 - It sounds, shows and counts as a thread's question does, by the same settings and by the same rules below, with the run in place of the thread. Its toast's button is **Open workflow**.
 - The agents of a run work in threads of its own that no list shows, so those tell nothing by themselves.
+- A run the user muted from its menu says nothing: no toast, no banner, no sound and no place in the count. What it told before goes away as it is muted. The lists still show that it needs the user. It is kept with the muted threads on this computer (`tern_notifications::mutes`), by the run's key, which starts the key of each question and pause.
 
 ## When a coordinator's worker tells the user
 

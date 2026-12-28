@@ -62,6 +62,7 @@ pub(super) fn row(graph: &Graph, cx: &App) -> Row {
         id: format!("workflow-graph-{}", graph.id()),
         icon: marks::step_icon(state, cx),
         title: graph.coordinator.title.clone(),
+        pinned: false,
         ago: page.ago(graph.changed_at()),
         state: ((page.step_state)(state), marks::step_color(state, cx)),
         at: match asks {

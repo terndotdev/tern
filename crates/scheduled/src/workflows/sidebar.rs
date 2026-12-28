@@ -15,9 +15,10 @@ use tern_protocol::shell::{ShellThreadStatus, ThreadShell, WorkflowOrigin};
 
 use super::state::{Standing, Workflows};
 use super::steps::StepState;
-use super::{Filter, Group, Listed, State};
+use super::{Filter, Group, Listed, State, in_group};
 
-/// How many of the runs that ended it lists. The Workflows page has them all.
+/// How many of the runs that ended it lists beside the pinned ones. The
+/// Workflows page has them all.
 pub const RECENT: usize = 10;
 
 /// How many runs go on.
@@ -92,7 +93,8 @@ impl Folds {
 }
 
 /// The runs that need a person, those under way, then the last [`RECENT`] that
-/// ended, the last to change first in each. `threads` are all of the server's.
+/// ended and every pinned one that did, in each the pinned ones first, then the
+/// last to change. `threads` are all of the server's.
 pub fn runs<'a>(workflows: &'a Workflows, threads: &'a [ThreadShell]) -> Vec<SidebarRun<'a>> {
     let mut of_runs: HashMap<&WorkflowRunId, Vec<StepThread<'a>>> = HashMap::new();
     for (origin, thread) in step_threads(workflows, threads) {
@@ -106,14 +108,14 @@ pub fn runs<'a>(workflows: &'a Workflows, threads: &'a [ThreadShell]) -> Vec<Sid
             SidebarRun { listed, threads }
         })
         .collect();
-    // The server writes every time the same way, so they sort as text.
     runs.sort_by(|one, other| {
-        let changed = |run: &SidebarRun<'a>| &run.listed.run.updated_at;
         let groups = one.group().cmp(&other.group());
-        groups.then_with(|| changed(other).cmp(changed(one)))
+        groups.then_with(|| in_group(one.listed.run, other.listed.run))
     });
-    let going_on = runs.iter().filter(|run| run.group() != Group::Ended);
-    runs.truncate(going_on.count() + RECENT);
+    let stay = runs
+        .iter()
+        .filter(|run| run.group() != Group::Ended || run.listed.run.pinned_at.is_some());
+    runs.truncate(stay.count() + RECENT);
     runs
 }
 

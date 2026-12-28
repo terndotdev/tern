@@ -37,16 +37,18 @@ impl Entry<'_> {
         }
     }
 
-    fn changed_at(&self) -> &str {
+    /// What it goes by in its group: when it was pinned, which no coordinator
+    /// is here, and when it last changed.
+    fn place(&self) -> (Option<&str>, &str) {
         match self {
-            Self::Run(listed) => &listed.run.updated_at,
-            Self::Graph(graph) => graph.changed_at(),
+            Self::Run(listed) => (listed.run.pinned_at.as_deref(), &listed.run.updated_at),
+            Self::Graph(graph) => (None, graph.changed_at()),
         }
     }
 }
 
 /// What `filter` shows: what needs a person, what is under way, then what
-/// ended, the last to change first in each.
+/// ended, in each the pinned runs first, then the last to change.
 pub fn list<'a>(
     workflows: &'a Workflows,
     coordination: Option<&'a Coordination>,
@@ -59,7 +61,7 @@ pub fn list<'a>(
     // The server writes every time the same way, so they sort as text.
     entries.sort_by(|one, other| {
         let groups = one.group().cmp(&other.group());
-        groups.then_with(|| other.changed_at().cmp(one.changed_at()))
+        groups.then_with(|| other.place().cmp(&one.place()))
     });
     entries
 }

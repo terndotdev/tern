@@ -21,7 +21,7 @@ use tern_ui::one_line::one_line;
 use super::list::Words;
 use super::menus::{self, Press};
 use super::text::{Text, t};
-use super::{marks, names};
+use super::{edits, marks, names};
 use crate::thread_panel::WorkflowsHost;
 
 /// As high as a line of a thread's card, and with as much around both.
@@ -259,10 +259,11 @@ fn run_row<H: Host>(
     let word = (text.state)(state);
     let title = names.title(run).to_owned();
     let steps = names.steps(run.current_steps.iter().map(String::as_str));
-    let label = match steps.is_empty() {
-        true => format!("{title}. {word}"),
-        false => format!("{title}. {word}. {steps}"),
-    };
+    let pinned = run.pinned_at.is_some();
+    let pinned = pinned.then(|| edits::text::t(cx).pinned);
+    let label = [&title, word, &steps, pinned.unwrap_or_default()];
+    let label = label.into_iter().filter(|part| !part.is_empty());
+    let label = label.collect::<Vec<_>>().join(". ");
     let toggle = (!row.threads.is_empty()).then(|| {
         let (icon, tip) = match open {
             true => (IconName::ChevronDown, text.hide_threads),
@@ -311,6 +312,7 @@ fn run_row<H: Host>(
                         .text_sm()
                         .font_medium(),
                 )
+                .children(pinned.map(|_| edits::pin(cx)))
                 .children(
                     text.ago(&run.updated_at)
                         .map(|ago| div().flex_none().text_xs().text_color(muted).child(ago)),

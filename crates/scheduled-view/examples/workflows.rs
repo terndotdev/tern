@@ -13,6 +13,7 @@
 //! the sidebar takes the page's place, with nothing but the bar over it. What
 //! else would leave the page says so along the top instead.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -33,7 +34,7 @@ use tern_protocol::ids::{
 };
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::server::WorkflowAutonomy;
-use tern_protocol::shell::WorkflowOrigin;
+use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_protocol::workflow::{
     WorkflowDecision, WorkflowDecisionOutcome, WorkflowErrorReason, WorkflowRequestError,
     WorkflowRunsSnapshot, WorkflowStartResult, WorkflowThread,
@@ -44,7 +45,7 @@ use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::library::Browsing;
-use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent, sidebar};
@@ -249,6 +250,9 @@ fn answer(workflows: &mut Workflows, id: CommandId, result: Result<Done, Failure
         if command.trigger().is_some() {
             return testing::take_schedule_command(workflows, id, now);
         }
+        if let Some(done) = testing::take_run_edit(workflows, id, now) {
+            return Some(done);
+        }
     }
     testing::answer_workflow_command(workflows, id, result);
     None
@@ -268,6 +272,7 @@ struct Example {
     shell: Shell,
     thread: Option<ThreadId>,
     folds: Folds,
+    muted: HashSet<WorkflowRunId>,
     said: SharedString,
 }
 
@@ -294,6 +299,7 @@ impl Example {
             },
             thread: None,
             folds: Folds::default(),
+            muted: HashSet::new(),
             said: "".into(),
         }
     }
@@ -387,22 +393,23 @@ impl Example {
         let sent = self.workflows.as_mut().and_then(|workflows| {
             let command = decide(workflows)?;
             let id = testing::send_workflow_command(workflows, command.clone())?;
-            Some((id, self.reply.to(&command)))
+            let deleted = matches!(command, Command::Delete(_)).then(|| command.run().cloned());
+            Some((id, self.reply.to(&command), deleted.flatten()))
         });
         self.drawn(cx);
-        let Some((id, result)) = sent else {
+        let Some((id, result, deleted)) = sent else {
             return;
         };
         cx.spawn(async move |example, cx| {
             cx.background_executor().timer(ANSWERS_AFTER).await;
             // The window can have closed meanwhile.
             let _ = example.update(cx, |example, cx| {
-                example.change(
-                    |workflows| {
-                        answer(workflows, id, result);
-                    },
-                    cx,
-                );
+                let mut done = None;
+                example.change(|workflows| done = answer(workflows, id, result), cx);
+                let open = example.workflows.as_ref().and_then(Workflows::open_run);
+                if done == Some(Done::Deleted) && open.map(OpenRun::id) == deleted.as_ref() {
+                    example.open(None, cx);
+                }
             });
         })
         .detach();
@@ -600,6 +607,40 @@ impl Host for ExampleHost {
     fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |example, cx| {
             example.send(|workflows| workflows.cancel(run), cx);
+        });
+    }
+
+    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.pin(run, pinned), cx);
+        });
+    }
+
+    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.send(|workflows| workflows.rename(run, title), cx);
+        });
+    }
+
+    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            let threads: HashSet<_> = threads.into_iter().collect();
+            let kept = |thread: &ThreadShell| !threads.contains(&thread.id);
+            example.shell.threads.retain(kept);
+            example.send(|workflows| workflows.delete(run), cx);
+        });
+    }
+
+    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
+        let example = self.0.upgrade();
+        example.is_some_and(|example| example.read(cx).muted.contains(run))
+    }
+
+    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |example, _| {
+            if !example.muted.remove(run) {
+                example.muted.insert(run.clone());
+            }
         });
     }
 

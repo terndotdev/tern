@@ -26,7 +26,11 @@ pub(super) struct Text {
     pub reveal: &'static str,
     pub turn_on: &'static str,
     pub turn_off: &'static str,
+    pub pin: &'static str,
+    pub unpin: &'static str,
+    pub mute: &'static str,
     /// These ask first.
+    pub rename: &'static str,
     pub cancel_run: &'static str,
     pub delete: &'static str,
 }
@@ -54,6 +58,10 @@ static EN: Text = Text {
     ),
     turn_on: "Turn On",
     turn_off: "Turn Off",
+    pin: "Pin",
+    unpin: "Unpin",
+    mute: "Mute Notifications",
+    rename: "Rename…",
     cancel_run: "Cancel Run…",
     delete: "Delete…",
 };
@@ -81,6 +89,10 @@ static KO: Text = Text {
     ),
     turn_on: "켜기",
     turn_off: "끄기",
+    pin: "고정",
+    unpin: "고정 해제",
+    mute: "알림 끄기",
+    rename: "이름 변경…",
     cancel_run: "워크플로우 끝내기…",
     delete: "삭제…",
 };

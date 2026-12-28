@@ -22,14 +22,17 @@
 //!   or for older ones, for a workflow, for a plan, and to carry out a
 //!   [`Command`].
 
+use std::cmp::Ordering;
+
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowApproveInput, WorkflowCancelInput, WorkflowDecision,
-    WorkflowDefinitionDetail, WorkflowDefinitionRef, WorkflowErrorReason, WorkflowQuestion,
-    WorkflowRequestError, WorkflowRun, WorkflowRunRef, WorkflowRunStatus, WorkflowStartInput,
-    WorkflowStartResult, WorkflowStepAgentsInput, WorkflowTrigger, WorkflowTriggerRef,
-    WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput, WorkflowWait, WorkflowWithdrawInput,
+    WorkflowDefinitionDetail, WorkflowDefinitionRef, WorkflowErrorReason, WorkflowPinInput,
+    WorkflowQuestion, WorkflowRenameInput, WorkflowRequestError, WorkflowRun, WorkflowRunRef,
+    WorkflowRunStatus, WorkflowStartInput, WorkflowStartResult, WorkflowStepAgentsInput,
+    WorkflowTrigger, WorkflowTriggerRef, WorkflowTriggerSaveInput, WorkflowTriggerSwitchInput,
+    WorkflowWait, WorkflowWithdrawInput,
 };
 
 pub mod activity;
@@ -137,6 +140,15 @@ fn has_ended(run: &WorkflowRun) -> bool {
     run.status.has_ended() || run.ended_at.is_some()
 }
 
+/// Where `one` goes beside `other` of the same group: the pinned runs are over
+/// the others, the last to be pinned at the top as with threads, and the last to
+/// change is over the rest.
+fn in_group(one: &WorkflowRun, other: &WorkflowRun) -> Ordering {
+    // The server writes every time the same way, so they sort as text.
+    let pinned = other.pinned_at.cmp(&one.pinned_at);
+    pinned.then_with(|| other.updated_at.cmp(&one.updated_at))
+}
+
 /// What a user asks of a server's workflows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -153,6 +165,11 @@ pub enum Command {
     /// agents.
     RetryWithAgents(WorkflowStepAgentsInput),
     Cancel(WorkflowCancelInput),
+    /// Pins a run or unpins it.
+    Pin(WorkflowPinInput),
+    Rename(WorkflowRenameInput),
+    /// Deletes a run that has ended, with what is kept of its steps.
+    Delete(WorkflowRunRef),
     Answer(WorkflowAnswerInput),
     Withdraw(WorkflowWithdrawInput),
     /// Lets runs start from a definition as the user read it.
@@ -175,6 +192,9 @@ enum Target<'a> {
     Course(&'a WorkflowRunId),
     Agents(&'a WorkflowRunId),
     Cancel(&'a WorkflowRunId),
+    Pin(&'a WorkflowRunId),
+    Title(&'a WorkflowRunId),
+    Delete(&'a WorkflowRunId),
     Question(&'a WorkflowQuestionId),
     /// By its name.
     Definition(&'a str),
@@ -188,8 +208,10 @@ impl Command {
         match self {
             Self::Start(_) | Self::Approve(_) | Self::RemoveDefinition(_) => None,
             Self::SaveTrigger(_) | Self::SwitchTrigger(_) | Self::DeleteTrigger(_) => None,
-            Self::Resume(input) | Self::Pause(input) => Some(&input.run_id),
+            Self::Resume(input) | Self::Pause(input) | Self::Delete(input) => Some(&input.run_id),
             Self::SetAgents(input) | Self::RetryWithAgents(input) => Some(&input.run_id),
+            Self::Pin(input) => Some(&input.run_id),
+            Self::Rename(input) => Some(&input.run_id),
             Self::Cancel(input) => Some(&input.run_id),
             Self::Answer(input) => Some(&input.run_id),
             Self::Withdraw(input) => Some(&input.run_id),
@@ -244,6 +266,9 @@ impl Command {
                 Some(question) => Target::Question(&question.question_id),
                 None => Target::Cancel(&input.run_id),
             },
+            Self::Pin(input) => Target::Pin(&input.run_id),
+            Self::Rename(input) => Target::Title(&input.run_id),
+            Self::Delete(input) => Target::Delete(&input.run_id),
             Self::Answer(input) => Target::Question(&input.question_id),
             Self::Withdraw(input) => Target::Question(&input.question_id),
             Self::Approve(input) => Target::Definition(&input.name),
@@ -267,6 +292,10 @@ pub enum Done {
     /// them again goes on.
     AgentsChanged,
     Cancelled,
+    /// The run is pinned, unpinned or renamed.
+    Edited,
+    /// The run is gone.
+    Deleted,
     Decided(WorkflowDecision),
     /// With what the definition says now.
     Approved(Box<WorkflowDefinitionDetail>),
@@ -317,6 +346,11 @@ impl Failure {
             Self::Refused(refusal) => Some(refusal.reason),
             _ => None,
         }
+    }
+
+    /// Whether what it was asked of is not on the server, or no longer.
+    pub fn is_not_found(&self) -> bool {
+        self.refusal() == Some(WorkflowErrorReason::NotFound)
     }
 
     /// How the question was decided, when that is why the server refused.

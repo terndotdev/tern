@@ -23,6 +23,8 @@ A run keeps the definition it started with, and its hash, in tern's column `tern
 
 A start names the workflow as `custom/<name>` with an approved version, so a definition never stands in for one of tern's own workflows. The rest is as for those: the inputs are checked first, a schedule, GitHub and an agent start only what publishes nothing [unless the user lets them](#what-runs-without-a-person), an agent also nothing above its own thread's mode, and a person can give steps other agents.
 
+A person can also pin a run, rename it, and delete it once it has ended, in the app only: the tools an agent has do none of that ([Pinned, renamed and deleted runs](server-orchestration.md#pinned-renamed-and-deleted-runs)). Deleting a run leaves its definition as it is.
+
 ## Publishing
 
 One operation sends something where others see it: `pull-request.create`. Its definition cannot make it do so by itself, however it is written.

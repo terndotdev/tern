@@ -304,6 +304,7 @@ impl Workspace {
             }
             Event::Workflows(event) => {
                 server.workflows.receive(event);
+                self.recheck_workflows(from, cx);
                 // Any server's runs can notify, as the page shows one's.
                 self.tell_of_workflows(from, cx);
                 if active {

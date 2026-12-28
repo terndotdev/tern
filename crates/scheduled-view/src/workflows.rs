@@ -7,7 +7,8 @@
 //! keeps definitions. [`launcher`] asks what either starts with.
 //!
 //! What the open run asks of the user is in [`question`]: its questions, why it
-//! is paused, and the button that ends it.
+//! is paused, and the button that ends it. What a person makes of a run itself,
+//! such as another title, is in [`edits`].
 //!
 //! The threads whose agents started other threads are listed among the runs, and
 //! [`coordination`] draws the one that is open with its workers.
@@ -45,6 +46,7 @@ use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
+pub use edits::rename;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
 use question::Decisions;
@@ -58,6 +60,7 @@ use text::t;
 mod activity;
 mod agents;
 mod coordination;
+mod edits;
 mod flow;
 mod inspector;
 mod launcher;
@@ -160,6 +163,17 @@ pub trait Host {
     fn pause(&self, run: &WorkflowRunId, cx: &mut App);
     /// Ends `run` (`Workflows::cancel`).
     fn cancel(&self, run: &WorkflowRunId, cx: &mut App);
+    /// Pins `run` or unpins it (`Workflows::pin`).
+    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App);
+    /// Calls `run` by `title` (`Workflows::rename`).
+    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App);
+    /// Deletes `run` (`Workflows::delete`), and `threads` of its steps once it
+    /// is gone.
+    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App);
+    /// Whether the app tells nothing of `run`.
+    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool;
+    /// Has the app tell nothing of `run`, or again.
+    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App);
     /// Takes in what the user does about the agent of the picked step
     /// (`Workflows::edit_agent`).
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App);
@@ -403,6 +417,18 @@ impl WorkflowsPage {
                 open.is_some() && command.trigger() == open
             }
         }
+    }
+
+    /// The run of `workflows` that the rename key is for: the open one, while
+    /// the keys are on the page itself or on its row in the list.
+    pub fn selected_run(&self, workflows: &Workflows, window: &Window) -> Option<WorkflowRunId> {
+        if self.section(Some(workflows)) != Section::Runs {
+            return None;
+        }
+        let open = workflows.open_run()?.id();
+        let row = self.entries.focused_key(window);
+        let on_row = row == Some(&EntryId::Run(open.clone()));
+        (on_row || self.focus.is_focused(window)).then(|| open.clone())
     }
 
     /// Opens the inspector or puts it away, as the user asked.

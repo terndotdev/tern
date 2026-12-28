@@ -18,6 +18,7 @@ use tern_updater_view::updater;
 use super::*;
 
 mod rename;
+pub(crate) use rename::RENAME_CONTEXT;
 pub(super) mod runs;
 
 impl Workspace {

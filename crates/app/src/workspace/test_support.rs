@@ -133,7 +133,8 @@ pub(super) fn receive_workflows(
     let config = json!({
         "providers": [],
         "environment": {
-            "environmentId": "home", "capabilities": {"workflows": true},
+            "environmentId": "home",
+            "capabilities": {"workflows": true, "workflowRunEditing": true},
         },
     });
     let config = serde_json::from_value(config).unwrap();

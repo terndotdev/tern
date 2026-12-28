@@ -21,7 +21,7 @@ use super::question::{aside, asks, cancel_button, pause_button};
 use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
-use super::{Leave, WorkflowsPage, activity, flow, marks, names, open_pane, workflow_title};
+use super::{Leave, WorkflowsPage, activity, edits, flow, marks, names, open_pane, workflow_title};
 use crate::host;
 
 /// The widest that lines about what is open go.
@@ -212,7 +212,12 @@ impl WorkflowsPage {
     /// Why the run could not be read, with the button that reads it again.
     fn render_failure(&self, open: &OpenRun, cx: &App) -> Option<Div> {
         let (text, theme) = (t(cx), cx.theme());
-        let failure = text.failure(open.failure()?);
+        let failure = open.failure()?;
+        if failure.is_not_found() {
+            let gone = note(theme.muted_foreground, edits::text::t(cx).gone.into());
+            return Some(gone.debug_selector(|| "workflow-run-gone".into()));
+        }
+        let failure = text.failure(failure);
         let id = open.id().clone();
         let again = try_again(
             "workflow-run-retry",

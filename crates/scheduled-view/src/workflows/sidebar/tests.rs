@@ -179,7 +179,7 @@ fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
     right_click(step, cx);
     let (offered, copied) = copies("Thread Link", cx);
     assert_eq!(offered, ["Thread Link", "Thread ID", "Folder Path"]);
-    let link = "[first-answer](tern-thread://v2/here/run-2-first-answer)";
+    let link = "[first-answer](tern-thread://v2/home/run-2-first-answer)";
     assert_eq!(copied, link);
     right_click(step, cx);
     pick("Show in Run", cx);

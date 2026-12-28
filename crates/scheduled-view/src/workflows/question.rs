@@ -33,7 +33,9 @@ pub(super) mod text;
 
 pub(super) use card::{aside, complaint, tinted};
 pub use course::failure_note;
-pub(super) use course::{cancel_button, confirm_cancel, course, failure_card, pause_button};
+pub(super) use course::{
+    cancel_button, confirm_cancel, course, failure_card, is_sent, pause_button,
+};
 
 /// How much [`Decisions`] shows of the open run.
 pub(super) fn asks(workflows: &Workflows) -> Asks {

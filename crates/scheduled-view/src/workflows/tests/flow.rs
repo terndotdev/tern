@@ -425,7 +425,7 @@ fn a_press_on_a_step_shows_it_in_the_panel_and_one_beside_lets_go(cx: &mut TestA
 #[gpui_kit::test]
 fn what_there_is_to_say_takes_the_place_of_a_flow_that_is_not_there(cx: &mut TestAppContext) {
     let mut shown = Shown::at(1000., "run-404", cx);
-    assert!(shown.shows("workflow-run-failure") && !shown.shows("workflow-flow"));
+    assert!(shown.shows("workflow-run-gone") && !shown.shows("workflow-flow"));
 
     let mut shown = Shown::at(1000., "run-10", cx);
     assert!(shown.has_panel());

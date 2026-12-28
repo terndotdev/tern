@@ -164,13 +164,13 @@ pub use file_saves::{
     auto_save_changed, close_when_saved, finish_file_saves, quit_when_saved, restart_when_saved,
     update_when_saved,
 };
-pub(crate) use find::SIDEBAR_CONTEXT;
 pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub(crate) use node_lock::{NodeLock, is_locked};
 pub use providers::install_providers;
 pub use scheduled::{install_scheduled, open_thread, thread_title};
+pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
 pub(crate) use workflows::are_on as workflows_are_on;
@@ -1849,7 +1849,7 @@ impl Render for Workspace {
                 tern_panel_view::tabs::with_header(self, content, title_tabs.is_some(), cx)
             });
             let tools = tools.or(inspector);
-            let page = self.workflows.clone().map(IntoElement::into_any_element);
+            let page = self.render_workflows_page(cx);
             let listing = self.listing.as_ref().map(Self::render_listing);
             let center = page.or(listing).or(conversation);
             let center = center.map(|center| self.text_panes.draw(TextPane::Main, center));
