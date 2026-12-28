@@ -16,6 +16,7 @@ mod bottom_anchored;
 mod drag;
 mod paging;
 mod scrollbar;
+mod whole;
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -56,8 +57,6 @@ pub struct ScrollerState {
     scrolls: Rc<Cell<usize>>,
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
-    /// What the rows left free beside them at the last layout.
-    beside: Pixels,
     /// The former first row whose top padding went away on prepend.
     prepended: Option<Prepend>,
     /// How far a wheel or a trackpad scrolled since the last layout.
@@ -115,7 +114,6 @@ impl ScrollerState {
             scrolls: Rc::default(),
             scrollbar: Rc::default(),
             row_width: px(0.),
-            beside: px(0.),
             prepended: None,
             travel: None,
             wheeled,
@@ -155,6 +153,22 @@ impl ScrollerState {
         self.scrollbar.borrow_mut().take_request(near)
     }
 
+    /// Says that the rows are the last `held` of parts of about the same size,
+    /// such as the turns of a conversation, with `above` more before them that
+    /// are not loaded. The scrollbar then stands for all of them. To be told
+    /// again whenever the rows change. It stands for the rows alone while none
+    /// were ever missing.
+    pub fn set_parts(&mut self, above: usize, held: usize) {
+        let rows = self.item_count();
+        self.scrollbar.borrow_mut().set_parts(rows, above, held);
+    }
+
+    /// Whether the scrollbar was moved to a place that is not loaded yet, and
+    /// pages load up to it.
+    pub fn is_seeking(&self) -> bool {
+        self.scrollbar.borrow().is_seeking()
+    }
+
     /// Stop an outstanding gesture when its conversation goes away.
     pub fn cancel_drag(&self) {
         self.scrollbar.borrow_mut().cancel();
@@ -181,6 +195,7 @@ impl ScrollerState {
 
     fn scrolled(&self) {
         self.scrolls.set(self.scrolls.get() + 1);
+        self.scrollbar.borrow_mut().stay();
     }
 
     /// The row at the top of the viewport and how far into it the list is.
@@ -212,10 +227,11 @@ impl ScrollerState {
         self.travel = None;
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
-        self.list_state.splice(old_range, count);
-        self.scrollbar
-            .borrow_mut()
-            .rows_changed(new_page, if prepend { count } else { 0 });
+        self.list_state.splice(old_range.clone(), count);
+        let mut scrollbar = self.scrollbar.borrow_mut();
+        scrollbar.rows_changed(new_page, if prepend { count } else { 0 });
+        scrollbar.splice(old_range, count, self.list_state.item_count());
+        drop(scrollbar);
         let top = self.list_state.logical_scroll_top();
         self.prepended = (prepend && top.item_ix == count && !self.is_following_tail())
             .then_some(Prepend { top, visible: None });
@@ -242,6 +258,7 @@ impl ScrollerState {
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
         self.rows_changed();
         self.list_state.remeasure();
+        self.scrollbar.borrow_mut().forget(0..self.item_count());
         cx.notify();
     }
 
@@ -252,7 +269,8 @@ impl ScrollerState {
             return false;
         }
         self.rows_changed();
-        self.list_state.remeasure_items(range);
+        self.list_state.remeasure_items(range.clone());
+        self.scrollbar.borrow_mut().forget(range);
         cx.notify();
         true
     }

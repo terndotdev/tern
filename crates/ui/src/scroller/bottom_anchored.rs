@@ -20,9 +20,9 @@ pub(super) fn bottom_anchored_list(
             bounds.size.width = (list_width - beside).max(px(0.));
             state.update(cx, |state, _| {
                 let gutters = gutter.to_pixels(window.rem_size()) * 2.;
-                state.row_width = (bounds.size.width - gutters).max(px(0.));
+                let width = (bounds.size.width - gutters).max(px(0.));
                 // The rows wrap anew. Keep the part of a long one that shows.
-                if std::mem::replace(&mut state.beside, beside) != beside {
+                if std::mem::replace(&mut state.row_width, width) != width {
                     state.list_state.remeasure();
                 }
             });
