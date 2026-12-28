@@ -745,7 +745,7 @@ impl ThreadView {
         if snapshot {
             // It drops a page still on its way, so none would go on to a
             // question picked on the rail.
-            self.conversation.stay_here();
+            self.conversation.stay_here(cx);
             self.set_rows(cx);
             crate::perf::mark_with(|| {
                 format!("thread snapshot, {} rows", self.conversation.rows().len())

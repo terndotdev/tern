@@ -127,8 +127,12 @@ impl Rail {
     }
 
     /// How many questions are not loaded.
-    fn not_loaded(&self) -> usize {
+    pub(super) fn not_loaded(&self) -> usize {
         self.ids.len() - self.rows.len()
+    }
+
+    pub(super) fn loaded(&self) -> usize {
+        self.rows.len()
     }
 
     /// The row of a question, once it is loaded.
@@ -611,7 +615,10 @@ fn go<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
         c.scroller
             .update(cx, |state, cx| state.scroll_to_item(row, cx));
     } else {
-        c.rail.wanted = Some((id, c.scroller.read(cx).scrolls()));
+        let state = c.scroller.read(cx);
+        // The scrollbar can be on its way to another place.
+        state.cancel_drag();
+        c.rail.wanted = Some((id, state.scrolls()));
         super::load_older(view, cx);
     }
 }

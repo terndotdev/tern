@@ -976,7 +976,11 @@ fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_que
             |view, cx| super::rail::jump(view, &"q26".into(), cx),
             "q26",
         ),
-        ("a message", |view, _| view.conversation.stay_here(), "a29"),
+        (
+            "a message",
+            |view, cx| view.conversation.stay_here(cx),
+            "a29",
+        ),
         (
             "another thread",
             |view, cx| {
@@ -1020,6 +1024,37 @@ fn a_page_that_fails_on_the_way_shows_why_at_the_first_message(cx: &mut TestAppC
     older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
     assert_eq!(asked_for(&view, cx), ["c1", "c1"]);
     assert_eq!(reading(&view, cx).0, "q25");
+}
+
+#[gpui_kit::test]
+fn a_click_on_the_scrollbar_goes_to_that_part_of_the_whole_thread(cx: &mut TestAppContext) {
+    for fails in [false, true] {
+        let (view, cx) = whole_rail(30, 25, cx);
+        let place = reading(&view, cx);
+        // The 48px thumb's middle goes there, 56 of the 352px it has to go.
+        let up = point(px(795.), px(80.));
+        cx.simulate_mouse_move(up, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_click(up, Default::default());
+        cx.run_until_parked();
+        // As the app does whenever the list says it moved.
+        view.update(cx, super::load_older_near_top);
+        assert_eq!(asked_for(&view, cx), ["c1"]);
+        assert_eq!(reading(&view, cx), place);
+        if fails {
+            older(&view, "c1", Err("offline"), cx);
+            assert_eq!(asked_for(&view, cx), ["c1"]);
+            assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
+            continue;
+        }
+        older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
+        assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+        assert_eq!(reading(&view, cx), place);
+        older(&view, "c2", Ok((turns(3..15), Some("c3"))), cx);
+        assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+        let there = reading(&view, cx).0;
+        assert!(["q4", "a4", "q5"].contains(&there.as_str()), "{there}");
+    }
 }
 
 #[gpui_kit::test]
