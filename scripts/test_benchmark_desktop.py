@@ -25,6 +25,7 @@ spec = importlib.util.spec_from_file_location("benchmark_desktop", SCRIPT)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 benchmark, app, profile = desktop.benchmark, desktop.desktop_app, desktop.desktop_profile
+display = desktop.desktop_display
 
 SCHEMA = SCRIPT.parents[1] / "crates/server-store/src/baseline/statev2-baseline.sql"
 THREADS = profile.THREADS
@@ -106,7 +107,7 @@ class StandIns(unittest.TestCase):
         tern = TERN.format(said=json.dumps(said or {}), **facts)
         reader = READER.format(children=self.children, sizes=sizes, count=len(sizes), named=named)
         with mock.patch.object(benchmark, "describe", lambda root: {"commit": root}):
-            side = desktop.Side("a", str(self.folder / "programs"), {"gpu": "A GPU"})
+            side = desktop.Side("a", str(self.folder / "programs"), "target", {"gpu": "A GPU"})
         side.program = script(self.folder, "tern", tern)
         side.processes = app.Processes([script(self.folder, "reader", reader)])
         scratch = Path(tempfile.mkdtemp(dir=self.folder))
@@ -221,6 +222,18 @@ class Startup(StandIns):
         os.kill(int(Path(self.children).read_text()), signal.SIGKILL)
 
 
+    def test_what_a_killed_tern_left_in_the_start_menu_goes(self):
+        with mock.patch.dict(os.environ, APPDATA=str(self.folder)):
+            menu = self.folder.joinpath(*app.START_MENU)
+            for name in ("tern - Portable (41-0)", "tern - Portable (411-0)", "tern"):
+                (menu / name).mkdir(parents=True)
+                (menu / name / "tern.lnk").touch()
+            app.remove_shortcut(41)
+            self.assertEqual(
+                sorted(entry.name for entry in menu.iterdir()), ["tern", "tern - Portable (411-0)"]
+            )
+
+
 class Memory(StandIns):
     def test_the_processes_are_told_apart_and_added_up(self):
         report = self.run_one(self.made(sizes=[(5, 3), (7, 3), (6, 4), (6, 3)]), "memory")
@@ -266,39 +279,47 @@ class TwoCheckouts(StandIns):
     """--ab from its arguments to the table, with what cargo would build in place."""
 
     def test_a_build_that_starts_late_is_slower_than_the_one_before(self):
-        programs = {"reference": self.side.program, "candidate": self.made({"late": 0.4}).program}
+        programs = {"a": self.side.program, "b": self.made({"late": 0.4}).program}
+        built_in = []
 
-        def build(side, target, variables):
-            side.program = programs[os.path.basename(side.folder)]
+        def build(side, variables):
+            built_in.append(side.target)
+            side.program = programs[os.path.basename(side.root)]
             side.facts = {"profile": {"name": "release"}}
             os.makedirs(os.path.join(side.folder, "bridge"))
+
+        def build_reader(root, target, *_):
+            built_in.append(target)
+            return {"process_tree": (self.side.processes.program[0], {})}
 
         def describe(root):
             on = dict.fromkeys(("os", "arch", "cpu", "rustc", "compiler_flags"), "the same")
             return {**on, "commit": root, "uncommitted_changes": False, "cores": 4,
                     "runner_image": None}
 
-        reader = self.side.processes.program[0]
         output = self.folder / "results"
         with contextlib.ExitStack() as patched:
             for holder, name, stand_in in (
                 (desktop, "WARM_UP", 0),
                 (desktop, "STARTS", 1),
                 (desktop.Side, "build", build),
-                (desktop, "cargo_build", lambda *_: {"process_tree": (reader, {})}),
+                (desktop, "cargo_build", build_reader),
+                (desktop, "find_node", lambda: sys.executable),
                 (desktop, "target_folder", lambda root: str(self.folder / "target")),
-                (desktop, "graphics", lambda: {"display": "A display", "gpu": "A GPU"}),
-                (desktop, "virtual_display", lambda: None),
+                (display, "graphics", lambda: {"display": "A display", "gpu": "A GPU"}),
+                (display, "virtual_display", lambda: None),
+                (display, "displays", list),
                 (desktop.cargo_path, "ensure", lambda: None),
                 (benchmark, "describe", describe),
                 (profile.Profile, "fill", lambda self: Path(self.home, "used").touch()),
                 (sys, "argv", ["it", "startup", "--ab", "a", "b", "--output", str(output)]),
             ):
                 patched.enter_context(mock.patch.object(holder, name, stand_in))
-            environment = {"TERN_NODE": sys.executable, "TERN_CARGO_SLOTS": "0"}
-            patched.enter_context(mock.patch.dict(os.environ, environment))
+            patched.enter_context(mock.patch.dict(os.environ, TERN_CARGO_SLOTS="0"))
             patched.enter_context(contextlib.redirect_stderr(io.StringIO()))
             self.assertEqual(desktop.main(), 0)
+        # Cargo would take what it built of one checkout for the other's.
+        self.assertEqual(len(set(built_in)), 3)
         sides = ("reference", "candidate", "candidate", "reference") * 2
         names = [f"{turn}-{side}.json" for turn, side in enumerate(sides, 1)]
         self.assertEqual(sorted(path.name for path in output.iterdir()), names)
@@ -322,6 +343,9 @@ class Profiles(StandIns):
             "CODEX_HOME": "/somewhere/codex",
             "TERN_SERVER": "ws://127.0.0.1:3773",
             "TERN_KEYCHAIN": "on",
+            "ZDOTDIR": "/somewhere/zsh",
+            "NODE_OPTIONS": "--require /somewhere/hook.js",
+            "LANG": "ko_KR.UTF-8",
             "PATH": f"/opt/homebrew/bin{os.pathsep}/usr/local/bin",
         }
         with mock.patch.dict(os.environ, person):
@@ -329,8 +353,9 @@ class Profiles(StandIns):
         env, home = self.side.profile.env, Path(self.side.profile.home)
         self.assertEqual(env["PATH"], f"{home.parent / 'bin'}:/usr/bin:/bin")
         self.assertEqual((env["HOME"], env["TERN_KEYCHAIN"]), (str(home), "off"))
-        for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "TERN_SERVER"):
-            self.assertNotIn(name, env)
+        self.assertEqual(env["LANG"], "ko_KR.UTF-8")
+        self.assertNotIn("/somewhere", " ".join(env.values()))
+        self.assertNotIn("TERN_SERVER", env)
         for name in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
             self.assertTrue(env[name].startswith(f"{home.parent}/"), name)
         self.assertIn(env["PATH"], (home / ".zprofile").read_text())
@@ -345,10 +370,11 @@ class Profiles(StandIns):
         self.assertFalse((home / "left behind").exists())
 
     def test_the_window_opens_on_the_display_asked_for(self):
-        self.side.profile.display = "A-DISPLAY"
+        self.side.profile.display = display.Display("a-display", False, 1920, 0)
         self.side.profile.empty()
         [left] = Path(self.side.profile.home).rglob("window.json")
-        self.assertEqual(json.loads(left.read_text())["display"], "A-DISPLAY")
+        window = json.loads(left.read_text())
+        self.assertEqual((window["display"], window["x"], window["y"]), ("a-display", 1960, 60))
 
     def database(self):
         folder = Path(self.side.profile.home, "data", "server", "userdata")
@@ -402,8 +428,8 @@ class Builds(unittest.TestCase):
         self.folder = Path(folder.name)
 
     def build(self, printed, code=0):
-        target = self.folder / "target"
-        target.mkdir(exist_ok=True)
+        target = self.folder / f"{printed}-target"
+        target.mkdir()
         for name in ("tern", "tern-server"):
             (target / name).write_text(printed)
 
@@ -424,13 +450,13 @@ class Builds(unittest.TestCase):
             return 0, None, None
 
         with mock.patch.object(benchmark, "describe", lambda root: {}):
-            side = desktop.Side(".", str(self.folder / printed), {})
+            side = desktop.Side(".", str(self.folder / printed), str(target), {})
         with mock.patch.object(desktop.seed_target, "finish", finish):
             with contextlib.redirect_stderr(io.StringIO()):
-                side.build(str(target), {})
+                side.build({})
         return side
 
-    def test_a_side_keeps_its_programs_when_the_other_one_is_built(self):
+    def test_a_side_has_its_programs_and_adapter_in_one_folder(self):
         reference, candidate = self.build("reference"), self.build("candidate")
         for side in (reference, candidate):
             self.assertIsNone(side.problem)
@@ -450,34 +476,49 @@ class Builds(unittest.TestCase):
         self.assertIn("it did not build", report["invalid"][0]["reason"])
 
 
-class Graphics(unittest.TestCase):
+class Displays(unittest.TestCase):
+    MAIN = display.Display("main", True, 0, 0)
+    OTHER = display.Display("other", False, 1920, 0)
+
+    def test_the_windows_leave_the_main_display_free(self):
+        self.assertEqual(display.choose(None, [self.MAIN, self.OTHER]), self.OTHER)
+        self.assertIsNone(display.choose(None, [self.MAIN]))
+        self.assertIsNone(display.choose(None, []))
+        self.assertEqual(display.choose("MAIN", [self.MAIN, self.OTHER]), self.MAIN)
+
+    def test_a_display_that_is_not_there_stops_the_run(self):
+        with self.assertRaisesRegex(benchmark.Problem, "is main \\(the main one\\), other"):
+            display.choose("gone", [self.MAIN, self.OTHER])
+        with self.assertRaisesRegex(benchmark.Problem, "leave --display out"):
+            display.choose("gone", [])
+
     def test_what_each_system_prints_is_read(self):
-        display = {"_name": "A display", "_spdisplays_resolution": "1 x 2"}
-        card = {"sppci_model": "Apple M1", "spdisplays_ndrvs": [display]}
+        shown = {"_name": "A display", "_spdisplays_resolution": "1 x 2"}
+        card = {"sppci_model": "Apple M1", "spdisplays_ndrvs": [shown]}
         printed = json.dumps({"SPDisplaysDataType": [card]})
-        self.assertEqual(desktop.macos_graphics(printed), ("1 x 2", "Apple M1"))
+        self.assertEqual(display.macos_graphics(printed), ("1 x 2", "Apple M1"))
         card = {"Name": "Hyper-V", "CurrentHorizontalResolution": 1024}
         card["CurrentVerticalResolution"] = 768
-        self.assertEqual(desktop.windows_graphics(json.dumps(card)), ("1024x768", "Hyper-V"))
+        self.assertEqual(display.windows_graphics(json.dumps(card)), ("1024x768", "Hyper-V"))
         without = {**card, "CurrentHorizontalResolution": None}
-        self.assertEqual(desktop.windows_graphics(json.dumps([without])), ("", "Hyper-V"))
+        self.assertEqual(display.windows_graphics(json.dumps([without])), ("", "Hyper-V"))
         self.assertEqual(
-            desktop.linux_graphics("GPU0:\n\tdeviceName         = llvmpipe (LLVM 20)\n"),
+            display.linux_graphics("GPU0:\n\tdeviceName         = llvmpipe (LLVM 20)\n"),
             (None, "llvmpipe (LLVM 20)"),
         )
 
     def test_a_linux_without_a_display_gets_a_virtual_one(self):
         with mock.patch.dict(os.environ, {"DISPLAY": "", "WAYLAND_DISPLAY": ""}):
-            with mock.patch.object(desktop.sys, "platform", "linux"):
-                with mock.patch.object(desktop.shutil, "which", lambda name: None):
+            with mock.patch.object(display.sys, "platform", "linux"):
+                with mock.patch.object(display.shutil, "which", lambda name: None):
                     with self.assertRaisesRegex(benchmark.Problem, "no xvfb-run"):
-                        desktop.virtual_display()
-                with mock.patch.object(desktop.shutil, "which", lambda name: name):
-                    with mock.patch.object(desktop.os, "execvp") as again:
-                        desktop.virtual_display()
+                        display.virtual_display()
+                with mock.patch.object(display.shutil, "which", lambda name: name):
+                    with mock.patch.object(display.os, "execvp") as again:
+                        display.virtual_display()
                         self.assertEqual(again.call_args.args[0], "xvfb-run")
                         os.environ["DISPLAY"] = ":1"
-                        desktop.virtual_display()
+                        display.virtual_display()
                         self.assertEqual(again.call_count, 1)
 
 

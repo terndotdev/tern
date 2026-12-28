@@ -25,7 +25,7 @@ import argparse
 import collections
 import json
 import os
-import re
+import pathlib
 import shutil
 import signal
 import subprocess
@@ -40,6 +40,7 @@ import benchmark  # noqa: E402
 import cargo_path  # noqa: E402
 import cargo_slot  # noqa: E402
 import desktop_app  # noqa: E402
+import desktop_display  # noqa: E402
 import desktop_profile  # noqa: E402
 import workspace_crates  # noqa: E402
 
@@ -63,14 +64,6 @@ READINGS, BETWEEN_READINGS = 10, 500
 
 BUILD_SECONDS = 2 * 60 * 60
 PACK_SECONDS = 10 * 60
-
-# What a Linux without a display gets, as the check of the installed packages does
-# (scripts/check-linux-installation.sh): a virtual one, a bus and a window manager.
-VIRTUAL = "1600x1000"
-VIRTUAL_DISPLAY = [
-    *("xvfb-run", "-a", "-s", f"-screen 0 {VIRTUAL}x24", "dbus-run-session", "--"),
-    *("sh", "-c", 'openbox & exec "$0" "$@"'),
-]
 
 
 # --- The build --------------------------------------------------------------
@@ -100,9 +93,10 @@ def cargo_build(root, target, variables, *asked):
 
 def pack_adapter(root, out):
     """Packs the checkout's Claude adapter, as each platform's bundle does."""
-    bash = shutil.which("bash")
+    bash = find_bash()
     if bash is None:
-        raise Invalid("its Claude adapter could not be packed without bash on PATH")
+        needs = "Git for Windows" if os.name == "nt" else "bash on PATH"
+        raise Invalid(f"its Claude adapter could not be packed without {needs}")
     # Git's bash finds no folder in a path with backslashes.
     command = [bash, "scripts/bundle-bridge.sh", out.replace(os.sep, "/")]
     code, _, _ = seed_target.finish(command, PACK_SECONDS, cwd=root, stdout=sys.stderr)
@@ -110,24 +104,43 @@ def pack_adapter(root, out):
         raise Invalid("its Claude adapter was not packed; the output of the run says why")
 
 
-class Side:
-    """One checkout's tern, built once and measured as often as asked."""
+def find_bash():
+    """The bash that runs the scripts. On Windows it is Git's, which a PATH from outside Git
+    does not hold: the one there is in System32, and runs in WSL."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    # Asked, since the git on PATH may be a stand-in elsewhere.
+    git = pathlib.Path(measure_loop.answer(["git", "--exec-path"]))
+    for folder in git.parents:
+        if (folder / "bin" / "bash.exe").is_file():
+            return str(folder / "bin" / "bash.exe")
+    return None
 
-    def __init__(self, root, folder, metadata):
+
+class Side:
+    """One checkout's tern, built once and measured as often as asked.
+
+    `folder` gets its programs, and cargo builds them in `target`. No other checkout may
+    build there: cargo names a crate by its place in the workspace and takes a source file
+    older than the last build for unchanged, so the second would get the first one's crates.
+    """
+
+    def __init__(self, root, folder, target, metadata):
         self.root = root
         self.folder = folder
+        self.target = target
         self.metadata = {**benchmark.describe(root), **metadata}
         self.facts = {}
         self.problem = None
         self.profile = self.processes = None
 
-    def build(self, target, variables):
-        """Builds in `target`, which the sides share, since the dependencies are most of the
-        work, and takes the programs from there before the next build replaces them."""
+    def build(self, variables):
+        """Builds the programs, and puts them beside its packed adapter."""
         print(f"Building tern in {self.root}", file=sys.stderr, flush=True)
         start = time.monotonic()
         try:
-            built = cargo_build(self.root, target, variables, "-p", "tern", "-p", "tern-server")
+            asked = ("-p", "tern", "-p", "tern-server")
+            built = cargo_build(self.root, self.target, variables, *asked)
             shutil.rmtree(self.folder, ignore_errors=True)
             os.makedirs(self.folder)
             for name in ("tern", "tern-server"):
@@ -313,72 +326,6 @@ def memory(side):
 BENCHMARKS = {"tern/startup": startup, "tern/memory": memory}
 
 
-# --- The display and the GPU ------------------------------------------------
-
-
-def graphics():
-    """What the window is drawn on and by, as the system names them, or None for what it
-    does not say. Whether tern can draw there shows when it starts."""
-    if sys.platform == "darwin":
-        command, read = ["/usr/sbin/system_profiler", "-json", "SPDisplaysDataType"], macos_graphics
-    elif os.name == "nt":
-        ask = (
-            "Get-CimInstance Win32_VideoController | Select-Object Name,"
-            "CurrentHorizontalResolution,CurrentVerticalResolution | ConvertTo-Json"
-        )
-        command, read = ["powershell", "-NoProfile", "-Command", ask], windows_graphics
-    else:
-        command, read = ["vulkaninfo", "--summary"], linux_graphics
-    try:
-        display, gpu = read(measure_loop.answer(command))
-    except (Problem, ValueError, KeyError, TypeError, AttributeError):
-        display = gpu = None
-    if sys.platform.startswith("linux"):
-        wayland = "Wayland" if os.environ.get("WAYLAND_DISPLAY") else "X11"
-        display = os.environ.get("TERN_BENCHMARK_DISPLAY") or wayland
-    return {"display": display or None, "gpu": gpu or None}
-
-
-def macos_graphics(printed):
-    cards = json.loads(printed)["SPDisplaysDataType"]
-    displays = [
-        display.get("_spdisplays_resolution") or display["_name"]
-        for card in cards
-        for display in card.get("spdisplays_ndrvs", [])
-    ]
-    return ", ".join(displays), ", ".join(card.get("sppci_model", "") for card in cards)
-
-
-def windows_graphics(printed):
-    cards = json.loads(printed)
-    cards = cards if isinstance(cards, list) else [cards]
-    fields = ("CurrentHorizontalResolution", "CurrentVerticalResolution")
-    sizes = [[card[field] for field in fields] for card in cards]
-    displays = [f"{width}x{height}" for width, height in sizes if width and height]
-    return ", ".join(displays), ", ".join(card["Name"] for card in cards)
-
-
-def linux_graphics(printed):
-    names = re.findall(r"deviceName\s*=\s*(.+)", printed)
-    return None, ", ".join(dict.fromkeys(name.strip() for name in names))
-
-
-def virtual_display():
-    """Runs this again in a virtual display, on a Linux that has none."""
-    if not sys.platform.startswith("linux"):
-        return
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return
-    for program in ("xvfb-run", "dbus-run-session"):
-        if shutil.which(program) is None:
-            raise Problem(
-                f"There is no display, and no {program} to run a virtual one with. Install "
-                "xvfb, openbox, dbus and mesa-vulkan-drivers, as Debian and Ubuntu name them."
-            )
-    os.environ["TERN_BENCHMARK_DISPLAY"] = f"Xvfb {VIRTUAL}"
-    os.execvp(VIRTUAL_DISPLAY[0], [*VIRTUAL_DISPLAY, sys.executable, *sys.argv])
-
-
 # --- The run ----------------------------------------------------------------
 
 
@@ -390,12 +337,18 @@ def target_folder(root):
     return metadata["target_directory"]
 
 
-def measure(roots, names, output, window):
-    """Builds and measures the checkouts in `roots`, by the name of their side: one, or both
-    that --ab compares. Returns the results and where they are kept."""
+def find_node():
+    """The program of the Node on PATH, which may be a version manager's stand-in for it."""
     node = os.environ.get("TERN_NODE") or shutil.which("node")
     if node is None:
         raise Problem("tern's server needs Node 18.14 or later. Put it on PATH.")
+    return measure_loop.answer([node, "-p", "process.execPath"])
+
+
+def measure(roots, names, output, window):
+    """Builds and measures the checkouts in `roots`, by the name of their side: one, or both
+    that --ab compares. Returns the results and where they are kept."""
+    node = find_node()
     both = len(roots) > 1
     target = target_folder(list(roots.values())[-1])
     folder = os.path.join(target, "benchmark-desktop")
@@ -404,20 +357,29 @@ def measure(roots, names, output, window):
         output = os.path.join(target, "benchmarks", kept if both else f"{kept}.json")
     if both:
         benchmark.claim(output)
-        # Not among this checkout's own builds, since each side replaces the other's.
-        target = os.path.join(folder, "target")
     else:
         os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-    on = {"node": measure_loop.answer([node, "--version"]), **graphics()}
+    on = {"node": measure_loop.answer([node, "--version"]), **desktop_display.graphics()}
     print(f"Display: {on['display']}. Drawn by: {on['gpu']}.", file=sys.stderr, flush=True)
-    sides = {name: Side(root, os.path.join(folder, name), on) for name, root in roots.items()}
+    sides = {
+        name: Side(
+            root,
+            os.path.join(folder, name, "programs"),
+            # One checkout builds where it always does.
+            os.path.join(folder, name, "target") if both else target,
+            on,
+        )
+        for name, root in roots.items()
+    }
     holding = ["cargo", "build", "--release", "-p", "tern"]
     with cargo_slot.held(holding, benchmark.ROOT) as variables:
         for side in sides.values():
-            side.build(target, variables)
+            side.build(variables)
+        # Of this checkout, which may be neither side, so it has a folder of its own too.
+        tools = os.path.join(folder, "tools")
         asked = ("-p", "tern-process-memory", "--example", "process_tree")
         try:
-            reader = cargo_build(benchmark.ROOT, target, variables, *asked)["process_tree"][0]
+            reader = cargo_build(benchmark.ROOT, tools, variables, *asked)["process_tree"][0]
         except (Invalid, KeyError):
             raise Problem("The program that reads the memory of processes did not build.") from None
         with measure_loop.scratch("tern-desktop-") as scratch:
@@ -454,8 +416,8 @@ def main():
     parser.add_argument(
         "--display",
         metavar="id",
-        help="open the windows on this display, named as `display` in the window.json tern "
-        "writes in its folder once its window was on it (default: the main one)",
+        help="open the windows on this display (default: one beside the main one, if there is "
+        "any); an id that is none names those there are",
     )
     options = parser.parse_args()
     names = [f"tern/{name}" for name in options.benchmarks] or list(BENCHMARKS)
@@ -467,11 +429,12 @@ def main():
     if options.ab:
         roots = dict(zip(("reference", "candidate"), map(os.path.abspath, options.ab)))
     else:
-        roots = {"programs": benchmark.ROOT}
+        roots = {"this": benchmark.ROOT}
     try:
-        virtual_display()
+        desktop_display.virtual_display()
+        window = desktop_display.choose(options.display, desktop_display.displays())
         cargo_path.ensure()
-        reports, output = measure(roots, names, options.output, options.display)
+        reports, output = measure(roots, names, options.output, window)
     except Problem as problem:
         sys.exit(str(problem))
     except OSError as error:

@@ -294,6 +294,7 @@ class Rules(unittest.TestCase):
             "scripts/test_benchmark_report.py",
             "scripts/benchmark-desktop.py",
             "scripts/desktop_app.py",
+            "scripts/desktop_display.py",
             "scripts/desktop_profile.py",
             "scripts/test_benchmark_desktop.py",
             ".claude/settings.json",

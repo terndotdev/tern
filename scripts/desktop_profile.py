@@ -2,9 +2,9 @@
 "Desktop benchmarks"): an empty home folder, programs that stand in for the agents',
 and the projects and threads of someone who has used tern.
 
-Nothing in it leads to the person who runs the benchmark: tern gets a home, a
-temporary folder and a PATH made here, and a proxy that answers nothing, so it
-fetches nothing either.
+tern gets a home, a temporary folder and a PATH made here, of the person's own
+variables only those in KEPT, and a proxy that answers nothing, so it fetches nothing
+either. What still reaches the person's own is in docs/performance.md, "Isolation".
 """
 
 import contextlib
@@ -53,6 +53,21 @@ SERVER_SETTINGS = {
     "enableProviderUpdateChecks": False,
     "sidebarAutoSettleAfterDays": None,
     "sidebarAutoSettleOnMerge": False,
+}
+
+# What tern keeps of the person's variables: what names the machine, the language and the
+# display. Any other could lead to their own programs and files, such as ZDOTDIR, where
+# the login shell tern-server asks for its PATH would read their profile.
+KEPT = {
+    *("DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "LANG", "LANGUAGE", "LOGNAME", "TZ", "USER"),
+    *("VK_DRIVER_FILES", "VK_ICD_FILENAMES", "XAUTHORITY"),
+    *("XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"),
+    # Windows programs look these up, and some do not start without them.
+    *("ALLUSERSPROFILE", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432"),
+    *("COMPUTERNAME", "COMSPEC", "NUMBER_OF_PROCESSORS", "OS", "PATHEXT"),
+    *("PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"),
+    *("PROGRAMW6432", "PUBLIC", "SESSIONNAME", "SYSTEMDRIVE", "SYSTEMROOT", "USERDOMAIN"),
+    *("USERNAME", "WINDIR"),
 }
 
 # The files a login shell reads, from which tern-server takes its PATH outside Windows.
@@ -123,7 +138,8 @@ class Profile:
         env = {
             name: value
             for name, value in benchmark.isolated(self.home).items()
-            if not name.upper().startswith(("TERN_", "CLAUDE", "CODEX"))
+            # Beside those kept, the folders it made in the home.
+            if name.upper() in KEPT or name.startswith("LC_") or value.startswith(self.home)
         }
         windows = os.environ.get("SystemRoot", r"C:\Windows")
         system = [os.path.join(windows, "System32"), windows] if WINDOWS else ["/usr/bin", "/bin"]
@@ -151,12 +167,13 @@ class Profile:
         return env
 
     def place_window(self):
-        """Has tern open its window on the display with this id, as if it was left there."""
+        """Has tern open its window on the display, as if it was left there."""
         folder = os.path.join(self.home, *data_folder())
         os.makedirs(folder)
-        left = {"mode": "windowed", "x": 40, "y": 60, "width": 1200, "height": 800}
+        left = {"mode": "windowed", "width": 1200, "height": 800, "display": self.display.id}
+        left.update(x=self.display.x + 40, y=self.display.y + 60)
         with open(os.path.join(folder, "window.json"), "w", encoding="utf-8") as file:
-            json.dump({**left, "display": self.display}, file)
+            json.dump(left, file)
 
     def fill(self):
         """Adds the projects and threads to what tern made here, and says how many."""

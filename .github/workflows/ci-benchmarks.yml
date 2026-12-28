@@ -22,7 +22,7 @@ on:
         type: string
         required: false
       desktop:
-        description: Whether to compare how tern starts and the memory it holds too, which builds tern twice and takes over an hour.
+        description: Whether to compare how tern starts and the memory it holds too, which builds tern twice and takes one to two hours.
         type: choice
         options: [with, without, only]
         default: with

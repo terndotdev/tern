@@ -85,10 +85,10 @@ These start the app itself and measure how soon it can be used and how much memo
 scripts/benchmark-desktop.py                                          # both, of this checkout
 scripts/benchmark-desktop.py startup                                  # only this one, or memory
 scripts/benchmark-desktop.py --ab ../tern-before . --output "$results"  # two builds by turns
-scripts/benchmark-desktop.py --display <id>                           # on another display than the main one
+scripts/benchmark-desktop.py --display <id>                           # on this display
 ```
 
-It builds `tern` and `tern-server` with `cargo build --release`, packs the Claude adapter as the bundles do, which needs bash and npm, and runs them with the Node on `PATH`. The results have the [format](#result-format) below, and `scripts/benchmark_report.py` compares them. `--display` takes the `display` of the `window.json` that tern writes in [its folder](server.md#where-tern-keeps-its-files) once its window was on that display.
+It builds `tern` and `tern-server` with `cargo build --release`, packs the Claude adapter as the bundles do, which needs bash and npm, and runs them with the Node on `PATH`. With `--ab` each side is built in a folder of its own, `benchmark-desktop/<side>` in the target folder: cargo names a crate by its place in the workspace and takes a source file older than its last build for unchanged, so in one folder the second side would get the first one's crates. The results have the [format](#result-format) below, and `scripts/benchmark_report.py` compares them.
 
 | Benchmark | Workloads | What it measures |
 | --- | --- | --- |
@@ -101,7 +101,7 @@ It builds `tern` and `tern-server` with `cargo build --release`, packs the Claud
 
 - The threads are copies of the rows in `crates/server/tests/fixtures/own-thread-reads.json`, added to the database each build made itself (`scripts/desktop_profile.py`). The one that opens has 12 turns with an answer of about 3.5 kB of Markdown each: headings, lists, a table and code. tern loads the 10 newest turns of a thread of any length, so a longer one opens the same way.
 - The projects' folders do not exist, so no time of Git's is in a number.
-- `claude` on `PATH` is the fake one of the adapter's tests, and `codex` and `agy` only fail, so tern checks its agents at start as it does for a person, and starts the Claude adapter, but no agent runs. Everything that would be fetched is sent to a proxy that is not there.
+- `claude` on `PATH` is the fake one of the adapter's tests, and `codex` and `agy` only fail, so tern checks its agents at start as it does for a person, and starts the Claude adapter, but no agent runs. Everything that would be fetched is sent to a proxy that is not there. What tern can still reach is in [Isolation](#isolation).
 
 **The times.** The script takes the time as each line of tern's frame log arrives (`TERN_FRAME_LOG=1`, `crates/app/src/perf.rs`), counted from just before it starts the process, so they hold loading the program too. Without that variable tern times and prints nothing.
 
@@ -121,9 +121,9 @@ Each system has its own measure of the memory a process owns. It is the one tern
 
 **What counts.** A run is invalid when tern lists another number of threads than there are, shows fewer rows of the thread than its turns have or not the same number each time, runs without its server, ends by itself, or leaves a process behind. The script asks tern to end, with a signal, or by closing its window on Windows. It waits for the server and the adapter to end too, and ends what is left when something fails.
 
-A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) reads no requests. Its `conversation`, `loaded` and `retained` workloads are reported as invalid with that reason, and the others are measured.
+A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) reads no requests. Its `conversation`, `loaded` and `retained` workloads are reported as invalid with that reason, and the others are measured. It does not say how many threads it lists either, so **that one check is left out for it**: its `thread-list` and `idle` count 200 threads because the profile holds them, and a list that came up short would go unnoticed.
 
-**The display.** Before it builds, the script asks the system for its displays and GPU, and the result names both. A Linux without a display gets a virtual one (Xvfb with openbox, 1600x1000). Without a GPU, tern draws in software where the system has a renderer for it: Mesa's Vulkan device on Linux, which has to be installed (`mesa-vulkan-drivers`), and the one that comes with Windows. macOS has none. Where tern draws no frame, for want of a display or a renderer, the run is invalid, with what tern printed last.
+**The display.** The windows open beside the main display when there is another one, so the main one stays free, and on it otherwise. `--display` names one, and an id that is none of them stops the script before anything is built and prints those there are. On Linux tern cannot choose: an X11 screen spans all displays, and a Wayland desktop places the windows. Before it builds, the script also asks the system for its displays and GPU, and the result names both. A Linux without a display gets a virtual one (Xvfb with openbox, 1600x1000). Without a GPU, tern draws in software where the system has a renderer for it: Mesa's Vulkan device on Linux, which has to be installed (`mesa-vulkan-drivers`), and the one that comes with Windows. macOS has none. Where tern draws no frame, for want of a display or a renderer, the run is invalid, with what tern printed last.
 
 Each turn starts tern 20 times: six rounds of the three profiles, the first of which does not count, and two starts for the memory, which wait a minute and a half in all for it to settle.
 
@@ -195,7 +195,10 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 A benchmark never reads or writes the real tern data, credentials or anyone's own files.
 
 - Every run has a scratch `HOME`, temporary XDG directories, `TERN_KEYCHAIN=off`, and no `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. `scripts/benchmark.py` sets this for each benchmark, with the folders Windows uses (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`), and removes the scratch folder afterwards. A plain `cargo bench` does not, so set it yourself for a benchmark that starts a program or opens a profile.
-- `scripts/benchmark-desktop.py` gives tern such an environment too, whose `PATH` has stand-ins for the agents before the system's own programs. It is built, and its adapter packed, with your own.
+- `scripts/benchmark-desktop.py` gives tern an environment made for it (`scripts/desktop_profile.py`), with only those of your variables that name the machine, the language and the display. Its `PATH` has stand-ins for `claude`, `codex` and `agy`, then the system's own programs. tern is built, and its adapter packed, with your own environment. The systems let through a little that no variable moves:
+  - Windows keeps `PATH` in the registry too, and `tern-server` looks there after the one it is given (`crates/server-paths/src/programs/windows.rs`). So on a computer with the real `claude`, `codex` or `agy` they are on its `PATH`, behind the stand-ins, which are the ones that run.
+  - On Windows a tern that is not installed keeps a shortcut in your Start menu while it runs, `tern - Portable (<process>)`, for its notifications. It removes it as it ends, and the script removes that of one it had to kill.
+  - macOS keeps what AppKit remembers of a program's windows in your `~/Library/Preferences`, here as `tern.plist`. The installed tern has another file, named by its bundle.
 - One that needs a server or a provider uses scratch base folders and fake providers, binds servers to loopback, enforces deadlines, and stops every process it started, whether it passes or fails (the pattern in `scripts/smoke-server.mjs`).
 - Benchmark code stays in `benches/`, `scripts/` and `examples/`, out of what tern ships but for the frame log, which is off, and adds no crate without the maintainer's approval ([Rust rules](rust.md#dependencies-and-unsafe)).
 

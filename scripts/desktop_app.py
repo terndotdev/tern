@@ -9,11 +9,13 @@ tern's own first line too.
 
 import collections
 import contextlib
+import glob
 import os
 import re
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
@@ -35,6 +37,8 @@ CLOSED = re.compile(MARK + "asked to close$")
 SNAPSHOT = re.compile(MARK + r"thread snapshot, (\d+) rows$")
 
 LOG_LINES = 15
+
+START_MENU = ("Microsoft", "Windows", "Start Menu", "Programs")
 
 # Whose memory is told apart: tern's, its server's, that of what else runs under them,
 # such as the Claude adapter, and the sum of all.
@@ -253,6 +257,8 @@ class App:
                 self.look()
         self.child.kill()
         self.child.wait()
+        if os.name == "nt":
+            remove_shortcut(self.child.pid)
         for pid, name in self.started_too.items():
             with contextlib.suppress(benchmark.Invalid, OSError):  # It ended by itself.
                 if self.runs(pid, name):
@@ -265,6 +271,20 @@ class App:
         """Whether the process it started still runs. The system may have given its id to
         another program since."""
         return [reading[pid][1] for reading in self.processes.read(pid)] == [name]
+
+
+def remove_shortcut(pid):
+    """Removes what a tern that is not installed keeps in the person's Start menu for its
+    notifications while it runs (crates/notifications-view/src/windows/identity.rs), and
+    takes away itself only when it ends well."""
+    menu = os.path.join(os.environ.get("APPDATA", ""), *START_MENU)
+    for folder in glob.glob(os.path.join(glob.escape(menu), f"tern - Portable ({pid}-*)")):
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(folder, "tern.lnk"))
+            os.rmdir(folder)
+        except OSError as error:
+            print(f"Could not remove {folder}: {error}. Delete it by hand.", file=sys.stderr)
 
 
 def is_server(name):
