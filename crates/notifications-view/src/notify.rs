@@ -354,9 +354,20 @@ fn update_badge(cx: &App) {
     crate::linux::update_badge(badge.count(), cx);
 }
 
+/// Whether tern leaves the system's notifications alone, for a run that must
+/// not reach the person's own (`TERN_NOTIFICATIONS=off`): on Windows they need
+/// a shortcut in the Start menu, whose folder no scratch home moves.
+pub(crate) fn off() -> bool {
+    std::env::var("TERN_NOTIFICATIONS").is_ok_and(|value| value == "off")
+}
+
 /// Starts hearing of clicks on notifications, and returns those clicked, by
-/// the keys [`show`] named them. `None` where notifications cannot show.
+/// the keys [`show`] named them. `None` where notifications cannot show, and
+/// where they are [`off`], after which none is handed to the system.
 pub fn start(cx: &mut App) -> Option<tokio::sync::mpsc::UnboundedReceiver<Click>> {
+    if off() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = cx;

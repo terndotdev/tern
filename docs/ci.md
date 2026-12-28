@@ -263,7 +263,7 @@ Each system has a second job, `<system> desktop`, which measures how soon tern c
 - **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
 - **What it shows.** Compared are two builds on one runner, whose screen nobody sees, so the numbers say whether a change made tern slower, not how fast it is on a person's computer.
 
-A reference from before [#1213](https://github.com/terndotdev/tern/issues/1213) opens no thread when asked, so the workloads that need one are named as not compared, and the job fails with the rest of the table in place.
+A reference from before [#1213](https://github.com/terndotdev/tern/issues/1213) opens no thread when asked, so the workloads that need one are named as not compared, and the job fails with the rest of the table in place. On Windows such a build is not started at all ([Isolation](performance.md#isolation)). A branch that left `main` before it has to be brought up to date first.
 
 `scripts/test_benchmark_desktop.py` runs the script on stand-ins for tern, its server and the reader of their memory.
 

@@ -147,6 +147,7 @@ class Profile:
         env.update(
             PATH=os.pathsep.join([self.programs, *system]),
             TERN_KEYCHAIN="off",
+            TERN_NOTIFICATIONS="off",
             TERN_FRAME_LOG="1",
             TERN_BRIDGE=self.bridge,
             TMPDIR=self.volatile,

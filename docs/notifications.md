@@ -75,6 +75,8 @@ The alert of a workflow run is a toast of the same kind, which stays until it is
 
 On Windows, tern shows a silent system toast under `dev.tern.tern`. The installed shortcut carries that same app ID. A ZIP copy with no installed shortcut prepares a temporary `tern` shortcut in its own Start menu folder at launch. On normal exit, tern removes the shortcut it created if it still owns it and its contents match. Clicking a toast opens its thread or workflow in the running app. Windows notification settings still apply. Visiting a thread or run removes its toasts and updates the taskbar overlay.
 
+`TERN_NOTIFICATIONS=off` in tern's environment leaves the system's notifications alone: tern asks for no permission, shows none and prepares no shortcut. It is for runs that must not touch the person's own system, such as the [desktop benchmarks](performance.md#desktop-benchmarks). A scratch home does not move the Start menu. The sounds, the in-app notifications and the settings stay.
+
 - tern asks macOS for leave to show notifications and badge its Dock icon the first time it needs to: when the user picks a mode that shows notifications, or when the first notification is due. macOS asks the user only once; after that it answers with what the user chose then or since in System Settings.
 - A mode that shows notifications applies only once macOS allows them, as upstream's settings ask the browser first.
 - A notification due while macOS asks waits for the answer. A banner the user has already seen or muted while waiting is cancelled. If they allow notifications once back in tern, the waiting banners stay silent and do not count.

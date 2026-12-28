@@ -117,6 +117,14 @@ def find_bash():
     return None
 
 
+def writes_start_menu(root):
+    """Whether this checkout's tern puts a shortcut in the person's Start menu on Windows,
+    whatever home it is given: every one from before #1213 does, which knows no
+    TERN_NOTIFICATIONS=off."""
+    asked = ["git", "grep", "-q", "TERN_NOTIFICATIONS", "--", "crates"]
+    return subprocess.run(asked, cwd=root, capture_output=True).returncode != 0
+
+
 class Side:
     """One checkout's tern, built once and measured as often as asked.
 
@@ -139,6 +147,11 @@ class Side:
         print(f"Building tern in {self.root}", file=sys.stderr, flush=True)
         start = time.monotonic()
         try:
+            if os.name == "nt" and writes_start_menu(self.root):
+                raise Invalid(
+                    "on Windows a build from before #1213 is not started, since it would put a "
+                    "shortcut in your Start menu"
+                )
             asked = ("-p", "tern", "-p", "tern-server")
             built = cargo_build(self.root, self.target, variables, *asked)
             shutil.rmtree(self.folder, ignore_errors=True)

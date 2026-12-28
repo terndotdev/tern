@@ -222,18 +222,6 @@ class Startup(StandIns):
         os.kill(int(Path(self.children).read_text()), signal.SIGKILL)
 
 
-    def test_what_a_killed_tern_left_in_the_start_menu_goes(self):
-        with mock.patch.dict(os.environ, APPDATA=str(self.folder)):
-            menu = self.folder.joinpath(*app.START_MENU)
-            for name in ("tern - Portable (41-0)", "tern - Portable (411-0)", "tern"):
-                (menu / name).mkdir(parents=True)
-                (menu / name / "tern.lnk").touch()
-            app.remove_shortcut(41)
-            self.assertEqual(
-                sorted(entry.name for entry in menu.iterdir()), ["tern", "tern - Portable (411-0)"]
-            )
-
-
 class Memory(StandIns):
     def test_the_processes_are_told_apart_and_added_up(self):
         report = self.run_one(self.made(sizes=[(5, 3), (7, 3), (6, 4), (6, 3)]), "memory")
@@ -353,6 +341,7 @@ class Profiles(StandIns):
         env, home = self.side.profile.env, Path(self.side.profile.home)
         self.assertEqual(env["PATH"], f"{home.parent / 'bin'}:/usr/bin:/bin")
         self.assertEqual((env["HOME"], env["TERN_KEYCHAIN"]), (str(home), "off"))
+        self.assertEqual(env["TERN_NOTIFICATIONS"], "off")
         self.assertEqual(env["LANG"], "ko_KR.UTF-8")
         self.assertNotIn("/somewhere", " ".join(env.values()))
         self.assertNotIn("TERN_SERVER", env)
@@ -474,6 +463,22 @@ class Builds(unittest.TestCase):
             [failed["benchmark"] for failed in report["invalid"]], ["tern/startup", "tern/memory"]
         )
         self.assertIn("it did not build", report["invalid"][0]["reason"])
+
+    def test_windows_starts_no_build_that_would_write_to_the_start_menu(self):
+        self.assertFalse(desktop.writes_start_menu(benchmark.ROOT))
+        (self.folder / "crates").mkdir()
+        (self.folder / "crates" / "notify.rs").write_text("pub fn start() {}")
+        with mock.patch.object(benchmark, "describe", lambda root: {}):
+            side = desktop.Side(str(self.folder), "programs", "target", {})
+        # A git that calls this test, such as a rebase's, sets GIT_DIR.
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            subprocess.run(["git", "init", "-q", str(self.folder)], check=True)
+            subprocess.run(["git", "add", "."], cwd=self.folder, check=True)
+            with contextlib.redirect_stderr(io.StringIO()):
+                with mock.patch.object(desktop.os, "name", "nt"):
+                    side.build({})
+        self.assertIn("in your Start menu", str(side.problem))
 
 
 class Displays(unittest.TestCase):
