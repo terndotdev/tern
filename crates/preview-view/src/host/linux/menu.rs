@@ -10,6 +10,7 @@ use gpui_kit::*;
 use gtk::gio::prelude::ActionExt as _;
 use webkit6::{ContextMenuAction as Action, prelude::WebViewExt as _};
 
+use super::clipboard;
 use super::page::Surface;
 use super::signals::State;
 use crate::text::t;
@@ -29,6 +30,8 @@ struct Request {
 }
 
 struct Shown {
+    #[cfg(test)]
+    has_copy: bool,
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,
     _dismissed: Subscription,
@@ -52,6 +55,7 @@ impl Menu {
                     .iter()
                     .filter(|item| item.gaction().is_some_and(|action| action.is_enabled()))
                     .map(|item| item.stock_action())
+                    .filter(|action| *action != Action::Cut || surface.clipboard.is_none())
                     .collect();
                 surface.menu.pending.replace(Some(Request {
                     position,
@@ -68,6 +72,7 @@ impl Menu {
             if event == webkit6::LoadEvent::Started
                 && let Some(surface) = weak.upgrade()
             {
+                clipboard::blur(&surface);
                 surface.menu.close();
                 surface.redraw();
             }
@@ -98,6 +103,8 @@ impl Menu {
         if !surface.visible() || !request.focus.is_focused(window) {
             return;
         }
+        #[cfg(test)]
+        let has_copy = request.actions.contains(&Action::Copy);
         let menu = PopupMenu::build(window, cx, |menu, _, cx| {
             let t = t(cx);
             let mut menu = menu.action_context(request.focus);
@@ -110,6 +117,7 @@ impl Menu {
                         view.load_uri(&uri);
                     }))
                     .item(PopupMenuItem::new(t.copy_link).on_click(move |_, _, cx| {
+                        clipboard::cancel();
                         cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
                     }));
             }
@@ -121,9 +129,11 @@ impl Menu {
             ] {
                 if request.actions.contains(&action) {
                     has_content_action = true;
-                    let view = surface.view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, _| {
-                        view.execute_editing_command(command);
+                    let tab = Rc::downgrade(surface);
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        if let Some(tab) = tab.upgrade() {
+                            clipboard::edit(&tab, command, cx);
+                        }
                     }));
                 }
             }
@@ -162,6 +172,8 @@ impl Menu {
             }
         });
         surface.menu.shown.replace(Some(Shown {
+            #[cfg(test)]
+            has_copy,
             menu,
             position: request.position,
             _dismissed: dismissed,
@@ -171,6 +183,14 @@ impl Menu {
     #[cfg(test)]
     pub(super) fn is_shown(&self) -> bool {
         self.shown.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn offers_copy(&self) -> bool {
+        self.shown
+            .borrow()
+            .as_ref()
+            .is_some_and(|menu| menu.has_copy)
     }
 
     pub(super) fn render(&self) -> Option<AnyElement> {

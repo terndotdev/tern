@@ -1,6 +1,7 @@
 //! GPUI paints a GTK4 snapshot in each tab and forwards its input to a private
 //! Wayland seat. The GTK surface stays off the desktop on both GPUI backends.
 
+mod clipboard;
 mod display;
 mod files;
 mod input;
@@ -52,6 +53,7 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
             return Some(running);
         }
         gtk::init().ok()?;
+        clipboard::init();
         let context = glib::MainContext::default();
         let running = Rc::new(());
         let users = running.clone();
@@ -291,6 +293,9 @@ impl WebView for LinuxWebView {
         self.surface.view.execute_editing_command(match edit {
             Edit::Undo => "Undo",
             Edit::Redo => "Redo",
+            // The private GTK seat can delete text before GPUI receives it.
+            // A lost offer on Wayland would leave the user with no copy.
+            Edit::Cut if self.surface.clipboard.is_some() => return,
             Edit::Cut => "Cut",
             Edit::Copy => "Copy",
             Edit::Paste => "Paste",

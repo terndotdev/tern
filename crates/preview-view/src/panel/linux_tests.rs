@@ -34,6 +34,9 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
           oncontextmenu="document.title = 'Link menu'">Read the guide</a>
         <div style="position:absolute;left:16px;top:222px;width:180px;height:36px"
           oncontextmenu="event.preventDefault(); document.title = 'Custom menu'">Custom</div>
+        <div style="position:absolute;left:16px;top:270px;font:16px/30px monospace"
+          onmouseup="if (event.button === 0) document.title = 'Drag ended'"
+          oncontextmenu="document.title = getSelection().toString().startsWith('Plain') ? 'Selection menu' : 'Lost selection'">Plain text to select</div>
         <div style="height:1600px"></div>
         <script>addEventListener('keydown', event => {
           if (event.key === 'Escape' && document.title === 'Custom menu')
@@ -211,6 +214,24 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 })
                 .await
                 .unwrap();
+                let line = |x| point(px(x), px(header + 285.));
+                window
+                    .drag(cx, MouseButton::Left, line(17.), line(135.))
+                    .unwrap();
+                wait_for(&window, cx, "finish dragging across the text", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Drag ended")).then_some(())
+                })
+                .await
+                .unwrap();
+                window.button(cx, MouseButton::Right, line(45.)).unwrap();
+                wait_for(&window, cx, "keep the selection under its menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Selection menu")
+                        && panel.raster.as_ref()?.0.test_copy_shown())
+                    .then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
                 window.pinch(cx, point(px(320.), px(12.)), 0.5).unwrap();
                 assert_eq!(window.zoom(cx).unwrap(), 1.);
                 let over_page = point(px(320.), px(190.));
@@ -488,17 +509,37 @@ impl PreviewWindow {
         button: MouseButton,
         position: Point<Pixels>,
     ) -> Result<(), String> {
+        self.drag(cx, button, position, position)
+    }
+
+    fn drag(
+        &self,
+        cx: &mut AsyncApp,
+        button: MouseButton,
+        from: Point<Pixels>,
+        position: Point<Pixels>,
+    ) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
                         button,
-                        position,
+                        position: from,
                         click_count: 1,
                         ..MouseDownEvent::default()
                     }),
                     cx,
                 );
+                if from != position {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(button),
+                            ..MouseMoveEvent::default()
+                        }),
+                        cx,
+                    );
+                }
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
                         button,

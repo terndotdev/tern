@@ -28,6 +28,7 @@ pub(super) struct Surface {
     window: gtk::Window,
     paintable: gtk::WidgetPaintable,
     pub(super) menu: Menu,
+    pub(super) clipboard: Option<gtk::gdk::Clipboard>,
     pub(super) zoom: Option<Zoom>,
     pub options: Rc<Options>,
     pub display: Display,
@@ -66,6 +67,9 @@ impl Surface {
             window,
             paintable,
             menu: Menu::default(),
+            clipboard: (shows == Shows::Tab)
+                .then(super::clipboard::for_tab)
+                .flatten(),
             zoom: (shows == Shows::Tab).then(Zoom::default),
             options,
             display,
@@ -114,12 +118,12 @@ impl Surface {
         }
     }
 
-    pub fn show(&self, shown: bool) {
+    pub fn show(self: &Rc<Self>, shown: bool) {
         self.shown.set(shown);
         self.sync_window();
     }
 
-    fn sync_window(&self) {
+    fn sync_window(self: &Rc<Self>) {
         if self.visible() {
             if !self.window.is_visible() {
                 self.window.present();
@@ -140,8 +144,11 @@ impl Surface {
         self.shown.get() && self.window_visible.get()
     }
 
-    pub fn focus(&self, focus: bool) {
+    pub fn focus(self: &Rc<Self>, focus: bool) {
         let focus = focus && self.visible();
+        if self.clipboard.is_some() {
+            super::clipboard::focus(self, focus);
+        }
         if self.focused.replace(focus) == focus {
             return;
         }
@@ -390,6 +397,13 @@ impl Page {
         self.surface
             .upgrade()
             .is_some_and(|surface| surface.menu.is_shown())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_copy_shown(&self) -> bool {
+        self.surface
+            .upgrade()
+            .is_some_and(|surface| surface.menu.offers_copy())
     }
 
     #[cfg(test)]

@@ -14,6 +14,7 @@ use tern_preview::host::{Does, HostEvent, Pointer};
 use tern_preview::wheel::{Swipe, WheelTo};
 use webkit6::prelude::WebViewExt as _;
 
+use super::clipboard;
 use super::display::{Command, Scroll};
 use super::page::Surface;
 
@@ -144,6 +145,7 @@ pub(super) fn element(
             }
         });
 
+    page = clipboard::bind(page, surface.clone());
     let keys_up = surface.clone();
     page = page.on_key_up(move |event, _, _| {
         if let Some(surface) = keys_up.upgrade().filter(|surface| surface.focused())
@@ -257,7 +259,7 @@ pub(super) fn follow_drag(surface: Weak<Surface>, bounds: Bounds<Pixels>, window
 }
 
 /// Does in the page what `pointer` says the left button did over it.
-pub(super) fn point(surface: &Surface, pointer: Pointer) {
+pub(super) fn point(surface: &Rc<Surface>, pointer: Pointer) {
     if !surface.visible() {
         return;
     }
@@ -324,7 +326,19 @@ fn button_code(button: MouseButton) -> u32 {
     }
 }
 
+// Shift+Delete reaches GTK directly, bypassing the panel's Cut action.
+fn cut_key(key: &Keystroke) -> bool {
+    let modifiers = key.modifiers;
+    !modifiers.alt
+        && !modifiers.platform
+        && ((key.key == "delete" && modifiers.shift && !modifiers.control)
+            || (key.key == "x" && modifiers.control && !modifiers.shift))
+}
+
 fn key(surface: &Surface, keystroke: &Keystroke, state: KeyState) {
+    if surface.clipboard.is_some() && cut_key(keystroke) {
+        return;
+    }
     let keyval = match keystroke.key.as_str() {
         "backspace" => Key::BackSpace,
         "delete" => Key::Delete,
@@ -381,5 +395,28 @@ fn key(surface: &Surface, keystroke: &Keystroke, state: KeyState) {
     }
     if let Some(code) = keys.and_then(|keys| keys.first().map(|key| key.keycode())) {
         surface.display.send(Command::Key(code, state, modifiers));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn only_cut_shortcuts_are_blocked_on_the_private_wayland_seat() {
+        for key in ["ctrl-x", "shift-delete"] {
+            assert!(cut_key(&Keystroke::parse(key).unwrap()));
+        }
+        for key in [
+            "x",
+            "shift-x",
+            "delete",
+            "ctrl-delete",
+            "ctrl-c",
+            "ctrl-v",
+            "ctrl-shift-x",
+        ] {
+            assert!(!cut_key(&Keystroke::parse(key).unwrap()));
+        }
     }
 }
