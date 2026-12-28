@@ -8,7 +8,7 @@ Four layers. Dependencies point down only, and a lower layer never knows an uppe
 
 | Layer | Crates | Holds |
 | --- | --- | --- |
-| **App** | `tern` | The composition root: the window, the workspace shell, the settings page frame, prefs, menus and the key map. It wires each feature's implementation into the interfaces other features use. |
+| **App** | `tern`, `tern-state` | `tern` is the composition root: the window, the workspace shell, the settings page frame, prefs, menus and the key map. It wires each feature's implementation into the interfaces other features use. `tern-state` is what the window knows, without GPUI. |
 | **Feature** | `tern-<feature>`, `tern-<feature>-view`, `tern-<feature>-interface` | One feature each: its logic, its views, its strings, its fakes and its example. |
 | **Core** | `tern-core`, `tern-backend`, `tern-command-output` | The connection with a generic call and subscribe, the shell state, and the small types several features share. A shared type that changes often, such as command output, gets a Core crate of its own. |
 | **Foundation** | `tern-protocol`, `tern-process-memory`, `tern-l10n`, `tern-ui` | Wire types; how much memory a process uses; the locale and the text framework; the design system. |
@@ -25,7 +25,7 @@ Third-party crates tern patches sit outside them too. They live on branches of t
 4. **Features use each other only through interface crates.** `tern-<feature>-interface` holds the traits, actions and small types other features call. It exists only when another feature needs it; a leaf has none.
 5. **Each feature has a logic crate and a view crate.** `tern-<feature>` is GPUI-free, so `cargo test -p tern-<feature>` links no GPUI. `tern-<feature>-view` holds its GPUI views and depends only on `tern-ui`, its own logic, Core, and other features' interfaces.
 6. **Each feature has fakes and, where it can run alone, an example.** Fakes sit behind a `testing` cargo feature of the crate they fake. A view crate that can run alone has `examples/` that open its view on fakes or on a scratch server, such as `cargo run -p tern-git-view --example changes`.
-7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays).
+7. **The app only composes.** It holds no feature logic or feature view. The views that read the workspace's state are the exception until the workspace hands each feature its state (see What stays). That state moves to `tern-state` ([Window state](state.md)), so what a change makes the window remember goes there, not into a field of the workspace.
 8. **No cycles and no sibling implementation edges.** `scripts/check-layers.py` enforces the layer order and rules 1, 4 and 5 in CI, and keeps each crate within a size budget ([Budgets](#budgets)) and its integration tests in one binary ([Integration tests](#integration-tests)).
 9. **`serde_json` has one feature set.** The root `[workspace.dependencies]` turns on `float_roundtrip`, `preserve_order` and `raw_value` for every crate, client and server alike, and a crate takes it with `serde_json.workspace = true` and no `features`. Cargo unifies features per build, so a crate that asked for its own would give the crates beside it a different `serde_json::Map` depending on the command: GPUI turns on `preserve_order` for the app, but `cargo test -p tern-protocol` alone used to sort keys. With one set, objects keep the order they came in everywhere, as upstream's JavaScript does, and switching between `-p` and `--workspace` builds does not compile `serde_json` and everything above it again.
 
@@ -60,6 +60,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | Crate | Layer | Holds |
 | --- | --- | --- |
 | `tern` (`crates/app`) | App | The GPUI app: the window, the workspace, the settings page, prefs, the menus, the key map (`keymap`: every command with its action, name, group and default, bound in GPUI), and the wiring that gives each feature its views' `Host` and joins the features over the workspace's state (see What stays), with the text the app itself says (`l10n.rs`). |
+| `tern-state` (`crates/state`) | App | What the window knows, grouped by how long it lasts, and the one place that changes it: an `Input` comes in and `State::apply` takes it ([Window state](state.md)). Of the state that is moving there from the app, it holds the language so far. |
 | `tern-devices` | Feature, logic | Device hub state, simulator frames and upstream's device shapes, the controls rail's and the tools' rules, what the tools read from the hub (`hub`), the floating player, Xcode lookup, Mac app mirroring (`mac_app`: the windows offered, the recent apps, keeping an app light, building an Xcode project's Mac app, the permissions, the zoom, the input, and what an agent's request turns into in `agent`), the devices the user opened on each thread, which close on the server with their tab (`user_devices`), the device calls, and the device stream with its video decoder. Fakes behind `testing`, the floating players too. |
 | `tern-devices-view` | Feature, view | The device tab, its setup, the device's screen, controls rail and tools, the Mac app tab with its picker, build log and rail, the pop-out window, the floating player with its card and a screen's separate window (`mini_player`, over a `mini_player::Host` the workspace gives it), the rows of the device settings with the Xcode path's (`settings`), and the device text. Examples `device_list` and `mini_player`. |
 | `tern-terminal` | Feature, logic | The thread's terminals with stepping among the panel's and the drawer restored at launch (`sessions`), the emulator, and the terminal streams and calls (`server.rs`). Fakes behind `testing`, a thread's terminals too. |
@@ -150,7 +151,7 @@ A crate's name says what it does without its layer's context: on 2026-12-02 `ter
 | `tern-server-acp-core` | Server, core | What every ACP agent runs on (step 18k): the agent's process and the JSON-RPC connection on its stdio (`rpc`), the handshake, the client policy, the session model and runtime, and the traits a driver implements for the adapter (`flavor`). |
 | `tern-server-ids` | Server, core | The ids the server and its adapters write, as upstream's `IdAllocator` makes them. |
 
-Every logic, interface and Core crate is GPUI-free, so its tests link no window.
+Every logic and Core crate and `tern-state` is GPUI-free, so its tests link no window. So is every interface crate but `tern-sidebar-interface`, which holds actions.
 
 ## Graph
 
@@ -161,6 +162,7 @@ Every logic, interface and Core crate is GPUI-free, so its tests link no window.
 | Layer | Crate | Other workspace crates it uses |
 | --- | --- | --- |
 | App | `tern` | every crate below but `tern-server` |
+| | `tern-state` | |
 | Feature | `tern-scheduled` | `tern-providers-interface`, `tern-backend` |
 | | `tern-scheduled-view` | `tern-scheduled`, `tern-providers-interface`, `tern-backend` |
 | | `tern-providers` | `tern-providers-interface` |

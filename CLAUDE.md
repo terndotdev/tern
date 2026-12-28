@@ -6,7 +6,7 @@ tern is an unofficial Rust + GPUI desktop client derived from the T3 Code source
 
 Crates follow four layers as µFeatures, and dependencies point down only. What each crate holds, the rules, the graph (`docs/crates.svg`) and what stays where it is are in `docs/crates.md`; `scripts/check-layers.py` checks the layers in CI.
 
-- **App**, `crates/app` (`tern`): the GPUI app, which composes the features. UI comes from `gpui-kit`, which bundles a Zed GPUI snapshot and `gpui-component`.
+- **App**, `crates/app` (`tern`) and `crates/state`: the GPUI app, which composes the features, and what its window knows, without GPUI. UI comes from `gpui-kit`, which bundles a Zed GPUI snapshot and `gpui-component`.
 - **Feature**, `crates/<feature>`, `<feature>-view` and `<feature>-interface`: one feature each: its GPUI-free logic, with fakes behind a `testing` feature where other crates need them; its views and text, with an example where it can run alone (`cargo run -p tern-<feature>-view --example <name>`); and what other features use of it.
 - **Core**, `crates/core`, `backend` and `command-output`: the connection to a server and the state kept from it, ported from `upstream/packages/client-runtime`, and the small types several features share.
 - **Foundation**, `crates/protocol`, `process-memory`, `l10n` and `ui`: wire types ported from `upstream/packages/contracts`, how much memory a process uses, the languages tern speaks, and the design system.

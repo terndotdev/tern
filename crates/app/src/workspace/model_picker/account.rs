@@ -102,7 +102,7 @@ impl Workspace {
         choice: &ModelChoice,
         cx: &mut Context<Self>,
     ) -> bool {
-        let retry = tern_providers_view::text::text(self.locale)
+        let retry = tern_providers_view::text::text(self.state.locale())
             .account_switch
             .retry;
         let checked = match self.account_switch(id, choice, cx) {

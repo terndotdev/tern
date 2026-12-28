@@ -10,6 +10,12 @@ publish.workspace = true
 [package.metadata.tern]
 layer = "app"
 
+[features]
+default = ["split"]
+# Without it, tern-state is a private module of the app, where rustc sees what
+# nobody uses of it (docs/ci.md, "The app's second check").
+split = ["dep:tern-state"]
+
 [dependencies]
 # Code blocks in the conversation are colored as upstream's, for the
 # languages agents write most.
@@ -73,6 +79,7 @@ tern-sidebar.workspace = true
 tern-sidebar-interface.workspace = true
 tern-sidebar-view.workspace = true
 tern-shortcuts-view.workspace = true
+tern-state = { workspace = true, optional = true }
 tern-ui.workspace = true
 tern-terminal.workspace = true
 tern-terminal-view.workspace = true

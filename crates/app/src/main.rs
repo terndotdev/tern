@@ -9,6 +9,11 @@ mod l10n;
 mod perf;
 mod prefs;
 mod settings_page;
+// The app's second check builds tern-state as a module of the app, where rustc
+// sees what nobody uses of it (docs/ci.md, "The app's second check").
+#[cfg(not(feature = "split"))]
+#[path = "../../state/src/lib.rs"]
+mod state;
 mod thread_view;
 mod tooltips;
 mod window_state;
@@ -25,6 +30,8 @@ use tern_preview::links::OpenLinksWith;
 use tern_search_view::text::t as search_text;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_view::text::t as sidebar_text;
+#[cfg(feature = "split")]
+use tern_state as state;
 use tern_terminal_view::ToggleTerminal;
 use tern_ui::text;
 
