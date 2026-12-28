@@ -46,7 +46,9 @@ impl Drag {
         edges.push(total);
         // At the tail we already know the last possible top. Otherwise
         // walk just the last viewport to find it in the same coordinates.
-        let max = if list.is_following_tail() {
+        // The rows the reader was at can be gone, which leaves them there.
+        let at_end = anchor.item_ix >= list.item_count();
+        let max = if list.is_following_tail() && !at_end {
             top
         } else {
             let mut left = list.viewport_bounds().size.height;
@@ -63,7 +65,10 @@ impl Drag {
         };
         Self {
             thumb,
-            list: Range { top, max },
+            list: Range {
+                top: if at_end { max } else { top },
+                max,
+            },
             edges,
         }
     }

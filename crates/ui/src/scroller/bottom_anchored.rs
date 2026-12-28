@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use super::{ScrollbarMoves, ScrollerState};
+use super::{Prepend, ScrollbarMoves, ScrollerState};
 
 /// Lays out a short list at the bottom of its slot before its first paint.
 /// The list stays top-aligned so its scroll anchors and row bounds agree.
@@ -11,6 +11,7 @@ pub(super) fn bottom_anchored_list(
     beside: Pixels,
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
+    let wheeled = state.clone();
     canvas(
         move |mut bounds, window, cx| {
             // The rows' own room from here on. The list takes the rest of the
@@ -63,11 +64,53 @@ pub(super) fn bottom_anchored_list(
                     }
                 }
             }
+            let padding = window.rem_size() * 0.5;
+            // A wheel can cross rows the list never laid out, whose heights
+            // it only guessed. Go as far over their real ones.
+            if let Some(travel) = state.update(cx, |state, _| state.travel.take())
+                && travel.distance < px(0.)
+                && travel.to == list_state.logical_scroll_top()
+            {
+                let mut top = travel.from;
+                top.offset_in_item += travel.distance;
+                let lost_padding = state.update(cx, |state, _| {
+                    let prepended = &mut state.prepended;
+                    prepended
+                        .take_if(|it| it.visible.is_none() && it.top == travel.from)
+                        .is_some()
+                });
+                if lost_padding {
+                    top.offset_in_item -= padding;
+                }
+                let mut unseen = None;
+                while top.offset_in_item < px(0.) && top.item_ix > 0 {
+                    top.item_ix -= 1;
+                    let seen = list_state.bounds_for_item(top.item_ix);
+                    let height = seen.map_or_else(
+                        || {
+                            let mut row = render_row(top.item_ix, window, cx);
+                            let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
+                            row.layout_as_root(space, window, cx).height
+                        },
+                        |bounds| bounds.size.height,
+                    );
+                    unseen = seen.is_none().then_some(-top.offset_in_item);
+                    top.offset_in_item += height;
+                }
+                top.offset_in_item = top.offset_in_item.max(px(0.));
+                list_state.scroll_to(top);
+                // Its Markdown can still be parsing, as a new predecessor's.
+                if let Some(visible) = unseen {
+                    let visible = Some(visible);
+                    state.update(cx, |state, _| {
+                        state.prepended = Some(Prepend { top, visible })
+                    });
+                }
+            }
             // The old first row lost its pt_2. If that padding was still
             // visible, put the bottom of its new predecessor in its place.
             // Only do this while the reader is still at that anchor.
             let mut previous = None;
-            let padding = window.rem_size() * 0.5;
             if let Some(mut anchor) = state.update(cx, |state, _| state.prepended.take())
                 && anchor.top == list_state.logical_scroll_top()
                 && !list_state.is_following_tail()
@@ -125,7 +168,20 @@ pub(super) fn bottom_anchored_list(
             }
             list
         },
-        |_, mut list, window, cx| list.paint(window, cx),
+        move |_, mut list, window, cx| {
+            // The last listener added hears an event first, so the list has
+            // scrolled by the time it bubbles up to this one.
+            let mut from = ListOffset::default();
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    from = wheeled.read(cx).logical_scroll_top();
+                } else {
+                    let delta = event.delta.pixel_delta(px(20.)).y;
+                    wheeled.update(cx, |state, cx| state.wheel(from, delta, cx));
+                }
+            });
+            list.paint(window, cx);
+        },
     )
     .size_full()
     .min_h_0()

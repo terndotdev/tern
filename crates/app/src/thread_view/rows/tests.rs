@@ -4,8 +4,8 @@ use std::rc::Rc;
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    Entity, ScrollDelta, ScrollEvent, Subscription, TestAppContext, VisualTestContext, point, px,
-    size,
+    Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, Subscription, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
 use tern_protocol::ids::{ThreadId, TurnItemId};
@@ -270,6 +270,130 @@ fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContex
     let low = page(prompts("last", 0..1, 0), Some("next"));
     answer(&view, &format!("c{}", landed + 1), Ok(low), cx);
     assert_eq!(asked.borrow().len(), landed + 1);
+}
+
+/// Questions and answers of many heights, with tables, code and lists.
+fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
+    range
+        .flat_map(|n| {
+            let mut text = "A paragraph that wraps in the column. ".repeat(2 + n % 3 * 4);
+            if n.is_multiple_of(2) {
+                text += "\n\n| Plant | Sow |\n|---|---|\n| Lettuce | March |\n| Basil | April |";
+            }
+            if n % 3 == 1 {
+                text += "\n\n```python\ndef water(days):\n    return days > 3\n```";
+            }
+            text += "\n\n";
+            text += &"- An item of a list\n".repeat(1 + n % 5);
+            let row = |position: usize, id: String, mut item: Value| {
+                item["id"] = json!(id);
+                item["messageId"] = json!(id);
+                item["threadId"] = json!("thread");
+                item["ordinal"] = json!(position);
+                item["status"] = json!("completed");
+                json!({
+                    "position": position, "visibility": "local",
+                    "sourceThreadId": "thread", "sourceItemId": id, "item": item
+                })
+            };
+            [
+                row(
+                    n * 2,
+                    format!("question-{n}"),
+                    json!({
+                        "type": "user_message", "inputIntent": "turn_start",
+                        "text": format!("Question {n}")
+                    }),
+                ),
+                row(
+                    n * 2 + 1,
+                    format!("answer-{n}"),
+                    json!({ "type": "assistant_message", "text": text }),
+                ),
+            ]
+        })
+        .collect()
+}
+
+/// The row at the top of the view, or `row` once it is lower, and its place.
+fn place(
+    view: &Entity<ThreadView>,
+    row: Option<&str>,
+    cx: &mut VisualTestContext,
+) -> (String, Pixels) {
+    view.read_with(cx, |view, cx| {
+        let (rows, state) = (view.conversation.rows(), view.scroller().read(cx));
+        let top = state.logical_scroll_top().item_ix;
+        let index = row.map_or(top, |id| {
+            rows.iter().position(|row| row.id().as_ref() == id).unwrap()
+        });
+        let top = state.item_bounds(index).map(|bounds| bounds.top());
+        let id = rows[index].id().to_string();
+        let top = top.unwrap_or_else(|| panic!("{id} went above the view"));
+        (id, top)
+    })
+}
+
+// Eighty questions from the newest to the first, in a flick, with a wheel and
+// over the rail. Events that come once a page landed and before the list is
+// laid out with it are where the reader once jumped several questions.
+#[gpui_kit::test]
+fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
+    let trackpad = ScrollDelta::Pixels(point(px(0.), px(90.)));
+    let wheel = ScrollDelta::Lines(point(0., 4.5));
+    let over_rows = point(px(400.), px(300.));
+    // In the margin a pane this narrow leaves, on the rail's marks.
+    let over_rail = point(px(12.), px(300.));
+    for (name, position, delta) in [
+        ("a trackpad", over_rows, trackpad),
+        ("a wheel", over_rows, wheel),
+        ("a trackpad over the rail", over_rail, trackpad),
+    ] {
+        let (view, asked, _subscription, cx) = thread(cx, turns(71..81), Some("c1"));
+        cx.simulate_mouse_move(position, None, Default::default());
+        let event = PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        let (mut first, mut landed) = (71, 0);
+        for frame in 1.. {
+            let (row, before) = place(&view, None, cx);
+            // A page lands a few frames after it is asked for, and up to four
+            // events wait for it.
+            let lands = asked.borrow().len() > landed && frame % 3 == 0;
+            let events = if lands { landed + 1 } else { 1 + frame % 2 };
+            cx.update(|window, cx| {
+                if lands {
+                    landed += 1;
+                    let older = first - 20.min(first - 1)..first;
+                    first = older.start;
+                    let next = (first > 1).then(|| format!("c{}", landed + 1));
+                    let page = page(turns(older), next.as_deref());
+                    view.update(cx, |view, cx| {
+                        let thread = ThreadId("thread".into());
+                        view.older_page(&thread, &format!("c{landed}"), Ok(page), cx);
+                    });
+                }
+                for _ in 0..events {
+                    window.dispatch_event(event.clone(), cx);
+                }
+            });
+            cx.run_until_parked();
+            let (_, after) = place(&view, Some(&row), cx);
+            let moved = after - before - px(90.) * events as f32;
+            let top = view.read_with(cx, |view, cx| view.scroller().read(cx).logical_scroll_top());
+            let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
+            assert!(
+                moved.abs() < px(1.) || at_top && moved < px(0.),
+                "{name} moved {row} {moved:?} too far in frame {frame}"
+            );
+            if at_top {
+                break;
+            }
+        }
+        assert_eq!((first, landed), (1, 4), "{name}");
+    }
 }
 
 #[gpui_kit::test]

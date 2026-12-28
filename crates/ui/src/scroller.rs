@@ -58,6 +58,10 @@ pub struct ScrollerState {
     beside: Pixels,
     /// The former first row whose top padding went away on prepend.
     prepended: Option<Prepend>,
+    /// How far a wheel or a trackpad scrolled since the last layout.
+    travel: Option<Travel>,
+    /// Set when the list took a wheel event.
+    wheeled: Rc<Cell<bool>>,
 }
 
 struct Prepend {
@@ -65,6 +69,14 @@ struct Prepend {
     // How much of the new predecessor is in view. Its height can change
     // again when its Markdown finishes parsing.
     visible: Option<Pixels>,
+}
+
+/// A scroll from `from` that the list, which guesses the height of a row it
+/// has not laid out, put at `to`. The next layout measures the rows it crossed.
+struct Travel {
+    from: ListOffset,
+    distance: Pixels,
+    to: ListOffset,
 }
 
 impl ScrollerState {
@@ -80,7 +92,10 @@ impl ScrollerState {
         let weak_state = cx.weak_entity();
         // The list scrolls while it holds its own state, so its observers
         // hear of it once that is let go.
+        let wheeled = Rc::new(Cell::new(false));
+        let took = wheeled.clone();
         list_state.set_scroll_handler(move |_, _, cx| {
+            took.set(true);
             let weak_state = weak_state.clone();
             cx.defer(move |cx| {
                 let _ = weak_state.update(cx, |state, cx| {
@@ -99,6 +114,8 @@ impl ScrollerState {
             row_width: px(0.),
             beside: px(0.),
             prepended: None,
+            travel: None,
+            wheeled,
         }
     }
 
@@ -178,6 +195,7 @@ impl ScrollerState {
             }
         }
         self.rows_changed();
+        self.travel = None;
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
         self.list_state.splice(old_range, count);
@@ -231,11 +249,33 @@ impl ScrollerState {
         self.pending = None;
         let left = self.list_state.max_offset_for_scrollbar().y
             + self.list_state.scroll_px_offset_for_scrollbar().y;
-        self.list_state.scroll_by(distance.min(left.max(px(0.))));
+        let distance = distance.min(left.max(px(0.)));
+        let top = self.logical_scroll_top();
+        let (from, before) = match self.travel.take() {
+            Some(travel) if travel.to == top => (travel.from, travel.distance),
+            _ => (top, px(0.)),
+        };
+        self.list_state.scroll_by(distance);
+        self.travel = Some(Travel {
+            from,
+            distance: before + distance,
+            to: self.logical_scroll_top(),
+        });
         if distance < px(0.) {
             self.scrollbar.borrow_mut().paging.wheel();
         }
         cx.notify();
+    }
+
+    /// Scrolls by the wheel's `delta` from `from`, where the reader was before
+    /// the list took the same event. The list counts from the number its top
+    /// row had at the last layout, which is another row's once rows came or
+    /// went, so the reader would jump there.
+    fn wheel(&mut self, from: ListOffset, delta: Pixels, cx: &mut Context<Self>) {
+        if self.wheeled.take() && !self.is_following_tail() {
+            self.list_state.scroll_to(from);
+            self.scroll_by(-delta, cx);
+        }
     }
 
     /// Scrolls the row at `index` to the top, if it exists.
@@ -751,6 +791,131 @@ mod tests {
             assert_eq!(reading_pixel(&handle), px(11316. - 60. * step as f32));
             assert!(current < previous, "{previous:?} -> {current:?}");
             previous = current;
+        }
+    }
+
+    // Input that comes after rows changed and before the list is laid out.
+    #[gpui_kit::test]
+    fn a_scroll_after_rows_changed_goes_on_from_the_readers_row(cx: &mut TestAppContext) {
+        let up = |distance| {
+            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: point(px(300.), px(200.)),
+                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(distance))),
+                ..Default::default()
+            })
+        };
+        // The reader is 70px into the row at 30, out of 60.
+        for (changed, count, row) in [
+            // An older page, a turn that opens and one that folds above the
+            // reader, and a rewind below.
+            (0..0, 20, 50),
+            (10..11, 5, 34),
+            (5..12, 1, 24),
+            (40..60, 0, 30),
+        ] {
+            for input in ["wheel", "trackpad over the rail", "scrollbar"] {
+                let (rows, cx) = list(60, cx);
+                let state = state(&rows, cx);
+                let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+                state.update(cx, |state, cx| {
+                    state.scroll_to_item(30, cx);
+                    state.scroll_by(px(70.), cx);
+                });
+                cx.run_until_parked();
+                if input == "scrollbar" {
+                    handle.start_drag();
+                }
+                let top = cx.update(|window, cx| {
+                    state.update(cx, |state, cx| state.splice(changed.clone(), count, cx));
+                    for _ in 0..2 {
+                        match input {
+                            "wheel" => {
+                                window.dispatch_event(up(20.), cx);
+                            }
+                            "scrollbar" => {
+                                handle.set_offset(handle.offset() + point(px(0.), px(20.)))
+                            }
+                            _ => state.update(cx, |state, cx| state.scroll_by(px(-20.), cx)),
+                        }
+                    }
+                    rows.update(cx, |_, cx| cx.notify());
+                    state.read(cx).logical_scroll_top().item_ix
+                });
+                assert_eq!(top, row, "{input}, {changed:?} to {count}");
+                cx.run_until_parked();
+                let top = handle.list.logical_scroll_top();
+                // The thumb's travel stands for more or less of the rows.
+                let near = if input == "scrollbar" { px(8.) } else { px(0.) };
+                assert_eq!(top.item_ix, row, "{input}, {changed:?} to {count}");
+                assert!(
+                    (top.offset_in_item - px(30.)).abs() <= near,
+                    "{input}: {top:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_stays_at_the_end_when_the_rows_there_go_away(cx: &mut TestAppContext) {
+        let (rows, cx) = list(60, cx);
+        let state = state(&rows, cx);
+        let handle = state.read_with(cx, |state, _| ScrollbarMoves::of(state));
+        state.update(cx, |state, cx| state.scroll_to_item(40, cx));
+        cx.run_until_parked();
+        handle.start_drag();
+        state.update(cx, |state, cx| {
+            state.splice(30..60, 0, cx);
+            handle.set_offset(handle.offset() + point(px(0.), px(20.)));
+        });
+        cx.run_until_parked();
+        let top = handle.list.logical_scroll_top();
+        assert!((25..=26).contains(&top.item_ix), "{top:?}");
+    }
+
+    // The rows a hitch crosses were not laid out, and are taller than the list
+    // takes such rows to be.
+    #[gpui_kit::test]
+    fn a_long_scroll_in_one_frame_counts_the_rows_it_crosses(cx: &mut TestAppContext) {
+        for landed in [false, true] {
+            let (rows, cx) = list(40, cx);
+            let state = state(&rows, cx);
+            rows.update(cx, |rows, cx| {
+                rows.height = px(300.);
+                cx.notify();
+            });
+            state.update(cx, |state, cx| {
+                state.remeasure(cx);
+                state.scroll_to_item(if landed { 2 } else { 20 }, cx);
+            });
+            cx.run_until_parked();
+            let read = |state: &ScrollerState| {
+                let top = state.logical_scroll_top();
+                px(300. * top.item_ix as f32) + top.offset_in_item
+            };
+            let before = state.read_with(cx, |state, _| read(state));
+            state.update(cx, |state, cx| {
+                if landed {
+                    state.splice(0..0, 20, cx);
+                }
+                for _ in 0..50 {
+                    state.scroll_by(px(-40.), cx);
+                }
+            });
+            cx.run_until_parked();
+            let after = state.read_with(cx, |state, _| read(state));
+            let added = if landed { px(6000.) } else { px(0.) };
+            assert_eq!(after - added, before - px(2000.));
+            // The row at the top grows as its Markdown finishes parsing, and
+            // what shows of it stays.
+            let top = state.read_with(cx, |state, _| state.logical_scroll_top());
+            rows.update(cx, |rows, cx| {
+                rows.height = px(350.);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let grown = state.read_with(cx, |state, _| state.logical_scroll_top());
+            assert_eq!(grown.item_ix, top.item_ix);
+            assert_eq!(grown.offset_in_item, top.offset_in_item + px(50.));
         }
     }
 
