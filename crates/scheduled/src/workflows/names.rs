@@ -102,15 +102,27 @@ impl<'a> Names<'a> {
         known.map_or(input, |(_, words)| self.pick(*words))
     }
 
-    /// The title of `run`. One started without a title goes by its workflow.
+    /// The title of `run`. One started without a title goes by its workflow, and
+    /// one that a person renamed by what they called it.
     pub fn title<'s>(&self, run: &'s WorkflowRun) -> &'s str
     where
         'a: 's,
     {
-        if run.title == self.workflow {
-            self.workflow()
-        } else {
-            &run.title
+        match run.started_title {
+            Some(_) => &run.title,
+            None => self.started_title(run),
+        }
+    }
+
+    /// The title `run` was started with.
+    pub fn started_title<'s>(&self, run: &'s WorkflowRun) -> &'s str
+    where
+        'a: 's,
+    {
+        let title = run.started_title.as_ref().unwrap_or(&run.title);
+        match *title == self.workflow {
+            true => self.workflow(),
+            false => title,
         }
     }
 

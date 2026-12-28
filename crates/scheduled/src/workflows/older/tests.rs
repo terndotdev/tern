@@ -30,15 +30,36 @@ fn cursor(ended: u32) -> WorkflowHistoryCursor {
 
 /// Sends the three runs that ended last of `ended`, with more behind them.
 fn receive(workflows: &mut Workflows, ended: u32) {
+    let runs = (ended - 2..=ended).rev().map(run);
+    send(workflows, u64::from(ended), 0, runs, ended - 2);
+}
+
+/// Sends `runs`, with more behind the one that ended as the `last`th, where one
+/// that had ended was changed at `changed`.
+fn send(
+    workflows: &mut Workflows,
+    revision: u64,
+    changed: u64,
+    runs: impl IntoIterator<Item = WorkflowRun>,
+    last: u32,
+) {
     let snapshot = WorkflowRunsSnapshot {
-        revision: u64::from(ended),
+        revision,
         workflows: Vec::new(),
-        runs: (ended - 2..=ended).rev().map(run).collect(),
-        history: Some(cursor(ended - 2)),
-        history_revision: 0,
+        runs: runs.into_iter().collect(),
+        history: Some(cursor(last)),
+        history_revision: changed,
         questions: Vec::new(),
     };
     workflows.receive(WorkflowEvent::Runs(Box::new(snapshot)));
+}
+
+/// [`run`], pinned.
+fn pinned(ended: u32) -> WorkflowRun {
+    WorkflowRun {
+        pinned_at: Some("2026-12-23T10:00:00.000Z".into()),
+        ..run(ended)
+    }
 }
 
 fn page(ended: impl IntoIterator<Item = u32>, next: Option<u32>) -> WorkflowHistoryPage {
@@ -126,6 +147,73 @@ fn more_runs_than_a_snapshot_holds_start_the_pages_anew() {
     receive(&mut workflows, 14);
     workflows.take_older(answer(late, page([5], None)));
     assert_eq!(listed(&workflows), ["ended-14", "ended-13", "ended-12"]);
+    assert_eq!(workflows.begin_older().unwrap().1, cursor(12));
+}
+
+#[test]
+fn older_runs_are_read_again_after_one_was_deleted_or_renamed() {
+    let mut workflows = connected();
+    receive(&mut workflows, 10);
+    let (id, _) = workflows.begin_older().unwrap();
+    workflows.take_older(answer(id, page([7, 6, 5, 4], Some(4))));
+    let (late, _) = workflows.begin_older().unwrap();
+
+    // 10, which the server sent by itself, and 6 are gone. The page on its way
+    // may still have what was before.
+    send(&mut workflows, 12, 12, [9, 8, 7].map(run), 7);
+    assert_eq!(listed(&workflows)[..3], ["ended-9", "ended-8", "ended-7"]);
+    workflows.take_older(answer(late, page([6, 3], None)));
+    assert!(workflows.older().is_outdated());
+    let (again, from) = workflows.begin_older().unwrap();
+    assert_eq!((from, workflows.older().wanted()), (cursor(7), 4));
+
+    // One more ends meanwhile, and pushes one out.
+    send(&mut workflows, 13, 12, [11, 9, 8].map(run), 8);
+    workflows.take_older(answer(again, page([5, 4, 3], Some(3))));
+    assert!(!workflows.older().is_outdated());
+    let left = [11, 9, 8, 7, 5, 4, 3].map(|ended| format!("ended-{ended}"));
+    assert_eq!(listed(&workflows), left);
+    assert_eq!(workflows.begin_older().unwrap().1, cursor(3));
+
+    // What the server read before that brings none of them back.
+    receive(&mut workflows, 10);
+    assert_eq!(listed(&workflows), left);
+}
+
+#[test]
+fn a_run_that_is_pinned_or_unpinned_is_there_once() {
+    let mut workflows = connected();
+    receive(&mut workflows, 10);
+    let (id, _) = workflows.begin_older().unwrap();
+    workflows.take_older(answer(id, page([7, 6, 5], None)));
+
+    let mut runs = vec![pinned(6)];
+    runs.extend([10, 9, 8].map(run));
+    send(&mut workflows, 11, 11, runs, 8);
+    let first = ["ended-6", "ended-10", "ended-9", "ended-8", "ended-7"];
+    assert_eq!(listed(&workflows)[..5], first);
+    // It was unpinned when the server read the page, and the runs come after.
+    let (id, _) = workflows.begin_older().unwrap();
+    workflows.take_older(answer(id, page([7, 6, 5], None)));
+    assert_eq!(listed(&workflows).len(), 6);
+
+    send(&mut workflows, 12, 12, [10, 9, 8].map(run), 8);
+    let (id, _) = workflows.begin_older().unwrap();
+    workflows.take_older(answer(id, page([7, 6, 5], None)));
+    let all = [10, 9, 8, 7, 6, 5].map(|ended| format!("ended-{ended}"));
+    assert_eq!(listed(&workflows), all);
+}
+
+#[test]
+fn a_pinned_run_does_not_hide_that_others_ended_unseen() {
+    let mut workflows = connected();
+    let sent = |ended: [u32; 3]| ended.map(run).into_iter().chain([pinned(1)]);
+    send(&mut workflows, 10, 0, sent([10, 9, 8]), 8);
+    let (id, _) = workflows.begin_older().unwrap();
+    workflows.take_older(answer(id, page([7, 6], None)));
+    send(&mut workflows, 14, 0, sent([14, 13, 12]), 12);
+    let known = ["ended-1", "ended-14", "ended-13", "ended-12"];
+    assert_eq!(listed(&workflows), known);
     assert_eq!(workflows.begin_older().unwrap().1, cursor(12));
 }
 

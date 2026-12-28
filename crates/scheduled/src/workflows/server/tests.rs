@@ -13,7 +13,7 @@ use tern_protocol::ids::WorkflowQuestionId;
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
 use tern_protocol::workflow::{
     SUBSCRIBE_WORKFLOW_DEFINITIONS, SUBSCRIBE_WORKFLOW_RUN, SUBSCRIBE_WORKFLOWS,
-    WorkflowAnswerInput, WorkflowCancelInput, WorkflowErrorReason, WorkflowRunRef,
+    WorkflowAnswerInput, WorkflowCancelInput, WorkflowErrorReason, WorkflowRun, WorkflowRunRef,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -336,6 +336,56 @@ async fn older_runs_are_asked_for_behind_the_last_one() {
     client.workflows.take_older(page.await.unwrap());
     assert_eq!(client.workflows.list(Filter::All).len(), 7);
     assert!(!client.workflows.older().has_more());
+}
+
+#[tokio::test]
+async fn what_a_person_changed_of_ended_runs_is_read_again() {
+    let listener = listen().await;
+    let mut client = Client::start(&listener);
+    open(&mut client.workflows, &client.backend, Some(run("run-6")));
+    let mut server = Server::accept(&listener, true).await;
+    let now = Timestamp::UNIX_EPOCH;
+    let mut runs = workflow_runs(now);
+    let cursor = |run: &WorkflowRun| json!({"endedAt": run.ended_at, "runId": run.run_id});
+    let first = cursor(runs.runs.last().unwrap());
+    runs.history = serde_json::from_value(first.clone()).unwrap();
+    let stream = server.ask(SUBSCRIBE_WORKFLOWS).await;
+    server.chunk(&stream, json!(runs)).await;
+    client.until(|workflows| workflows.older().has_more()).await;
+    assert!(recheck(&mut client.workflows, &client.backend).is_none());
+    let page = load_older(&mut client.workflows, &client.backend).unwrap();
+    let page = tokio::spawn(page);
+    let asked = server.ask(WORKFLOW_HISTORY).await;
+    let older = older_workflow_runs(now);
+    server.succeed(&asked, json!(older)).await;
+    client.workflows.take_older(page.await.unwrap());
+
+    // The open run is one of the older ones and was deleted, which its stream
+    // does not say.
+    runs.revision = 11;
+    runs.history_revision = 11;
+    server.asked.clear();
+    server.chunk(&stream, json!(runs)).await;
+    client
+        .until(|workflows| workflows.older().is_outdated())
+        .await;
+    let pages = recheck(&mut client.workflows, &client.backend).unwrap();
+    let pages = tokio::spawn(pages);
+    // As many pages as it takes to have as many runs again.
+    for (before, run, next) in [
+        (first, &older.runs[1], cursor(&older.runs[1])),
+        (cursor(&older.runs[1]), &runs.runs[4], Value::Null),
+    ] {
+        let (asked, input) = server.ask_with_input(WORKFLOW_HISTORY).await;
+        assert_eq!(input, json!({"before": before}));
+        let page = json!({"revision": 11, "runs": [run], "next": next});
+        server.succeed(&asked, page).await;
+    }
+    client.workflows.take_older(pages.await.unwrap());
+    assert!(client.workflows.run(&run("run-6")).is_none());
+    assert!(client.workflows.run(&run("run-7")).is_some());
+    let mut asked = server.asked.iter();
+    assert!(asked.any(|method| method == SUBSCRIBE_WORKFLOW_RUN));
 }
 
 #[tokio::test]

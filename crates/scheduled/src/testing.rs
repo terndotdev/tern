@@ -24,6 +24,7 @@ use crate::workflows::state::{CommandId, Workflows};
 use crate::workflows::{Command, Done, Failure};
 
 mod coordination;
+mod edits;
 mod library;
 mod schedules;
 mod shapes;
@@ -33,6 +34,7 @@ pub use coordination::{
     ASKING, asking_graph, coordination, coordination_config, coordination_thread, receive_graph,
     remove_graph,
 };
+pub use edits::take_run_edit;
 pub use library::{
     browse_workflows, keep_definitions, startable, take_definition_command, workflow_definition,
     workflow_definitions, workflow_library, workflow_templates,

@@ -176,13 +176,18 @@ pub fn workflow_library(now: Timestamp) -> Workflows {
     workflows
 }
 
-/// Connects to a server that keeps definitions, or to an older one.
+/// Connects to a server that keeps definitions, and can pin, rename and delete
+/// runs, or to an older one.
 pub fn keep_definitions(workflows: &mut Workflows, keeps: bool) {
     let config = json!({
         "providers": [],
         "environment": {
-            "environmentId": "here",
-            "capabilities": {"workflows": true, "workflowDefinitions": keeps},
+            "environmentId": "home",
+            "capabilities": {
+                "workflows": true,
+                "workflowDefinitions": keeps,
+                "workflowRunEditing": keeps,
+            },
         },
     });
     workflows.status(&ConnectionStatus::Connected);

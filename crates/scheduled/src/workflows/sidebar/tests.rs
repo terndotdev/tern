@@ -162,6 +162,34 @@ fn only_the_last_runs_that_ended_are_listed() {
 }
 
 #[test]
+fn pinned_runs_are_over_the_others_of_their_group_and_stay_however_old() {
+    let mut sent = workflow_runs(now());
+    let ended = sent.runs.iter().find(|run| run.run_id == id("run-4"));
+    let ended = ended.unwrap().clone();
+    sent.runs.extend((0..RECENT).map(|nth| {
+        let mut run = ended.clone();
+        run.run_id = id(&format!("later-{nth}"));
+        run.updated_at = format!("2026-12-23T08:{:02}:00Z", 10 + nth);
+        run
+    }));
+    // The first was pinned after the last, which ended before all the others.
+    for (run, pinned) in [("run-4", "08:20"), ("run-5", "08:10"), ("run-3", "07:00")] {
+        let run = sent.runs.iter_mut().find(|held| held.run_id == id(run));
+        run.unwrap().pinned_at = Some(format!("2026-12-23T{pinned}:00Z"));
+    }
+    let workflows = server(sent);
+    let runs = runs(&workflows, &[]);
+    let of = |group| {
+        let runs = runs.iter().filter(|run| run.group() == group);
+        runs.map(|run| run.id().as_str()).collect::<Vec<_>>()
+    };
+    assert_eq!(of(Group::NeedsYou), ["run-3", "run-1"]);
+    let ended = of(Group::Ended);
+    assert_eq!(ended[..3], ["run-4", "run-5", "later-9"]);
+    assert_eq!(ended.len(), 2 + RECENT);
+}
+
+#[test]
 fn a_run_shows_its_threads_while_it_goes_on_or_as_the_user_left_it() {
     let (workflows, threads) = (server(workflow_runs(now())), step_threads(now()));
     let runs = runs(&workflows, &threads);
