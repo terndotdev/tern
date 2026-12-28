@@ -121,30 +121,45 @@ impl PreviewPanel {
                     ),
             )
             .when_some(clipping, |card, clip| {
-                card.on_prepaint(move |bounds, window, _| {
-                    let card = frame(bounds);
-                    if !nested {
-                        session.borrow_mut().clip_dialog(card, radius.into(), None);
-                        return;
-                    }
-                    // Popups are placed after the panel. A non-blocking hitbox
-                    // above the card sees only what those popups cover.
-                    let page = clip.page.get().intersect(&window.content_mask().bounds);
-                    let probe = window.insert_hitbox(page, HitboxBehavior::Normal);
-                    clip.probe.set(Some(probe.id));
-                    let current = std::rc::Rc::downgrade(&clip);
-                    window.on_next_frame(move |window, _| {
-                        if let Some(clip) = current.upgrade()
-                            && clip.probe.get() == Some(probe.id)
-                            && session.borrow().page_shows()
-                        {
-                            let menu = menu_bounds(page, |p| !probe.is_hovered_at(p, window));
-                            session
-                                .borrow_mut()
-                                .clip_dialog(card, radius.into(), menu.map(frame));
-                        }
+                if !nested {
+                    return card.on_prepaint(move |bounds, _, _| {
+                        session
+                            .borrow_mut()
+                            .clip_dialog(frame(bounds), radius.into(), None);
                     });
-                })
+                }
+                // Measure outside the panel's content mask, after the card
+                // but before the popup. The popup can straddle any page edge.
+                let probe = canvas(
+                    move |bounds, window, _| {
+                        let page = clip.page.get();
+                        let viewport = window.content_mask().bounds;
+                        let probe = window.insert_hitbox(viewport, HitboxBehavior::Normal);
+                        clip.probe.set(Some(probe.id));
+                        let current = std::rc::Rc::downgrade(&clip);
+                        window.on_next_frame(move |window, _| {
+                            if let Some(clip) = current.upgrade()
+                                && clip.probe.get() == Some(probe.id)
+                                && session.borrow().page_shows()
+                            {
+                                let menu = menu_bounds(page, viewport, |p| {
+                                    !probe.is_hovered_at(p, window)
+                                });
+                                session.borrow_mut().clip_dialog(
+                                    frame(bounds),
+                                    radius.into(),
+                                    menu.map(frame),
+                                );
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full();
+                card.child(deferred(probe))
             });
         let place = h_flex().justify_center().p_3();
         Some(
@@ -190,40 +205,52 @@ fn frame(bounds: Bounds<Pixels>) -> Frame {
 
 /// A popup blocks the pointer across its whole rectangle. Look for one
 /// point inside it, including along the edges where only a sliver of the
-/// popup may cross the page. Then bisect each axis to find its four sides.
+/// popup may cross the page. Find the popup's sides in the whole window
+/// so Windows rounds the original corners before clipping to the page.
 pub(super) fn menu_bounds(
     page: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
     covered: impl Fn(Point<Pixels>) -> bool,
 ) -> Option<Bounds<Pixels>> {
+    let page = page.intersect(&viewport);
     if page.is_empty() {
         return None;
     }
     let samples = |start: Pixels, end: Pixels, stride: f32| {
         let steps = (f32::from(end - start) / stride).ceil() as usize;
-        (0..=steps).map(move |i| (start + px(i as f32 * stride)).min(end - px(0.01)))
+        let last = px(f32::from(end).next_down());
+        (0..=steps).map(move |i| (start + px(i as f32 * stride)).min(last))
     };
     let mut points = samples(page.top(), page.bottom(), 24.)
         .flat_map(|y| samples(page.left(), page.right(), 96.).map(move |x| point(x, y)));
     let p = points.find(|&p| covered(p))?;
     let edge = |mut inside: Pixels, mut outside: Pixels, hit: &dyn Fn(Pixels) -> bool| {
-        // Eighteen halvings resolve a 10,000-point window to < 0.04pt.
-        for _ in 0..18 {
+        // GPUI includes the leading edge and excludes the trailing one.
+        // Keep the exact boundary when it falls on a half device pixel.
+        let leading = outside < inside;
+        for _ in 0..32 {
             let mid = (inside + outside) / 2.;
+            if mid == inside || mid == outside {
+                break;
+            }
             if hit(mid) {
                 inside = mid;
             } else {
                 outside = mid;
             }
         }
-        (inside + outside) / 2.
+        if leading { inside } else { outside }
     };
     let row = |x| covered(point(x, p.y));
     let column = |y| covered(point(p.x, y));
     Some(Bounds::from_corners(
-        point(edge(p.x, page.left(), &row), edge(p.y, page.top(), &column)),
         point(
-            edge(p.x, page.right(), &row),
-            edge(p.y, page.bottom(), &column),
+            edge(p.x, viewport.left(), &row),
+            edge(p.y, viewport.top(), &column),
+        ),
+        point(
+            edge(p.x, viewport.right(), &row),
+            edge(p.y, viewport.bottom(), &column),
         ),
     ))
 }

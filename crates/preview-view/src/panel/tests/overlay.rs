@@ -91,13 +91,25 @@ fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) 
 
     impl Render for WithMenu {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(self.0.clone()).child(
-                div()
-                    .absolute()
-                    .top(px(100.))
-                    .left(px(80.))
-                    .child(Popup::new("menu", div().size(px(20.))).content(div().size(px(180.)))),
-            )
+            // The popup starts above the panel's clip and crosses into
+            // the page. Its original top corners must stay above the page.
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(90.))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .overflow_hidden()
+                        .child(self.0.clone()),
+                )
+                .child(
+                    div().absolute().top(px(20.)).left(px(80.)).child(
+                        Popup::new("menu", div().size(px(20.))).content(div().size(px(180.))),
+                    ),
+                )
         }
     }
 
@@ -270,31 +282,46 @@ fn a_new_document_invalidates_a_captured_page(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn only_the_part_of_a_popup_over_the_page_needs_a_hole() {
+fn a_menu_keeps_its_own_corners_where_it_crosses_the_page() {
     use super::super::dialog::menu_bounds;
     use gpui_kit::{Bounds, point, px, size};
 
     let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let viewport = rect(0., 0., 1920., 1200.);
     let page = rect(261., 713., 1137., 279.);
     for menu in [
-        rect(365.5, 682., 240., 188.),
-        rect(80., 400., 182., 320.),
-        rect(1100., 991., 310., 180.),
-        rect(511., 760., 230., 160.),
+        rect(365.5, 682., 240., 188.),  // top
+        rect(80., 740., 182., 160.),    // one point at the left
+        rect(1397., 760., 200., 180.),  // one point at the right
+        rect(1100., 991., 200., 180.),  // one point at the bottom
+        rect(260.5, 712.5, 200., 180.), // part of each curve is visible
+        rect(261., 713., 1137., 279.),  // exactly flush
+        rect(511., 760., 230., 160.),   // fully inside
     ] {
-        let visible = menu.intersect(&page);
-        let hole = menu_bounds(page, |p| menu.contains(&p)).unwrap();
+        let hole = menu_bounds(page, viewport, |p| menu.contains(&p)).unwrap();
         for (actual, expected) in [
-            (hole.left(), visible.left()),
-            (hole.top(), visible.top()),
-            (hole.right(), visible.right()),
-            (hole.bottom(), visible.bottom()),
+            (hole.left(), menu.left()),
+            (hole.top(), menu.top()),
+            (hole.right(), menu.right()),
+            (hole.bottom(), menu.bottom()),
         ] {
-            assert!((actual - expected).abs() < px(0.05));
+            for scale in [1., 1.25, 1.5, 2.] {
+                assert_eq!(
+                    (f32::from(actual) * scale).round(),
+                    (f32::from(expected) * scale).round()
+                );
+            }
         }
     }
-    assert!(menu_bounds(page, |_| false).is_none());
-    assert!(menu_bounds(Bounds::default(), |_| true).is_none());
+    for menu in [
+        rect(61., 713., 200., 120.),
+        rect(1398., 713., 200., 120.),
+        rect(350., 593., 200., 120.),
+        rect(350., 992., 200., 120.),
+    ] {
+        assert!(menu_bounds(page, viewport, |p| menu.contains(&p)).is_none());
+    }
+    assert!(menu_bounds(Bounds::default(), viewport, |_| true).is_none());
 }
 
 #[gpui_kit::test]
