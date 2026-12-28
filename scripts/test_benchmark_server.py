@@ -1,0 +1,157 @@
+"""Tests for scripts/benchmark-server.mjs: what it does with a server that does not
+start, does not answer, answers something else or does not stop, and that neither
+a server nor a file is left. The server is a stand-in that Node runs
+(scripts/benchmark-server/stand-in.mjs), so nothing is built.
+
+usage: python3 scripts/test_benchmark_server.py
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).parent
+DRIVER = SCRIPTS / "benchmark-server.mjs"
+NODE = shutil.which("node")
+
+spec = importlib.util.spec_from_file_location("benchmark", SCRIPTS / "benchmark.py")
+benchmark = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(benchmark)
+
+
+@unittest.skipIf(os.name == "nt", "the stand-in is started by a shell script")
+class Driver(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(NODE, "Install Node 22.13 or later; the driver runs on it")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.temporary = self.folder / "tmp"
+        self.temporary.mkdir()
+        self.log = self.folder / "starts.jsonl"
+
+    def start(self, mode, *arguments):
+        """Starts the driver on a server that does what `mode` says."""
+        server = self.folder / "tern-server"
+        stand_in = SCRIPTS / "benchmark-server" / "stand-in.mjs"
+        server.write_text(
+            f'#!/bin/sh\nexec "{NODE}" --no-warnings "{stand_in}" {mode} "{self.log}" "$@"\n',
+            encoding="utf-8",
+        )
+        server.chmod(0o755)
+        private = {"CLAUDE_CONFIG_DIR": "/person/.claude", "CODEX_HOME": "/person/.codex"}
+        return subprocess.Popen(
+            [NODE, "--no-warnings", str(DRIVER), *arguments, str(server), "startup"],
+            env={**os.environ, **private, "TMPDIR": str(self.temporary)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    def starts(self):
+        """What each server that started wrote down."""
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def finish(self, driver):
+        """What the driver printed, once it ended with nothing left of its servers."""
+        printed, errors = driver.communicate(timeout=120)
+        for started in self.starts():
+            with self.assertRaises(ProcessLookupError):
+                os.kill(started["pid"], 0)
+        self.assertEqual(list(self.temporary.iterdir()), [])
+        return printed, errors
+
+    def failed(self, mode, reason, deadline="2"):
+        driver = self.start(mode, "--deadline", deadline)
+        printed, errors = self.finish(driver)
+        self.assertEqual((driver.returncode, printed), (1, ""))
+        self.assertIn(reason, errors)
+
+    def test_a_server_that_answers_is_timed_on_a_copy_of_its_own(self):
+        driver = self.start("answers")
+        printed, errors = self.finish(driver)
+        self.assertEqual((driver.returncode, errors), (0, ""))
+        result = benchmark.read(printed, "tern-server/startup")
+        ready, shell = result["workloads"]
+        self.assertEqual((ready["id"], shell["id"]), ("ready", "first-shell"))
+        for workload in (ready, shell):
+            self.assertEqual(len(workload["samples"]), 15)
+            self.assertTrue((SCRIPTS.parent / workload["fixture"]).is_file())
+        self.assertEqual(shell["counts"], {"projects": 20, "threads": 201})
+        self.assertEqual(
+            ready["counts"],
+            # As docs/performance.md says.
+            {
+                "projects": 20,
+                "threads": 201,
+                "turns": 950,
+                "messages": 2_200,
+                "rows": 4_700,
+                "events": 36_573,
+            },
+        )
+        # Two to make the data, two to warm up, and the samples.
+        self.assertEqual(len(self.starts()), 19)
+
+    def test_a_server_that_does_not_start_shows_its_log(self):
+        self.failed("exits", "exited with 3. Its log ends with:\nthe stand-in cannot open its data")
+
+    def test_a_server_gets_nothing_of_the_person(self):
+        self.failed("exits", "exited with 3")
+        [started] = self.starts()
+        env = started["env"]
+        self.assertEqual(env["TERN_KEYCHAIN"], "off")
+        for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GH_TOKEN", "TERN_NODE"):
+            self.assertNotIn(name, env)
+        for name in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
+            self.assertIn(self.temporary, Path(env[name]).parents)
+        # The first holds the stand-ins for the agents, which hide any the system has.
+        first, *others = env["PATH"].split(":")
+        self.assertIn(self.temporary, Path(first).parents)
+        self.assertEqual(others, ["/usr/bin", "/bin"])
+
+    def test_a_server_that_never_listens_is_stopped_at_the_deadline(self):
+        self.failed("silent", "tern-server's start took over 0.5 s", deadline="0.5")
+
+    def test_a_server_that_does_not_stop_is_ended(self):
+        self.failed("deaf", "tern-server did not stop in 2 s once its standard input closed")
+
+    def test_a_stream_that_is_never_synchronized_has_no_time(self):
+        self.failed("unsynchronized", "orchestration.subscribeShell took over 2 s")
+
+    def test_a_stream_the_server_ends_has_no_time(self):
+        self.failed("refuses", "ended before it was synchronized")
+        self.log.unlink()
+        self.failed("dies", "tern-server exited with 9")
+
+    def test_an_answer_without_all_there_is_has_no_time(self):
+        self.failed("forgets", "Expected 201 threads, got 200")
+
+    def test_stopping_the_driver_stops_the_server(self):
+        driver = self.start("silent")
+        while not (self.log.exists() and self.log.read_text(encoding="utf-8").endswith("\n")):
+            self.assertIsNone(driver.poll())
+            time.sleep(0.02)
+        driver.send_signal(signal.SIGTERM)
+        self.finish(driver)
+        self.assertEqual(driver.returncode, 143)
+
+    def test_arguments_it_cannot_use_show_the_usage(self):
+        for arguments in ([], ["tern-server"], ["tern-server", "writes"], ["--deadline", "no"]):
+            with self.subTest(arguments=arguments):
+                driver = subprocess.run(
+                    [NODE, str(DRIVER), *arguments], capture_output=True, text=True, timeout=60
+                )
+                self.assertEqual(driver.returncode, 2)
+                self.assertIn("usage: node scripts/benchmark-server.mjs", driver.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
