@@ -8,6 +8,7 @@ pub(crate) mod inline;
 mod keyboard;
 mod overlay;
 mod scripts;
+mod viewport;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -48,6 +49,7 @@ pub(super) struct WindowsWebView {
     frame: Frame,
     visible: bool,
     clip: overlay::Clip,
+    viewport: Rc<viewport::Viewport>,
 }
 
 struct ParentWindow(RawWindowHandle);
@@ -237,6 +239,7 @@ impl WindowsWebView {
             frame: Frame::default(),
             visible: false,
             clip: overlay::Clip::default(),
+            viewport: Rc::default(),
         })
     }
 
@@ -346,6 +349,10 @@ impl WindowsWebView {
             surface.place(frame, self.visible);
             return;
         }
+        let visible = self.visible && !frame.is_empty();
+        if !self.viewport.place(&self.native, visible) {
+            return;
+        }
         let _ = self.native().set_bounds(wry::Rect {
             position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
             size: wry::dpi::LogicalSize::new(
@@ -354,7 +361,7 @@ impl WindowsWebView {
             )
             .into(),
         });
-        let _ = self.native().set_visible(self.visible && !frame.is_empty());
+        let _ = self.native().set_visible(visible);
     }
 
     fn page(&self) -> ICoreWebView2 {
@@ -735,11 +742,12 @@ impl WebView for WindowsWebView {
         let _ = self.native().raw().focus_parent();
     }
 
-    fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
         if let Some(surface) = &self.state.inline {
             surface.zoom(scale);
         } else {
             let _ = self.native().set_zoom(scale);
+            self.viewport.resize(&self.native, size);
         }
     }
 
