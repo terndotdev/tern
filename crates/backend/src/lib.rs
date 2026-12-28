@@ -2251,7 +2251,8 @@ fn follow(
                 request_completion_marker: Some(true),
                 // A long thread opens with its recent rows; older ones load on scroll.
                 accept_bounded_snapshot: Some(true),
-                accept_questions: None,
+                // The message rail shows the questions of all of it.
+                accept_questions: Some(true),
             };
             connection.subscribe(SUBSCRIBE_THREAD, input)
         })
