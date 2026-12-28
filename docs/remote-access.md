@@ -10,7 +10,7 @@ Every claim is one of three:
 
 ## Where things stand
 
-**Decided by the user:**
+**Decided by the maintainer:**
 
 - tern runs no relay, tunnel broker or account system. A route that needs one is not built. An outside service with the user's own account is fine.
 - The Rust server stays on the user's computer and is the only place that authorizes a client.
@@ -239,7 +239,7 @@ Everything in this section is a **proposal**, unless marked. Each stage is an is
 | 2. Tailnet | The baseline numbers, and the PWA installed, paired and reconnecting through the Tailscale app | Nothing. It is the measure, not a candidate |
 | 3. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update | [Any reason below](#when-a-route-is-dropped) |
 | 4. Tailnet from the PWA | In this order, each before the next: joining from a page, `wss://` and the RPC through it, the first delivery without a server of ours | The first of the three that fails |
-| 5. Comparison | One table of the numbers and of the steps a person took | The user chooses |
+| 5. Comparison | One table of the numbers and of the steps a person took | The maintainer chooses |
 | 6. Product | The listener that opens and closes while the server runs, devices and revoking, settings and phone screens, packages for three systems | |
 
 An experiment on 2026-12-25 ran such a helper against a local test control server only. It is not in the repository, and nothing has run against a real tailnet or a phone yet.
@@ -303,7 +303,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 | --- | --- | --- |
 | Holds | Dropped | A public address, off by default |
 | Dropped | Holds | No public address, the PWA joins the tailnet |
-| Holds | Holds | The user chooses. Route 3 makes nothing public, and route 2 is far less to maintain |
+| Holds | Holds | The maintainer chooses. Route 3 makes nothing public, and route 2 is far less to maintain |
 | Dropped | Dropped | No route for phones. tern stays at today's remote listener behind the user's own proxy |
 
 ## Questions for the maintainer
