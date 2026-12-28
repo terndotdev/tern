@@ -10,11 +10,11 @@ use std::time::Instant;
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
-use tern_conversation::Author;
 use tern_conversation::message_context::{answer_text, display_text};
-use tern_conversation::user_message;
+use tern_conversation::{Author, markdown, user_message};
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
+use tern_protocol::context_links::without_cut_link;
 use tern_protocol::thread::ThreadQuestion;
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
@@ -744,6 +744,24 @@ pub(super) fn go_on<V: Host>(view: &mut V, cx: &mut Context<V>) {
     }
 }
 
+/// How much of an answer its card reads, in characters: what the server sends
+/// of one that is not loaded (`reads/questions.rs` in `tern-server-projection`),
+/// so the card says the same once it is.
+const ANSWER_CHARS: usize = 200;
+
+/// The start of an answer or a plan as it reads. `None` while it shows no
+/// text.
+fn answer_excerpt(text: &str) -> Option<SharedString> {
+    let text = text.trim_start();
+    let last = text.char_indices().nth(ANSWER_CHARS - 1);
+    let start = match last {
+        Some((at, last)) => without_cut_link(&text[..at + last.len_utf8()]),
+        None => text,
+    };
+    let reads = markdown::excerpt(&answer_text(start), last.is_some());
+    (!reads.is_empty()).then(|| excerpt(&reads))
+}
+
 /// Shape only a short prefix, including when an answer spans many screens.
 fn excerpt(text: &str) -> SharedString {
     text.trim_start()
@@ -765,12 +783,9 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
         let loaded = (question + 1 == c.rail.not_loaded()).then(|| answer(&c.rows[..next]));
         return (
             older_question(asked, question, c.locale),
-            loaded.flatten().or_else(|| {
-                asked
-                    .answer
-                    .as_deref()
-                    .map(|text| excerpt(&answer_text(text)))
-            }),
+            loaded
+                .flatten()
+                .or_else(|| asked.answer.as_deref().and_then(answer_excerpt)),
         );
     };
     let Row::Message {
@@ -797,11 +812,12 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
 /// reveal earlier assistant notes. Keep showing the start of the final answer
 /// in either state.
 fn answer(rows: &[Row]) -> Option<SharedString> {
-    rows.iter().rev().find_map(|row| match row {
-        Row::Message { text, .. } if !text.trim().is_empty() => Some(excerpt(text)),
-        Row::Plan { markdown, .. } => Some(excerpt(markdown)),
+    let text = rows.iter().rev().find_map(|row| match row {
+        Row::Message { text, .. } if !text.trim().is_empty() => Some(text),
+        Row::Plan { markdown, .. } => Some(markdown),
         _ => None,
-    })
+    })?;
+    answer_excerpt(text)
 }
 
 /// The start of a question that is not loaded, as its row will show it.

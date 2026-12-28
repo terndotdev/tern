@@ -823,7 +823,7 @@ fn work_whose_question_is_not_loaded_lights_the_mark_of_that_question(cx: &mut T
 fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppContext) {
     let (view, cx) = whole_rail(6, 6, cx);
     let long = "A long question. ".repeat(40);
-    let automation = "[Triggered by schedule task: Daily]\n\nCheck the build";
+    let automation = "[Triggered by schedule task: Daily]\n\nCheck the **build**";
     let scheduled = "scheduled-task-message:task:1:scheduled";
     let link = "See [notes](tern-context://v1/file/f1) first";
     let file = |id: &str, kind: &str, name: &str| json!({ "id": id, "type": kind, "name": name });
@@ -835,25 +835,46 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     let images = json!([file("1", "image", "a.png"), file("2", "image", "b.png")]);
     let asks = [
         (long.as_str(), "q0", json!([]), long.trim_end()),
-        (automation, scheduled, json!([]), "Check the build"),
+        (automation, scheduled, json!([]), "Check the **build**"),
         (link, "q2", json!([]), "See notes first"),
         (" ", "q3", files, "Attached b.txt, c.txt"),
         ("", "q4", images, "a.png"),
     ];
+    // The server cuts them inside the bold text and the address.
+    let claim = "A bold claim. ".repeat(20);
+    let address = "a/".repeat(100);
+    let answers = [
+        (
+            "**Look** at [notes](tern-context://v1/file/f1)".to_owned(),
+            "Look at notes",
+        ),
+        (format!("**{claim}** It ends."), claim.trim_end()),
+        (
+            format!("[The docs](https://example.com/{address}) say so."),
+            "The docs",
+        ),
+        ("## Plan\n\n- **One**\n- `two`".to_owned(), "Plan One two"),
+        ("Run `cargo test`.".to_owned(), "Run cargo test."),
+    ];
     let mut list = Vec::new();
     let mut rows = Vec::new();
     for (n, (text, message, attachments, _)) in asks.iter().enumerate() {
+        let answer = &answers[n].0;
         let mut question = listed(n);
         question["text"] = json!(text);
         question["messageId"] = json!(message);
         question["attachments"] = attachments.clone();
-        question["answer"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        question["answer"] = json!(answer.chars().take(200).collect::<String>());
         list.push(question);
         let mut turn = turn(n);
         turn[0]["item"]["text"] = json!(text);
         turn[0]["item"]["messageId"] = json!(message);
         turn[0]["item"]["attachments"] = attachments.clone();
-        turn[1]["item"]["text"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        turn[1]["item"]["text"] = json!(answer);
+        if answer.starts_with("## Plan") {
+            turn[1]["item"]["type"] = json!("proposed_plan");
+            turn[1]["item"]["markdown"] = json!(answer);
+        }
         rows.extend(turn);
     }
     // The server had no room for the text of the last.
@@ -868,17 +889,17 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     };
     receive_with(&view, turns(6..8), Some(list), Some("c1"), cx);
     let before = cards(cx);
-    for ((_, _, _, shown), (question, answer)) in asks.iter().zip(&before) {
-        assert_eq!(
-            question.as_ref(),
-            shown.chars().take(160).collect::<String>()
-        );
-        assert_eq!(answer.as_deref(), Some("**Look** at notes"));
+    let start = |text: &str| text.chars().take(160).collect::<String>();
+    for (n, (question, answer)) in before[..5].iter().enumerate() {
+        assert_eq!(question.as_ref(), start(asks[n].3));
+        assert_eq!(answer.as_deref(), Some(&*start(answers[n].1)));
     }
     assert_eq!(before[5], ("Earlier question 6".into(), None));
 
     view.update(cx, super::load_older);
     older(&view, "c1", Ok((rows, None)), cx);
+    // A finished turn folds its plan away.
+    view.update(cx, |view, cx| super::toggle_turn(view, "run-3", cx));
     let after = cards(cx);
     assert_eq!(after[..5], before[..5]);
     assert_eq!(after[5].0.as_ref(), "Question 5");
