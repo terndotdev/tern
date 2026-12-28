@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the workspace's benchmarks and prints what they measured as a Markdown table.
+"""Runs the workspace's benchmarks and prints what they measured as Markdown tables.
 
 A benchmark prints its result as one JSON document. It is a `[[bench]]` target,
 or a script of this checkout that drives one of the workspace's programs from
@@ -10,13 +10,13 @@ HOME, with TERN_KEYCHAIN=off and without the variables that lead to a person's
 own accounts. It holds a build slot (scripts/cargo-slot) meanwhile, but a build
 in another slot still slows it down, so run it with nothing else building.
 
-The table goes to standard output. The result behind it, with every sample and
-what it ran on, is kept in benchmarks/<time>.json in the target folder, or where
---output says. A benchmark that fails, or prints anything but a valid result, is
-named under the table, and the exit code is 1.
+The tables, one for each measure, go to standard output. The result behind them,
+with every sample and what it ran on, is kept in benchmarks/<time>.json in the target
+folder, or where --output says. A benchmark that fails, or prints anything but a
+valid result, is named under the tables, and the exit code is 1.
 
 With --ab it runs the benchmarks of two checkouts of tern, the reference (A) and
-the candidate (B), and prints no table. Both are built first, each in a target
+the candidate (B), and prints no tables. Both are built first, each in a target
 folder of its own, and then run by turns, A B B A twice, so a machine that slows
 down or speeds up meanwhile does so for both. Each turn's result is a file of its
 own in the folder --output names, which scripts/benchmark_report.py compares.
@@ -71,7 +71,7 @@ FORMAT = 1
 UNITS = ("ns", "allocations", "bytes")
 # The measure of the memory a workload asked for, which the benchmarks count.
 ALLOCATED = "allocated bytes"
-# The counts the table divides a pass by, with the heading of each.
+# The counts the tables divide a pass by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
 
 # What cargo builds for a benchmark. `script` is None for a `[[bench]]` target, which

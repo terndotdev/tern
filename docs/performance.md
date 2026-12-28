@@ -7,7 +7,7 @@ The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS,
 ## Running a benchmark
 
 ```sh
-scripts/benchmark.py                         # every benchmark, as a table
+scripts/benchmark.py                         # every benchmark, as tables
 scripts/benchmark.py tern-protocol/decode    # only this one, as <crate>/<target>
 scripts/benchmark.py --output before.json    # keep the result in this file
 ```
@@ -50,7 +50,7 @@ What cannot be compared ([Comparing two results](#comparing-two-results)) is lis
 
 ## Benchmarks
 
-| Benchmark | Workloads | What it times |
+| Benchmark | Workloads | What it measures |
 | --- | --- | --- |
 | `tern-protocol/decode` (`crates/protocol/benches/decode.rs`) | `<recording>/envelope` | `decode_frame` on each frame the server sent |
 | | `<recording>/values` | the values out of those frames as their own types, as the client decodes them next |
@@ -75,7 +75,7 @@ What cannot be compared ([Comparing two results](#comparing-two-results)) is lis
 What they read:
 
 - **Recordings.** `shell-stream`, `thread-stream` and `shadow-turn-items` in `crates/protocol/tests/fixtures`. A workload's bytes are the bytes of its frames' text, for `values` too, so the two times of a recording in `tern-protocol/decode` add up to what decoding it costs. Its items are the stream items and call results in the frames. `decode` checks them on every pass, and the rows tern keeps of them, so an item that decodes to one tern does not know fails the run. The benchmarks that apply a recording check the state it ends in: a thread equal to the server's last snapshot, and an empty shell, whose rows are also counted after each change in a first, untimed walk.
-- **Made input.** Long lists and conversations are copies of the recorded rows with ids, places and texts of their own (`crates/conversation/benches/support`), so no wire JSON is written by hand. What each has to end as is put together from the same copies, without the code that is timed. The patches are written as `git diff` writes them, and git reads the same counts out of them. The build log has colors, Hangul and progress lines written over themselves (`crates/protocol/benches/support/log.rs`), and is longer than each place keeps. However it is cut up, every line kept has to be the one it left, in its styles. None of it depends on the time, the machine or a random number.
+- **Made input.** Long lists and conversations are copies of the recorded rows with ids, places and texts of their own (`crates/conversation/benches/support`), so no wire JSON is written by hand. What each has to end as is put together from the same copies, without the code that is measured. The patches are written as `git diff` writes them, and git reads the same counts out of them. The build log has colors, Hangul and progress lines written over themselves (`crates/protocol/benches/support/log.rs`), and is longer than each place keeps. However it is cut up, every line kept has to be the one it left, in its styles. None of it depends on the time, the machine or a random number.
 
 ### What it allocates
 
@@ -83,7 +83,7 @@ Each workload above is measured three times over: `<workload>` is its time, `<wo
 
 - Every target allocates through a counter around the system's own allocator (`crates/protocol/benches/support/allocations.rs`), the same code on every system. A request counts with the size it asks for, before the allocator rounds it up. Growing or shrinking an allocation is one more request, for its whole new size, and giving memory back is none. So the bytes are what was asked for over the whole pass, not what was held at once.
 - Only what the measured region does is counted, on every thread, and nothing of preparing the input or checking the result.
-- Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag.
+- Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag. The `version`s did not go up for that look, so the times of a build from before [#1208](https://github.com/terndotdev/tern/issues/1208) still compare with those of one after it. On an M1 Mac the fastest runs of every workload of `tern-protocol/decode` and `tern-command-output/output` were within 3% with and without it, some faster and some slower. So in such a comparison, a difference that small may be the counter's.
 - A workload that does not allocate the same each time, for example because a hash map gets a new random seed, has samples that differ, and both scripts say by how much it varies. A change has to be larger than that to count.
 
 ### Server benchmarks
@@ -166,7 +166,7 @@ One document on standard output, and nothing else there:
 | `workloads[].id` | Names the workload within its benchmark, and what is measured of it when that is not its time. It stays the same for as long as it asks the same question. |
 | `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
 | `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
-| `workloads[].counts` | What one pass works through, as whole numbers by name. The table shows the time per frame and per byte for the names `frames` and `bytes`. |
+| `workloads[].counts` | What one pass works through, as whole numbers by name. The tables divide a pass by the ones named `frames` and `bytes`. |
 | `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, or `bytes`, memory. |
 | `workloads[].measure` | For `bytes`, which measure of memory they are: `allocated bytes`, or how a process's memory was measured. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
@@ -263,7 +263,7 @@ A benchmark never reads or writes the real tern data, credentials or anyone's ow
 
 1. Add `crates/<crate>/benches/<target>.rs` and a `[[bench]]` with `harness = false` to the crate's `Cargo.toml`. Include `crates/protocol/benches/support/harness.rs` as a module by its path, as the others do: it runs the warm-up and the samples, counts what a pass allocates and prints the document. Measure with its `Region`, which is what gives a pass its cost, and pass inputs and results through `std::hint::black_box`.
 2. Keep reading files, preparing and copying inputs, checking results, dropping them and printing outside the measured region.
-3. Check what every pass gave against numbers written in the target or a result put together without the code it times, so a fast wrong answer never counts. Compare the whole of it, such as the final state with every field, style and place, or a digest: a count or a title lets an answer through that left out the rest. When the end does not show a step, such as a row that came and went, stop the clock and look in between. Return what was expected and what came as the error. The harness then prints it with what to do on standard error, prints no document and exits with 1. Break the code it times, leaving out one thing after the other, and see that it does.
+3. Check what every pass gave against numbers written in the target or a result put together without the code it measures, so a fast wrong answer never counts. Compare the whole of it, such as the final state with every field, style and place, or a digest: a count or a title lets an answer through that left out the rest. When the end does not show a step, such as a row that came and went, stop the clock and look in between. Return what was expected and what came as the error. The harness then prints it with what to do on standard error, prints no document and exits with 1. Break the code it measures, leaving out one thing after the other, and see that it does.
 4. Start it through the harness's `Benchmark::run`, which refuses to run when built with debug assertions.
 5. Choose the passes so that a sample takes several milliseconds, far above the clock's resolution on every OS, and the whole target less than half a minute.
 6. Use the same code on every OS. Only a value or an adapter that has to differ does.

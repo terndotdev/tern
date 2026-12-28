@@ -1,4 +1,4 @@
-//! Times how the client keeps its projects and thread rows current
+//! Measures how the client keeps its projects and thread rows current
 //! ([`Shell::apply`]): a server's recorded changes, applied by themselves and
 //! with their decoding, and a change to every thread of a long list.
 //!
@@ -6,7 +6,7 @@
 //! nothing when a shell does not end as it should.
 //!
 //! usage: cargo bench --locked -p tern-core --bench shell
-//!        scripts/benchmark.py tern-core/shell    a table, and what it ran on
+//!        scripts/benchmark.py tern-core/shell    tables, and what it ran on
 
 use std::hint::black_box;
 use std::process::ExitCode;

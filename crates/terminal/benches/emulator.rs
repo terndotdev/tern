@@ -1,4 +1,4 @@
-//! Times how a terminal takes in what a program prints: the same output fed in
+//! Measures how a terminal takes in what a program prints: the same output fed in
 //! small and large chunks ([`Emulator::feed`]), and replayed at once as history
 //! ([`Emulator::replay`]). It is longer than the history a terminal keeps.
 //!
@@ -6,7 +6,7 @@
 //! nothing when the screen or the history does not hold what was printed.
 //!
 //! usage: cargo bench --locked -p tern-terminal --bench emulator
-//!        scripts/benchmark.py tern-terminal/emulator    a table, and what it ran on
+//!        scripts/benchmark.py tern-terminal/emulator    tables, and what it ran on
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
     })
 }
 
-/// Times `take` on each of the chunks, in a terminal of its own.
+/// Measures `take` on each of the chunks, in a terminal of its own.
 fn measure(
     id: &str,
     log: &Log,

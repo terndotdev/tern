@@ -1,4 +1,4 @@
-//! Times how the Changes panel reads a patch: indexing it by file
+//! Measures how the Changes panel reads a patch: indexing it by file
 //! ([`Patch::parse`]) and numbering a file's lines ([`Patch::lines`]), for a
 //! patch of many files and for one very large file.
 //!
@@ -6,7 +6,7 @@
 //! nothing when a file, a count or a line is not what the patch says.
 //!
 //! usage: cargo bench --locked -p tern-git --bench diff
-//!        scripts/benchmark.py tern-git/diff    a table, and what it ran on
+//!        scripts/benchmark.py tern-git/diff    tables, and what it ran on
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -62,7 +62,7 @@ struct File {
     lines: Vec<Written>,
 }
 
-/// Times indexing the patch, and then the lines of every file in it.
+/// Measures indexing the patch, and then the lines of every file in it.
 fn measure(name: &str, made: Made, passes: u32) -> Result<[Measured; 2], String> {
     let workload = |part: &str| Workload {
         id: format!("{name}/{part}"),

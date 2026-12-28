@@ -1,11 +1,11 @@
-//! Times how tern decodes the frames a server sent, from recordings: the RPC
+//! Measures how tern decodes the frames a server sent, from recordings: the RPC
 //! envelope ([`decode_frame`]) and the values it carries, each by itself.
 //!
 //! It prints one JSON document in the format of `docs/performance.md`, and
 //! nothing when a result is not what the recording holds.
 //!
 //! usage: cargo bench --locked -p tern-protocol --bench decode
-//!        scripts/benchmark.py tern-protocol/decode    a table, and what it ran on
+//!        scripts/benchmark.py tern-protocol/decode    tables, and what it ran on
 
 use std::fmt::Display;
 use std::hint::black_box;
@@ -174,7 +174,7 @@ fn known(item: &TurnItem) -> bool {
 }
 
 impl Recording {
-    /// Times both halves of what the client does with the recording: the
+    /// Measures both halves of what the client does with the recording: the
     /// frames' envelopes, then the values out of them as `T`.
     ///
     /// Only the decoding is measured. Reading the file, copying the values each

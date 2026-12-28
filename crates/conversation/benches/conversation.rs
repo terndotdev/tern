@@ -1,4 +1,4 @@
-//! Times what the client does with a thread's conversation: following a
+//! Measures what the client does with a thread's conversation: following a
 //! server's events ([`Thread::apply`]), recorded ones and a turn that streams
 //! into a long history, reading text out of Markdown answers, and finding text
 //! in every message.
@@ -7,7 +7,7 @@
 //! nothing when a thread, a text or a match is not what it should be.
 //!
 //! usage: cargo bench --locked -p tern-conversation --bench conversation
-//!        scripts/benchmark.py tern-conversation/conversation    a table, and what it ran on
+//!        scripts/benchmark.py tern-conversation/conversation    tables, and what it ran on
 
 use std::borrow::Cow;
 use std::hint::black_box;
@@ -269,7 +269,7 @@ fn markdown() -> Result<[Measured; 4], String> {
     ])
 }
 
-/// Times `read` on every answer, which has to give what is `expected` of each.
+/// Measures `read` on every answer, which has to give what is `expected` of each.
 fn read_answers<'a, T: PartialEq>(
     part: &str,
     passes: u32,

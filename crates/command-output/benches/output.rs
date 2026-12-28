@@ -1,4 +1,4 @@
-//! Times how streamed output becomes styled lines: a command step's frames
+//! Measures how streamed output becomes styled lines: a command step's frames
 //! ([`CommandOutput::apply`]), a container's log ([`CommandOutput::push`]), both
 //! far past what is kept, and the text to draw ([`CommandOutput::styled`]).
 //!
@@ -6,7 +6,7 @@
 //! nothing when the lines kept are not the last ones of the output.
 //!
 //! usage: cargo bench --locked -p tern-command-output --bench output
-//!        scripts/benchmark.py tern-command-output/output    a table, and what it ran on
+//!        scripts/benchmark.py tern-command-output/output    tables, and what it ran on
 
 use std::hint::black_box;
 use std::process::ExitCode;

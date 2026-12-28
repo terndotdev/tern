@@ -7,7 +7,7 @@ Each side is one or more results the script kept, all of one commit. They have t
 come from one machine, and a workload is compared only with itself: the same
 versions, unit, counts, fixture and build profile, and the same Node when a
 script drove the program (docs/performance.md, "Comparing two results"). What
-cannot be compared is named under the table with the reason, and has no numbers.
+cannot be compared is named under the tables with the reason, and has no numbers.
 
 Times, what the benchmarks count and the memory processes hold have a table each. A
 number is the median of every sample of its side. The noise of a time or of a process's
