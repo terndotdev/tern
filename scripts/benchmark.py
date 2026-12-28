@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Runs the workspace's benchmarks and prints what they measured as a Markdown table.
 
-A benchmark is a `[[bench]]` target that prints its result as one JSON document.
-docs/performance.md has the format, what each number means and what it can be
-compared with. Each target is built with `cargo bench` and then run on a scratch
+A benchmark prints its result as one JSON document. It is a `[[bench]]` target,
+or a script of this checkout that drives one of the workspace's programs from
+outside (DRIVEN). docs/performance.md has the format, what each number means and
+what it can be compared with. Each target is built with `cargo bench`, or a
+program with `cargo build --release`, and the benchmark then runs on a scratch
 HOME, with TERN_KEYCHAIN=off and without the variables that lead to a person's
 own accounts. It holds a build slot (scripts/cargo-slot) meanwhile, but a build
 in another slot still slows it down, so run it with nothing else building.
@@ -25,6 +27,7 @@ usage: scripts/benchmark.py [--output <file>]                       every benchm
 """
 
 import argparse
+import collections
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -32,6 +35,7 @@ import json
 import math
 import os
 import platform
+import shutil
 import signal
 import statistics
 import subprocess
@@ -65,6 +69,18 @@ FORMAT = 1
 UNITS = ("ns",)
 # The counts the table divides the time by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
+
+# What cargo builds for a benchmark. `script` is None for a `[[bench]]` target, which
+# is the benchmark itself, and else the script that drives the program, with what
+# it is asked to measure.
+Target = collections.namedtuple("Target", "package name script", defaults=(None,))
+
+# The benchmarks of a whole program. The script is this checkout's, whichever one
+# the program is from, so --ab also measures a build from before the script.
+DRIVEN = {
+    f"tern-server/{asked}": Target("tern-server", "tern-server", ("benchmark-server.mjs", asked))
+    for asked in ("startup", "reads")
+}
 
 # Whose turn it is with --ab. Both run as often and, on average, as early.
 TURNS = ("reference", "candidate", "candidate", "reference") * 2
@@ -106,7 +122,16 @@ def isolated(scratch):
     for name, parts in folders.items():
         env[name] = os.path.join(scratch, *parts)
         os.makedirs(env[name], mode=0o700)
+    # So that nothing is left of one that was stopped.
+    temporary = os.path.join(scratch, "tmp")
+    os.mkdir(temporary, mode=0o700)
+    env.update(TMPDIR=temporary, TEMP=temporary, TMP=temporary)
     return env
+
+
+def node():
+    """The Node that runs the scripts of DRIVEN: TERN_NODE, or the one on PATH."""
+    return os.environ.get("TERN_NODE") or shutil.which("node")
 
 
 def cpu():
@@ -137,6 +162,7 @@ def describe(root):
         "cargo": answer(os.environ.get("CARGO") or "cargo", "--version"),
         "compiler_flags": seed_target.flags(),
         "python": platform.python_version(),
+        "node": measure_loop.answer([node(), "--version"]) if node() else None,
         "os": f"{platform.system()} {platform.release()}",
         "arch": platform.machine(),
         "cpu": cpu(),
@@ -150,17 +176,29 @@ def describe(root):
 
 
 def targets(metadata):
-    """Every benchmark as `<crate>/<target>`, with its crate and target."""
+    """Every benchmark as `<crate>/<target>`, with what cargo builds for it."""
+    found = {
+        kind: {
+            Target(package["name"], target["name"])
+            for package in metadata["packages"]
+            for target in package["targets"]
+            if kind in target["kind"]
+        }
+        for kind in ("bench", "bin")
+    }
     return {
-        f"{package['name']}/{target['name']}": (package["name"], target["name"])
-        for package in metadata["packages"]
-        for target in package["targets"]
-        if "bench" in target["kind"]
+        **{f"{target.package}/{target.name}": target for target in found["bench"]},
+        **{
+            name: target
+            for name, target in DRIVEN.items()
+            if target._replace(script=None) in found["bin"]
+        },
     }
 
 
 def built(messages, target):
     """The program and profile of `target` in what cargo printed as JSON lines."""
+    kind, profile = ("bin", "release") if target.script else ("bench", "bench")
     for line in messages.splitlines():
         try:
             message = json.loads(line)
@@ -169,17 +207,19 @@ def built(messages, target):
         if (
             isinstance(message, dict)
             and message.get("reason") == "compiler-artifact"
-            and message["target"]["kind"] == ["bench"]
-            and message["target"]["name"] == target
+            and message["target"]["kind"] == [kind]
+            and message["target"]["name"] == target.name
             and message.get("executable")
         ):
-            return message["executable"], {"name": "bench", **message["profile"]}
+            return message["executable"], {"name": profile, **message["profile"]}
     raise Invalid("cargo named no program for it")
 
 
-def build(package, target, env, root):
-    command = [os.environ.get("CARGO") or "cargo", "bench", "--locked", "-p", package]
-    command += ["--bench", target, "--no-run", "--message-format", "json-render-diagnostics"]
+def build(target, env, root):
+    # Both optimize as a release does.
+    asked = ["build", "--release", "--bin"] if target.script else ["bench", "--no-run", "--bench"]
+    command = [os.environ.get("CARGO") or "cargo", *asked, target.name, "--locked"]
+    command += ["-p", target.package, "--message-format", "json-render-diagnostics"]
     code, messages, _ = seed_target.finish(
         command, BUILD_SECONDS, cwd=root, env=env, stdout=subprocess.PIPE, encoding="utf-8"
     )
@@ -188,11 +228,22 @@ def build(package, target, env, root):
     return built(messages, target)
 
 
-def execute(program, env, root):
+def command(program, target):
+    """What runs the benchmark whose `target` was built as `program`."""
+    if target.script is None:
+        return [program, "--bench"]  # As cargo starts it.
+    if node() is None:
+        raise Invalid("it needs Node 22.13 or later, on PATH or named by TERN_NODE")
+    script, asked = target.script
+    # Node's SQLite is experimental, and says so in the reason of any failure.
+    quiet = "--disable-warning=ExperimentalWarning"
+    return [node(), quiet, os.path.join(SCRIPTS, script), program, asked]
+
+
+def execute(run, env, root):
     """What the benchmark printed, once it ended well."""
     code, output, errors = seed_target.finish(
-        # As cargo starts it.
-        [program, "--bench"],
+        run,
         RUN_SECONDS,
         cwd=root,
         env=env,
@@ -243,7 +294,7 @@ class Checkout:
             try:
                 with measure_loop.scratch("tern-benchmark-") as scratch:
                     env = {**isolated(scratch), **variables, **self.variables}
-                    program, profile = build(*self.targets[name], env, self.root)
+                    program, profile = build(self.targets[name], env, self.root)
             except (Invalid, Problem) as problem:
                 self.programs[name] = problem
                 continue
@@ -270,15 +321,19 @@ class Checkout:
         if isinstance(built_as, Exception):
             raise built_as
         program, facts = built_as
+        target = self.targets[name]
+        run = command(program, target)
         print(f"Running {name} in {self.root}", file=sys.stderr, flush=True)
         with measure_loop.scratch("tern-benchmark-") as scratch:
             start = time.monotonic()
-            output = execute(program, {**isolated(scratch), **variables}, self.root)
+            output = execute(run, {**isolated(scratch), **variables}, self.root)
             facts = {**facts, "run_seconds": seconds_since(start)}
         result = read(output, name)
+        # A script reads the fixtures beside it.
+        fixtures = ROOT if target.script else self.root
         for workload in result["workloads"]:
             if "fixture" in workload:
-                workload["fixture_sha256"] = digest(workload["fixture"], self.root)
+                workload["fixture_sha256"] = digest(workload["fixture"], fixtures)
         return {**result, **facts}
 
 
