@@ -3,7 +3,7 @@
 // driver does when a server fails is tested without building one.
 //
 // usage: node stand-in.mjs <mode> <log> --own <base folder> [what else tern-server takes]
-// Each start adds a line to <log>: its process and environment.
+// Each start adds a line to <log>: its process, its environment and what its PATH starts with.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { createServer } from "node:http";
@@ -15,17 +15,20 @@ const SCHEMA = new URL(
   import.meta.url,
 );
 const [mode, log, ...given] = process.argv.slice(2);
-fs.appendFileSync(log, `${JSON.stringify({ pid: process.pid, env: process.env })}\n`);
+const programs = fs.readdirSync(process.env.PATH.split(path.delimiter)[0]);
+fs.appendFileSync(log, `${JSON.stringify({ pid: process.pid, env: process.env, programs })}\n`);
 
 process.stdin.resume();
 // `deaf` goes on after its input closed, as a server that hangs does.
 process.stdin.on("end", () => mode === "deaf" || process.exit(0));
 
 if (mode === "exits") {
+  for (let line = 0; line < 100; line += 1) console.error(`line ${line} of a long log`);
   console.error("the stand-in cannot open its database");
   process.exit(3);
 }
-if (mode !== "silent") serve();
+if (mode === "silent") console.error("the stand-in waits");
+else serve();
 
 /** Makes the tables of a new folder and listens. */
 function serve() {

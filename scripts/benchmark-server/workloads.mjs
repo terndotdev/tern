@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import {
-  LONG_THREAD, LONG_TURNS, PROJECTS, ROWS_A_TURN, THREADS, fill, readRecording,
+  LONG_THREAD, LONG_TURNS, MESSAGES_A_TURN, ROWS_A_TURN, counts, fill, readRecording,
 } from "./dataset.mjs";
 import { Server, isolate } from "./server.mjs";
 
@@ -68,52 +68,64 @@ function snapshotIn([item]) {
   return item;
 }
 
+/** The projection's lists, which a complete snapshot has whole, and the table of each. */
+const PARTS = {
+  runs: "runs",
+  attempts: "run_attempts",
+  nodes: "nodes",
+  messages: "messages",
+  plans: "plans",
+  providerTurns: "provider_turns",
+  turnItems: "turn_items",
+  checkpoints: "checkpoints",
+};
+
 /** A server's base folder with the data, for the runs to start on, and what it holds.
  *
  * The server makes the tables itself, so each build is measured on its own. Then it starts once
  * on the rows, and closes the sessions the recording left open as it does after a crash. */
 async function prepare({ program, scratch, deadline }) {
-  const env = isolate(scratch);
+  const setup = { program, env: isolate(scratch), deadline };
   const base = path.join(scratch, "prepared");
   const state = path.join(base, "userdata");
   const file = path.join(state, "statev2.sqlite");
-  const startOnce = async () => (await Server.start(program, base, env, deadline)).stop();
 
   fs.mkdirSync(state, { recursive: true });
   fs.writeFileSync(path.join(state, "settings.json"), JSON.stringify(SETTINGS));
   // The next compaction of the events is six hours from the last one, which this says was now.
   fs.writeFileSync(path.join(state, "compacted-at-v2"), String(Date.now()));
-  await startOnce();
+  await Server.run(setup, base);
   // The projects' folders are only named, so the server finds nothing to run Git in.
-  const holds = fill(file, readRecording(ROOT), path.join(scratch, "projects"));
-  await startOnce();
+  fill(file, readRecording(ROOT), path.join(scratch, "projects"));
+  await Server.run(setup, base);
 
   const database = new DatabaseSync(file);
   try {
     // All of it goes into the one file, which a copy of the folder then has.
     database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    return {
-      env,
-      base,
-      holds,
-      rows: rowsOf(database),
-      shellEvents: lastEvents(database, MISSED_SHELL_EVENTS, "aggregate_kind = 'thread'"),
-      threadEvents: lastEvents(database, MISSED_THREAD_EVENTS, `stream_id = '${LONG_THREAD}'`),
-    };
+    return { setup, base, ...heldBy(database) };
   } finally {
     database.close();
   }
 }
 
-/** The ids of the long thread's rows, oldest first. */
-function rowsOf(database) {
-  return database
-    .prepare(
-      `SELECT turn_item_id AS id FROM orchestration_v2_projection_turn_items
-       WHERE thread_id = '${LONG_THREAD}' ORDER BY ordinal`,
-    )
-    .all()
-    .map((row) => row.id);
+/** What the answers are checked against, read once the server has closed what was open. */
+function heldBy(database) {
+  const ids = (id, from) =>
+    database.prepare(`SELECT ${id} AS id FROM ${from}`).all().map((row) => row.id);
+  const long = `WHERE thread_id = '${LONG_THREAD}'`;
+  return {
+    holds: counts(database),
+    projects: ids("project_id", "projection_projects").sort(),
+    threads: ids("thread_id", "orchestration_v2_projection_threads").sort(),
+    rows: ids("turn_item_id", `orchestration_v2_projection_turn_items ${long} ORDER BY ordinal`),
+    parts: Object.entries(PARTS).map(([part, table]) => [
+      part,
+      ids("COUNT(*)", `orchestration_v2_projection_${table} ${long}`)[0],
+    ]),
+    shellEvents: lastEvents(database, MISSED_SHELL_EVENTS, "aggregate_kind = 'thread'"),
+    threadEvents: lastEvents(database, MISSED_THREAD_EVENTS, `stream_id = '${LONG_THREAD}'`),
+  };
 }
 
 /** What a client that missed the last `count` events of those `which` selects comes back with
@@ -139,41 +151,35 @@ function lastEvents(database, count, which) {
 /** Starts a server again and again, each on a copy of its own, and times how soon a client with
  * the app's session gets an answer, and then its first list of the projects and threads. */
 async function startup(run) {
-  const { env, base, holds, shellEvents } = await prepare(run);
+  const { setup, base, holds, projects, threads, shellEvents } = await prepare(run);
   const ready = [];
   const shell = [];
   for (let round = 0; round < run.warmUp + run.samples; round += 1) {
     const copy = path.join(run.scratch, `base-${round}`);
     fs.cpSync(base, copy, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    const server = await Server.start(run.program, copy, env, run.deadline);
-    let first;
-    try {
-      first = await server.synchronize(SHELL, {});
-      await server.stop();
-    } finally {
-      await server.kill();
-    }
+    await Server.run(setup, copy, async (server) => {
+      const { time, items } = await server.synchronize(SHELL, {});
+      const { snapshot } = snapshotIn(items);
+      expect("projects", projects, snapshot.projects.map((project) => project.id).sort());
+      expect("threads", threads, snapshot.threads.map((thread) => thread.id).sort());
+      expect("as the latest event", shellEvents.latest, snapshot.snapshotSequence);
+      if (round < run.warmUp) return;
+      ready.push(server.ready);
+      shell.push(time);
+    });
     fs.rmSync(copy, REMOVE);
-    const { snapshot } = snapshotIn(first.items);
-    expect("projects", PROJECTS, snapshot.projects.length);
-    expect("threads", THREADS, snapshot.threads.length);
-    expect("as the latest event", shellEvents.latest, snapshot.snapshotSequence);
-    if (round < run.warmUp) continue;
-    ready.push(server.ready);
-    shell.push(first.time);
   }
-  const { projects, threads } = holds;
+  const listed = { projects: projects.length, threads: threads.length };
   return [
     { id: "ready", version: 1, counts: holds, passes: 1, samples: ready },
-    { id: "first-shell", version: 1, counts: { projects, threads }, passes: 1, samples: shell },
+    { id: "first-shell", version: 1, counts: listed, passes: 1, samples: shell },
   ];
 }
 
 /** Makes each read of a running server again and again. */
 async function reads(run) {
-  const data = await prepare(run);
-  const server = await Server.start(run.program, data.base, data.env, run.deadline);
-  try {
+  const { setup, base, ...data } = await prepare(run);
+  return Server.run(setup, base, async (server) => {
     const measured = [];
     for (const { read, ...workload } of await workloadsOf(server, data)) {
       const samples = [];
@@ -184,15 +190,13 @@ async function reads(run) {
       }
       measured.push({ ...workload, samples });
     }
-    await server.stop();
     return measured;
-  } finally {
-    await server.kill();
-  }
+  });
 }
 
-/** The reads, each of which checks what it got and returns how long it took. */
-async function workloadsOf(server, { rows, shellEvents, threadEvents }) {
+/** The reads, each of which checks what it got and returns how long it took. Its counts also hold
+ * what the build itself decides, so two builds whose reads did other work are not compared. */
+async function workloadsOf(server, { rows, parts, shellEvents, threadEvents }) {
   const threadId = LONG_THREAD;
   const shown = (projection) => projection.visibleTurnItems.map((row) => row.sourceItemId);
   const recent = rows.slice(-RECENT_TURNS * ROWS_A_TURN);
@@ -204,15 +208,23 @@ async function workloadsOf(server, { rows, shellEvents, threadEvents }) {
     const { time, items } = await server.synchronize(THREAD, opening);
     const { projection, questions, historyCursor } = snapshotIn(items);
     expect("of the newest rows", recent, shown(projection));
-    // A build from before #1656 sends none.
-    if (questions) expect("questions", LONG_TURNS, questions.length);
-    return { time, historyCursor };
+    expect("of the newest items", recent, projection.turnItems.map((item) => item.id));
+    expect("messages", RECENT_TURNS * MESSAGES_A_TURN, projection.messages.length);
+    return { time, questions: questions?.length ?? 0, historyCursor };
+  };
+  // A server that cannot read the questions leaves them out, and one from before #1656 has none.
+  const { questions, historyCursor } = await open();
+  if (questions > 0) expect("questions", LONG_TURNS, questions);
+  const openAgain = async () => {
+    const again = await open();
+    expect("questions, as at first", questions, again.questions);
+    return again.time;
   };
   const complete = async () => {
     const { time, items } = await server.synchronize(THREAD, { threadId });
     const { projection } = snapshotIn(items);
     expect("rows", rows, shown(projection));
-    expect("turns", LONG_TURNS, projection.runs.length);
+    for (const [part, size] of parts) expect(part, size, projection[part].length);
     return time;
   };
   const resumeThread = async () => {
@@ -227,7 +239,6 @@ async function workloadsOf(server, { rows, shellEvents, threadEvents }) {
     expect("as the latest event", threadEvents.latest, events.at(-1).sequence);
     return time;
   };
-  const { historyCursor } = await open();
   const readHistory = async () => {
     const { time, page } = await server.history(threadId, historyCursor);
     expect("older rows", older, page.items.map((row) => row.sourceItemId));
@@ -242,24 +253,26 @@ async function workloadsOf(server, { rows, shellEvents, threadEvents }) {
 
   return [
     {
-      id: "long-thread/bounded", version: 1, counts: { rows: recent.length }, passes: 3,
-      read: async () => (await open()).time,
+      id: "long-thread/bounded", version: 1, counts: { rows: recent.length, questions },
+      passes: 3, read: openAgain,
     },
     {
       id: "long-thread/complete", version: 1, counts: { rows: rows.length }, passes: 1,
       read: complete,
     },
     {
-      id: "long-thread/resume", version: 1, counts: { events: MISSED_THREAD_EVENTS }, passes: 8,
-      read: resumeThread,
+      id: "long-thread/resume", version: 1,
+      counts: { events: MISSED_THREAD_EVENTS, changes: threadEvents.things.length },
+      passes: 8, read: resumeThread,
     },
     {
       id: "long-thread/history-page", version: 1, counts: { rows: older.length }, passes: 4,
       read: readHistory,
     },
     {
-      id: "shell/resume", version: 1, counts: { events: MISSED_SHELL_EVENTS }, passes: 3,
-      read: resumeShell,
+      id: "shell/resume", version: 1,
+      counts: { events: MISSED_SHELL_EVENTS, threads: shellEvents.threads.length },
+      passes: 3, read: resumeShell,
     },
   ];
 }

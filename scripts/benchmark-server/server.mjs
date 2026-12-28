@@ -2,9 +2,9 @@
 // asks: over a WebSocket that sends the app's session, and over HTTP for a page of history.
 //
 // The server gets an environment made here alone, as in scripts/smoke-server.mjs: every folder
-// it keeps files in is in the scratch folder, and its PATH holds the system's own programs after
-// stand-ins for the agents', which do nothing. Every wait has a deadline, and no server outlives
-// this process.
+// it keeps files in is in the scratch folder, and its PATH starts with stand-ins that do nothing,
+// before the system's own programs. Every wait has a deadline, and no server outlives this
+// process.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -13,15 +13,25 @@ import * as readline from "node:readline";
 const WINDOWS = process.platform === "win32";
 const SESSION = "tern-server session ";
 const LISTENING = "tern-server listening on http://";
-/** The agents' programs. Nothing asks for them, since the settings turn every provider off. */
-const AGENTS = ["claude", "codex", "agy"];
+/** The programs a person may have set up that the server would run: the agents, Git and GitHub's
+ * CLI. With every provider off it still asks the first `codex` on its PATH for its version.
+ *
+ * On Windows the server looks for the agents in the folders the registry keeps for the machine
+ * and the person too. No variable stops that, but it looks there after its own PATH, so it finds
+ * these first. */
+const STAND_INS = ["claude", "codex", "agy", "git", "gh"];
 /** The files a login shell reads, from which the server takes its PATH outside Windows. */
 const PROFILES = [".zshenv", ".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"];
 /** What no string in a frame can hold as it is, since JSON escapes its quotes. */
 const SYNCHRONIZED = '"kind":"synchronized"';
 const EXIT = '"_tag":"Exit"';
-/** How much of a server's log an error shows. */
-const LOG_TAIL = 4_000;
+/** How far from either end of a frame they can be: both are short, and nothing long is before
+ * the first of a chunk's values or after the last. */
+const FRAME_END = 200;
+/** How much of an error and of the server's log is shown. scripts/benchmark.py keeps 2,000
+ * characters of both together (`ERROR_CHARACTERS`). */
+const REASON = 900;
+const LOG_TAIL = 1_000;
 const EXIT_AFTER_SOCKET = 1_000;
 
 const running = new Set();
@@ -38,8 +48,8 @@ export function isolate(scratch) {
     return made;
   };
   const bin = folder("bin");
-  for (const agent of AGENTS) {
-    const file = path.join(bin, WINDOWS ? `${agent}.cmd` : agent);
+  for (const program of STAND_INS) {
+    const file = path.join(bin, WINDOWS ? `${program}.cmd` : program);
     fs.writeFileSync(file, WINDOWS ? "@exit /b 1\r\n" : "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   }
   const system = process.env.SystemRoot ?? "C:\\Windows";
@@ -75,6 +85,12 @@ export function isolate(scratch) {
   };
 }
 
+/** Whether the frame starts or ends with `what`. A long one is not looked through, which would
+ * take milliseconds while the clock runs. */
+function says(frame, what) {
+  return frame.slice(0, FRAME_END).includes(what) || frame.slice(-FRAME_END).includes(what);
+}
+
 /** A running tern-server and the socket to it. It answers one request at a time. */
 export class Server {
   #child;
@@ -90,20 +106,20 @@ export class Server {
   #exited = Promise.withResolvers();
   #stopping = false;
 
-  /** Starts `program` on the base folder `base` and waits until it answers an authenticated
-   * call. `ready` is how long that took from the start of the process, in nanoseconds. */
-  static async start(program, base, env, deadline) {
+  /** Starts `program` on the base folder `base`, gives the server to `use` once it is ready,
+   * stops it as the app's exit does and returns what `use` did.
+   *
+   * No server is left however that goes, and an error comes with the end of the server's log. */
+  static async run({ program, env, deadline }, base, use = () => {}) {
     const server = new Server(deadline);
     try {
-      const started = process.hrtime.bigint();
-      server.#spawn(program, base, env);
-      await server.#within(server.#connect(), "tern-server's start");
-      await server.#call("server.probe", {});
-      server.ready = Number(process.hrtime.bigint() - started);
-      return server;
+      await server.#start(program, base, env);
+      const result = await use(server);
+      await server.#stop();
+      return result;
     } catch (error) {
-      await server.kill();
-      throw error;
+      await server.#kill();
+      throw server.#explained(error);
     }
   }
 
@@ -111,6 +127,22 @@ export class Server {
     this.#deadline = deadline;
     // Whoever waits next learns of it.
     this.#broken.promise.catch(() => {});
+  }
+
+  /** `ready` is how long it took from the start of the process until it answered an
+   * authenticated call, in nanoseconds. */
+  async #start(program, base, env) {
+    const started = process.hrtime.bigint();
+    this.#spawn(program, base, env);
+    await this.#within(this.#connect(), "tern-server's start");
+    await this.#call("server.probe", {});
+    this.ready = Number(process.hrtime.bigint() - started);
+  }
+
+  #explained(error) {
+    const reason = error.message.slice(0, REASON);
+    const log = this.#log.trim();
+    return new Error(log ? `${reason}\nThe end of tern-server's log:\n${log}` : reason);
   }
 
   #spawn(program, base, env) {
@@ -140,8 +172,7 @@ export class Server {
   }
 
   #fail(why) {
-    const log = this.#log.trim();
-    this.#broken.reject(new Error(log ? `${why}. Its log ends with:\n${log}` : why));
+    this.#broken.reject(new Error(why));
   }
 
   async #connect() {
@@ -198,7 +229,7 @@ export class Server {
 
   async #call(tag, payload) {
     const exit = await this.#request(tag, payload, (frame) =>
-      frame.includes(EXIT) ? JSON.parse(frame).exit : undefined,
+      says(frame, EXIT) ? JSON.parse(frame).exit : undefined,
     );
     if (exit._tag !== "Success") throw new Error(`${tag} failed: ${JSON.stringify(exit)}`);
     return exit.value;
@@ -206,8 +237,8 @@ export class Server {
 
   /** Subscribes and reads the stream until it says the client has caught up, then ends it.
    *
-   * `time` runs from the request to that frame, in nanoseconds. The frames are looked through
-   * for it meanwhile, and only read once the clock has stopped. */
+   * `time` runs from the request to that frame, in nanoseconds. The frames are only read once
+   * the clock has stopped. */
   async synchronize(tag, payload) {
     const frames = [];
     const start = process.hrtime.bigint();
@@ -215,14 +246,14 @@ export class Server {
     const end = await this.#request(tag, marked, (frame, id) => {
       const now = process.hrtime.bigint();
       frames.push(frame);
-      if (frame.includes(SYNCHRONIZED) || frame.includes(EXIT)) return now;
+      if (says(frame, SYNCHRONIZED) || says(frame, EXIT)) return now;
       // The next chunk comes only once this one is acknowledged.
       this.#socket.send(`{"_tag":"Ack","requestId":"${id}"}`);
       return undefined;
     });
     const last = frames.at(-1);
-    if (!last.includes(SYNCHRONIZED)) {
-      throw new Error(`${tag} ended before it was synchronized: ${last.slice(0, LOG_TAIL)}`);
+    if (!says(last, SYNCHRONIZED)) {
+      throw new Error(`${tag} ended before it was synchronized: ${last}`);
     }
     await this.#interrupt(tag);
     return {
@@ -233,7 +264,7 @@ export class Server {
 
   #interrupt(tag) {
     const ended = new Promise((resolve) => {
-      this.#receive = (frame) => frame.includes(EXIT) && resolve();
+      this.#receive = (frame) => says(frame, EXIT) && resolve();
     });
     this.#socket.send(`{"_tag":"Interrupt","requestId":"${this.#requests}"}`);
     return this.#within(ended, `The end of ${tag}`);
@@ -259,7 +290,7 @@ export class Server {
   }
 
   /** Stops the server as the app's exit does, by closing its standard input. */
-  async stop() {
+  async #stop() {
     this.#stopping = true;
     this.#child.stdin.end();
     let timer;
@@ -269,13 +300,12 @@ export class Server {
     const how = await Promise.race([this.#exited.promise, late]);
     clearTimeout(timer);
     if (how !== "exited with 0") {
-      await this.kill();
       throw new Error(`tern-server ${how} once its standard input closed`);
     }
   }
 
   /** Ends the server at once, whatever it is doing. */
-  async kill() {
+  async #kill() {
     this.#stopping = true;
     if (!running.has(this.#child)) return;
     this.#child.kill("SIGKILL");

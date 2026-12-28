@@ -88,6 +88,8 @@ TURNS = ("reference", "candidate", "candidate", "reference") * 2
 # Each is many times what the slowest one takes, so only a stall reaches it.
 BUILD_SECONDS = 60 * 60
 RUN_SECONDS = 10 * 60
+# How much of the end of what a failed benchmark said is kept as the reason.
+ERROR_CHARACTERS = 2_000
 
 
 class Invalid(Exception):
@@ -254,7 +256,8 @@ def execute(run, env, root):
         errors="replace",
     )
     if code != 0:
-        raise Invalid(f"it failed with exit code {code}: {errors.strip()[-2000:] or 'no message'}")
+        said = errors.strip()[-ERROR_CHARACTERS:] or "no message"
+        raise Invalid(f"it failed with exit code {code}: {said}")
     return output
 
 

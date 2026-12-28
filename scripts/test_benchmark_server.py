@@ -20,6 +20,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).parent
 DRIVER = SCRIPTS / "benchmark-server.mjs"
 NODE = shutil.which("node")
+# Seconds a server has where the test waits for all of them. It still has to start in them.
+SHORT = "5"
 
 spec = importlib.util.spec_from_file_location("benchmark", SCRIPTS / "benchmark.py")
 benchmark = importlib.util.module_from_spec(spec)
@@ -47,32 +49,42 @@ class Driver(unittest.TestCase):
         )
         server.chmod(0o755)
         private = {"CLAUDE_CONFIG_DIR": "/person/.claude", "CODEX_HOME": "/person/.codex"}
-        return subprocess.Popen(
+        driver = subprocess.Popen(
             [NODE, "--no-warnings", str(DRIVER), *arguments, str(server), "startup"],
             env={**os.environ, **private, "TMPDIR": str(self.temporary)},
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
         )
+        self.addCleanup(driver.kill)
+        return driver
 
     def starts(self):
         """What each server that started wrote down."""
+        if not self.log.exists():
+            return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
 
     def finish(self, driver):
         """What the driver printed, once it ended with nothing left of its servers."""
         printed, errors = driver.communicate(timeout=120)
+        # One that was killed as the driver ended may take a moment to go.
+        end = time.monotonic() + 30
         for started in self.starts():
             with self.assertRaises(ProcessLookupError):
-                os.kill(started["pid"], 0)
+                while time.monotonic() < end:
+                    os.kill(started["pid"], 0)
+                    time.sleep(0.02)
         self.assertEqual(list(self.temporary.iterdir()), [])
         return printed, errors
 
-    def failed(self, mode, reason, deadline="2"):
+    def failed(self, mode, *reasons, deadline="60"):
+        """Fails for `reasons`, all of which scripts/benchmark.py keeps."""
         driver = self.start(mode, "--deadline", deadline)
         printed, errors = self.finish(driver)
         self.assertEqual((driver.returncode, printed), (1, ""))
-        self.assertIn(reason, errors)
+        for reason in reasons:
+            self.assertIn(reason, errors.strip()[-benchmark.ERROR_CHARACTERS :])
 
     def test_a_server_that_answers_is_timed_on_a_copy_of_its_own(self):
         driver = self.start("answers")
@@ -87,7 +99,8 @@ class Driver(unittest.TestCase):
         self.assertEqual(shell["counts"], {"projects": 20, "threads": 201})
         self.assertEqual(
             ready["counts"],
-            # As docs/performance.md says.
+            # As docs/performance.md says, but for the 151 events tern-server adds at its
+            # first start on them, which the stand-in does not.
             {
                 "projects": 20,
                 "threads": 201,
@@ -100,8 +113,8 @@ class Driver(unittest.TestCase):
         # Two to make the data, two to warm up, and the samples.
         self.assertEqual(len(self.starts()), 19)
 
-    def test_a_server_that_does_not_start_shows_its_log(self):
-        self.failed("exits", "exited with 3. Its log ends with:\nthe stand-in cannot open its data")
+    def test_a_server_that_does_not_start_says_why_after_a_long_log(self):
+        self.failed("exits", "tern-server exited with 3", "the stand-in cannot open its database")
 
     def test_a_server_gets_nothing_of_the_person(self):
         self.failed("exits", "exited with 3")
@@ -112,19 +125,23 @@ class Driver(unittest.TestCase):
             self.assertNotIn(name, env)
         for name in ("HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
             self.assertIn(self.temporary, Path(env[name]).parents)
-        # The first holds the stand-ins for the agents, which hide any the system has.
+        # The first holds stand-ins, which hide any the system has.
         first, *others = env["PATH"].split(":")
         self.assertIn(self.temporary, Path(first).parents)
+        self.assertLessEqual({"claude", "codex", "agy", "git", "gh"}, {*started["programs"]})
         self.assertEqual(others, ["/usr/bin", "/bin"])
 
     def test_a_server_that_never_listens_is_stopped_at_the_deadline(self):
-        self.failed("silent", "tern-server's start took over 0.5 s", deadline="0.5")
+        reason = f"tern-server's start took over {SHORT} s"
+        self.failed("silent", reason, "the stand-in waits", deadline=SHORT)
 
     def test_a_server_that_does_not_stop_is_ended(self):
-        self.failed("deaf", "tern-server did not stop in 2 s once its standard input closed")
+        reason = f"tern-server did not stop in {SHORT} s once its standard input closed"
+        self.failed("deaf", reason, deadline=SHORT)
 
     def test_a_stream_that_is_never_synchronized_has_no_time(self):
-        self.failed("unsynchronized", "orchestration.subscribeShell took over 2 s")
+        reason = f"orchestration.subscribeShell took over {SHORT} s"
+        self.failed("unsynchronized", reason, deadline=SHORT)
 
     def test_a_stream_the_server_ends_has_no_time(self):
         self.failed("refuses", "ended before it was synchronized")
@@ -132,7 +149,7 @@ class Driver(unittest.TestCase):
         self.failed("dies", "tern-server exited with 9")
 
     def test_an_answer_without_all_there_is_has_no_time(self):
-        self.failed("forgets", "Expected 201 threads, got 200")
+        self.failed("forgets", "Expected 201 (", " threads, got 200 (")
 
     def test_stopping_the_driver_stops_the_server(self):
         driver = self.start("silent")

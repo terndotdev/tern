@@ -11,12 +11,11 @@ import { DatabaseSync } from "node:sqlite";
 
 export const FIXTURE = "crates/server/tests/fixtures/own-thread-reads.json";
 
-export const PROJECTS = 20;
+const PROJECTS = 20;
 /** How often each of the recorded threads below is there. */
 const COPIES = 50;
 /** The recording's `t-question` is left out: its turn still runs, so every start would end it. */
 const RECORDED = ["t-show", "t-command", "t-paged", "t-empty"];
-export const THREADS = COPIES * RECORDED.length + 1;
 
 export const LONG_THREAD = "t-long";
 export const LONG_TURNS = 200;
@@ -24,6 +23,7 @@ export const LONG_TURNS = 200;
  * reasoning, a to-do list, a tool call, a file change, a command, two answers and a checkpoint. */
 const LONG_SOURCE = "t-show";
 export const ROWS_A_TURN = 9;
+export const MESSAGES_A_TURN = 3;
 
 /** The project and its folder as the recording names them. */
 const PROJECT = "p-main";
@@ -210,7 +210,7 @@ export function readRecording(root) {
 }
 
 /** Fills the empty database `file`, whose tables tern-server made, with the projects' folders
- * named under `workspace`. Returns how much it holds. */
+ * named under `workspace`. */
 export function fill(file, recording, workspace) {
   const database = new DatabaseSync(file);
   try {
@@ -249,13 +249,13 @@ export function fill(file, recording, workspace) {
       )
       .run(writer.sequence);
     database.exec("COMMIT");
-    return counts(database);
   } finally {
     database.close();
   }
 }
 
-function counts(database) {
+/** How much the database holds. */
+export function counts(database) {
   const count = (table) => database.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
   return {
     projects: count("projection_projects"),

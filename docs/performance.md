@@ -86,8 +86,8 @@ These time what a client waits for from `tern-server`, from outside the program:
 | `tern-server/startup` | `ready` | from the start of the process until a client with the app's session gets an answer (`server.probe`) |
 | | `first-shell` | that client's first `subscribeShell`, until it is synchronized |
 | `tern-server/reads` | `long-thread/bounded` | `subscribeThread` as tern opens a thread: its 10 newest turns, and its questions |
-| | `long-thread/complete` | the same with every turn |
-| | `long-thread/resume` | the same from a sequence 120 events back, which the server answers with those events |
+| | `long-thread/complete` | `subscribeThread` for every turn, without the questions |
+| | `long-thread/resume` | `subscribeThread` from a sequence 120 events back, which the server answers with those events |
 | | `long-thread/history-page` | the page of 20 turns before the 10 newest, over HTTP |
 | | `shell/resume` | `subscribeShell` from a sequence 500 events back |
 
@@ -98,14 +98,15 @@ scripts/cargo-slot cargo build --release --locked -p tern-server
 node scripts/benchmark-server.mjs target/release/tern-server reads
 ```
 
-**The data.** The rows of `crates/server/tests/fixtures/own-thread-reads.json`, which the tests of the same reads load, are copied under new ids until there are 20 projects, 201 threads, 950 turns, 2,200 messages, 4,700 rows of conversation and 36,573 events, about 100 MB (`scripts/benchmark-server/dataset.mjs`). 200 of the threads are 50 copies of four recorded ones. The last, the long thread of `tern-server/reads`, repeats the turns of `t-show` to 200 turns, with 600 messages, 1,800 rows and 12,203 events. The recording's `t-question` is left out, since its turn still runs and every start would have to end it.
+**The data.** The rows of `crates/server/tests/fixtures/own-thread-reads.json`, which the tests of the same reads load, are copied under new ids until there are 20 projects, 201 threads, 950 turns, 2,200 messages and 4,700 rows of conversation, about 100 MB (`scripts/benchmark-server/dataset.mjs`). 200 of the threads are 50 copies of four recorded ones. The last, the long thread of `tern-server/reads`, repeats the turns of `t-show` to 200 turns, with 600 messages and 1,800 rows. The recording's `t-question` is left out, since its turn still runs and every start would have to end it.
 
-- Each server makes its own tables, and the rows are then loaded into them. It starts once more before anything is timed, and closes the sessions the recording left open, as after a crash. What it leaves is the data, and each measured start gets a copy of it.
-- The projects' folders do not exist, so the time of Git is in no number. Every provider is off, and nothing is fetched.
+- Each server makes its own tables, and the rows are then loaded into them, with 36,573 events. It starts once more before anything is timed, and closes the 151 sessions the recording left open, as after a crash, with an event for each. What it leaves is the data, with 36,724 events, and each measured start gets a copy of it.
+- The `counts` of a workload are read from the data after that start, so a build that leaves something else is not compared with one that does not. Those of `long-thread/bounded` have the questions that came, which a server from before [#1656](https://github.com/terndotdev/tern/pull/1656) does not send, and those of the two `resume` how many things or threads the missed events were about.
+- The projects' folders do not exist, so the time of Git is in no number. Every provider is off, and nothing is fetched. The server still asks the first `codex` on its `PATH` for its version as it starts, which here is a stand-in that exits at once.
 
 **The times.**
 
-- A time ends when the last byte of the answer is there, for a stream the frame that says `synchronized`. The answer is parsed and compared with the database after that: the ids of the rows, the threads and things the missed events were about, or how many projects and threads there are. One that differs makes the run invalid, and so does a server that exits, takes over a minute for an answer or does not stop.
+- A time ends when the last byte of the answer is there, for a stream the frame that says `synchronized`. The answer is parsed and compared with the database after that: the ids of the projects, the threads and the rows, the things the missed events were about, and how many of everything else a snapshot has. One that differs makes the run invalid, and so does a server that exits, takes over a minute for an answer or does not stop.
 - `ready` holds what the server does before it accepts a client: it reads the `PATH` of a login shell with a profile of one line (outside Windows), opens the database, reads the system's TLS roots and recovers what an earlier process left. It reads the stored projections as they are and rebuilds none from the events, so it is a start, not a replay. The file cache is warm, so it is no cold start either.
 - `tern-server/reads` asks one server again and again, so its caches are warm, while `first-shell` is the first read a server makes.
 - No turn runs. The recording's provider, `devReplay`, was upstream's and is not in `tern-server`, and the time of a turn is mostly its provider's.
@@ -177,7 +178,7 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 A benchmark never reads or writes the real tern data, credentials or anyone's own files.
 
 - Every run has a scratch `HOME`, temporary XDG directories, `TERN_KEYCHAIN=off`, and no `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. `scripts/benchmark.py` sets this for each benchmark, with the folders Windows uses (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`) and a temporary folder, and removes the scratch folder afterwards. A plain `cargo bench` does not, so set it yourself for a benchmark that starts a program or opens a profile.
-- One that needs a server or a provider uses scratch base folders and fake providers, binds servers to loopback, enforces deadlines, and stops every process it started, whether it passes or fails (the pattern in `scripts/smoke-server.mjs`). `scripts/benchmark-server/server.mjs` does so for `tern-server`, with an environment it makes itself, whose `PATH` has stand-ins for the agents before the system's own programs.
+- One that needs a server or a provider uses scratch base folders and fake providers, binds servers to loopback, enforces deadlines, and stops every process it started, whether it passes or fails (the pattern in `scripts/smoke-server.mjs`). `scripts/benchmark-server/server.mjs` does so for `tern-server`, with an environment it makes itself, whose `PATH` has stand-ins for the agents, `git` and `gh` before the system's own programs. On Windows the server also looks for agents in the folders the registry lists for the machine and the person, which no variable turns off, but only after its own `PATH`, so the stand-ins come first there too.
 - Benchmark code stays in `benches/` and `scripts/`, out of what tern ships, and adds no crate without the maintainer's approval ([Rust rules](rust.md#dependencies-and-unsafe)).
 
 ## Adding a benchmark
