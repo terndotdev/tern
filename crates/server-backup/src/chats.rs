@@ -45,7 +45,7 @@ const PAUSED: &str = "Paused by you. Resume the run to go on.";
 
 /// What the user set up in tern rather than said in a thread: the table, what tells the user
 /// which row it is, and the column. It loses its credentials as the settings do.
-const SET_UP: [(&str, &str, &str); 8] = [
+const SET_UP: [(&str, &str, &str); 9] = [
     ("projection_projects", "title", "scripts_json"),
     // What `projection_projects` was made from. The project above says what was left out.
     ("orchestration_events", "NULL", PROJECT_EVENT),
@@ -53,6 +53,7 @@ const SET_UP: [(&str, &str, &str); 8] = [
     ("workflow_triggers", "trigger_id", "tern_trigger_json"),
     ("workflow_runs", "title", "input_json"),
     ("workflow_runs", "title", DEFINITION),
+    ("workflow_runs", "title", "tern_title"),
     ("workflow_waits", "workflow", "request_json"),
     (
         APPROVED,
@@ -231,7 +232,8 @@ fn without_credentials(connection: &Connection) -> rusqlite::Result<Vec<String>>
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<rusqlite::Result<_>>()?;
         for (row, name, text) in rows {
-            let (mut at, mut value) = (column, Value::String(text));
+            let named = column.strip_prefix("tern_").unwrap_or(column);
+            let (mut at, mut value) = (named, Value::String(text));
             if column.ends_with("_json")
                 && let Some(fields) = value
                     .as_str()

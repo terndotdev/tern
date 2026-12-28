@@ -205,7 +205,8 @@ fn als() -> Computer {
             &event,
         ),
         (
-            "UPDATE workflow_runs SET input_json = ?1, tern_definition_json = ?1",
+            "UPDATE workflow_runs SET input_json = ?1, tern_definition_json = ?1, \
+             tern_title = json_extract(?1, '$.kept.definition.steps[0].command')",
             &kept,
         ),
         (
@@ -344,6 +345,7 @@ fn a_backup_holds_no_credential_and_says_what_it_left() {
         "Daily: prompt",
         "One: command",
         "Ship: kept.definition.steps.command",
+        "Ship: title",
         "deploy/1: kept.definition.steps.command",
         "nightly: scripts.command",
         "ship: scripts.command",
