@@ -1,14 +1,17 @@
 //! GPUI paints a GTK4 snapshot in each tab and forwards its input to a private
 //! Wayland seat. The GTK surface stays off the desktop on both GPUI backends.
 
+mod clipboard;
 mod display;
 mod files;
 mod input;
+mod menu;
 mod options;
 mod page;
 pub(crate) use page::PendingPage;
 mod signals;
 mod storage;
+mod zoom;
 
 use super::Shows;
 
@@ -50,6 +53,7 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
             return Some(running);
         }
         gtk::init().ok()?;
+        clipboard::init();
         let context = glib::MainContext::default();
         let running = Rc::new(());
         let users = running.clone();
@@ -118,7 +122,12 @@ impl LinuxWebView {
         }
         let state = signals::State::connect(&view, files, events);
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
-        let surface = Rc::new(page::Surface::new(view, display, damage));
+        let surface = Rc::new(page::Surface::new(view, display, damage, shows));
+        if shows == Shows::Tab {
+            menu::Menu::connect(&surface, state.clone());
+        } else {
+            surface.view.connect_context_menu(|_, _, _| true);
+        }
         let page = PendingPage::new(Rc::downgrade(&surface), invalidated);
         let _ = state.events.send(HostEvent::Ready);
         Some((
@@ -212,7 +221,7 @@ impl WebView for LinuxWebView {
 
     // The tab gives the page its room, so the zoom alone makes it the size.
     fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
-        self.surface.view.set_zoom_level(scale);
+        self.surface.set_viewport_scale(scale);
     }
 
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {
@@ -284,6 +293,9 @@ impl WebView for LinuxWebView {
         self.surface.view.execute_editing_command(match edit {
             Edit::Undo => "Undo",
             Edit::Redo => "Redo",
+            // The private GTK seat can delete text before GPUI receives it.
+            // A lost offer on Wayland would leave the user with no copy.
+            Edit::Cut if self.surface.clipboard.is_some() => return,
             Edit::Cut => "Cut",
             Edit::Copy => "Copy",
             Edit::Paste => "Paste",

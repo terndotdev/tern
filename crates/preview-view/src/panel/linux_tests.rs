@@ -30,8 +30,19 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
           onchange="document.title = 'Selected: ' + this.value">
           <option value="first">First option</option><option value="second">Second option</option>
         </select>
+        <a style="position:absolute;left:16px;top:115px;width:180px;height:36px" href="index.html#docs"
+          oncontextmenu="document.title = 'Link menu'">Read the guide</a>
+        <div style="position:absolute;left:16px;top:222px;width:180px;height:36px"
+          oncontextmenu="event.preventDefault(); document.title = 'Custom menu'">Custom</div>
+        <div style="position:absolute;left:16px;top:270px;font:16px/30px monospace"
+          onmouseup="if (event.button === 0) document.title = 'Drag ended'"
+          oncontextmenu="document.title = getSelection().toString().startsWith('Plain') ? 'Selection menu' : 'Lost selection'">Plain text to select</div>
         <div style="height:1600px"></div>
-        <script>addEventListener('scroll', () => {
+        <script>addEventListener('keydown', event => {
+          if (event.key === 'Escape' && document.title === 'Custom menu')
+            document.title = 'Custom dismissed';
+        });
+        addEventListener('scroll', () => {
           document.title = scrollY > 0 ? 'Scrolled' : 'Scroll reset';
         });</script>"#,
     )
@@ -167,6 +178,69 @@ fn webkit_page_keeps_its_state_across_resize_hide_and_restore() {
                 )
                 .await
                 .unwrap();
+                window
+                    .button(cx, MouseButton::Right, point(px(50.), px(header + 128.)))
+                    .unwrap();
+                wait_for(&window, cx, "right click the link", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Link menu")).then_some(())
+                })
+                .await
+                .unwrap();
+                wait_for(&window, cx, "show the browser menu for a link", |panel| {
+                    panel.raster.as_ref()?.0.test_menu_shown().then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
+                wait_for(&window, cx, "dismiss the browser menu", |panel| {
+                    (!panel.raster.as_ref()?.0.test_menu_shown()).then_some(())
+                })
+                .await
+                .unwrap();
+                // A cancelled contextmenu can still report the previous link.
+                window
+                    .button(cx, MouseButton::Right, point(px(50.), px(header + 233.)))
+                    .unwrap();
+                wait_for(&window, cx, "let the page handle its own menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Custom menu")
+                        && !panel.raster.as_ref()?.0.test_menu_shown())
+                    .then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
+                wait_for(&window, cx, "dismiss the page's own menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Custom dismissed")).then_some(())
+                })
+                .await
+                .unwrap();
+                let line = |x| point(px(x), px(header + 285.));
+                window
+                    .drag(cx, MouseButton::Left, line(17.), line(135.))
+                    .unwrap();
+                wait_for(&window, cx, "finish dragging across the text", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Drag ended")).then_some(())
+                })
+                .await
+                .unwrap();
+                window.button(cx, MouseButton::Right, line(45.)).unwrap();
+                wait_for(&window, cx, "keep the selection under its menu", |panel| {
+                    (panel.title_for_test().as_deref() == Some("Selection menu")
+                        && panel.raster.as_ref()?.0.test_copy_shown())
+                    .then_some(())
+                })
+                .await
+                .unwrap();
+                window.key(cx, "escape", None).unwrap();
+                window.pinch(cx, point(px(320.), px(12.)), 0.5).unwrap();
+                assert_eq!(window.zoom(cx).unwrap(), 1.);
+                let over_page = point(px(320.), px(190.));
+                window.pinch(cx, over_page, 0.5).unwrap();
+                assert_eq!(window.zoom(cx).unwrap(), 1.5);
+                window.pinch(cx, over_page, -0.5).unwrap();
+                assert_eq!(window.zoom(cx).unwrap(), 0.75);
+                window.key(cx, "ctrl-0", None).unwrap();
+                assert_eq!(window.zoom(cx).unwrap(), 1.);
                 window
                     .scroll(cx, ScrollDelta::Lines(point(0., -3.)))
                     .unwrap();
@@ -399,21 +473,76 @@ impl PreviewWindow {
             .map_err(|error| error.to_string())
     }
 
+    fn pinch(&self, cx: &mut AsyncApp, position: Point<Pixels>, delta: f32) -> Result<(), String> {
+        self.handle
+            .update(cx, |_, window, cx| {
+                for (phase, delta) in [
+                    (TouchPhase::Started, 0.),
+                    (TouchPhase::Moved, delta),
+                    (TouchPhase::Ended, 0.),
+                ] {
+                    window.dispatch_event(
+                        PlatformInput::Pinch(PinchEvent {
+                            position,
+                            phase,
+                            delta,
+                            modifiers: Modifiers::default(),
+                        }),
+                        cx,
+                    );
+                }
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    fn zoom(&self, cx: &mut AsyncApp) -> Option<f64> {
+        self.update(cx, |panel, _, _| panel.raster.as_ref()?.0.test_zoom())?
+    }
+
     fn click(&self, cx: &mut AsyncApp, position: Point<Pixels>) -> Result<(), String> {
+        self.button(cx, MouseButton::Left, position)
+    }
+
+    fn button(
+        &self,
+        cx: &mut AsyncApp,
+        button: MouseButton,
+        position: Point<Pixels>,
+    ) -> Result<(), String> {
+        self.drag(cx, button, position, position)
+    }
+
+    fn drag(
+        &self,
+        cx: &mut AsyncApp,
+        button: MouseButton,
+        from: Point<Pixels>,
+        position: Point<Pixels>,
+    ) -> Result<(), String> {
         self.handle
             .update(cx, |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
+                        button,
+                        position: from,
                         click_count: 1,
                         ..MouseDownEvent::default()
                     }),
                     cx,
                 );
+                if from != position {
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position,
+                            pressed_button: Some(button),
+                            ..MouseMoveEvent::default()
+                        }),
+                        cx,
+                    );
+                }
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
+                        button,
                         position,
                         click_count: 1,
                         ..MouseUpEvent::default()

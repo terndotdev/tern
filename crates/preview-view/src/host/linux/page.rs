@@ -13,9 +13,12 @@ use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
 
+use super::Shows;
 use super::display::{Command, Display};
 use super::input;
+use super::menu::Menu;
 use super::options::Options;
+use super::zoom::Zoom;
 
 /// The longest side a page is drawn at.
 pub(crate) const MAX_SIZE: i32 = 4096;
@@ -24,6 +27,9 @@ pub(super) struct Surface {
     pub view: webkit6::WebView,
     window: gtk::Window,
     paintable: gtk::WidgetPaintable,
+    pub(super) menu: Menu,
+    pub(super) clipboard: Option<gtk::gdk::Clipboard>,
+    pub(super) zoom: Option<Zoom>,
     pub options: Rc<Options>,
     pub display: Display,
     damage: Sender<()>,
@@ -39,7 +45,7 @@ pub(super) struct Surface {
 }
 
 impl Surface {
-    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>) -> Self {
+    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>, shows: Shows) -> Self {
         let overlay = gtk::Overlay::builder().child(&view).build();
         let options = Options::new(&overlay, &view);
         let window = gtk::Window::builder()
@@ -60,6 +66,11 @@ impl Surface {
             view,
             window,
             paintable,
+            menu: Menu::default(),
+            clipboard: (shows == Shows::Tab)
+                .then(super::clipboard::for_tab)
+                .flatten(),
+            zoom: (shows == Shows::Tab).then(Zoom::default),
             options,
             display,
             damage,
@@ -82,6 +93,16 @@ impl Surface {
         }
     }
 
+    pub(super) fn redraw(&self) {
+        let _ = self.damage.try_send(());
+    }
+
+    pub(super) fn set_viewport_scale(&self, scale: f64) {
+        use webkit6::prelude::WebViewExt as _;
+        let scale = self.zoom.as_ref().map_or(scale, |zoom| zoom.fit(scale));
+        self.view.set_zoom_level(scale);
+    }
+
     fn set_scale(&self, scale: f32) {
         if self.scale.replace(scale) != scale {
             let _ = self.damage.try_send(());
@@ -97,18 +118,22 @@ impl Surface {
         }
     }
 
-    pub fn show(&self, shown: bool) {
+    pub fn show(self: &Rc<Self>, shown: bool) {
         self.shown.set(shown);
         self.sync_window();
     }
 
-    fn sync_window(&self) {
+    fn sync_window(self: &Rc<Self>) {
         if self.visible() {
             if !self.window.is_visible() {
                 self.window.present();
                 let _ = self.damage.try_send(());
             }
         } else if self.window.is_visible() {
+            self.menu.close();
+            if let Some(zoom) = &self.zoom {
+                zoom.pinch(TouchPhase::Ended, 0.);
+            }
             self.focus(false);
             self.window.set_visible(false);
             let _ = self.damage.try_send(());
@@ -119,8 +144,11 @@ impl Surface {
         self.shown.get() && self.window_visible.get()
     }
 
-    pub fn focus(&self, focus: bool) {
+    pub fn focus(self: &Rc<Self>, focus: bool) {
         let focus = focus && self.visible();
+        if self.clipboard.is_some() {
+            super::clipboard::focus(self, focus);
+        }
         if self.focused.replace(focus) == focus {
             return;
         }
@@ -301,7 +329,10 @@ impl PendingPage {
         let damage = cx.spawn_in(window, async move |this, cx| {
             while invalidated.recv().await.is_some() {
                 let result = this.update_in(cx, |_, window, cx| {
-                    let next = surface.upgrade().and_then(|surface| surface.image());
+                    let next = surface.upgrade().and_then(|surface| {
+                        Menu::show(&surface, window, cx);
+                        surface.image()
+                    });
                     if let Some(old) = image.replace(next) {
                         let _ = window.drop_image(old);
                     }
@@ -327,7 +358,9 @@ impl PendingPage {
             if !window.is_window_active()
                 && let Some(surface) = surface.upgrade()
             {
+                surface.menu.close();
                 surface.focus(false);
+                surface.redraw();
             }
         });
         let image = page.image.clone();
@@ -351,6 +384,26 @@ impl Page {
     #[cfg(test)]
     pub(crate) fn test_image(&self) -> Option<Arc<RenderImage>> {
         self.image.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_zoom(&self) -> Option<f64> {
+        use webkit6::prelude::WebViewExt as _;
+        Some(self.surface.upgrade()?.view.zoom_level())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_menu_shown(&self) -> bool {
+        self.surface
+            .upgrade()
+            .is_some_and(|surface| surface.menu.is_shown())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_copy_shown(&self) -> bool {
+        self.surface
+            .upgrade()
+            .is_some_and(|surface| surface.menu.offers_copy())
     }
 
     #[cfg(test)]
@@ -384,9 +437,16 @@ impl Page {
                     width: f32::from(rect.size.width),
                     height: f32::from(rect.size.height),
                 });
-                clip
+                let pinch = surface
+                    .upgrade()
+                    .filter(|surface| surface.zoom.is_some())
+                    .map(|_| window.insert_hitbox(clip, HitboxBehavior::Normal));
+                (clip, pinch)
             },
-            move |rect, clip, window, _| {
+            move |rect, (clip, pinch), window, _| {
+                if let Some(hitbox) = pinch {
+                    input::pinch(dragged.clone(), hitbox, window);
+                }
                 if let Some(image) = image.borrow().clone() {
                     let _ = window.paint_image(clip, rect, Corners::default(), image, 0, false);
                 }
@@ -396,6 +456,11 @@ impl Page {
         .size_full();
         input::element(self.surface.clone(), focus, bounds)
             .child(page)
+            .children(
+                self.surface
+                    .upgrade()
+                    .and_then(|surface| surface.menu.render()),
+            )
             .into_any_element()
     }
 }

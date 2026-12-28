@@ -95,7 +95,6 @@ impl State {
             request.deny();
             true
         });
-        view.connect_context_menu(|_, _, _| true);
         state
     }
 
@@ -159,6 +158,12 @@ impl State {
         let ticket = self.find_ticket.get().wrapping_add(1);
         self.find_ticket.set(ticket);
         ticket
+    }
+
+    /// Only links the page may follow in this view. Never put the
+    /// private file scheme on the clipboard.
+    pub(super) fn menu_link(&self, uri: &str) -> Option<(String, String)> {
+        (self.decision(uri, true) == Decision::Allow).then(|| (uri.to_owned(), self.address(uri)))
     }
 
     fn address(&self, uri: &str) -> String {
