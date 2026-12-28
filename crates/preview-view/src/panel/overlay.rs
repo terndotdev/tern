@@ -21,7 +21,7 @@ impl PreviewPanel {
     /// to close gives the native child back its input.
     pub(super) fn sync_overlay(&mut self, cx: &mut Context<Self>) {
         let mut session = self.session.borrow_mut();
-        let dialog = session.dialog_needs_picture();
+        let dialog = session.dialog_over_child();
         if dialog && !self.idle.selected {
             // A pending prompt goes with its tab. Keep its picture for
             // when the user comes back, but never leave the child on top.
@@ -37,6 +37,15 @@ impl PreviewPanel {
             }
             session.set_shown(self.shown);
             self.restore_child = self.shown && (closed || self.restore_child);
+            return;
+        }
+        // WebView2 can defer CapturePreview until a script dialog is
+        // answered. The card clips the child during layout instead. If
+        // another menu covers the card we don't know that menu's bounds.
+        if dialog && self.overlay.as_ref().is_none_or(|o| o.image.is_none()) {
+            self.restore_child = false;
+            self.overlay = Some(Overlay::default());
+            session.set_shown(self.shown);
             return;
         }
         if self.overlay.is_some() {
@@ -76,6 +85,11 @@ impl PreviewPanel {
 
     pub(super) fn restore_child_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.restore_child) {
+            // Move focus off the prompt before its input leaves the tree.
+            // Otherwise GPUI can move it to the workspace in the meantime.
+            if self.dialog_input.focus_handle(cx).is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
             // A popover can return GPUI focus only after this frame. Do
             // not take it from the address bar, another tab or another app.
             cx.on_next_frame(window, |this, window, cx| {
@@ -83,8 +97,7 @@ impl PreviewPanel {
                     && this.overlay.is_none()
                     && window.is_window_active()
                     && this.session.borrow().page_shows()
-                    && (this.focus.is_focused(window)
-                        || this.dialog_input.focus_handle(cx).is_focused(window))
+                    && this.focus.is_focused(window)
                 {
                     this.focus_page(window, cx);
                 }

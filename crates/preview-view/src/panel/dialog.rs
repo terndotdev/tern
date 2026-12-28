@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_preview::host::Frame;
 use tern_protocol::preview_automation::DialogKind;
 
 use super::PreviewPanel;
@@ -55,12 +56,27 @@ impl PreviewPanel {
             .and_then(|url| url.host_str().map(str::to_owned))
             .unwrap_or(address);
         let theme = cx.theme();
+        let radius = theme.radius_lg;
+        let session = self.session.clone();
         let card = v_flex()
             .w_full()
             .max_w(WIDTH)
             .p_4()
             .gap_3()
             .rounded(theme.radius_lg)
+            .when(self.shown && self.overlay.is_some(), |card| {
+                card.on_prepaint(move |bounds, _, _| {
+                    session.borrow_mut().clip_dialog(
+                        Frame {
+                            x: bounds.left().into(),
+                            y: bounds.top().into(),
+                            width: bounds.size.width.into(),
+                            height: bounds.size.height.into(),
+                        },
+                        radius.into(),
+                    );
+                })
+            })
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
@@ -93,7 +109,10 @@ impl PreviewPanel {
                                 .outline()
                                 .small()
                                 .label(t.dismiss)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.overlay.is_some() {
+                                        window.focus(&this.focus, cx);
+                                    }
                                     this.answer_dialog(false, None, cx);
                                 })),
                         )
@@ -103,7 +122,10 @@ impl PreviewPanel {
                             .primary()
                             .small()
                             .label(t.accept)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.overlay.is_some() {
+                                    window.focus(&this.focus, cx);
+                                }
                                 let text = this.dialog_input.read(cx).value().to_string();
                                 this.answer_dialog(true, Some(text), cx);
                             })),

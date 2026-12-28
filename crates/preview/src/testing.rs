@@ -84,6 +84,11 @@ impl WebView for FakeWebView {
         }
     }
 
+    fn clip_dialog(&mut self, card: Frame, _: f32) -> bool {
+        self.record("clip dialog".into());
+        !card.is_empty()
+    }
+
     fn set_dark(&mut self, dark: bool) {
         self.record(format!("dark {dark}"));
     }

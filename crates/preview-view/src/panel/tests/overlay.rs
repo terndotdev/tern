@@ -2,8 +2,10 @@ use super::{
     Calls, Entity, FakeWebView, HostEvent, PreviewPanel, TestAppContext, VisualTestContext, init,
     target,
 };
+use gpui_kit::Focusable as _;
 use image::ImageEncoder as _;
 use tern_preview::host::{Answer, Frame};
+use tern_protocol::preview_automation::{Dialog, DialogKind};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
 struct Child {
@@ -49,10 +51,7 @@ fn child(cx: &mut TestAppContext) -> (Child, &mut VisualTestContext) {
     )
 }
 
-#[gpui_kit::test]
-fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) {
-    use tern_protocol::preview_automation::{Dialog, DialogKind};
-    let (mut child, cx) = child(cx);
+fn prompt(child: &Child, cx: &mut VisualTestContext) {
     child.panel.update_in(cx, |panel, window, cx| {
         panel.receive(
             HostEvent::Dialog(Dialog {
@@ -65,12 +64,45 @@ fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) 
         );
     });
     cx.run_until_parked();
-    child.pictures.try_recv().unwrap().send(Ok(png())).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_prompt_returns_its_focus_before_its_input_leaves_the_window(cx: &mut TestAppContext) {
+    let (child, cx) = child(cx);
+    prompt(&child, cx);
+    child.panel.update_in(cx, |panel, window, cx| {
+        window.focus(&panel.dialog_input.focus_handle(cx), cx);
+        assert!(panel.answer_dialog(true, Some("Draft".into()), cx));
+    });
+    cx.run_until_parked();
+    child.panel.update_in(cx, |panel, window, _| {
+        assert!(panel.focus.is_focused(window));
+        assert!(panel.session.borrow().page_shows());
+    });
+}
+
+#[gpui_kit::test]
+fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) {
+    let (mut child, cx) = child(cx);
+    prompt(&child, cx);
+    assert!(child.pictures.try_recv().is_err());
+    assert!(
+        child
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call == "clip dialog")
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     cx.run_until_parked();
     child.panel.update_in(cx, |panel, _, cx| {
+        assert!(panel.session.borrow().page_shows());
         panel.set_visibility(true, true, cx);
+        assert!(!panel.session.borrow().page_shows());
         panel.set_visibility(true, false, cx);
-        assert!(panel.overlay.as_ref().unwrap().image.is_some());
+        assert!(panel.session.borrow().page_shows());
+        assert!(panel.overlay.is_some());
         assert!(child.pictures.try_recv().is_err());
         assert!(
             !child

@@ -9,7 +9,7 @@
 //! menus and dialogs show over it. A web view that sits over the window
 //! instead would cover them, so there the workspace tells the tab when
 //! something is open over it ([`PreviewPanel::set_visibility`]). A picture
-//! stands in for the child until the overlay closes.
+//! stands in for the child under a menu. A script dialog clips it instead.
 
 mod automation;
 mod chrome;

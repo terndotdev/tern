@@ -45,6 +45,7 @@ pub(super) struct WindowsWebView {
     state: Rc<State>,
     frame: Frame,
     visible: bool,
+    clip: overlay::Clip,
 }
 
 struct ParentWindow(RawWindowHandle);
@@ -219,6 +220,7 @@ impl WindowsWebView {
             state,
             frame: Frame::default(),
             visible: false,
+            clip: overlay::Clip::default(),
         })
     }
 
@@ -327,6 +329,22 @@ impl WindowsWebView {
 
     fn page(&self) -> ICoreWebView2 {
         self.native().raw().webview()
+    }
+
+    fn yield_input(&self, covered: bool) {
+        if self.state.covered.replace(covered) == covered {
+            return;
+        }
+        let child = self.native().raw();
+        if covered {
+            let _ = child.focus_parent();
+        }
+        // SAFETY: Wry owns this child HWND on the calling UI thread.
+        // The return value describes its previous disabled state.
+        unsafe {
+            let _ =
+                windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(child.hwnd(), !covered);
+        }
     }
 
     fn script(
@@ -591,22 +609,17 @@ impl WebView for WindowsWebView {
     }
 
     fn cover(&mut self, picture: Option<Answer<Vec<u8>>>) {
-        self.state.covered.set(picture.is_some());
-        let child = self.native().raw();
-        if picture.is_some() {
-            let _ = child.focus_parent();
-        }
-        // SAFETY: Wry owns this child HWND on the calling UI thread.
-        // Ignore the return value, which is the previous disabled state.
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
-                child.hwnd(),
-                picture.is_none(),
-            );
-        }
+        self.clip.clear(self.native().raw().hwnd());
+        self.yield_input(picture.is_some());
         if let Some(answer) = picture {
             overlay::capture(&self.page(), answer);
         }
+    }
+
+    fn clip_dialog(&mut self, card: Frame, radius: f32) -> bool {
+        self.yield_input(true);
+        self.clip
+            .apply(self.native().raw().hwnd(), self.frame, card, radius)
     }
 
     // WebView2's preferred color scheme belongs to the shared profile.
