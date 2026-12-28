@@ -1,5 +1,5 @@
-//! Keep a child visible around a script dialog. For a menu whose bounds
-//! the tab does not know, capture only the WebView2 viewport.
+//! Keep a child visible around a script dialog and any menu above it.
+//! For a menu alone, capture only the WebView2 viewport.
 
 use std::cell::Cell;
 
@@ -19,7 +19,16 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 /// The region belongs to the Wry child, in device pixels. Do not replace
 /// it on each blink of the prompt's caret.
 #[derive(Default)]
-pub(super) struct Clip(Cell<Option<[i32; 7]>>);
+pub(super) struct Clip(Cell<Option<Region>>);
+
+#[derive(Clone, Copy, PartialEq)]
+struct Region {
+    width: i32,
+    height: i32,
+    card: [i32; 4],
+    menu: Option<[i32; 4]>,
+    diameter: i32,
+}
 
 impl Clip {
     pub(super) fn clear(&self, hwnd: HWND) {
@@ -29,7 +38,14 @@ impl Clip {
         }
     }
 
-    pub(super) fn apply(&self, hwnd: HWND, page: Frame, card: Frame, radius: f32) -> bool {
+    pub(super) fn apply(
+        &self,
+        hwnd: HWND,
+        page: Frame,
+        card: Frame,
+        radius: f32,
+        menu: Option<Frame>,
+    ) -> bool {
         // SAFETY: Wry owns this live child on the calling UI thread.
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         if dpi == 0 || card.is_empty() {
@@ -37,32 +53,49 @@ impl Clip {
         }
         // Wry rounds the origin and size independently at fractional DPI.
         let px = |value: f32| (f64::from(value) * f64::from(dpi) / 96.).round() as i32;
-        let region = [
-            px(page.width),
-            px(page.height),
-            px(card.x) - px(page.x),
-            px(card.y) - px(page.y),
-            px(card.x + card.width) - px(page.x),
-            px(card.y + card.height) - px(page.y),
-            px(2. * radius),
-        ];
+        let rect = |bounds: Frame| {
+            [
+                px(bounds.x) - px(page.x),
+                px(bounds.y) - px(page.y),
+                px(bounds.x + bounds.width) - px(page.x),
+                px(bounds.y + bounds.height) - px(page.y),
+            ]
+        };
+        let region = Region {
+            width: px(page.width),
+            height: px(page.height),
+            card: rect(card),
+            menu: menu.map(rect),
+            diameter: px(2. * radius),
+        };
         if self.0.get() == Some(region) {
             return true;
         }
-        let [width, height, left, top, right, bottom, diameter] = region;
-        // SAFETY: Both regions are ours until SetWindowRgn succeeds, when
-        // Windows takes the difference. The card is always ours to free.
+        // SAFETY: Windows takes the result only if SetWindowRgn succeeds.
+        // The temporary regions are always ours to free.
         unsafe {
-            let visible = CreateRectRgn(0, 0, width, height);
+            let visible = CreateRectRgn(0, 0, region.width, region.height);
             if visible.is_invalid() {
                 return false;
             }
-            let hole = CreateRoundRectRgn(left, top, right + 1, bottom + 1, diameter, diameter);
-            let ready = !hole.is_invalid()
-                && CombineRgn(Some(visible), Some(visible), Some(hole), RGN_DIFF) != RGN_ERROR;
-            if !hole.is_invalid() {
-                let _ = DeleteObject(hole.into());
-            }
+            let ready = std::iter::once(region.card).chain(region.menu).all(
+                |[left, top, right, bottom]| {
+                    let hole = CreateRoundRectRgn(
+                        left,
+                        top,
+                        right + 1,
+                        bottom + 1,
+                        region.diameter,
+                        region.diameter,
+                    );
+                    if hole.is_invalid() {
+                        return false;
+                    }
+                    let result = CombineRgn(Some(visible), Some(visible), Some(hole), RGN_DIFF);
+                    let _ = DeleteObject(hole.into());
+                    result != RGN_ERROR
+                },
+            );
             if !ready || SetWindowRgn(hwnd, Some(visible), true) == 0 {
                 let _ = DeleteObject(visible.into());
                 return false;

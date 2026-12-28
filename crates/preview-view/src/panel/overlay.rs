@@ -2,16 +2,29 @@
 //! the window at once, but only put the child away after its picture has
 //! been drawn underneath it. Closing the overlay drops the pending capture.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, Focusable as _, RenderImage, Task, Window};
+use gpui_kit::{
+    AppContext as _, Bounds, Context, Focusable as _, HitboxId, Pixels, RenderImage, Task, Window,
+};
 use tokio::sync::oneshot;
 
 use super::PreviewPanel;
 
+/// Layout visits the page, the dialog and then the deferred popup.
+/// Only the last prepaint's hitbox belongs to the rendered frame.
+#[derive(Default)]
+pub(super) struct Clipping {
+    pub(super) page: Cell<Bounds<Pixels>>,
+    pub(super) probe: Cell<Option<HitboxId>>,
+}
+
 #[derive(Default)]
 pub(super) struct Overlay {
+    pub(super) clipping: Option<Rc<Clipping>>,
     taking: Option<Task<()>>,
     pub(super) image: Option<Arc<RenderImage>>,
 }
@@ -40,15 +53,19 @@ impl PreviewPanel {
             return;
         }
         // WebView2 can defer CapturePreview until a script dialog is
-        // answered. The card clips the child during layout instead. If
-        // another menu covers the card we don't know that menu's bounds.
+        // answered. Clip the child around the card and any menu above it.
         if dialog && self.overlay.as_ref().is_none_or(|o| o.image.is_none()) {
             self.restore_child = false;
-            self.overlay = Some(Overlay::default());
-            session.set_shown(self.shown);
+            self.overlay = Some(Overlay {
+                clipping: Some(Rc::default()),
+                ..Overlay::default()
+            });
+            session.set_shown(true);
             return;
         }
-        if self.overlay.is_some() {
+        // An agent can answer the dialog while the menu is still open.
+        // Switch from clipping to the usual menu picture in that case.
+        if self.overlay.as_ref().is_some_and(|o| o.clipping.is_none()) {
             return;
         }
         self.restore_child = false;

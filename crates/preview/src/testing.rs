@@ -84,8 +84,11 @@ impl WebView for FakeWebView {
         }
     }
 
-    fn clip_dialog(&mut self, card: Frame, _: f32) -> bool {
-        self.record("clip dialog".into());
+    fn clip_dialog(&mut self, card: Frame, _: f32, menu: Option<Frame>) -> bool {
+        self.record(match menu {
+            Some(menu) => format!("clip dialog and menu {:.0}x{:.0}", menu.width, menu.height),
+            None => "clip dialog".into(),
+        });
         !card.is_empty()
     }
 

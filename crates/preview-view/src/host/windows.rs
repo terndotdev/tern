@@ -616,10 +616,10 @@ impl WebView for WindowsWebView {
         }
     }
 
-    fn clip_dialog(&mut self, card: Frame, radius: f32) -> bool {
+    fn clip_dialog(&mut self, card: Frame, radius: f32, menu: Option<Frame>) -> bool {
         self.yield_input(true);
         self.clip
-            .apply(self.native().raw().hwnd(), self.frame, card, radius)
+            .apply(self.native().raw().hwnd(), self.frame, card, radius, menu)
     }
 
     // WebView2's preferred color scheme belongs to the shared profile.

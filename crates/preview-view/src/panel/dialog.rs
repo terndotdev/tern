@@ -58,25 +58,14 @@ impl PreviewPanel {
         let theme = cx.theme();
         let radius = theme.radius_lg;
         let session = self.session.clone();
+        let nested = !self.shown;
+        let clipping = self.overlay.as_ref().and_then(|o| o.clipping.clone());
         let card = v_flex()
             .w_full()
             .max_w(WIDTH)
             .p_4()
             .gap_3()
             .rounded(theme.radius_lg)
-            .when(self.shown && self.overlay.is_some(), |card| {
-                card.on_prepaint(move |bounds, _, _| {
-                    session.borrow_mut().clip_dialog(
-                        Frame {
-                            x: bounds.left().into(),
-                            y: bounds.top().into(),
-                            width: bounds.size.width.into(),
-                            height: bounds.size.height.into(),
-                        },
-                        radius.into(),
-                    );
-                })
-            })
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
@@ -130,7 +119,33 @@ impl PreviewPanel {
                                 this.answer_dialog(true, Some(text), cx);
                             })),
                     ),
-            );
+            )
+            .when_some(clipping, |card, clip| {
+                card.on_prepaint(move |bounds, window, _| {
+                    let card = frame(bounds);
+                    if !nested {
+                        session.borrow_mut().clip_dialog(card, radius.into(), None);
+                        return;
+                    }
+                    // Popups are placed after the panel. A non-blocking hitbox
+                    // above the card sees only what those popups cover.
+                    let page = clip.page.get().intersect(&window.content_mask().bounds);
+                    let probe = window.insert_hitbox(page, HitboxBehavior::Normal);
+                    clip.probe.set(Some(probe.id));
+                    let current = std::rc::Rc::downgrade(&clip);
+                    window.on_next_frame(move |window, _| {
+                        if let Some(clip) = current.upgrade()
+                            && clip.probe.get() == Some(probe.id)
+                            && session.borrow().page_shows()
+                        {
+                            let menu = menu_bounds(page, |p| !probe.is_hovered_at(p, window));
+                            session
+                                .borrow_mut()
+                                .clip_dialog(card, radius.into(), menu.map(frame));
+                        }
+                    });
+                })
+            });
         let place = h_flex().justify_center().p_3();
         Some(
             place
@@ -162,4 +177,53 @@ impl PreviewPanel {
         cx.notify();
         answered
     }
+}
+
+fn frame(bounds: Bounds<Pixels>) -> Frame {
+    Frame {
+        x: bounds.left().into(),
+        y: bounds.top().into(),
+        width: bounds.size.width.into(),
+        height: bounds.size.height.into(),
+    }
+}
+
+/// A popup blocks the pointer across its whole rectangle. Look for one
+/// point inside it, including along the edges where only a sliver of the
+/// popup may cross the page. Then bisect each axis to find its four sides.
+pub(super) fn menu_bounds(
+    page: Bounds<Pixels>,
+    covered: impl Fn(Point<Pixels>) -> bool,
+) -> Option<Bounds<Pixels>> {
+    if page.is_empty() {
+        return None;
+    }
+    let samples = |start: Pixels, end: Pixels, stride: f32| {
+        let steps = (f32::from(end - start) / stride).ceil() as usize;
+        (0..=steps).map(move |i| (start + px(i as f32 * stride)).min(end - px(0.01)))
+    };
+    let mut points = samples(page.top(), page.bottom(), 24.)
+        .flat_map(|y| samples(page.left(), page.right(), 96.).map(move |x| point(x, y)));
+    let p = points.find(|&p| covered(p))?;
+    let edge = |mut inside: Pixels, mut outside: Pixels, hit: &dyn Fn(Pixels) -> bool| {
+        // Eighteen halvings resolve a 10,000-point window to < 0.04pt.
+        for _ in 0..18 {
+            let mid = (inside + outside) / 2.;
+            if hit(mid) {
+                inside = mid;
+            } else {
+                outside = mid;
+            }
+        }
+        (inside + outside) / 2.
+    };
+    let row = |x| covered(point(x, p.y));
+    let column = |y| covered(point(p.x, y));
+    Some(Bounds::from_corners(
+        point(edge(p.x, page.left(), &row), edge(p.y, page.top(), &column)),
+        point(
+            edge(p.x, page.right(), &row),
+            edge(p.y, page.bottom(), &column),
+        ),
+    ))
 }

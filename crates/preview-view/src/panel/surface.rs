@@ -26,6 +26,7 @@ pub(super) fn surface(panel: &PreviewPanel, cx: &Context<PreviewPanel>) -> AnyEl
         .overlay
         .as_ref()
         .and_then(|overlay| overlay.image.clone());
+    let clipping = panel.overlay.as_ref().and_then(|o| o.clipping.clone());
     let hide_child = session.borrow().page_shows();
     let panel = cx.weak_entity();
     canvas(
@@ -33,6 +34,9 @@ pub(super) fn surface(panel: &PreviewPanel, cx: &Context<PreviewPanel>) -> AnyEl
             // Only the part the window shows: a tab laid out past the
             // window's edge, as while the panel slides, keeps its page in it.
             let visible = bounds.intersect(&window.content_mask().bounds);
+            if let Some(clip) = clipping {
+                clip.page.set(visible);
+            }
             session.borrow_mut().set_frame(Some(Frame {
                 x: f32::from(visible.origin.x),
                 y: f32::from(visible.origin.y),

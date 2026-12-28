@@ -622,8 +622,11 @@ impl Session {
 
     /// Keep the viewport unchanged. If the child cannot make room, the
     /// user must still be able to answer the dialog.
-    pub fn clip_dialog(&mut self, card: Frame, radius: f32) {
-        if self.page_shows() && self.dialog_over_child() && !self.view.clip_dialog(card, radius) {
+    pub fn clip_dialog(&mut self, card: Frame, radius: f32, menu: Option<Frame>) {
+        if self.page_shows()
+            && self.dialog_over_child()
+            && !self.view.clip_dialog(card, radius, menu)
+        {
             self.set_shown(false);
         }
     }

@@ -83,6 +83,24 @@ fn a_prompt_returns_its_focus_before_its_input_leaves_the_window(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, Window, base::Popup, div, px,
+    };
+
+    struct WithMenu(Entity<PreviewPanel>);
+
+    impl Render for WithMenu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone()).child(
+                div()
+                    .absolute()
+                    .top(px(100.))
+                    .left(px(80.))
+                    .child(Popup::new("menu", div().size(px(20.))).content(div().size(px(180.)))),
+            )
+        }
+    }
+
     let (mut child, cx) = child(cx);
     prompt(&child, cx);
     assert!(child.pictures.try_recv().is_err());
@@ -99,7 +117,27 @@ fn closing_a_menu_over_a_prompt_keeps_the_page_covered(cx: &mut TestAppContext) 
     child.panel.update_in(cx, |panel, _, cx| {
         assert!(panel.session.borrow().page_shows());
         panel.set_visibility(true, true, cx);
-        assert!(!panel.session.borrow().page_shows());
+        assert!(panel.session.borrow().page_shows());
+    });
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| WithMenu(child.panel.clone()));
+    });
+    cx.run_until_parked();
+    // The popup measures its trigger before placing its surface.
+    for _ in 0..2 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    assert!(
+        child
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call == "clip dialog and menu 180x180"),
+        "{:?}",
+        child.calls.borrow()
+    );
+    child.panel.update_in(cx, |panel, _, cx| {
         panel.set_visibility(true, false, cx);
         assert!(panel.session.borrow().page_shows());
         assert!(panel.overlay.is_some());
@@ -229,4 +267,62 @@ fn a_new_document_invalidates_a_captured_page(cx: &mut TestAppContext) {
         panel.set_shown(true, cx);
         assert!(panel.session.borrow().page_shows());
     });
+}
+
+#[test]
+fn only_the_part_of_a_popup_over_the_page_needs_a_hole() {
+    use super::super::dialog::menu_bounds;
+    use gpui_kit::{Bounds, point, px, size};
+
+    let rect = |x, y, w, h| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let page = rect(261., 713., 1137., 279.);
+    for menu in [
+        rect(365.5, 682., 240., 188.),
+        rect(80., 400., 182., 320.),
+        rect(1100., 991., 310., 180.),
+        rect(511., 760., 230., 160.),
+    ] {
+        let visible = menu.intersect(&page);
+        let hole = menu_bounds(page, |p| menu.contains(&p)).unwrap();
+        for (actual, expected) in [
+            (hole.left(), visible.left()),
+            (hole.top(), visible.top()),
+            (hole.right(), visible.right()),
+            (hole.bottom(), visible.bottom()),
+        ] {
+            assert!((actual - expected).abs() < px(0.05));
+        }
+    }
+    assert!(menu_bounds(page, |_| false).is_none());
+    assert!(menu_bounds(Bounds::default(), |_| true).is_none());
+}
+
+#[gpui_kit::test]
+fn answering_a_prompt_under_a_menu_keeps_input_in_the_window(cx: &mut TestAppContext) {
+    let (mut child, cx) = child(cx);
+    prompt(&child, cx);
+    child.panel.update_in(cx, |panel, _, cx| {
+        panel.set_visibility(true, true, cx);
+    });
+    cx.run_until_parked();
+    child.panel.update_in(cx, |panel, _, cx| {
+        assert!(panel.session.borrow().page_shows());
+        assert!(child.pictures.try_recv().is_err());
+        assert!(panel.answer_dialog(false, None, cx));
+    });
+    cx.run_until_parked();
+    let picture = child.pictures.try_recv().unwrap();
+    assert!(
+        !child
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call == "cover false")
+    );
+    child.panel.update_in(cx, |panel, _, cx| {
+        panel.set_visibility(true, false, cx);
+        assert!(panel.session.borrow().page_shows());
+    });
+    cx.run_until_parked();
+    assert!(picture.is_closed());
 }
