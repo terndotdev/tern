@@ -10,7 +10,6 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
@@ -31,7 +30,7 @@ use tern_providers_interface::ModelChoice;
 use tern_providers_interface::modes;
 use tern_scheduled::schedule::{self as schedules, Kind};
 
-use crate::host::{self, ScheduledState, ScheduledTasksShown, TaskChoices};
+use crate::host::{self, ScheduledState, ScheduledTasksShown, ServerId, TaskChoices};
 use crate::pickers;
 use crate::schedule_editor::{Changed, ScheduleEditor, segmented, zone_label};
 use crate::text::t;
@@ -121,9 +120,10 @@ impl ScheduledTasksView {
         cx: &mut Context<Self>,
     ) {
         let (id, title) = (task.id.clone(), task.title.clone());
+        let server = host::active_server(cx);
         let view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (id, view, t) = (id.clone(), view.clone(), t(cx));
+            let (id, server, view, t) = (id.clone(), server.clone(), view.clone(), t(cx));
             tern_ui::surfaces::alert(alert, cx)
                 .title(t.delete_title)
                 .description((t.delete_body)(&title))
@@ -132,6 +132,9 @@ impl ScheduledTasksView {
                 .ok_variant(ButtonVariant::Danger)
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
+                    if !host::is_active(server.as_ref(), cx) {
+                        return true;
+                    }
                     let call = ScheduledTaskCall::Delete(ScheduledTaskRef { id: id.clone() });
                     let id = id.clone();
                     // The settings page outlives its dialogs.
@@ -174,6 +177,7 @@ impl ScheduledTasksView {
         let latest = host::latest_run_thread(task, cx);
         let view = cx.weak_entity();
         let menu_task = task.clone();
+        let server = host::active_server(cx);
         let menu = Button::new(SharedString::from(format!("task-menu-{}", task.id)))
             .ghost()
             .xsmall()
@@ -189,13 +193,16 @@ impl ScheduledTasksView {
                     &mut Window,
                     &mut Context<ScheduledTasksView>,
                 )| {
-                    let (view, task) = (view.clone(), menu_task.clone());
+                    let (view, task, server) = (view.clone(), menu_task.clone(), server.clone());
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        // The settings page outlives its menus.
-                        let _ = view.update(cx, |view, cx| action(view, &task, window, cx));
+                        // The menu stays open when another server becomes active.
+                        if host::is_active(server.as_ref(), cx) {
+                            // The settings page outlives its menus.
+                            let _ = view.update(cx, |view, cx| action(view, &task, window, cx));
+                        }
                     }
                 };
-                let open = latest.clone();
+                let (open, on_server) = (latest.clone(), server.clone());
                 menu.item(
                     item(st.edit, Lucide::Pencil.into())
                         .disabled(!editable)
@@ -217,7 +224,9 @@ impl ScheduledTasksView {
                     item(st.open_latest_run, IconName::ExternalLink.into())
                         .disabled(open.is_none())
                         .on_click(move |_, window, cx| {
-                            if let Some(thread) = open.clone() {
+                            if let Some(thread) = open.clone()
+                                && host::is_active(on_server.as_ref(), cx)
+                            {
                                 host::open_thread(thread, window, cx);
                             }
                         }),
@@ -444,6 +453,11 @@ enum Place {
 pub struct TaskForm {
     /// The task being edited, `None` for a new one.
     editing: Option<ScheduledTask>,
+    /// The server it is on, or is created on: the active one as the form
+    /// opened.
+    server: Option<ServerId>,
+    /// What that server offers, as it last was active.
+    choices: TaskChoices,
     name: Entity<InputState>,
     prompt: Entity<TextareaState>,
     schedule: Entity<ScheduleEditor>,
@@ -522,6 +536,8 @@ impl TaskForm {
             ),
             enabled: task.as_ref().is_none_or(|task| task.enabled),
             editing: task,
+            server: host::active_server(cx),
+            choices,
             name,
             prompt,
             schedule,
@@ -537,6 +553,11 @@ impl TaskForm {
         form
     }
 
+    /// Whether the task's server is the active one.
+    fn is_here(&self, cx: &App) -> bool {
+        host::is_active(self.server.as_ref(), cx)
+    }
+
     fn typed(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
         if let InputEvent::Change = event {
             self.changed(cx);
@@ -549,9 +570,9 @@ impl TaskForm {
     }
 
     /// Moves the task to `project`, and finds the branch its worktrees
-    /// start from.
+    /// start from, which only the task's server knows.
     fn set_project(&mut self, project: Option<ProjectId>, cx: &mut Context<Self>) {
-        if self.project == project {
+        if self.project == project || !self.is_here(cx) {
             return;
         }
         self.project = project.clone();
@@ -559,8 +580,8 @@ impl TaskForm {
         let Some(project) = project else {
             return;
         };
-        let choices = host::task_choices(cx);
-        let Some(root) = choices
+        let Some(root) = self
+            .choices
             .projects
             .iter()
             .find(|candidate| candidate.id == project)
@@ -626,7 +647,7 @@ impl TaskForm {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || !self.is_here(cx) {
             return;
         }
         let st = t(cx);
@@ -836,7 +857,10 @@ impl TaskForm {
 impl Render for TaskForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let st = t(cx);
-        let choices = host::task_choices(cx);
+        if self.is_here(cx) {
+            self.choices = host::task_choices(cx);
+        }
+        let choices = self.choices.clone();
         let section = |label: &'static str, control: AnyElement| {
             v_flex()
                 .gap_1p5()
@@ -933,21 +957,18 @@ fn open_form_dialog(form: Entity<TaskForm>, window: &mut Window, cx: &mut App) {
             .as_ref()
             .is_some_and(|task| matches!(task.schedule, Schedule::Webhook | Schedule::Other));
         let saving = state.saving;
+        let ready = !read_only && !saving;
+        let here = state.is_here(cx);
         let save = form.clone();
-        tern_ui::surfaces::dialog(dialog, title, form.clone(), cx).footer(
-            DialogFooter::new()
-                .child(tern_ui::surfaces::dialog_cancel(t.cancel))
-                .child(
-                    Button::new("save-task")
-                        .primary()
-                        .label(confirm)
-                        .loading(saving)
-                        .disabled(read_only || saving)
-                        .on_click(move |_, window, cx| {
-                            save.update(cx, |form, cx| form.save(window, cx))
-                        }),
-                ),
-        )
+        let confirm = Button::new("save-task")
+            .primary()
+            .label(confirm)
+            .loading(saving)
+            .disabled(!ready || !here)
+            .on_click(move |_, window, cx| save.update(cx, |form, cx| form.save(window, cx)));
+        let elsewhere = (ready && !here).then(|| t.server_changed.into());
+        let footer = tern_ui::surfaces::form_footer(elsewhere, t.cancel, confirm, cx);
+        tern_ui::surfaces::dialog(dialog, title, form.clone(), cx).footer(footer)
     });
 }
 
@@ -988,3 +1009,6 @@ pub fn task_state(task: &ScheduledTask, now: Timestamp, cx: &App) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

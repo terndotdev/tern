@@ -70,6 +70,7 @@ fn main() {
             let list = tern_scheduled::testing::task_list(jiff::Timestamp::now());
             cx.set_global(ScheduledTasksShown(Some(ScheduledState::Loaded(list))));
             cx.set_global(Host {
+                server: |_| None,
                 backend: |_| None,
                 task_choices,
                 default_task_model,
