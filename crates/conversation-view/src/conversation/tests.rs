@@ -223,6 +223,18 @@ fn receive(
     cursor: Option<&str>,
     cx: &mut VisualTestContext,
 ) {
+    receive_with(view, items, None, cursor, cx);
+}
+
+/// Has the server send the whole thread, with `questions`, the list of its
+/// questions, unless it is an older one.
+fn receive_with(
+    view: &Entity<View>,
+    items: Vec<Value>,
+    questions: Option<Vec<Value>>,
+    cursor: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
     let snapshot = json!({
         "kind": "snapshot", "snapshotSequence": 0,
         "projection": {
@@ -231,6 +243,7 @@ fn receive(
             "attempts": [], "runtimeRequests": [], "turnItems": [],
         },
         "historyCursor": cursor, "hasMoreHistory": cursor.is_some(),
+        "questions": questions,
     });
     view.update(cx, |view, cx| {
         let snapshot = serde_json::from_value(snapshot).unwrap();
@@ -599,6 +612,73 @@ fn rail_and_rows(count: usize, cx: &mut TestAppContext) -> (Entity<View>, &mut V
     (view, cx)
 }
 
+/// Question `n` and its answer, in a run of its own.
+fn turn(n: usize) -> [Value; 2] {
+    let mut rows = [
+        asked(2 * n, &format!("q{n}"), &format!("Question {n}")),
+        answered(2 * n + 1, &format!("a{n}"), &format!("Answer {n}")),
+    ];
+    for row in &mut rows {
+        row["item"]["runId"] = json!(format!("run-{n}"));
+    }
+    rows
+}
+
+fn turns(range: Range<usize>) -> Vec<Value> {
+    range.flat_map(turn).collect()
+}
+
+/// Question `n` as the server lists it.
+fn listed(n: usize) -> Value {
+    json!({
+        "sourceThreadId": "thread", "sourceItemId": format!("q{n}"),
+        "runId": format!("run-{n}"), "messageId": format!("q{n}"),
+        "text": format!("Question {n}"), "answer": format!("Answer {n}"),
+    })
+}
+
+/// A view of a thread of `count` questions, with those from `first` on
+/// loaded, each row 150px tall, with the list of them under the rail.
+fn whole_rail(
+    count: usize,
+    first: usize,
+    cx: &mut TestAppContext,
+) -> (Entity<View>, &mut VisualTestContext) {
+    let (view, cx) = view(Vec::new(), None, cx);
+    let list = Some((0..count).map(listed).collect());
+    receive_with(&view, turns(first..count), list, Some("c1"), cx);
+    view.update(cx, |view, cx| {
+        view.rows = Some(px(150.));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The row the reader is at and its place on screen.
+fn reading(view: &Entity<View>, cx: &mut VisualTestContext) -> (String, Pixels) {
+    view.read_with(cx, |v, cx| {
+        let c = &v.conversation;
+        let state = c.scroller.read(cx);
+        let row = state.reading_row();
+        let place = row.and_then(|row| state.item_bounds(row));
+        let id = row.and_then(|row| c.rows.get(row));
+        (
+            id.map_or("nothing".into(), |row| row.id().to_string()),
+            place.map_or(px(0.), |bounds| bounds.top()),
+        )
+    })
+}
+
+fn click_mark(mark: usize, cx: &mut VisualTestContext) {
+    let position = marks(cx)[mark].center();
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_click(position, Default::default());
+    cx.run_until_parked();
+}
+
 /// The marks as painted, from the top.
 fn marks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
     cx.run_until_parked();
@@ -716,4 +796,255 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
         cx.simulate_resize(size(px(window), px(400.)));
         assert_eq!(marks(cx).len(), count);
     }
+}
+
+/// Which marks are lit, by their color, from the first to the last.
+fn lit(cx: &mut VisualTestContext) -> (usize, usize) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let foreground = gpui_kit::component::ActiveTheme::theme(cx).foreground;
+        let mut quads: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.bounds.size.height.as_f32() == 2. * window.scale_factor())
+            .map(|quad| (quad.bounds.origin.y, quad.background))
+            .collect();
+        quads.dedup();
+        let is_lit = |quad: &(_, _)| quad.1 == foreground.into();
+        let first = quads.iter().position(is_lit).unwrap();
+        (first, quads.iter().rposition(is_lit).unwrap())
+    })
+}
+
+#[gpui_kit::test]
+fn every_question_has_its_mark_from_the_start_and_a_page_moves_none(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(30, 22, cx);
+    let at_first = marks(cx);
+    assert_eq!(at_first.len(), 30);
+    assert_eq!(lit(cx), (28, 29));
+    // The reader goes to the first row loaded and the pages before it land.
+    let scroller = view.read_with(cx, |v, _| v.conversation.scroller.clone());
+    scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
+    view.update(cx, |_, cx| cx.notify());
+    let place = lit(cx);
+    assert_eq!(place, (22, 23));
+    for (cursor, page, next) in [("c1", turns(9..22), Some("c2")), ("c2", turns(0..9), None)] {
+        view.update(cx, super::load_older);
+        older(&view, cursor, Ok((page, next)), cx);
+        assert_eq!(marks(cx), at_first);
+        assert_eq!(lit(cx), place);
+    }
+    assert_eq!(reading(&view, cx).0, "q22");
+}
+
+#[gpui_kit::test]
+fn work_whose_question_is_not_loaded_lights_the_mark_of_that_question(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(12, 8, cx);
+    // The page starts amid the turn of question 7.
+    let mut rows = turns(7..12);
+    rows.remove(0);
+    let list = Some((0..12).map(listed).collect());
+    receive_with(&view, rows, list, Some("c1"), cx);
+    let scroller = view.read_with(cx, |v, _| v.conversation.scroller.clone());
+    scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
+    view.update(cx, |_, cx| cx.notify());
+    assert_eq!(lit(cx), (7, 8));
+}
+
+#[gpui_kit::test]
+fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(6, 6, cx);
+    let long = "A long question. ".repeat(40);
+    let automation = "[Triggered by schedule task: Daily]\n\nCheck the build";
+    let scheduled = "scheduled-task-message:task:1:scheduled";
+    let link = "See [notes](tern-context://v1/file/f1) first";
+    let file = |id: &str, kind: &str, name: &str| json!({ "id": id, "type": kind, "name": name });
+    let files = json!([
+        file("1", "image", "a.png"),
+        file("2", "file", "b.txt"),
+        file("3", "file", "c.txt")
+    ]);
+    let images = json!([file("1", "image", "a.png"), file("2", "image", "b.png")]);
+    let asks = [
+        (long.as_str(), "q0", json!([]), long.trim_end()),
+        (automation, scheduled, json!([]), "Check the build"),
+        (link, "q2", json!([]), "See notes first"),
+        (" ", "q3", files, "Attached b.txt, c.txt"),
+        ("", "q4", images, "a.png"),
+    ];
+    let mut list = Vec::new();
+    let mut rows = Vec::new();
+    for (n, (text, message, attachments, _)) in asks.iter().enumerate() {
+        let mut question = listed(n);
+        question["text"] = json!(text);
+        question["messageId"] = json!(message);
+        question["attachments"] = attachments.clone();
+        question["answer"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        list.push(question);
+        let mut turn = turn(n);
+        turn[0]["item"]["text"] = json!(text);
+        turn[0]["item"]["messageId"] = json!(message);
+        turn[0]["item"]["attachments"] = attachments.clone();
+        turn[1]["item"]["text"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        rows.extend(turn);
+    }
+    // The server had no room for the text of the last.
+    list.push(json!({ "sourceThreadId": "thread", "sourceItemId": "q5" }));
+    rows.extend(turn(5));
+    let cards = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            (0..6)
+                .map(|n| super::rail::texts(&v.conversation, n))
+                .collect::<Vec<_>>()
+        })
+    };
+    receive_with(&view, turns(6..8), Some(list), Some("c1"), cx);
+    let before = cards(cx);
+    for ((_, _, _, shown), (question, answer)) in asks.iter().zip(&before) {
+        assert_eq!(
+            question.as_ref(),
+            shown.chars().take(160).collect::<String>()
+        );
+        assert_eq!(answer.as_deref(), Some("**Look** at notes"));
+    }
+    assert_eq!(before[5], ("Earlier question 6".into(), None));
+
+    view.update(cx, super::load_older);
+    older(&view, "c1", Ok((rows, None)), cx);
+    let after = cards(cx);
+    assert_eq!(after[..5], before[..5]);
+    assert_eq!(after[5].0.as_ref(), "Question 5");
+}
+
+#[gpui_kit::test]
+fn a_click_loads_the_pages_up_to_its_question_and_then_goes_there(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(30, 25, cx);
+    let place = reading(&view, cx);
+    click_mark(12, cx);
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
+    // The reader stays until the question is there.
+    assert_eq!(reading(&view, cx), place);
+    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+    older(&view, "c2", Ok((turns(5..15), Some("c3"))), cx);
+    assert_eq!(reading(&view, cx), ("q12".into(), px(0.)));
+    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+
+    // The previous arrow and the wheel go past the loaded ones as well.
+    click_mark(5, cx);
+    assert_eq!(reading(&view, cx).0, "q5");
+    let above = marks(cx)[0].top() - px(12.);
+    let arrow = point(marks(cx)[0].center().x, above);
+    cx.simulate_mouse_move(arrow, None, Default::default());
+    cx.run_until_parked();
+    cx.simulate_click(arrow, Default::default());
+    cx.run_until_parked();
+    assert_eq!(asked_for(&view, cx), ["c1", "c2", "c3"]);
+    let mark = marks(cx)[5].center();
+    cx.simulate_mouse_move(mark, None, Default::default());
+    cx.run_until_parked();
+    for preview in ["preview-q3", "preview-q2"] {
+        cx.simulate_event(ScrollEvent {
+            position: mark,
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(preview).is_some());
+    }
+    assert_eq!(reading(&view, cx).0, "q5");
+    older(&view, "c3", Ok((turns(0..5), None)), cx);
+    assert_eq!(reading(&view, cx).0, "q2");
+}
+
+#[gpui_kit::test]
+fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_question(
+    cx: &mut TestAppContext,
+) {
+    type Stop = fn(&mut View, &mut Context<View>);
+    let stops: [(&str, Stop, &str); 4] = [
+        (
+            "a scroll",
+            |view, cx| {
+                let scroller = &view.conversation.scroller;
+                scroller.update(cx, |state, cx| state.scroll_by(px(-300.), cx));
+            },
+            "a27",
+        ),
+        (
+            "a loaded question",
+            |view, cx| super::rail::jump(view, &"q26".into(), cx),
+            "q26",
+        ),
+        ("a message", |view, _| view.conversation.stay_here(), "a29"),
+        (
+            "another thread",
+            |view, cx| {
+                view.conversation.reset();
+                view.set_rows(cx);
+            },
+            "nothing",
+        ),
+    ];
+    let (view, cx) = whole_rail(30, 25, cx);
+    for (name, stop, place) in stops {
+        let list = Some((0..30).map(listed).collect());
+        receive_with(&view, turns(25..30), list, Some("c1"), cx);
+        view.update(cx, |view, cx| {
+            view.asked.clear();
+            view.conversation
+                .scroller
+                .update(cx, |state, cx| state.scroll_to_end(cx));
+        });
+        click_mark(2, cx);
+        view.update(cx, |view, cx| {
+            stop(view, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
+        assert_eq!(asked_for(&view, cx), ["c1"], "{name}");
+        assert_eq!(reading(&view, cx).0, place, "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_page_that_fails_on_the_way_shows_why_at_the_first_message(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(30, 25, cx);
+    click_mark(2, cx);
+    older(&view, "c1", Err("offline"), cx);
+    assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
+    assert!(view.read_with(cx, |v, _| v.conversation.thread.older_error().is_some()));
+    // The retry brings its page and goes no further.
+    view.update(cx, super::load_older);
+    older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
+    assert_eq!(asked_for(&view, cx), ["c1", "c1"]);
+    assert_eq!(reading(&view, cx).0, "q25");
+}
+
+#[gpui_kit::test]
+fn a_rewind_of_questions_not_loaded_takes_their_marks(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(12, 8, cx);
+    click_mark(6, cx);
+    for n in [6, 7] {
+        let run = json!({
+            "id": format!("run-{n}"), "ordinal": n, "userMessageId": format!("q{n}"),
+            "status": "rolled_back",
+        });
+        let event = json!({
+            "kind": "event", "sequence": n,
+            "event": { "type": "run.updated", "threadId": "thread", "payload": run },
+        });
+        view.update(cx, |view, cx| {
+            let event = serde_json::from_value(event).unwrap();
+            assert!(view.conversation.thread.apply(event));
+            view.set_rows(cx);
+            cx.notify();
+        });
+    }
+    assert_eq!(marks(cx).len(), 10);
+    // The one the reader was on the way to is among them.
+    older(&view, "c1", Ok((turns(3..6), Some("c2"))), cx);
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    assert_eq!(marks(cx).len(), 10);
 }

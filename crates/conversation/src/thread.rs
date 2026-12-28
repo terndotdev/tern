@@ -147,12 +147,17 @@ impl Thread {
                 projection,
                 history_cursor,
                 has_more_history,
-                ..
+                questions,
             } => {
                 self.sequence = snapshot_sequence;
-                self.projection = Some(*projection);
                 // Pages loaded before are gone with the rows they joined.
-                self.history = history::History::new(history_cursor, has_more_history);
+                self.history = history::History::new(
+                    history_cursor,
+                    has_more_history,
+                    questions.unwrap_or_default(),
+                    &projection.visible_turn_items,
+                );
+                self.projection = Some(*projection);
                 true
             }
             ThreadStreamItem::Synchronized => {
@@ -167,6 +172,7 @@ impl Thread {
                 self.sequence = sequence;
                 match &mut self.projection {
                     Some(projection) if projection.thread.id == event.thread_id => {
+                        self.history.follow(&event.change);
                         apply_change(projection, event.change)
                     }
                     _ => false,

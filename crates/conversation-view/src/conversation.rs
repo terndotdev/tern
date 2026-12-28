@@ -162,6 +162,7 @@ impl Conversation {
     pub fn reset(&mut self) {
         self.thread = Thread::default();
         self.rail.dismiss();
+        self.rail.stay();
         self.closed = None;
         self.retrying = None;
         self.expanded = Rc::default();
@@ -340,8 +341,9 @@ impl Conversation {
         )
         .into();
         let relayout = relayout(&self.rows, &rows);
-        if relayout.spliced.is_some() {
-            self.rail.read(&rows);
+        let older = self.thread.older_questions();
+        if relayout.spliced.is_some() || !self.rail.follows(older) {
+            self.rail.read(older, &rows);
         }
         self.rows = rows;
         self.texts.keep(&self.rows, cx);
@@ -387,6 +389,12 @@ impl Conversation {
             self.pause_following_tail(cx);
         }
         self.remeasure_queue(cx);
+    }
+
+    /// Stops loading the pages up to a question the reader picked on the
+    /// message rail, as for one who sent a message meanwhile.
+    pub fn stay_here(&mut self) {
+        self.rail.stay();
     }
 
     /// The status of older rows, while a page is on its way or after one
@@ -552,17 +560,20 @@ pub fn older_page<V: Host>(
             let conversation = view.conversation();
             let top = work_log::top(&conversation.entries(), conversation.work_context(working));
             if view.conversation_mut().thread.apply_older(cursor, page) {
-                let working = view.working();
-                let conversation = view.conversation_mut();
-                let reopen = work_log::keep_showing(
-                    &top,
-                    &conversation.entries(),
-                    conversation.work_context(working),
-                );
-                conversation.open_turns.extend(reopen.turns);
-                conversation.open_groups.extend(reopen.group);
+                if !top.is_empty() {
+                    let working = view.working();
+                    let conversation = view.conversation_mut();
+                    let reopen = work_log::keep_showing(
+                        &top,
+                        &conversation.entries(),
+                        conversation.work_context(working),
+                    );
+                    conversation.open_turns.extend(reopen.turns);
+                    conversation.open_groups.extend(reopen.group);
+                }
                 view.set_rows(cx);
             }
+            rail::go_on(view, cx);
             // A page that left the rows as they were tells the list nothing,
             // so the next is asked for here while they still fall short.
             // Rows that changed wait for their layout.
@@ -573,6 +584,7 @@ pub fn older_page<V: Host>(
             if view.conversation().thread.older_error().is_some() {
                 view.conversation().scroller.read(cx).cancel_drag();
             }
+            rail::go_on(view, cx);
             finding::refresh(view, cx);
         }
     }

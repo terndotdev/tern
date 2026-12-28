@@ -74,6 +74,7 @@ impl ThreadView {
         intent: Intent,
         cx: &mut Context<Self>,
     ) {
+        self.conversation.stay_here();
         let mut attachments = Vec::new();
         let mut context = Vec::new();
         {

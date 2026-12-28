@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{
-    ProjectedTurnItem, RunStatus, ThreadHistoryPage, ThreadProjection, TurnItemContent,
-    TurnItemVisibility,
+    ProjectedTurnItem, RunStatus, ThreadChange, ThreadHistoryPage, ThreadProjection,
+    ThreadQuestion, TurnItemContent, TurnItemVisibility,
 };
 
 use super::{Thread, is_shown, renumber};
@@ -28,16 +28,66 @@ pub(super) struct History {
     loading: Option<String>,
     /// Why the last page did not load.
     error: Option<String>,
+    /// The questions in the rows the server holds beyond those loaded, oldest
+    /// first. An older server does not list them.
+    questions: Vec<ThreadQuestion>,
 }
 
 impl History {
-    pub(super) fn new(cursor: Option<String>, has_more: bool) -> Self {
-        Self {
+    /// What a snapshot that shows `rows` says of the rows before them, with
+    /// `questions`, those of the whole thread.
+    pub(super) fn new(
+        cursor: Option<String>,
+        has_more: bool,
+        questions: Vec<ThreadQuestion>,
+        rows: &[ProjectedTurnItem],
+    ) -> Self {
+        let mut history = Self {
             has_more: has_more && cursor.is_some(),
             cursor,
             seen: HashSet::new(),
             loading: None,
             error: None,
+            questions,
+        };
+        history.leave_out(rows);
+        history
+    }
+
+    /// Leaves out the questions from the first in `rows` on, which are loaded
+    /// now, and all of them once no page is to come.
+    fn leave_out(&mut self, rows: &[ProjectedTurnItem]) {
+        let first = rows
+            .iter()
+            .filter(|row| matches!(row.item.content, TurnItemContent::UserMessage { .. }))
+            .find_map(|row| {
+                self.questions.iter().rposition(|question| {
+                    question.source_item_id == row.source_item_id
+                        && question.source_thread_id == row.source_thread_id
+                })
+            });
+        if let Some(first) = first {
+            self.questions.truncate(first);
+        }
+        if !self.has_more {
+            self.questions.clear();
+        }
+    }
+
+    /// Leaves out the questions that `change` takes out of the thread or
+    /// brings as a row, as [`merge_older`] goes by the live stream.
+    pub(super) fn follow(&mut self, change: &ThreadChange) {
+        match change {
+            ThreadChange::Run(run) if run.status == RunStatus::RolledBack => self
+                .questions
+                .retain(|question| question.run_id.as_ref() != Some(&run.id)),
+            ThreadChange::TurnItem(item)
+                if matches!(item.content, TurnItemContent::UserMessage { .. }) =>
+            {
+                self.questions
+                    .retain(|question| question.source_item_id != item.id);
+            }
+            _ => {}
         }
     }
 }
@@ -56,6 +106,11 @@ impl Thread {
     /// Why the last older page did not load, until the next one is asked for.
     pub fn older_error(&self) -> Option<&str> {
         self.history.error.as_deref()
+    }
+
+    /// The questions in the rows older than those loaded, oldest first.
+    pub fn older_questions(&self) -> &[ThreadQuestion] {
+        &self.history.questions
     }
 
     /// The cursor to fetch the page before the loaded rows with, and marks it
@@ -87,6 +142,7 @@ impl Thread {
                 .cursor
                 .as_ref()
                 .is_some_and(|next| !history.seen.contains(next));
+        history.leave_out(&page.items);
         match &mut self.projection {
             Some(projection) => merge_older(projection, page.items),
             None => false,
@@ -122,11 +178,11 @@ fn is_retained(content: &TurnItemContent) -> bool {
 /// Adds older rows to the conversation without repeating a row it holds or
 /// showing one the live stream has hidden since.
 fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>) -> bool {
-    let current: HashMap<Key, usize> = projection
+    let current: HashMap<(&ThreadId, &TurnItemId), usize> = projection
         .visible_turn_items
         .iter()
         .enumerate()
-        .map(|(index, row)| (key(row), index))
+        .map(|(index, row)| ((&row.source_thread_id, &row.source_item_id), index))
         .collect();
     let held: HashMap<&TurnItemId, usize> = projection
         .turn_items
@@ -138,6 +194,7 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
     let mut page = Vec::with_capacity(older.len());
     let mut new_items = Vec::new();
     let mut new_ids = HashSet::new();
+    let mut shares_rows = false;
     for mut row in older {
         let row_key = key(&row);
         if page_keys.contains(&row_key) {
@@ -145,7 +202,8 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
         }
         let own = row.visibility == TurnItemVisibility::Local
             || row.source_thread_id == projection.thread.id;
-        if let Some(&index) = current.get(&row_key) {
+        if let Some(&index) = current.get(&(&row_key.0, &row_key.1)) {
+            shares_rows = true;
             // The held row has the live stream's latest copy.
             row = projection.visible_turn_items[index].clone();
         } else if own {
@@ -177,8 +235,13 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
     if page.is_empty() {
         return false;
     }
-    let rows = std::mem::take(&mut projection.visible_turn_items);
-    projection.visible_turn_items = interleave(rows, page, &page_keys);
+    let mut rows = std::mem::take(&mut projection.visible_turn_items);
+    projection.visible_turn_items = if shares_rows {
+        interleave(rows, page, &page_keys)
+    } else {
+        page.append(&mut rows);
+        page
+    };
     renumber(&mut projection.visible_turn_items);
     // Older items go first, so streamed updates still find theirs near the end.
     if !new_items.is_empty() {

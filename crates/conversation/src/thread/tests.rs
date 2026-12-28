@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use tern_protocol::rpc::{ServerMessage, decode_frame};
 use tern_protocol::thread::TurnItemStatus;
 use tern_protocol::thread::{ProviderCapabilities, ProviderThread, ProviderTurn, TurnCapabilities};
@@ -87,8 +88,6 @@ fn provider_turn_update(
     status: &str,
     usage: Option<serde_json::Value>,
 ) {
-    use serde_json::json;
-
     let projection = projection(thread);
     let mut payload = json!({
         "id": id,
@@ -113,8 +112,6 @@ fn provider_turn_update(
 
 #[test]
 fn context_usage_survives_turn_completion_without_a_new_report() {
-    use serde_json::json;
-
     let mut thread = recorded_thread();
     provider_turn_update(
         &mut thread,
@@ -1466,4 +1463,136 @@ fn a_retry_is_not_offered_where_the_server_would_not_continue_the_run() {
     assert!(!blocked(|projection| {
         projection.thread.snoozed_until = Some("2026-12-01T09:30:00.000Z".into());
     }));
+}
+
+/// The rows of `questions`, each with its answer, in a run of its own.
+fn asked_and_answered(questions: std::ops::Range<usize>) -> Vec<ProjectedTurnItem> {
+    let row = |id: String, question: usize, answer: bool| {
+        let ordinal = 2 * question + usize::from(answer);
+        let mut item = json!({
+            "id": id, "threadId": "t", "runId": format!("run-{question}"),
+            "ordinal": ordinal, "status": "completed", "messageId": id, "text": "Words",
+        });
+        item["type"] = json!(["user_message", "assistant_message"][usize::from(answer)]);
+        item["inputIntent"] = json!("turn_start");
+        let row = json!({
+            "position": ordinal, "visibility": "local",
+            "sourceThreadId": "t", "sourceItemId": id, "item": item,
+        });
+        serde_json::from_value(row).unwrap()
+    };
+    questions
+        .flat_map(|n| {
+            [
+                row(format!("q{n}"), n, false),
+                row(format!("a{n}"), n, true),
+            ]
+        })
+        .collect()
+}
+
+/// The snapshot of a thread of `count` questions, with the rows from the
+/// answer to question `first` on.
+fn listed(count: usize, first: usize) -> ThreadStreamItem {
+    let questions: Vec<_> = (0..count)
+        .map(|n| {
+            json!({
+                "sourceThreadId": "t", "sourceItemId": format!("q{n}"), "runId": format!("run-{n}"),
+            })
+        })
+        .collect();
+    let snapshot = json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": "t" }, "runs": [], "messages": [], "attempts": [],
+            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": [],
+        },
+        "historyCursor": "c1", "hasMoreHistory": true, "questions": questions,
+    });
+    let mut snapshot = serde_json::from_value(snapshot).unwrap();
+    if let ThreadStreamItem::Snapshot { projection, .. } = &mut snapshot {
+        projection.visible_turn_items = asked_and_answered(first..count).split_off(1);
+    }
+    snapshot
+}
+
+fn older_questions(thread: &Thread) -> Vec<&str> {
+    thread
+        .older_questions()
+        .iter()
+        .map(|question| question.source_item_id.as_str())
+        .collect()
+}
+
+#[test]
+fn a_question_is_listed_until_its_row_is_loaded() {
+    let mut thread = Thread::default();
+    thread.apply(listed(9, 5));
+    // The rows start amid the turn of the last question before them.
+    assert_eq!(
+        older_questions(&thread),
+        ["q0", "q1", "q2", "q3", "q4", "q5"]
+    );
+
+    let cursor = thread.request_older().unwrap();
+    let mut rows = asked_and_answered(3..6);
+    rows.pop();
+    thread.apply_older(&cursor, page(rows, Some("c2")));
+    assert_eq!(older_questions(&thread), ["q0", "q1", "q2"]);
+    // A page can hold only the work of a long turn.
+    let cursor = thread.request_older().unwrap();
+    let answer = asked_and_answered(2..3).split_off(1);
+    thread.apply_older(&cursor, page(answer, Some("c3")));
+    assert_eq!(older_questions(&thread), ["q0", "q1", "q2"]);
+
+    // A new snapshot starts over, and one of an older server lists none.
+    let fresh = listed(11, 9);
+    thread.apply(fresh.clone());
+    assert_eq!(older_questions(&thread).len(), 10);
+    let ThreadStreamItem::Snapshot { projection, .. } = fresh else {
+        unreachable!();
+    };
+    thread.apply(ThreadStreamItem::Snapshot {
+        snapshot_sequence: 0,
+        projection,
+        history_cursor: Some("c1".into()),
+        has_more_history: true,
+        questions: None,
+    });
+    assert!(older_questions(&thread).is_empty());
+}
+
+#[test]
+fn no_question_stays_listed_once_the_last_page_is_in() {
+    let mut thread = Thread::default();
+    thread.apply(listed(9, 5));
+    let cursor = thread.request_older().unwrap();
+    // The server left the first question out of its page, as one a rewind
+    // took away meanwhile.
+    thread.apply_older(&cursor, page(asked_and_answered(1..6), None));
+    assert!(older_questions(&thread).is_empty());
+}
+
+#[test]
+fn a_listed_question_goes_with_its_run_or_when_its_row_comes_by_itself() {
+    let mut thread = Thread::default();
+    thread.apply(listed(9, 5));
+    let (_, mut run) = first_message(&recorded_thread());
+    run.id = RunId("run-4".into());
+    for (status, left) in [(RunStatus::Completed, 6), (RunStatus::RolledBack, 5)] {
+        run.status = status;
+        let sequence = thread.sequence + 1;
+        let change = ThreadChange::Run(run.clone());
+        thread.apply(event(&thread, sequence, change));
+        assert_eq!(older_questions(&thread).len(), left);
+    }
+    assert_eq!(older_questions(&thread), ["q0", "q1", "q2", "q3", "q5"]);
+
+    // The question of the turn under way changes, as a steer that was read.
+    let question = asked_and_answered(5..6).swap_remove(0).item;
+    let sequence = thread.sequence + 1;
+    let change = ThreadChange::TurnItem(Box::new(question));
+    thread.apply(event(&thread, sequence, change));
+    assert_eq!(older_questions(&thread), ["q0", "q1", "q2", "q3"]);
+    assert_eq!(row_ids(&thread)[..2], ["q5", "a5"]);
 }

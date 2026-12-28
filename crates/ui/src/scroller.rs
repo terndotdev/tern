@@ -52,6 +52,8 @@ pub struct ScrollerState {
     /// Set when the scrollbar moved the list, which the list's scroll
     /// handler does not hear of.
     scrollbar_moved: Rc<Cell<bool>>,
+    /// How many times the list was scrolled, by any means.
+    scrolls: Rc<Cell<usize>>,
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
     /// What the rows left free beside them at the last layout.
@@ -110,6 +112,7 @@ impl ScrollerState {
             falls_short: false,
             pending: None,
             scrollbar_moved: Rc::default(),
+            scrolls: Rc::default(),
             scrollbar: Rc::default(),
             row_width: px(0.),
             beside: px(0.),
@@ -167,6 +170,17 @@ impl ScrollerState {
     /// Following resumes when the list reaches its end again.
     pub fn pause_following_tail(&self) {
         self.list_state.pause_following_tail();
+    }
+
+    /// How many times the reader or the app scrolled the list so far. Rows
+    /// that come, go or change around the reader do not count, nor does a
+    /// scroll past an end.
+    pub fn scrolls(&self) -> usize {
+        self.scrolls.get()
+    }
+
+    fn scrolled(&self) {
+        self.scrolls.set(self.scrolls.get() + 1);
     }
 
     /// The row at the top of the viewport and how far into it the list is.
@@ -261,6 +275,9 @@ impl ScrollerState {
             distance: before + distance,
             to: self.logical_scroll_top(),
         });
+        if self.logical_scroll_top() != top {
+            self.scrolled();
+        }
         if distance < px(0.) {
             self.scrollbar.borrow_mut().paging.wheel();
         }
@@ -291,6 +308,7 @@ impl ScrollerState {
             item_ix: index,
             offset_in_item: px(0.),
         });
+        self.scrolled();
         cx.notify();
         true
     }
@@ -313,6 +331,7 @@ impl ScrollerState {
             offset_in_item: px(0.),
         });
         self.pending = Some((index, margin, 8));
+        self.scrolled();
         cx.notify();
     }
 
@@ -402,6 +421,7 @@ impl ScrollerState {
         self.pending = None;
         self.list_state.set_follow_mode(FollowMode::Tail);
         self.list_state.scroll_to_end();
+        self.scrolled();
         cx.notify();
     }
 
