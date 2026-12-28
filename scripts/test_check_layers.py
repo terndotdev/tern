@@ -261,9 +261,21 @@ class OldState(unittest.TestCase):
             ):
                 path.write_text("struct Workspace { state: State, stage: Stage, selected: u8 }")
                 self.assertEqual(check_layers.read_old_fields(), {"Workspace.selected"})
+
+    def test_a_struct_a_file_or_the_list_that_is_gone_says_what_to_do(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "workspace.rs")
+            with mock.patch.multiple(
+                check_layers, ROOT=folder, OLD_STRUCTS={"Workspace": "workspace.rs"}
+            ):
                 path.write_text("struct Desk { state: State }")
-                with self.assertRaises(SystemExit):
+                with self.assertRaisesRegex(SystemExit, "Say where it went"):
                     check_layers.read_old_fields()
+                path.unlink()
+                with self.assertRaisesRegex(SystemExit, "Say where it went"):
+                    check_layers.read_old_fields()
+                with self.assertRaisesRegex(SystemExit, "Bring it back"):
+                    check_layers.read_old_state()
 
 
 class Pure(unittest.TestCase):

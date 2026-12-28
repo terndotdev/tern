@@ -479,14 +479,30 @@ def read_old_fields():
     """The state still in the structs it leaves, as `Workspace.selected`."""
     fields = set()
     for name, path in OLD_STRUCTS.items():
-        with open(os.path.join(ROOT, path), encoding="utf-8") as file:
-            found = struct_fields(file.read(), name)
+        try:
+            with open(os.path.join(ROOT, path), encoding="utf-8") as file:
+                found = struct_fields(file.read(), name)
+        except FileNotFoundError:
+            found = None
         if found is None:
             sys.exit(
-                f"{path} has no `struct {name}`; say in scripts/check-layers.py where it went"
+                f"There is no `struct {name}` in {path}. Say where it went in OLD_STRUCTS in "
+                "scripts/check-layers.py"
             )
         fields |= {f"{name}.{field}" for field in found if field not in APP_FIELDS.get(name, ())}
     return fields
+
+
+def read_old_state():
+    """The fields old-state.txt names."""
+    try:
+        with open(os.path.join(ROOT, OLD_STATE), encoding="utf-8") as file:
+            return parse_old_state(file.read(), OLD_STATE)
+    except FileNotFoundError:
+        sys.exit(
+            f"{OLD_STATE} is gone. Bring it back, or once every field has moved take its check "
+            "out of scripts/check-layers.py"
+        )
 
 
 def check_old_state(fields, listed, base):
@@ -552,8 +568,7 @@ def main():
     problems += size_problems
     problems += check_pure(packages, tags)
     problems += check_state(packages)
-    with open(os.path.join(ROOT, OLD_STATE), encoding="utf-8") as file:
-        old_state = parse_old_state(file.read(), OLD_STATE)
+    old_state = read_old_state()
     problems += check_old_state(read_old_fields(), old_state, base_old_state())
     for package in packages:
         problems += check_tests(package["name"], os.path.dirname(package["manifest_path"]))
