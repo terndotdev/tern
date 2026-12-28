@@ -87,7 +87,10 @@ impl sidebar_menus::Host for Workspace {
             title: thread.title.clone().into(),
             offers: thread_menus::offers(self.shell(), thread, Timestamp::now()),
             regenerating: thread.title_regeneration.is_some()
-                || self.regenerating.iter().any(|(id, _)| id == &thread.id),
+                || self
+                    .regenerating
+                    .iter()
+                    .any(|asked| asked.thread == thread.id),
             link: ThreadLink {
                 environment: self.environment().map(str::to_owned),
                 thread: thread.id.clone(),

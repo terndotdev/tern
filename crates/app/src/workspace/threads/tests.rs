@@ -1,0 +1,147 @@
+//! A thread's title can be asked for again once the last request ended,
+//! however it did.
+
+use gpui_kit::{App, Context, TestAppContext};
+use tern_backend::{Backend, Event};
+use tern_connections::servers::ServerKey;
+use tern_core::command::{Refused, rename_thread};
+use tern_protocol::command::Command;
+use tern_protocol::ids::{CommandId, ThreadId};
+use tern_protocol::shell::{ShellStreamItem, ThreadLocation, ThreadShell, TitleRegeneration};
+use tern_sidebar_view::menus::Host as _;
+
+use crate::workspace::Workspace;
+use crate::workspace::test_support::{self, SERVER, open_window};
+
+fn run(test: &str) {
+    test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
+}
+
+fn receive(this: &mut Workspace, event: Event, cx: &mut Context<Workspace>) {
+    this.receive(&ServerKey(SERVER.into()), event, cx);
+}
+
+/// Has the server send the thread `a` as `change` leaves it, as the shell's
+/// change with `sequence`.
+fn update(
+    this: &mut Workspace,
+    sequence: u64,
+    change: impl FnOnce(&mut ThreadShell),
+    cx: &mut Context<Workspace>,
+) {
+    let mut thread = test_support::thread("a");
+    change(&mut thread);
+    let item = ShellStreamItem::ThreadUpdated {
+        sequence,
+        location: ThreadLocation::Active,
+        thread: Box::new(thread),
+    };
+    receive(this, Event::Shell(item), cx);
+}
+
+fn names(request: &CommandId) -> Option<TitleRegeneration> {
+    Some(TitleRegeneration {
+        request_id: request.clone(),
+    })
+}
+
+/// Whether the menu of the thread `a` offers a new title.
+fn offers(this: &Workspace, cx: &App) -> bool {
+    let row = &this.shell().threads[0];
+    assert_eq!(row.id.0, "a");
+    !this.thread_menu(row, cx).regenerating
+}
+
+/// Whether the window says anything, in the footer or as a notice.
+fn says(this: &Workspace) -> bool {
+    this.error.is_some() || this.notice.is_some()
+}
+
+/// Asks for a new title for the thread `a`, and gives the command that went.
+fn ask(
+    this: &mut Workspace,
+    sent: &mut impl FnMut() -> Vec<Command>,
+    cx: &mut Context<Workspace>,
+) -> (CommandId, Command) {
+    assert!(offers(this, cx));
+    this.regenerate_title(ThreadId("a".into()), cx);
+    assert!(!offers(this, cx));
+    // A second click does not ask twice.
+    this.regenerate_title(ThreadId("a".into()), cx);
+    let [command] = sent().try_into().expect("one request goes");
+    let Command::ThreadRegenerateTitle { command_id, .. } = &command else {
+        panic!("expected a title request, got {command:?}");
+    };
+    (command_id.clone(), command)
+}
+
+#[test]
+fn a_refused_title_request_can_be_made_again() {
+    run("refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn refused_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (backend, mut sent) = Backend::record_dispatches();
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.servers.active_mut().unwrap().backend = backend;
+            let (request, command) = ask(this, &mut sent, cx);
+
+            let rename = rename_thread(ThreadId("a".into()), "a", "Mine").unwrap();
+            let refused = Refused::of(&rename);
+            receive(this, Event::CommandFailed(refused, "no".into()), cx);
+            assert!(!offers(this, cx), "another command was refused");
+            this.error = None;
+
+            let refused = Refused::of(&command);
+            receive(this, Event::CommandFailed(refused, "no".into()), cx);
+            assert!(this.error.is_some());
+            assert!(offers(this, cx));
+
+            // The server took it all the same, and its answer was lost with
+            // the connection.
+            update(this, 1, |row| row.title_regeneration = names(&request), cx);
+            assert!(!offers(this, cx));
+            update(this, 2, |row| row.title = "New".into(), cx);
+            ask(this, &mut sent, cx);
+        });
+    });
+}
+
+#[test]
+fn a_rename_that_replaces_a_title_request_ends_it_without_a_word() {
+    run("renamed_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn renamed_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (backend, mut sent) = Backend::record_dispatches();
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            this.servers.active_mut().unwrap().backend = backend;
+
+            let (request, _) = ask(this, &mut sent, cx);
+            receive(this, Event::RegenerationTaken(request.clone(), 2), cx);
+            update(this, 1, |row| row.title = "Before".into(), cx);
+            assert!(!offers(this, cx), "the row is from before the request");
+            update(this, 2, |row| row.title_regeneration = names(&request), cx);
+            assert!(!offers(this, cx));
+            update(this, 3, |row| row.title = "Mine".into(), cx);
+            assert!(!says(this));
+
+            // The rename's row comes before the answer, and none that names
+            // the request, as when the server sends only the latest row.
+            let (request, _) = ask(this, &mut sent, cx);
+            update(this, 5, |row| row.title = "Mine again".into(), cx);
+            assert!(!offers(this, cx), "the server has not answered yet");
+            receive(this, Event::RegenerationTaken(request, 4), cx);
+            assert!(offers(this, cx));
+            assert!(!says(this));
+        });
+    });
+}
