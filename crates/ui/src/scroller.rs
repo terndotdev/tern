@@ -270,11 +270,14 @@ impl ScrollerState {
     /// Scrolls by the wheel's `delta` from `from`, where the reader was before
     /// the list took the same event. The list counts from the number its top
     /// row had at the last layout, which is another row's once rows came or
-    /// went, so the reader would jump there.
+    /// went, so the reader would jump there. A row that
+    /// [`Self::scroll_to_item_below`] brings into view gets there first.
     fn wheel(&mut self, from: ListOffset, delta: Pixels, cx: &mut Context<Self>) {
         if self.wheeled.take() && !self.is_following_tail() {
             self.list_state.scroll_to(from);
-            self.scroll_by(-delta, cx);
+            if self.pending.is_none() {
+                self.scroll_by(-delta, cx);
+            }
         }
     }
 
@@ -696,6 +699,7 @@ mod tests {
         beside: Pixels,
         hint: Option<Pixels>,
         painted_bottoms: Rc<RefCell<Vec<(usize, Pixels)>>>,
+        rendered: Rc<RefCell<Vec<usize>>>,
     }
 
     impl Render for Rows {
@@ -703,7 +707,9 @@ mod tests {
             let height = self.height;
             let reply = self.reply;
             let painted_bottoms = self.painted_bottoms.clone();
+            let rendered = self.rendered.clone();
             let list = Scroller::new("rows", self.state.clone(), move |index, _, _| {
+                rendered.borrow_mut().push(index);
                 let painted_bottoms = painted_bottoms.clone();
                 div()
                     .h(if index == 90 { reply } else { height })
@@ -739,6 +745,7 @@ mod tests {
             beside: px(0.),
             hint: None,
             painted_bottoms: Rc::default(),
+            rendered: Rc::default(),
         });
         cx.simulate_resize(size(px(600.), px(400.)));
         cx.run_until_parked();
@@ -794,16 +801,71 @@ mod tests {
         }
     }
 
+    /// A trackpad's scroll over the rows, up when `distance` is positive.
+    fn wheel(distance: f32) -> gpui_kit::PlatformInput {
+        gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
+            position: point(px(300.), px(200.)),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(distance))),
+            ..Default::default()
+        })
+    }
+
+    // Counting a wheel again must not cost a frame any more rows.
+    #[gpui_kit::test]
+    fn an_ordinary_scroll_renders_the_rows_in_view_once(cx: &mut TestAppContext) {
+        let (rows, cx) = list(80, cx);
+        let state = state(&rows, cx);
+        let rendered = rows.read_with(cx, |rows, _| rows.rendered.clone());
+        for (start, distance) in [(60, 30.), (10, -30.)] {
+            state.update(cx, |state, cx| state.scroll_to_item(start, cx));
+            cx.run_until_parked();
+            for _ in 0..40 {
+                rendered.borrow_mut().clear();
+                cx.update(|window, cx| window.dispatch_event(wheel(distance), cx));
+                cx.run_until_parked();
+                let top = state.read_with(cx, |state, _| state.logical_scroll_top().item_ix);
+                let mut rows = rendered.take();
+                rows.sort();
+                // The 400px in view, and the row the overdraw reached.
+                let ahead = rows.iter().filter(|row| !(top..=top + 4).contains(row));
+                assert!(ahead.count() <= 1, "{rows:?} from {top}");
+                let count = rows.len();
+                rows.dedup();
+                assert_eq!(rows.len(), count, "each once");
+            }
+        }
+    }
+
+    // Find brings a match into view while a flick's last events still come.
+    #[gpui_kit::test]
+    fn a_wheel_does_not_keep_a_row_from_its_place_below_the_top(cx: &mut TestAppContext) {
+        for landed in [0, 20] {
+            for distance in [60., -60.] {
+                let (rows, cx) = list(80, cx);
+                let state = state(&rows, cx);
+                rows.update(cx, |rows, _| rows.height = px(700.));
+                cx.update(|window, cx| {
+                    state.update(cx, |state, cx| {
+                        state.scroll_to_item_below(40, px(96.), cx);
+                        state.splice(0..0, landed, cx);
+                    });
+                    window.dispatch_event(wheel(distance), cx);
+                });
+                cx.run_until_parked();
+                rows.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+                state.read_with(cx, |state, _| {
+                    assert!(!state.is_positioning());
+                    let place = state.item_bounds(40 + landed).unwrap().top();
+                    assert_eq!(place - state.viewport().top(), px(96.), "{distance}");
+                });
+            }
+        }
+    }
+
     // Input that comes after rows changed and before the list is laid out.
     #[gpui_kit::test]
     fn a_scroll_after_rows_changed_goes_on_from_the_readers_row(cx: &mut TestAppContext) {
-        let up = |distance| {
-            gpui_kit::PlatformInput::Scroll(gpui_kit::ScrollEvent {
-                position: point(px(300.), px(200.)),
-                delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(distance))),
-                ..Default::default()
-            })
-        };
         // The reader is 70px into the row at 30, out of 60.
         for (changed, count, row) in [
             // An older page, a turn that opens and one that folds above the
@@ -830,7 +892,7 @@ mod tests {
                     for _ in 0..2 {
                         match input {
                             "wheel" => {
-                                window.dispatch_event(up(20.), cx);
+                                window.dispatch_event(wheel(20.), cx);
                             }
                             "scrollbar" => {
                                 handle.set_offset(handle.offset() + point(px(0.), px(20.)))
