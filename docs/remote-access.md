@@ -1,10 +1,10 @@
 # Remote access
 
-How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. No route is decided to ship, and the helper, settings and screens below do not exist yet.
+How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the helper, settings and screens below do not exist yet.
 
-Every claim is one of three:
+Every claim is one of three, apart from what the maintainer **decided**, which [the next section](#where-things-stand) lists:
 
-- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked. Tailscale's source is read at v1.106.8 and its pages on 2026-12-28.
+- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked. Tailscale's source is read at v1.106.8 and every page on 2026-12-28 or 29.
 - **Hypothesis.** Likely, but nothing may rest on it until a test shows it.
 - **Proposal.** What this page suggests. Nobody has agreed to it yet.
 
@@ -18,18 +18,22 @@ Every claim is one of three:
 - On a phone, at least one route needs only the PWA.
 - Only the remote listener (`--listen-remote`) is ever put behind a route. The administration listener (`--listen`) never is.
 
-**Not decided:**
+**Decided by the maintainer on 2026-12-29:**
 
-- Which of the routes ships, if any.
-- Whether the Go helper comes in. It is a new dependency, which is agreed on before it lands ([Rust rules](rust.md#dependencies-and-unsafe)).
-- The [questions for the maintainer](#questions-for-the-maintainer) at the end.
+- **The direction:** Funnel opens only while a device is being added, to hand over the PWA. The PWA then moves to the tailnet and Funnel closes. This says what to prove first, not what ships: it has to pass [every stage](#proving-it).
+- A public address may ship, off by default, and only after a device can be revoked.
+- Someone who uses tern for work may need a paid Tailscale plan. tern says so before they sign in.
+- The tailnet through the Tailscale app stays a baseline to measure against, not a mode of tern's.
+- A choice to keep the computer awake while remote access is on, off by default.
+
+**Not decided:** whether any route ships, the direction included, whether the Go helper comes in, and whether the PWA may come from an outside host. [The questions](#questions-for-the-maintainer) say when each is settled.
 
 ### What the phone requirement changes in #1168
 
 #1168 has two modes: tailnet only, the default, and a public address as an extra.
 
-- **Tailnet only** needs the Tailscale app on the phone, so it cannot be the route a phone relies on. Here it is the baseline the other two are measured against. Whether it also ships is open.
-- **The public address** was the extra. It is now the only route to a phone whose parts all exist today, so its proof decides the most. It still stays off until the user turns it on.
+- **Tailnet only** needs the Tailscale app on the phone, so it cannot be the route a phone relies on. It is the baseline the other two are measured against.
+- **The public address** was the extra. It is now the only route to a phone whose parts all exist today, so its proof decides the most. The direction needs it too, for the minutes it takes to add a device.
 - **A third route** joins them: the PWA itself becomes a device of the tailnet, so nothing is public.
 - #1168 says macOS and Linux first. All three systems ship in every release now ([Releases](release.md#platform-contract)), so each stage below covers all three.
 
@@ -67,7 +71,7 @@ flowchart LR
 | Who can reach the address | Devices of the user's tailnet | Anyone | Devices of the user's tailnet |
 | What guards the server | The tailnet, then tern's pairing | tern's pairing alone | The tailnet, then tern's pairing |
 | Path | [Direct if it can, else a relay][connection-types] | Always a Funnel relay | Always a DERP relay |
-| Where the PWA comes from | The server | The server | Somewhere else, before the tailnet is reachable |
+| Where the PWA comes from | The server | The server | The server, over Funnel, in the direction |
 | New in the web client | Nothing | Nothing | A transport of its own |
 | Another computer with tern (hypothesis) | Needs the helper to dial out as well | Nothing more, `wss://` works since #1470 | As route 1 |
 | Meets the phone requirement | No | If proven | If proven |
@@ -83,7 +87,7 @@ On the desktop there is one helper with two ways to connect, tailnet and Funnel.
 	- It needs MagicDNS, HTTPS certificates and a `funnel` attribute in the tailnet's policy.
 	- A new name can take up to 10 minutes to appear in public DNS.
 	- The relay passes TLS through and cannot read it. TLS ends on the user's computer.
-- **Confirmed** ([pricing][pricing]): the free Personal plan is for non-commercial use only. Someone who uses tern for paid work would need a paid Tailscale plan, for all three routes. **Proposal:** tern says so before they sign in.
+- **Confirmed** ([pricing][pricing]): the free Personal plan is for non-commercial use only. Someone who uses tern for paid work would need a paid Tailscale plan, for all three routes. tern says so before they sign in (decided).
 - **Confirmed, as open reports that nobody here has reproduced:** a public path stuck at 20 to 40 KB/s while the private one was fast ([#22486][ts-22486]), and a public name that some DNS servers answered as missing ([#20892][ts-20892]).
 - **Hypothesis:** the user can approve HTTPS and Funnel on a page tern opens, without the CLI. `tsnet` refuses to listen until both are on ([`NodeCanFunnel`][src-can-funnel]), and [`QueryFeature`][src-query-feature] returns the page to visit. Only an owner, admin or network admin of the tailnet can change its policy.
 
@@ -91,32 +95,77 @@ On the desktop there is one helper with two ways to connect, tailnet and Funnel.
 
 Tailscale publishes its client as WebAssembly, [`@tailscale/connect`][npm-connect]. Its own [SSH console][ssh-console] runs that way in a browser.
 
-- **Confirmed: it cannot carry tern's connection as it is.** A page gets `run`, `login`, `logout`, `ssh` and `fetch(url)` ([source][src-wasm]). `fetch` is a GET without headers that returns text. There is no WebSocket, no POST and no way to open a connection. The latest package on npm, 1.107.198 of 2026-12-11, has the same five.
+- **Confirmed: it cannot carry tern's connection as it is.** A page gets `run`, `login`, `logout`, `ssh` and `fetch(url)` ([source][src-wasm]). `fetch` is a GET without headers that returns text only. There is no WebSocket, no POST and no way to open a connection. The latest package on npm, 1.107.198 of 2026-12-11, has the same five.
 - **Confirmed: every byte goes through a relay.** A browser has no UDP sockets, so the client sends [all peer traffic over DERP][src-no-udp].
 - **Confirmed: it joins as an ephemeral node** ([source][src-ephemeral]). Tailscale removes such a node [30 to 60 minutes after its last activity][ephemeral], so a phone put away for an evening is no longer in the tailnet.
 - **Confirmed: it uploads its log to Tailscale**, and the package has no switch for it ([source][src-wasm-log]).
-- **Confirmed: it is large.** `main.wasm` is 28.6 MB, 7.1 MB with gzip. tern's page must also loosen its policy, which today allows no WebAssembly and no connection but to its own server (`CSP` in `crates/server/src/own/web_client.rs`).
-- **Proposal:** tern builds the package itself from Tailscale's source, with a function that opens a connection, without the ephemeral flag and without the log upload. That is a second Go program to maintain, inside the web client.
+- **Confirmed: it is large.** `main.wasm` is 28.6 MB, 7.1 MB with gzip.
+- **Confirmed: tern's page policy blocks it** (`CSP` in `crates/server/src/own/web_client.rs`). `script-src` needs [`'wasm-unsafe-eval'`][csp], and `connect-src`, today the page's own server alone, needs the [control server][src-control] and the DERP relays. **Proposal:** `https://*.tailscale.com wss://*.tailscale.com`, which covers every relay in the client's built-in list. A tailnet with relays of its own does not work then, and tern says so.
+- **Proposal:** tern builds the package itself from Tailscale's source, with a function that opens a connection and carries bytes, without the ephemeral flag and without the log upload. That is a second Go program to maintain, inside the web client.
 - **Hypothesis:** a person can join by signing in. The source names a page to visit (`notifyBrowseToURL`), while the package's own types ask for an auth key.
 - **Hypothesis:** such a build runs in Safari on an iPhone and in Chrome on Android, within the memory a page may use there.
 
-**Where the first PWA comes from** is unsolved, since the phone cannot reach the server before the PWA runs:
+**Where the first PWA comes from**, since the phone cannot reach the server before the PWA runs:
 
 | Way | Kind | What it costs |
 | --- | --- | --- |
-| A static host such as GitHub Pages | Proposal | Whoever controls that host controls every phone's session. One PWA has to work with many versions of the server, while today both must speak exactly the same protocol version (`checkVersion` in `web/src/auth.ts`) |
-| A first visit over Funnel, turned off afterwards | Hypothesis | The address is public for a while. The service worker would have to keep the starting page, which it always loads from the server today (`web/sw.js`) |
-| The server's plain HTTP address on the local network | Confirmed not to work | A PWA installs from [HTTPS or localhost only][pwa-https] |
+| Over Funnel while a device is being added | The direction | The address is public for those minutes, and the phone has to keep the PWA afterwards |
+| A static host such as GitHub Pages | Only if the direction fails | Whoever controls that host controls every phone's session. One PWA has to work with many versions of the server, while today both must speak exactly the same protocol version (`checkVersion` in `web/src/auth.ts`) |
+| The server's plain HTTP address on the local network | Confirmed not to work | A PWA installs from [HTTPS or localhost only][pwa-https], also when the computer is right there |
+
+### The direction: Funnel to add a device, then the tailnet
+
+It joins routes 2 and 3, and every step of it is still to be proven:
+
+```mermaid
+sequenceDiagram
+    participant C as Computer
+    participant P as Phone
+    C->>C: "Add device" opens Funnel
+    C->>P: QR code with the address
+    P->>C: Loads the PWA over Funnel, installs and opens it
+    C->>P: One-time code, typed into the installed app
+    P->>C: Pairs over Funnel
+    P->>P: Signs in to Tailscale and joins the tailnet
+    P->>C: Connects again over the tailnet
+    C->>C: Closes Funnel
+```
+
+**What it improves.** The address answers strangers only while someone adds a device, not all day. No outside host is needed for the first page, since the server hands it over itself.
+
+**The handover:**
+
+- **Confirmed: the PWA keeps its origin**, and with it the session and what it stored, since [the address](#the-address) is the same on both. The server takes a request without an `Origin`, as a connection from WASM would send it (`same_origin` in `crates/server-auth/src/remote.rs`).
+- **Confirmed: Funnel closes alone.** `tsnet` keeps [a listener for each][src-funnel-only] on the same port. Closing one leaves the connections it already took open, so the helper has to end those itself.
+- **Confirmed: opening it again needs no new certificate** while the last one is valid, since it is [kept on disk][src-cert-store].
+- **Confirmed: on an iPhone the installed app starts empty.** Its [cookies and storage are apart from the browser's][apple-web-apps], so what was paired in Safari is not paired there. That is why the code comes after installing, and why Funnel has to stay open until the installed app has joined.
+- **Hypothesis: the first time is slow.** A new name takes up to 10 minutes to appear in public DNS. **Proposal:** the QR code shows only once a public DNS server knows the name, since a phone that asks too early may remember that there is none. Whether the name stays there while Funnel is closed is not documented.
+- **Decided: Funnel never opens by itself.** If the tailnet connection fails, the app says so and what to do. It cannot ask for Funnel, and only `Add device` on the computer opens it. So someone away from the computer has no way back in until they return to it.
+
+**Living without Funnel:**
+
+- **Confirmed: today the installed app would not start.** Its worker loads the starting page from the server every time (`web/sw.js`). Signing out, or a session that ends after 30 days, also deletes the stored scripts (`forgetShellCache` in `web/src/session.ts`). **Proposal:** the phone keeps the page, the scripts and the WASM until the app is removed. Pairing again then needs a new code but no Funnel.
+- **Confirmed: the worker itself cannot be updated through the tailnet.** The browser [fetches it on its own][sw-update], outside the page's connection, and keeps the old one when that fails. Today each build writes its version and file list into the worker (`web/vite.config.ts`). **Proposal:** a worker without a version, which reads what is current from the store. The page fetches a new build over the tailnet and stores it, as it already does over HTTPS (`web/src/pwa.ts`), before the two versions have to agree on anything else.
+- **Confirmed: the store can be deleted, all of it at once**, the session and the tailnet key with it.
+	- iOS spares installed apps [the 7-day limit][webkit-itp], but may [clear the origin used longest ago][webkit-storage] when space runs out. An app can ask to be kept, and being installed counts in its favor.
+	- Chrome decides the same request [by similar signs][chrome-persist] and rarely deletes by itself. Clearing the browser's data does.
+	- **Proposal:** the app asks to be kept. When its store is gone, the phone is added again from the computer.
+
+**Right at the computer.** A QR code holds an address and a code, not a program, so it can go straight to the tailnet only when the PWA is already installed, such as to pair again.
+
+- **Confirmed: on Android** a link to the app's address [opens the installed app][webapk].
+- **Hypothesis: on an iPhone** the camera opens the browser instead, which cannot reach the address while Funnel is closed. Apple says that [links in an email][apple-web-apps] do, in a talk mostly about web apps on the Mac, and advises a code the user types. Nothing of Apple's was found on the camera.
+- **Confirmed: an installed iPhone app may use the camera** since WebKit [closed the bug][webkit-camera] that kept it out. By an [open report][webkit-camera-ask] it asks for permission at every start. **Proposal:** typing the code comes first. A scanner inside the app would be a new dependency and can come later.
 
 ### What a person has to do
 
 #1168 aims for "turn it on, scan a QR code, use it". Every step beyond that counts against a route. **Hypothesis**, from the pages above, to be counted again in each stage:
 
-| | 1. Tailnet | 2. Funnel | 3. Tailnet from the PWA |
+| | 1. Tailnet | 2. Funnel | The direction |
 | --- | --- | --- | --- |
-| Once, on the computer | Turn it on, sign in to Tailscale, approve HTTPS | The same, and approve Funnel | As route 1 |
-| Once, on the phone | Install the Tailscale app, sign in, allow the VPN, scan, pair, install the PWA | Scan, pair, install the PWA | Open the PWA's address, install it, sign in to Tailscale, scan, pair |
-| Again later | Sign in when a [node key expires][key-expiry], 180 days by default | The same, on the computer only | The same, and on the phone as often as its node is removed |
+| Once, on the computer | Turn it on, sign in to Tailscale, approve HTTPS | The same, and approve Funnel | As route 2 |
+| Once, on the phone | Install the Tailscale app, sign in, allow the VPN, scan, pair, install the PWA | Scan, install the PWA, type the code | Scan, install the PWA, type the code, sign in to Tailscale |
+| Again later | Pair again every 30 days, when tern's session ends, and sign in when a [node key expires][key-expiry], 180 days by default | The same, but sign in on the computer only | As route 1 |
 
 ## What tern has today
 
@@ -192,8 +241,9 @@ The limits on guessing count by the visitor's address, so that address has to be
 
 - **Proposal: a list of devices in Settings**, with name, scope and last connection, all of which `auth_sessions` already keeps, and a button that revokes. The call goes to the running server. A revocation another process writes does not close open sockets (confirmed, `invalidated` in `access.rs`).
 - **Proposal: signing out on the phone revokes its own session**, through a route on the remote listener that can end the caller's session and no other.
-- **Proposal: off means off.** Turning public access or all remote access off stops the helper's listening, which ends every connection through it, and closes the remote listener. It needs a way to open and close that listener while the server runs. Paired sessions stay until revoked, and the switch says so.
-- **Proposal: public access has a switch of its own** that says anyone can reach the address and that `reply` lets a device run code on this computer.
+- **Proposal: off means off.** Turning public access or all remote access off stops the helper's listening, ends every connection through it, and closes the remote listener. It needs a way to open and close that listener while the server runs. Paired sessions stay until revoked, and the switch says so.
+- **Decided: no public address before a device can be revoked**, and none unless the user turns it on. **Proposal:** where it opens, tern says that anyone can reach it, and that `reply` lets a device run code on this computer.
+- **Confirmed: in route 3 the phone holds a key to the tailnet**, in [storage the page provides][src-wasm-store]. Revoking the device in tern does not remove it there. **Proposal:** the screen that revokes says so and links to the machine in Tailscale's console.
 
 ### What must stay private
 
@@ -214,16 +264,10 @@ The PWA belongs to its address. The session is in that origin's `localStorage`, 
 - **Hypothesis: nothing else does.** Restarts, updates of tern, a renewed certificate (every 90 days) and signing in again after the node key expired all keep the name. Losing `tailscaled.state` does not: the name is taken by the old node, so the new one gets another.
 - **Proposal:** tern reads when the key expires and asks the user to sign in before that, since the address stops answering at that moment.
 
-### Installing on a phone
-
-- **Confirmed:** on iOS a Home Screen app's data is [kept apart from Safari's][webkit-itp].
-- **Hypothesis:** so a scanned pairing link opens in Safari, spends its one-time code there, and leaves the installed app without a session. That would make two codes the normal case on an iPhone.
-- **Proposal:** a page opened from a link offers to install first and spends the code only when the user asks it to. The installed app takes a typed code.
-
 ### Sleep and coming back
 
 - **Confirmed: tern lets an idle computer sleep, and then no route reaches it.** It keeps the computer awake [while agents work](server.md#preventing-idle-sleep), by default only on external power. A thread that waits for an approval does not count, though answering one is a main reason to pick up the phone.
-- **Proposal:** a separate choice to stay awake while remote access is on, off by default, that names the cost in battery.
+- **Decided:** a separate choice to stay awake while remote access is on, off by default. **Proposal:** it names the cost in battery.
 - **Hypothesis:** after the computer wakes, `tsnet` rejoins by itself.
 - **Confirmed: the web client reconnects by itself.** It pings every 10 seconds, drops a socket that was silent for 35, and retries after 0.5 to 15 seconds with a new ticket and a new snapshot (`web/src/rpc.ts`). It does not listen for the page becoming visible or the network coming back.
 - **Confirmed:** a browser may [freeze or discard][page-lifecycle] a page in the background, and no timer runs then. **Proposal:** the client reconnects at once when the page is visible again or the network returns.
@@ -231,16 +275,18 @@ The PWA belongs to its address. The session is in that origin's `localStorage`, 
 
 ## Proving it
 
-Everything in this section is a **proposal**, unless marked. Each stage is an issue of its own, opened when the one before it has passed. A stage ends with its results in this page.
+Everything in this section is a **proposal**, unless marked. Each stage is an issue of its own, opened when the one before it has its result. A stage ends with its results in this page.
 
 | Stage | What it has to show | Stops at |
 | --- | --- | --- |
 | 1. Shared Go base | Sign-in from tern, kept state, the visitor's true address, start, stop and crash, on macOS, Linux and Windows. A local test control server is enough for most of it | A system where it needs a second install, administrator rights or a CLI |
 | 2. Tailnet | The baseline numbers, and the PWA installed, paired and reconnecting through the Tailscale app | Nothing. It is the measure, not a candidate |
-| 3. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update | [Any reason below](#when-a-route-is-dropped) |
-| 4. Tailnet from the PWA | In this order, each before the next: joining from a page, `wss://` and the RPC through it, the first delivery without a server of ours | The first of the three that fails |
+| 3. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update. Opened and closed 10 times: the name, the certificate and how long until a phone finds it | [Any reason below](#when-a-route-is-dropped) |
+| 4. Tailnet from the PWA | In this order, each before the next: joining from a page, `wss://` and the RPC through it, the first delivery without a server of ours. For the last, the direction is tried first: install over Funnel, close it, then start, update tern and pair again over the tailnet alone | The first of the three that fails |
 | 5. Comparison | One table of the numbers and of the steps a person took | The maintainer chooses |
-| 6. Product | The listener that opens and closes while the server runs, devices and revoking, settings and phone screens, packages for three systems | |
+| 6. Product | Devices and revoking first, then the listener that opens and closes while the server runs, settings and phone screens, packages for three systems | |
+
+The direction adds no stage and wastes none. It needs all that stage 3 proves about Funnel, and if stage 4 fails, Funnel alone is still there with its results.
 
 An experiment on 2026-12-25 ran such a helper against a local test control server only. It is not in the repository, and nothing has run against a real tailnet or a phone yet.
 
@@ -270,10 +316,11 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 | To check | iOS Simulator | Android Emulator | Real phone |
 | --- | --- | --- | --- |
 | Pages, pairing, `wss://`, scopes, revoking, turning it off | Yes | Yes | Once, at the end |
-| Installing the PWA, and its data apart from Safari's | Yes, [Home Screen web apps can be inspected there][safari-inspect] | Yes | Once, at the end |
+| Installing the PWA, its data apart from Safari's, and starting it with Funnel closed | Yes, [Home Screen web apps can be inspected there][safari-inspect] | Yes | Once, at the end |
 | Route 1 with the Tailscale app | No. [An answer on Apple's forum][apple-ne] says it cannot run VPN extensions, read as a search excerpt only | Hypothesis: images with Google Play can install it | Needed |
 | Route 3 in the browser | Hypothesis: it starts in the simulator's Safari. That would not show it fits an iPhone's memory | Hypothesis: it starts in Chrome | Needed |
 | The visitor's address and the limits | Only the Mac's own | Only the computer's own | Needed, on mobile data |
+| A QR code scanned with the camera, and the store being cleared | No | No | Needed |
 | Korean carriers, changing from Wi-Fi to mobile data | No | Imitated only | Needed |
 | Being frozen or ended in the background | No. The retired guide lists background modes among what is missing | Partly | Needed |
 | Memory and battery | No | No | Needed |
@@ -287,7 +334,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 - Approval needs the CLI or a policy edited by hand.
 - The visitor's true address does not reach the server, so the limits cannot hold.
 - The address changes without the user having renamed anything.
-- It misses a limit above on either carrier.
+- It misses a limit above on either carrier. That rules it out for daily use, not for handing over the PWA in the direction.
 
 **Tailnet from the PWA**, if one of these holds:
 
@@ -297,28 +344,48 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 - The first PWA cannot be delivered without a server of ours.
 - It misses a limit above on either phone.
 
-**Tailnet** cannot be dropped as the baseline. As a mode of its own it is dropped if the route chosen for phones also serves computers.
+**The direction**, if one of these holds. Routes 2 and 3 are then judged on their own:
 
-| Funnel | Tailnet from the PWA | What follows (proposal) |
-| --- | --- | --- |
-| Holds | Dropped | A public address, off by default |
-| Dropped | Holds | No public address, the PWA joins the tailnet |
-| Holds | Holds | The maintainer chooses. Route 3 makes nothing public, and route 2 is far less to maintain |
-| Dropped | Dropped | No route for phones. tern stays at today's remote listener behind the user's own proxy |
+- The installed app does not start, or cannot pair again, while Funnel is closed.
+- An update of tern does not reach it over the tailnet.
+- Handing over the PWA takes over 2 minutes on either carrier. The person waits through it, and at 1 Mbit/s the 7.1 MB of WASM alone take one.
+- Anything but adding a device needs Funnel open.
+- A phone in ordinary use loses the stored app within 30 days, the life of a session.
+
+| Funnel | Tailnet from the PWA | The direction | What follows (proposal) |
+| --- | --- | --- | --- |
+| Holds, or is only too slow for daily use | Holds | Holds | It goes to the maintainer as the one to ship |
+| Holds | Holds | Dropped | Question 2 is asked again, against Funnel that stays open while remote access is on |
+| Holds | Dropped | Dropped | A public address, off by default, once a device can be revoked (decided) |
+| Dropped | Holds | Dropped | Nothing hands over the first PWA, so question 2 is asked again |
+| Dropped | Dropped | Dropped | No route for phones. tern stays at today's remote listener behind the user's own proxy |
 
 ## Questions for the maintainer
 
-1. If only Funnel holds, may tern ship an address that anyone can reach, off by default?
-2. May the project publish the PWA as static files on an outside host such as GitHub Pages? Route 3 most likely needs it. It would be the first thing of tern's that phones load from anywhere but the user's own server.
-3. Is a paid Tailscale plan acceptable for people who use tern at work?
-4. May a Go program of about 20 MB, and Go in the release builds, come in after stage 1?
-5. Should the tailnet mode ship for people who already use the Tailscale app, or stay a baseline?
-6. Should tern offer to keep the computer awake while remote access is on?
+**Answered on 2026-12-29:**
+
+| Question | Answer |
+| --- | --- |
+| 1. May tern ship an address that anyone can reach? | Yes, off by default, and only after a device can be revoked. In the direction it opens only while a device is being added |
+| 3. Is a paid Tailscale plan acceptable for people who use tern at work? | Yes. tern says so before they sign in |
+| 5. Should the tailnet mode ship for people who already use the Tailscale app? | Not for now. It stays a baseline |
+| 6. Should tern offer to keep the computer awake while remote access is on? | Yes, off by default |
+
+**Open:**
+
+| Question | When it is asked |
+| --- | --- |
+| 2. May the project publish the PWA as static files on an outside host such as GitHub Pages? It would be the first thing of tern's that phones load from anywhere but the user's own server | Only if the direction cannot hand over the first page |
+| 4. May a Go program of about 20 MB, and Go in the release builds, come in? | With the results of stage 1 |
+| 7. Which route ships, if any? | After stage 5 |
 
 [apple-ne]: https://developer.apple.com/forums/thread/101663
 [apple-sim-guide]: https://developer.apple.com/library/archive/documentation/IDEs/Conceptual/iOS_Simulator_Guide/TestingontheiOSSimulator/TestingontheiOSSimulator.html
 [apple-simulated]: https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices
+[apple-web-apps]: https://developer.apple.com/videos/play/wwdc2023/10120/
+[chrome-persist]: https://web.dev/articles/persistent-storage
 [connection-types]: https://tailscale.com/docs/reference/connection-types
+[csp]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy
 [emulator-controls]: https://developer.android.com/studio/run/emulator-extended-controls
 [emulator-network]: https://developer.android.com/studio/run/emulator-networking-address
 [ephemeral]: https://tailscale.com/docs/features/ephemeral-nodes
@@ -336,9 +403,12 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [safari-inspect]: https://developer.apple.com/documentation/safari-developer-tools/inspecting-ios
 [src-audit]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/ipnlocal/local.go#L2154
 [src-can-funnel]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/serve.go#L657
+[src-cert-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/feature/acme/certstore.go#L68
+[src-control]: https://github.com/tailscale/tailscale/blob/v1.106.8/control/controlhttp/client_js.go#L22
 [src-dir]: https://github.com/tailscale/tailscale/blob/v1.106.8/tsnet/tsnet.go#L924
 [src-ephemeral]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L160
 [src-funnel-conn]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/serve.go#L105
+[src-funnel-only]: https://github.com/tailscale/tailscale/blob/v1.106.8/tsnet/tsnet.go#L1586
 [src-listen-funnel]: https://github.com/tailscale/tailscale/blob/v1.106.8/tsnet/tsnet.go#L1608
 [src-log-default]: https://github.com/tailscale/tailscale/blob/v1.106.8/tsnet/tsnet.go#L253
 [src-no-udp]: https://github.com/tailscale/tailscale/blob/v1.106.8/wgengine/magicsock/magicsock.go#L1597
@@ -347,10 +417,16 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [src-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/store/stores.go#L228
 [src-wasm]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L176
 [src-wasm-log]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L92
+[src-wasm-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L581
 [ssh-console]: https://tailscale.com/docs/features/tailscale-ssh/tailscale-ssh-console
+[sw-update]: https://www.w3.org/TR/service-workers/#update-algorithm
 [tailscale-rs]: https://github.com/tailscale/tailscale-rs#unsupported
 [ts-20892]: https://github.com/tailscale/tailscale/issues/20892
 [ts-21577]: https://github.com/tailscale/tailscale/issues/21577
 [ts-22486]: https://github.com/tailscale/tailscale/issues/22486
 [tsnet]: https://tailscale.com/docs/features/tsnet
+[webapk]: https://web.dev/articles/webapks
+[webkit-camera]: https://bugs.webkit.org/show_bug.cgi?id=185448
+[webkit-camera-ask]: https://bugs.webkit.org/show_bug.cgi?id=327237
 [webkit-itp]: https://webkit.org/tracking-prevention/
+[webkit-storage]: https://webkit.org/blog/14403/updates-to-storage-policy/
