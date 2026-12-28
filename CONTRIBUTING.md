@@ -187,7 +187,7 @@ HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ign
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
 ./scripts/check-layers.py                  # when a crate grows, its dependencies change or the window's structs change
 ./scripts/check-schema.py                  # when a wire type changes: --write updates the schema
-python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
+python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes; needs Node 22.13 or later
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
 
