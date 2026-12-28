@@ -1,6 +1,6 @@
 # Performance
 
-tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
+tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, or allocate more or less, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
 
 The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand. No pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
 
@@ -12,13 +12,13 @@ scripts/benchmark.py tern-protocol/decode    # only this one, as <crate>/<target
 scripts/benchmark.py --output before.json    # keep the result in this file
 ```
 
-The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table. The [server benchmarks](#server-benchmarks) are not such targets: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
+The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table for each of three measures: the time, the allocations and the [allocated bytes](#what-it-allocates). The [server benchmarks](#server-benchmarks) are not such targets, and have only times: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
 
-- **One pass** is the work the time is for.
-- **Median** is the median sample divided by its passes, so the time of one pass, or the memory of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
-- **Spread** is how far apart the middle half of the samples is, against the median. A change smaller than the spread, or than the difference between two runs of the same build, says nothing.
+- **One pass** is the work the numbers are for.
+- **Median** is the median sample divided by its passes, so the time of one pass or what it allocates, or the memory of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
+- **Spread** is how far apart the middle half of the samples is, against the median. A change smaller than the spread, or than the difference between two runs of the same build, says nothing. For a count it is `none`, or how far it varies.
 
-The table is a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for, not in the repository.
+The tables are a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for, not in the repository.
 
 It takes one of the machine's [build slots](../CONTRIBUTING.md#build-slots) by itself. Run it with nothing else building, since a build beside it slows it down. To see only what one target prints, run it with cargo:
 
@@ -40,13 +40,13 @@ git worktree remove --force ../tern-before    # with what was built in it
 
 `scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way. The script that drives `tern-server` and the data it loads are among them, so a build from before they were added is measured too.
 
-`scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table:
+`scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table for each measure:
 
-- **Reference** and **Candidate** are the time of one pass, or an amount of memory: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
-- **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side.
-- **Assessment** says **slower** or **faster**, or **more** or **less** for memory, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
+- **Reference** and **Candidate** are the time of one pass, what it allocates or the memory a process holds: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
+- **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count has none unless [the work itself varies](#what-it-allocates), and then it is how far apart any two passes of a side are.
+- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** memory, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
 
-What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the table with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
+What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the tables with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
 
 ## Benchmarks
 
@@ -76,6 +76,15 @@ What they read:
 
 - **Recordings.** `shell-stream`, `thread-stream` and `shadow-turn-items` in `crates/protocol/tests/fixtures`. A workload's bytes are the bytes of its frames' text, for `values` too, so the two times of a recording in `tern-protocol/decode` add up to what decoding it costs. Its items are the stream items and call results in the frames. `decode` checks them on every pass, and the rows tern keeps of them, so an item that decodes to one tern does not know fails the run. The benchmarks that apply a recording check the state it ends in: a thread equal to the server's last snapshot, and an empty shell, whose rows are also counted after each change in a first, untimed walk.
 - **Made input.** Long lists and conversations are copies of the recorded rows with ids, places and texts of their own (`crates/conversation/benches/support`), so no wire JSON is written by hand. What each has to end as is put together from the same copies, without the code that is timed. The patches are written as `git diff` writes them, and git reads the same counts out of them. The build log has colors, Hangul and progress lines written over themselves (`crates/protocol/benches/support/log.rs`), and is longer than each place keeps. However it is cut up, every line kept has to be the one it left, in its styles. None of it depends on the time, the machine or a random number.
+
+### What it allocates
+
+Each workload above is measured three times over: `<workload>` is its time, `<workload>/allocations` how often one pass asks for memory, and `<workload>/allocated-bytes` how much it asks for in all. A time changes with whatever else the machine does. These two change only with the code, its input and the compiler, so they show a change far too small for the time to show, on every system alike. They say nothing about how long it takes, though: fewer allocations are often faster, and not always.
+
+- Every target allocates through a counter around the system's own allocator (`crates/protocol/benches/support/allocations.rs`), the same code on every system. A request counts with the size it asks for, before the allocator rounds it up. Growing or shrinking an allocation is one more request, for its whole new size, and giving memory back is none. So the bytes are what was asked for over the whole pass, not what was held at once.
+- Only what the measured region does is counted, on every thread, and nothing of preparing the input or checking the result.
+- Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag.
+- A workload that does not allocate the same each time, for example because a hash map gets a new random seed, has samples that differ, and both scripts say by how much it varies. A change has to be larger than that to count.
 
 ### Server benchmarks
 
@@ -134,6 +143,17 @@ One document on standard output, and nothing else there:
       "warm_up": 10,
       "passes": 400,
       "samples": [13773912, 13773961, 13697090]
+    },
+    {
+      "id": "shell-stream/envelope/allocated-bytes",
+      "version": 1,
+      "fixture": "crates/protocol/tests/fixtures/shell-stream.jsonl",
+      "counts": { "frames": 7, "bytes": 7085, "items": 9 },
+      "unit": "bytes",
+      "measure": "allocated bytes",
+      "warm_up": 0,
+      "passes": 1,
+      "samples": [169783, 169783, 169783]
     }
   ]
 }
@@ -142,13 +162,13 @@ One document on standard output, and nothing else there:
 | Field | Meaning |
 | --- | --- |
 | `benchmark` | The target, as `<crate>/<target>`. |
-| `version` | The benchmark's version. It goes up when the target times its workloads another way, such as with other work inside the timed region or another number of samples. The harness sets the warm-up and the samples of every target, so a change to either raises all of their versions. |
-| `workloads[].id` | Names the workload within its benchmark, and stays the same for as long as it asks the same question. |
+| `version` | The benchmark's version. It goes up when the target times its workloads another way, such as with other work inside the timed region or another number of samples. The harness sets the warm-up and the samples of every target, so a change to either, or to what counts as an allocation, raises all of their versions. |
+| `workloads[].id` | Names the workload within its benchmark, and what is measured of it when that is not its time. It stays the same for as long as it asks the same question. |
 | `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
 | `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
 | `workloads[].counts` | What one pass works through, as whole numbers by name. The table shows the time per frame and per byte for the names `frames` and `bytes`. |
-| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, or `bytes`, memory. |
-| `workloads[].measure` | For `bytes`, which measure of a process's memory they are. |
+| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, or `bytes`, memory. |
+| `workloads[].measure` | For `bytes`, which measure of memory they are: `allocated bytes`, or how a process's memory was measured. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
 | `workloads[].passes` | How many passes one sample adds up. It is fixed, not fitted to the machine, so A and B do the same work. |
 | `workloads[].samples` | Every measured sample, in the order it was taken. |
@@ -164,14 +184,14 @@ One document on standard output, and nothing else there:
 
 ### Invalid results
 
-A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a sample that is not a positive number, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
+A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a time that is not a positive number, a count of allocations that is not a whole one, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
 
 ## Comparing two results
 
 `scripts/benchmark_report.py` refuses what breaks the first two of these, and names it.
 
 - Compare A and B only from the same OS, machine and runner image, one right after the other. No OS is the reference, and numbers from two OSes are never compared with each other. A tool that exists on one OS only is a limit of that tool, not a reason to measure on that OS alone.
-- Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
+- Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `measure`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
 - Take the difference seriously only when it shows again in a second run of both.
 - For a [desktop benchmark](#desktop-benchmarks) the display and the GPU have to be the same too, and for memory the `measure`.
 
@@ -241,12 +261,13 @@ A benchmark never reads or writes the real tern data, credentials or anyone's ow
 
 ## Adding a benchmark
 
-1. Add `crates/<crate>/benches/<target>.rs` and a `[[bench]]` with `harness = false` to the crate's `Cargo.toml`. Include `crates/protocol/benches/support/harness.rs` as a module by its path, as the others do: it runs the warm-up and the samples and prints the document. Time with `std::time::Instant`, and pass inputs and results through `std::hint::black_box`.
-2. Keep reading files, preparing and copying inputs, checking results, dropping them and printing outside the timed region.
+1. Add `crates/<crate>/benches/<target>.rs` and a `[[bench]]` with `harness = false` to the crate's `Cargo.toml`. Include `crates/protocol/benches/support/harness.rs` as a module by its path, as the others do: it runs the warm-up and the samples, counts what a pass allocates and prints the document. Measure with its `Region`, which is what gives a pass its cost, and pass inputs and results through `std::hint::black_box`.
+2. Keep reading files, preparing and copying inputs, checking results, dropping them and printing outside the measured region.
 3. Check what every pass gave against numbers written in the target or a result put together without the code it times, so a fast wrong answer never counts. Compare the whole of it, such as the final state with every field, style and place, or a digest: a count or a title lets an answer through that left out the rest. When the end does not show a step, such as a row that came and went, stop the clock and look in between. Return what was expected and what came as the error. The harness then prints it with what to do on standard error, prints no document and exits with 1. Break the code it times, leaving out one thing after the other, and see that it does.
 4. Start it through the harness's `Benchmark::run`, which refuses to run when built with debug assertions.
 5. Choose the passes so that a sample takes several milliseconds, far above the clock's resolution on every OS, and the whole target less than half a minute.
 6. Use the same code on every OS. Only a value or an adapter that has to differ does.
-7. Add it to [Benchmarks](#benchmarks) above. `scripts/benchmark.py` finds it by itself.
+7. When both scripts say that what it allocates varies, find out why. A random seed in the code it measures is a reason, and one in the input is not: make that the same every time.
+8. Add it to [Benchmarks](#benchmarks) above. `scripts/benchmark.py` finds it by itself.
 
 A benchmark of a whole program is a script in `scripts/` instead, which gets the program to run and prints the same document. Add it to `DRIVEN` in `scripts/benchmark.py`, and keep the rules above that are not about cargo.
