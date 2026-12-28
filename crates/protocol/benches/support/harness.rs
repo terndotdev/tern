@@ -67,8 +67,9 @@ pub struct Region {
     start: Instant,
 }
 
-/// What the regions of a pass took. Only stopping one gives it, so a pass cannot
-/// have its time without its allocations.
+/// What the regions of a pass took: none at first, and more with each one added.
+/// Stopping a region gives its time and its allocations together, so a target
+/// cannot hand in one without the other.
 #[derive(Clone, Copy, Default)]
 pub struct Cost {
     time: Duration,
@@ -147,21 +148,23 @@ impl Benchmark {
     }
 }
 
-/// Whether the allocator sees what is asked of it, since a workload may well
-/// allocate nothing and a counter that is stuck at zero would look the same.
+/// Whether the allocator sees each way memory is asked for: new, resized and
+/// zeroed. A workload may well allocate nothing, so one that the counter misses
+/// would look the same.
 fn counter_works() -> Result<(), String> {
     let cost = allocations::counting(|| {
         let region = Region::start();
         let mut bytes = black_box(Vec::<u8>::with_capacity(64));
         bytes.reserve_exact(256);
         drop(black_box(bytes));
+        drop(black_box(vec![0_u8; 32]));
         region.stop()
     });
     let known = Allocations {
-        requests: 2,
-        bytes: 64 + 256,
+        requests: 3,
+        bytes: 64 + 256 + 32,
     };
-    expect("what a known vector asks for", known, cost.allocations)
+    expect("what two known vectors ask for", known, cost.allocations)
 }
 
 impl Workload {
