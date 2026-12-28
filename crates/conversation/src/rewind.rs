@@ -277,6 +277,7 @@ mod tests {
             projection: Box::new(thread.projection.unwrap()),
             history_cursor: Some("older".into()),
             has_more_history: true,
+            questions: None,
         });
         bounded
     }

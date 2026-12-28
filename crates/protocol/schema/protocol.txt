@@ -3430,6 +3430,7 @@ type thread::SubscribeThreadInput (written) = {
   afterSequence?: u64
   requestCompletionMarker?: bool
   acceptBoundedSnapshot?: bool
+  acceptQuestions?: bool
 }
 type thread::ThreadEvent (read)
   read by hand, naming: camelCase checkpoint-scope.created checkpoint.captured message.updated provider-session.attached provider-session.detached provider-session.updated provider-thread.updated provider-turn.updated run-attempt.created run-attempt.updated run.created run.updated runtime-request.updated subagent.updated thread.metadata-updated tokenUsage turn-item.updated
@@ -3464,6 +3465,7 @@ type thread::ThreadStreamItem (read) = one of tagged by "kind" {
     projection: thread::ThreadProjection
     historyCursor?: string | null
     hasMoreHistory?: bool
+    questions?: array<thread::questions::ThreadQuestion> | null
   }
   "event" {
     sequence: u64
@@ -3633,6 +3635,26 @@ type thread::UserMessageInputIntent (read) = one of {
 type thread::WebSearchResult (read) = {
   title?: string | null
   url?: string | null
+}
+type thread::questions::QuestionAttachment (read and written) = {
+  type: string
+  name: string
+}
+type thread::questions::ThreadQuestion (read and written) = {
+  sourceThreadId: ids::ThreadId
+  sourceItemId: ids::TurnItemId
+  runId?: ids::RunId | null (as read)
+  runId?: ids::RunId (as written)
+  text?: string | null (as read)
+  text?: string (as written)
+  messageId?: ids::MessageId | null (as read)
+  messageId?: ids::MessageId (as written)
+  createdBy?: string | null (as read)
+  createdBy?: string (as written)
+  scheduled?: bool
+  attachments?: array<thread::questions::QuestionAttachment>
+  answer?: string | null (as read)
+  answer?: string (as written)
 }
 type thread::subagents::NativeTaskRef (read) = {
   nativeId?: string | null

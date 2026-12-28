@@ -1034,6 +1034,7 @@ fn bounded(older: usize, cursor: &str) -> (Thread, Vec<ProjectedTurnItem>) {
         projection: Box::new(whole),
         history_cursor: Some(cursor.to_owned()),
         has_more_history: true,
+        questions: None,
     });
     (thread, page)
 }
@@ -1148,6 +1149,7 @@ fn a_page_asked_for_before_a_new_snapshot_is_dropped() {
         projection: Box::new(projection(&fresh).clone()),
         history_cursor: Some("c1".into()),
         has_more_history: true,
+        questions: None,
     };
     thread.apply(snapshot);
 

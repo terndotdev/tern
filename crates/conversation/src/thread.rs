@@ -147,6 +147,7 @@ impl Thread {
                 projection,
                 history_cursor,
                 has_more_history,
+                ..
             } => {
                 self.sequence = snapshot_sequence;
                 self.projection = Some(*projection);
