@@ -170,3 +170,15 @@ fn the_wheel_over_a_page_that_loads_scrolls_what_holds_it(cx: &mut TestAppContex
     let told = view.read_with(cx, |view, _| view.told.take());
     assert_eq!(told, [FrameEvent::Wheel(px(-40.))]);
 }
+
+#[gpui_kit::test]
+fn a_missing_runtime_cannot_reload_an_attachment(cx: &mut TestAppContext) {
+    let (view, _, cx) = loading(cx);
+    tell(&view, cx, |frame, cx| {
+        frame.receive(HostEvent::WebView2Missing, cx);
+        assert!(matches!(
+            frame.state,
+            crate::frame::State::Failed { retry: false, .. }
+        ));
+    });
+}

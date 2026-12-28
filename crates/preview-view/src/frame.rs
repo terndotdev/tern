@@ -160,7 +160,10 @@ enum State {
     Loading,
     Shown,
     /// Why the page shows no more, as a sentence.
-    Failed(SharedString),
+    Failed {
+        why: SharedString,
+        retry: bool,
+    },
 }
 
 pub struct PageFrame {
@@ -359,12 +362,14 @@ impl PageFrame {
         match &frame.state {
             State::Shown => None,
             State::Loading => Some(placeholder.behind(frame.stand_in.clone())),
-            State::Failed(why) => {
-                let loads = this.clone();
-                let reload = Button::new(("page-reload", this.entity_id()))
-                    .small()
-                    .label(t(cx).reload)
-                    .on_click(move |_, _, cx| loads.update(cx, |this, cx| this.load(cx)));
+            State::Failed { why, retry } => {
+                let reload = retry.then(|| {
+                    let loads = this.clone();
+                    Button::new(("page-reload", this.entity_id()))
+                        .small()
+                        .label(t(cx).reload)
+                        .on_click(move |_, _, cx| loads.update(cx, |this, cx| this.load(cx)))
+                });
                 Some(placeholder.failed(why.clone(), reload))
             }
         }
@@ -565,9 +570,9 @@ impl PageFrame {
             HostEvent::Dialog(_) => self.view.borrow_mut().answer_dialog(false, None),
             // Dropped, which tells the page that nothing was picked.
             HostEvent::Files(_) => {}
-            HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), cx),
-            HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), cx),
-            HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), cx),
+            HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), true, cx),
+            HostEvent::Unavailable => self.fail(t(cx).unavailable.to_owned(), false, cx),
+            HostEvent::WebView2Missing => self.fail(t(cx).webview2_missing.to_owned(), false, cx),
             HostEvent::Navigation(_)
             | HostEvent::NonGet
             | HostEvent::OpenElsewhere(_)
@@ -576,7 +581,7 @@ impl PageFrame {
         }
     }
 
-    fn fail(&mut self, why: String, cx: &mut Context<Self>) {
+    fn fail(&mut self, why: String, retry: bool, cx: &mut Context<Self>) {
         self.listening = None;
         self.showing.clear();
         self.press = None;
@@ -586,7 +591,10 @@ impl PageFrame {
             self.pictured(None, cx);
         }
         self.stand_in = None;
-        self.state = State::Failed(why.into());
+        self.state = State::Failed {
+            why: why.into(),
+            retry,
+        };
         cx.notify();
     }
 
@@ -846,7 +854,7 @@ impl Render for PageFrame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let look = cx.theme();
         let frame = div().relative().w_full().h(px(self.tall() * self.zoom));
-        if matches!(self.state, State::Failed(_)) {
+        if matches!(self.state, State::Failed { .. }) {
             return frame;
         }
         let (this, pressed) = (cx.weak_entity(), self.is_pressed());
