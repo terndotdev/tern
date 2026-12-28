@@ -122,11 +122,11 @@ fn is_retained(content: &TurnItemContent) -> bool {
 /// Adds older rows to the conversation without repeating a row it holds or
 /// showing one the live stream has hidden since.
 fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>) -> bool {
-    let current: HashMap<Key, usize> = projection
+    let current: HashMap<(&ThreadId, &TurnItemId), usize> = projection
         .visible_turn_items
         .iter()
         .enumerate()
-        .map(|(index, row)| (key(row), index))
+        .map(|(index, row)| ((&row.source_thread_id, &row.source_item_id), index))
         .collect();
     let held: HashMap<&TurnItemId, usize> = projection
         .turn_items
@@ -138,6 +138,7 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
     let mut page = Vec::with_capacity(older.len());
     let mut new_items = Vec::new();
     let mut new_ids = HashSet::new();
+    let mut shares_rows = false;
     for mut row in older {
         let row_key = key(&row);
         if page_keys.contains(&row_key) {
@@ -145,7 +146,8 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
         }
         let own = row.visibility == TurnItemVisibility::Local
             || row.source_thread_id == projection.thread.id;
-        if let Some(&index) = current.get(&row_key) {
+        if let Some(&index) = current.get(&(&row_key.0, &row_key.1)) {
+            shares_rows = true;
             // The held row has the live stream's latest copy.
             row = projection.visible_turn_items[index].clone();
         } else if own {
@@ -177,8 +179,13 @@ fn merge_older(projection: &mut ThreadProjection, older: Vec<ProjectedTurnItem>)
     if page.is_empty() {
         return false;
     }
-    let rows = std::mem::take(&mut projection.visible_turn_items);
-    projection.visible_turn_items = interleave(rows, page, &page_keys);
+    let mut rows = std::mem::take(&mut projection.visible_turn_items);
+    projection.visible_turn_items = if shares_rows {
+        interleave(rows, page, &page_keys)
+    } else {
+        page.append(&mut rows);
+        page
+    };
     renumber(&mut projection.visible_turn_items);
     // Older items go first, so streamed updates still find theirs near the end.
     if !new_items.is_empty() {

@@ -241,6 +241,13 @@ pub struct Top {
     group: Vec<TurnItemId>,
 }
 
+impl Top {
+    /// Whether older rows can fold nothing of it away.
+    pub fn is_empty(&self) -> bool {
+        self.turn.is_empty() && self.group.is_empty()
+    }
+}
+
 /// What shows at the top of `entries`, the loaded rows.
 pub fn top(entries: &[Entry<'_>], context: Context<'_>) -> Top {
     let turn = match turns(entries).first() {

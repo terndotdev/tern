@@ -552,15 +552,17 @@ pub fn older_page<V: Host>(
             let conversation = view.conversation();
             let top = work_log::top(&conversation.entries(), conversation.work_context(working));
             if view.conversation_mut().thread.apply_older(cursor, page) {
-                let working = view.working();
-                let conversation = view.conversation_mut();
-                let reopen = work_log::keep_showing(
-                    &top,
-                    &conversation.entries(),
-                    conversation.work_context(working),
-                );
-                conversation.open_turns.extend(reopen.turns);
-                conversation.open_groups.extend(reopen.group);
+                if !top.is_empty() {
+                    let working = view.working();
+                    let conversation = view.conversation_mut();
+                    let reopen = work_log::keep_showing(
+                        &top,
+                        &conversation.entries(),
+                        conversation.work_context(working),
+                    );
+                    conversation.open_turns.extend(reopen.turns);
+                    conversation.open_groups.extend(reopen.group);
+                }
                 view.set_rows(cx);
             }
             // A page that left the rows as they were tells the list nothing,
