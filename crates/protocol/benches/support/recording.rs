@@ -1,5 +1,7 @@
 //! Reads a recording of `tern-protocol`'s and decodes it as the client does,
-//! for the benchmarks that apply what a server sent.
+//! for the benchmarks that apply what a server sent: `tern-core/shell` and
+//! `tern-conversation/conversation`, which time [`Recording::decode`]. When it
+//! decodes another way, raise the versions of both.
 
 use std::fmt::Display;
 use std::path::Path;

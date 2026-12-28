@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 /// The shape of the printed document, which `scripts/benchmark.py` reads.
 const FORMAT: u32 = 1;
 
+// Every target takes this many. A change to either is another way of timing, so
+// raise the `version` of each target's `Benchmark` with it.
 const WARM_UP: usize = 10;
 const SAMPLES: usize = 50;
 
