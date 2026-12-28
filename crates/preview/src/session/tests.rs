@@ -239,19 +239,20 @@ fn a_load_is_done_only_once_its_own_page_came() {
 fn a_page_gets_its_size_once_the_web_view_is_up() {
     let (mut session, calls) = session();
     let phone = Some((390, 844));
+    session.set_shown(true);
     session.set_viewport(phone, 0.5);
     assert!(taken(&calls).is_empty());
     session.apply(HostEvent::Ready, &marks());
-    taken(&calls);
+    assert_eq!(
+        taken(&calls),
+        ["viewport Some((390, 844)) 0.5", "visible false"]
+    );
 
     // Each frame says the size again.
     session.set_viewport(phone, 0.5);
     session.set_viewport(phone, 0.5);
     session.set_viewport(None, 1.);
-    assert_eq!(
-        taken(&calls),
-        ["viewport Some((390, 844)) 0.5", "viewport None 1"]
-    );
+    assert_eq!(taken(&calls), ["viewport None 1"]);
 }
 
 #[test]
@@ -654,7 +655,8 @@ fn restoring_the_landed_page_keeps_the_original_link_and_history() {
         taken(&calls),
         [
             "dark true",
-            "viewport Some((640, 480)) 0.5",
+            "viewport Some((640, 480)) 1",
+            "frame 0 0 640 480",
             "load https://example.com/redirected",
             "visible false"
         ]
@@ -792,4 +794,92 @@ fn only_a_visible_child_supplies_a_picture_and_can_be_released_while_hidden() {
         taken(&calls),
         ["cover true", "visible false", "cover false"]
     );
+}
+
+#[test]
+fn a_hidden_resize_leaves_the_visible_frame_and_focus_alone() {
+    let (mut tab, calls) = session();
+    tab.apply(HostEvent::Ready, &marks());
+    tab.load(web("https://example.com/"));
+    tab.set_frame(Some(FRAME));
+    tab.set_shown(true);
+    taken(&calls);
+    tab.set_shown(false);
+    tab.set_viewport(Some((390, 844)), 0.5);
+    assert_eq!(tab.scale(), 1.);
+    assert_eq!(
+        taken(&calls),
+        [
+            "visible false",
+            "viewport Some((390, 844)) 1",
+            "frame 0 0 390 844"
+        ]
+    );
+    tab.set_shown(true);
+    assert_eq!(tab.scale(), 0.5);
+    assert_eq!(
+        taken(&calls),
+        [
+            "viewport Some((390, 844)) 0.5",
+            "frame 10 20 300 200",
+            "visible true"
+        ]
+    );
+    tab.hide_for_overlay();
+    assert_eq!(tab.scale(), 0.5);
+    assert_eq!(taken(&calls), ["visible false"]);
+    tab.set_shown(true);
+    assert_eq!(taken(&calls), ["visible true"]);
+    tab.set_shown(false);
+    tab.set_viewport(None, 1.);
+    assert_eq!(
+        taken(&calls),
+        [
+            "visible false",
+            "viewport Some((390, 844)) 1",
+            "frame 0 0 390 844",
+            "viewport None 1",
+            "frame 10 20 300 200"
+        ]
+    );
+}
+
+#[test]
+fn resize_while_waking_replaces_the_discarded_viewport_before_loading() {
+    let (mut tab, _) = session();
+    tab.apply(HostEvent::Ready, &marks());
+    tab.set_viewport(Some((390, 844)), 0.5);
+    let (view, calls) = FakeWebView::new();
+    tab.replace_view(Box::new(view));
+    tab.resume(web("https://example.com/"));
+    tab.set_viewport(Some((800, 600)), 0.75);
+    assert!(taken(&calls).is_empty());
+    tab.apply(HostEvent::Ready, &marks());
+    assert_eq!(
+        taken(&calls),
+        [
+            "viewport Some((800, 600)) 1",
+            "frame 0 0 800 600",
+            "load https://example.com/",
+            "visible false"
+        ]
+    );
+}
+
+#[test]
+fn an_appearance_request_needs_a_live_view_and_survives_replacement() {
+    let (mut tab, calls) = session();
+    assert!(tab.request_dark(true).try_recv().unwrap().is_err());
+    tab.apply(HostEvent::Ready, &marks());
+    assert_eq!(taken(&calls), ["visible false"]);
+
+    tab.set_dark(false);
+    assert_eq!(tab.request_dark(true).try_recv(), Ok(Ok(())));
+    tab.set_dark(true);
+    assert_eq!(taken(&calls), ["dark false", "dark true"]);
+
+    let (view, replacement) = FakeWebView::new();
+    tab.replace_view(Box::new(view));
+    tab.apply(HostEvent::Ready, &marks());
+    assert_eq!(taken(&replacement), ["dark true", "visible false"]);
 }

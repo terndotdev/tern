@@ -430,7 +430,7 @@ fn in_tab(
             None => panel.agent_resize(viewport, deadline, cx),
         },
         Operation::SetColorScheme { color_scheme } => {
-            Task::ready(panel.agent_set_color_scheme(color_scheme, cx))
+            panel.agent_set_color_scheme(color_scheme, deadline, cx)
         }
         Operation::Act { action } => {
             let acted = panel.agent_act(action, deadline, cx);

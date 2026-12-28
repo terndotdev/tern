@@ -8,7 +8,7 @@ use tern_preview::address::Target;
 use tern_preview::host::HostEvent;
 use tern_preview::reopen::Reopen;
 use tern_preview::testing::{Calls, FakeWebView, Heard, asks_for_files};
-use tern_protocol::preview_automation::Readiness;
+use tern_protocol::preview_automation::{ColorScheme, Readiness, Viewport};
 
 use super::PreviewPanel;
 
@@ -96,6 +96,24 @@ fn open_and_navigation_report_an_engine_that_is_already_unavailable(cx: &mut Tes
                     Poll::Ready(Err(reason.to_owned()))
                 );
             }
+            for task in [
+                panel.agent_resize(
+                    Viewport::Freeform {
+                        width: 640,
+                        height: 480,
+                    },
+                    deadline,
+                    cx,
+                ),
+                panel.agent_set_color_scheme(ColorScheme::Dark, deadline, cx),
+            ] {
+                assert_eq!(
+                    pin!(task).poll(&mut PollContext::from_waker(Waker::noop())),
+                    Poll::Ready(Err(reason.to_owned()))
+                );
+            }
+            assert_eq!(panel.state().viewport, Viewport::Fill);
+            assert_eq!(panel.state().color_scheme, ColorScheme::System);
             assert!(panel.session.borrow().is_blank());
             assert!(!calls.borrow().iter().any(|call| call.starts_with("load ")));
         });
@@ -448,6 +466,116 @@ fn a_tab_shows_a_spinner_only_until_its_first_page_comes(cx: &mut TestAppContext
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds("page-loading").is_some(), shows);
+    }
+}
+
+#[gpui_kit::test]
+fn an_appearance_request_only_reaches_a_tab_with_its_own_preference(cx: &mut TestAppContext) {
+    init(cx);
+    let (panel, calls, cx) = fixture(cx, Some(HostEvent::Ready));
+    calls.borrow_mut().clear();
+    let change = panel.update_in(cx, |panel, _, cx| {
+        panel.agent_set_color_scheme(
+            ColorScheme::Dark,
+            Instant::now() + Duration::from_secs(1),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let result = pin!(change).poll(&mut PollContext::from_waker(Waker::noop()));
+    panel.update_in(cx, |panel, _, _| {
+        if crate::host::PAGE_APPEARANCE {
+            assert_eq!(result, Poll::Ready(Ok(())));
+            assert_eq!(panel.state().color_scheme, ColorScheme::Dark);
+            assert!(calls.borrow().iter().any(|call| call == "dark true"));
+        } else {
+            assert!(
+                matches!(result, Poll::Ready(Err(why)) if why.contains("shares its color scheme"))
+            );
+            assert_eq!(panel.state().color_scheme, ColorScheme::System);
+            assert!(!calls.borrow().iter().any(|call| call.starts_with("dark ")));
+        }
+        assert!(!panel.state().visible);
+    });
+}
+
+#[gpui_kit::test]
+fn resizing_a_background_page_checks_the_document_without_selecting_it(cx: &mut TestAppContext) {
+    init(cx);
+    let (mut view, calls) = FakeWebView::new();
+    view.page = Some(Box::new(|_, _| {
+        Ok(r#"{"ok":{"width":390,"height":844,"ready":true}}"#.to_owned())
+    }));
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        let mut panel = PreviewPanel::with_view(Box::new(view), None, receiver, window, cx);
+        panel.open(target(), window, cx);
+        panel
+    });
+    let viewport = Viewport::Freeform {
+        width: 390,
+        height: 844,
+    };
+    let resize = panel.update_in(cx, |panel, _, cx| {
+        calls.borrow_mut().clear();
+        panel.agent_resize(
+            viewport.clone(),
+            Instant::now() + Duration::from_secs(1),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        pin!(resize).poll(&mut PollContext::from_waker(Waker::noop())),
+        Poll::Ready(Ok(()))
+    );
+    panel.update_in(cx, |panel, _, _| {
+        assert!(!panel.state().visible);
+        assert_eq!(panel.state().viewport, viewport);
+        assert!(!panel.idle.selected);
+    });
+    let calls = calls.borrow();
+    assert!(calls.iter().any(|call| call == "frame 0 0 390 844"));
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call == "focus" || call == "visible true")
+    );
+}
+
+#[gpui_kit::test]
+fn a_rejected_resize_or_fill_never_reports_success_even_on_a_blank_tab(cx: &mut TestAppContext) {
+    init(cx);
+    let (mut view, calls) = FakeWebView::new();
+    view.viewport_error = Some("The browser refused the change.");
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let (panel, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        PreviewPanel::with_view(Box::new(view), None, receiver, window, cx)
+    });
+    let phone = Viewport::Freeform {
+        width: 390,
+        height: 844,
+    };
+    for size in [phone.clone(), phone, Viewport::Fill, Viewport::Fill] {
+        calls.borrow_mut().clear();
+        let answer = panel.update_in(cx, |panel, _, cx| {
+            panel.agent_resize(size, Instant::now() + Duration::from_secs(1), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            pin!(answer).poll(&mut PollContext::from_waker(Waker::noop())),
+            Poll::Ready(Err("The browser refused the change.".to_owned()))
+        );
+        assert!(
+            calls
+                .borrow()
+                .iter()
+                .any(|call| call.starts_with("viewport "))
+        );
     }
 }
 

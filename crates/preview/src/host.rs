@@ -83,6 +83,12 @@ pub trait WebView {
     /// Draws pages that follow the system's appearance dark or light, as
     /// tern's theme is.
     fn set_dark(&mut self, dark: bool);
+    /// A tab override requested by an agent. Engines that apply the change
+    /// asynchronously answer only after they have accepted it.
+    fn request_dark(&mut self, dark: bool, answer: Answer<()>) {
+        self.set_dark(dark);
+        let _ = answer.send(Ok(()));
+    }
     /// Loads `target` in place of what shows.
     fn load(&mut self, target: &Target);
     /// Loads `html` as the page at [`crate::navigation::PAGE_URL`], which the web
@@ -104,6 +110,11 @@ pub trait WebView {
     /// Lays the page out at `size` in CSS pixels, drawn `scale` times as large
     /// so it fits where the tab has less room, or at the tab's own size.
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64);
+    /// An asynchronous host can refuse the change, including a return
+    /// to the tab's own size. Other hosts apply it during layout.
+    fn viewport_ready(&self) -> Result<bool, &'static str> {
+        Ok(true)
+    }
     /// Sends the wheel over the page where `wheel` says, to the page or to
     /// what the page is in ([`crate::wheel`]), or all of it to the page without
     /// one. A web view that takes the wheel from the system reports what is

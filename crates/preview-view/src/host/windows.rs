@@ -8,6 +8,7 @@ pub(crate) mod inline;
 mod keyboard;
 mod overlay;
 mod scripts;
+mod viewport;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -48,6 +49,7 @@ pub(super) struct WindowsWebView {
     frame: Frame,
     visible: bool,
     clip: overlay::Clip,
+    viewport: Rc<viewport::Viewport>,
 }
 
 struct ParentWindow(RawWindowHandle);
@@ -237,6 +239,7 @@ impl WindowsWebView {
             frame: Frame::default(),
             visible: false,
             clip: overlay::Clip::default(),
+            viewport: Rc::default(),
         })
     }
 
@@ -346,15 +349,8 @@ impl WindowsWebView {
             surface.place(frame, self.visible);
             return;
         }
-        let _ = self.native().set_bounds(wry::Rect {
-            position: wry::dpi::LogicalPosition::new(f64::from(frame.x), f64::from(frame.y)).into(),
-            size: wry::dpi::LogicalSize::new(
-                f64::from(frame.width.max(0.)),
-                f64::from(frame.height.max(0.)),
-            )
-            .into(),
-        });
-        let _ = self.native().set_visible(self.visible && !frame.is_empty());
+        self.viewport
+            .place(&self.native, frame, self.visible && !frame.is_empty());
     }
 
     fn page(&self) -> ICoreWebView2 {
@@ -367,6 +363,7 @@ impl WindowsWebView {
         }
         let child = self.native().raw();
         if covered {
+            self.viewport.defer_focus(false);
             let _ = child.focus_parent();
         }
         // SAFETY: Wry owns this child HWND on the calling UI thread.
@@ -660,12 +657,17 @@ impl WebView for WindowsWebView {
             .apply(self.native().raw().hwnd(), self.frame, card, radius, menu)
     }
 
-    // WebView2's preferred color scheme belongs to the shared profile.
-    // Only a private page can change it without affecting other pages.
     fn set_dark(&mut self, dark: bool) {
         if let Some(surface) = &self.state.inline {
+            // Only inline pages own a private profile.
             surface.set_dark(dark);
+        } else {
+            scripts::set_dark(&self.page(), dark, None);
         }
+    }
+
+    fn request_dark(&mut self, dark: bool, answer: Answer<()>) {
+        scripts::set_dark(&self.page(), dark, Some(answer));
     }
 
     fn load(&mut self, target: &Target) {
@@ -721,21 +723,27 @@ impl WebView for WindowsWebView {
     }
 
     fn focus(&mut self) {
-        if !self.state.covered.get() {
+        if !self.state.covered.get() && !self.viewport.defer_focus(true) {
             let _ = self.native().raw().focus();
         }
     }
 
     fn blur(&mut self) {
+        self.viewport.defer_focus(false);
         let _ = self.native().raw().focus_parent();
     }
 
-    fn set_viewport(&mut self, _: Option<(u32, u32)>, scale: f64) {
+    fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
         if let Some(surface) = &self.state.inline {
             surface.zoom(scale);
         } else {
             let _ = self.native().set_zoom(scale);
+            self.viewport.resize(&self.native, size);
         }
+    }
+
+    fn viewport_ready(&self) -> Result<bool, &'static str> {
+        self.viewport.ready()
     }
 
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {

@@ -37,6 +37,7 @@ pub struct FakeWebView {
     pub page: Option<Page>,
     /// Whether it says that it sits over what tern draws.
     pub covers: bool,
+    pub viewport_error: Option<&'static str>,
     /// Lets a test complete a child window's picture after it was requested.
     pub pictures: Option<tokio::sync::mpsc::UnboundedSender<Answer<Vec<u8>>>>,
 }
@@ -50,6 +51,7 @@ impl FakeWebView {
                 calls: calls.clone(),
                 page: None,
                 covers: false,
+                viewport_error: None,
                 pictures: None,
             },
             calls,
@@ -134,6 +136,10 @@ impl WebView for FakeWebView {
 
     fn set_viewport(&mut self, size: Option<(u32, u32)>, scale: f64) {
         self.record(format!("viewport {size:?} {scale}"));
+    }
+
+    fn viewport_ready(&self) -> Result<bool, &'static str> {
+        self.viewport_error.map_or(Ok(true), Err)
     }
 
     fn share_wheel(&mut self, wheel: Option<SharedWheel>) {

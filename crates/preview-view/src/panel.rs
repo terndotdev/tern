@@ -176,6 +176,9 @@ pub struct PreviewPanel {
     /// The size and appearance an agent gave the page.
     viewport: Viewport,
     color_scheme: ColorScheme,
+    /// The pending task owns the token. Reset invalidates its reply, and
+    /// dropping the task releases the tab for the next request.
+    appearance_request: std::rc::Weak<()>,
     /// The room the page had when it was last drawn at a size of its own.
     pane: Rc<Cell<gpui_kit::Size<Pixels>>>,
     locale: Locale,
@@ -186,6 +189,14 @@ pub struct PreviewPanel {
     #[cfg(target_os = "linux")]
     raster_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
+}
+
+fn page_dark(scheme: ColorScheme, cx: &App) -> bool {
+    match scheme {
+        ColorScheme::System => cx.theme().mode.is_dark(),
+        ColorScheme::Light => false,
+        ColorScheme::Dark => true,
+    }
 }
 
 impl Focusable for PreviewPanel {
@@ -259,6 +270,7 @@ impl PreviewPanel {
             dark: None,
             viewport: Viewport::default(),
             color_scheme: ColorScheme::default(),
+            appearance_request: std::rc::Weak::new(),
             pane: Rc::default(),
             locale,
             events: None,
@@ -484,7 +496,7 @@ impl PreviewPanel {
         {
             // An old document's picture must never cover its successor.
             *overlay = overlay::Overlay::default();
-            self.session.borrow_mut().set_shown(false);
+            self.session.borrow_mut().hide_for_overlay();
         }
         if event == HostEvent::Committed {
             self.watch_edits();
@@ -733,11 +745,10 @@ impl PreviewPanel {
     /// Drawing the tab does, and so does all that reads the page, since a tab
     /// that does not show is not drawn.
     fn sync_appearance(&mut self, cx: &mut Context<Self>) {
-        let dark = match self.color_scheme {
-            ColorScheme::System => cx.theme().mode.is_dark(),
-            ColorScheme::Light => false,
-            ColorScheme::Dark => true,
-        };
+        if self.appearance_request.upgrade().is_some() {
+            return;
+        }
+        let dark = page_dark(self.color_scheme, cx);
         if self.dark == Some(dark) {
             return;
         }

@@ -51,6 +51,20 @@ pub(super) fn call(
     }
 }
 
+/// Emulate the media feature on this page only. Setting PreferredColorScheme
+/// on the WebView2 profile would affect other tabs and persist across runs.
+pub(super) fn set_dark(page: &ICoreWebView2, dark: bool, answer: Option<Answer<()>>) {
+    let scheme = if dark { "dark" } else { "light" };
+    let params = json!({"features": [{"name": "prefers-color-scheme", "value": scheme}]});
+    call(page, "Emulation.setEmulatedMedia", params, move |result| {
+        if let Some(answer) = answer {
+            let _ = answer.send(result.map(|_| ()).map_err(|_| {
+                "WebView2 could not set this tab's color scheme. Check the WebView2 runtime and try again.".to_owned()
+            }));
+        }
+    });
+}
+
 pub(super) fn evaluate(
     page: ICoreWebView2,
     body: &str,

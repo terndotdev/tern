@@ -155,20 +155,48 @@ impl PreviewPanel {
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
         let size = viewport.size();
-        let shows = self.state().visible;
-        // A tab with no page yet only keeps the size for one.
-        let page = self.has_page().is_ok();
-        if size.is_some() && page && !shows && !crate::host::SIZED_HIDDEN {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
+        }
+        if size.is_some() && !self.shown && !crate::host::SIZED_HIDDEN {
             return Task::ready(Err(
-                "On Linux a page takes a size only while its tab shows. Nothing was changed. Show the tab with preview_open, or ask the user to open this thread."
+                "This browser cannot resize a hidden tab. Show the tab with preview_open first."
                     .to_owned(),
             ));
         }
-        self.set_viewport(viewport, cx);
-        if !page {
-            return Task::ready(Ok(()));
+        let blank = self.session.borrow().is_blank();
+        if !blank && let Err(why) = self.has_page() {
+            return Task::ready(Err(why));
         }
+        self.set_viewport(viewport, cx);
+        // Even a blank tab must have a working host to keep the setting.
+        let ready = wait_for_host(readiness, deadline, cx);
         cx.spawn(async move |this, cx| {
+            ready.await?;
+            loop {
+                let applied = this
+                    .read_with(cx, |this, _| {
+                        if this.viewport.size() != size {
+                            return Err("The tab was given another size.");
+                        }
+                        this.session.borrow().viewport_ready()
+                    })
+                    .map_err(|_| CLOSED)??;
+                if applied {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(
+                        "The browser did not confirm the viewport change in time.".to_owned()
+                    );
+                }
+                cx.background_executor().timer(POLL.min(remaining)).await;
+            }
+            if blank {
+                return Ok(());
+            }
             let Some((width, height)) = size else {
                 // The tab gives the page its room with the next frame.
                 cx.background_executor().timer(POLL).await;
@@ -271,21 +299,75 @@ impl PreviewPanel {
         })
     }
 
-    /// Gives the page an appearance of its own, where the web view has one.
+    /// Change only this tab and wait for the engine before reporting success.
     pub fn agent_set_color_scheme(
         &mut self,
         scheme: ColorScheme,
+        deadline: Instant,
         cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
-            return Err("The browser engine on this platform uses one shared color scheme. This tab cannot use a separate appearance.".to_owned());
+    ) -> Task<Result<(), String>> {
+        let readiness = self.session.borrow().readiness();
+        if let Some(why) = unavailable(readiness) {
+            return Task::ready(Err(why.to_owned()));
         }
-        self.set_color_scheme(scheme, cx);
-        Ok(())
+        if scheme != ColorScheme::System && !crate::host::PAGE_APPEARANCE {
+            return Task::ready(Err(
+                "This browser shares its color scheme across tabs. A separate light or dark appearance is unavailable.".to_owned(),
+            ));
+        }
+        let ready = wait_for_host(readiness, deadline, cx);
+        if !crate::host::PAGE_APPEARANCE {
+            // System is already the only choice. Do not write a shared setting.
+            return ready;
+        }
+        if self.appearance_request.upgrade().is_some() {
+            return Task::ready(Err(
+                "This tab is still changing its appearance. Try again.".to_owned()
+            ));
+        }
+        let request = Rc::new(());
+        self.appearance_request = Rc::downgrade(&request);
+        let current = move |tab: &Self| {
+            tab.appearance_request
+                .ptr_eq(&Rc::downgrade(&request))
+                .then_some(())
+                .ok_or_else(|| "The tab's appearance was reset.".to_owned())
+        };
+        cx.spawn(async move |this, cx| {
+            ready.await?;
+            let answer = this
+                .update(cx, |this, cx| {
+                    current(this)?;
+                    this.dark = None;
+                    Ok::<_, String>(
+                        this.session
+                            .borrow_mut()
+                            .request_dark(page_dark(scheme, cx)),
+                    )
+                })
+                .map_err(|_| CLOSED)??;
+            let result = answered(answer, deadline, cx)
+                .await
+                .and_then(|result| result);
+            this.update(cx, |this, cx| {
+                current(this)?;
+                this.appearance_request = std::rc::Weak::new();
+                if result.is_ok() {
+                    this.color_scheme = scheme;
+                }
+                // Commit the accepted preference or restore the old one.
+                this.sync_appearance(cx);
+                cx.notify();
+                result
+            })
+            .map_err(|_| CLOSED)?
+        })
     }
 
-    pub fn set_color_scheme(&mut self, scheme: ColorScheme, cx: &mut Context<Self>) {
-        self.color_scheme = scheme;
+    pub(super) fn reset_color_scheme(&mut self, cx: &mut Context<Self>) {
+        self.appearance_request = std::rc::Weak::new();
+        self.color_scheme = ColorScheme::System;
+        self.dark = None;
         self.sync_appearance(cx);
         cx.notify();
     }
@@ -295,7 +377,7 @@ impl PreviewPanel {
         // At once, since a tab that does not show draws no frame that would.
         let size = self.viewport.size();
         let scale = size.map_or(1., |size| f64::from(fit(size, self.pane.get())));
-        self.session.borrow_mut().set_viewport(size, scale);
+        self.session.borrow_mut().request_viewport(size, scale);
         cx.notify();
     }
 
