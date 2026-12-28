@@ -160,6 +160,9 @@ RULES = [
             # Run and compare the benchmarks, which no job of ci.yml does.
             "scripts/benchmark.py",
             "scripts/benchmark_report.py",
+            "scripts/benchmark-desktop.py",
+            "scripts/desktop_app.py",
+            "scripts/desktop_profile.py",
             ".claude/*",
         ),
         (LINT,),
