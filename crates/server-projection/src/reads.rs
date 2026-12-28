@@ -12,6 +12,7 @@ mod events;
 mod history;
 mod listing;
 mod projection;
+mod questions;
 mod records;
 mod timeline;
 
@@ -314,11 +315,16 @@ fn snapshot_opening(transaction: &Transaction<'_>, input: &SubscribeInput) -> Re
     match snapshot {
         Ok(snapshot) => {
             let cursor = snapshot.sequence;
-            let item = if input.bounded {
+            let mut item = if input.bounded {
                 bounded::bounded_item(snapshot)
             } else {
                 bounded::whole_item(snapshot)
             };
+            if input.questions
+                && let Some(questions) = questions(transaction, thread_id)
+            {
+                item["questions"] = questions;
+            }
             Read::Done(Opening {
                 items: vec![item],
                 cursor,
@@ -330,6 +336,18 @@ fn snapshot_opening(transaction: &Transaction<'_>, input: &SubscribeInput) -> Re
             Some(read_cause(thread_id, unread(&error))),
         )),
     }
+}
+
+/// The thread's questions as the snapshot carries them. The conversation opens without the list
+/// when it cannot be read, as from a server that has none.
+fn questions(transaction: &Transaction<'_>, thread_id: &str) -> Option<Value> {
+    let read = questions::read(transaction, thread_id)
+        .map_err(|error| format!("{error:?}"))
+        .and_then(|questions| serde_json::to_value(questions).map_err(|error| error.to_string()));
+    read.inspect_err(|error| {
+        tracing::warn!(thread_id, error, "Could not list the thread's questions.");
+    })
+    .ok()
 }
 
 /// A resume from `after`: the events since, unless a snapshot is shorter or the events are

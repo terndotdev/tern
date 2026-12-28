@@ -45,10 +45,11 @@ fn invariant_a_subscription_is_read_only_with_every_field_the_schema_takes() {
             valid &= sequence.is_some();
             payload.insert("afterSequence".into(), after);
         }
-        let mut set = [false; 2];
+        let mut set = [false; 3];
         for (index, flag) in [
             "requestCompletionMarker",
             "acceptBoundedSnapshot",
+            "acceptQuestions",
             "acceptDeferredWork",
             "acceptCompactTurnItems",
             "acceptDedupedBodies",
@@ -75,7 +76,8 @@ fn invariant_a_subscription_is_read_only_with_every_field_the_schema_takes() {
         if let Some(input) = read {
             assert_eq!(input.thread_id, "t");
             assert_eq!(input.after_sequence, sequence, "{payload}");
-            assert_eq!([input.completion_marker, input.bounded], set, "{payload}");
+            let read = [input.completion_marker, input.bounded, input.questions];
+            assert_eq!(read, set, "{payload}");
         }
     }
     assert!(SubscribeInput::read(&json!([])).is_none());
