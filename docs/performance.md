@@ -12,7 +12,7 @@ scripts/benchmark.py tern-protocol/decode    # only this one, as <crate>/<target
 scripts/benchmark.py --output before.json    # keep the result in this file
 ```
 
-The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table:
+The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table. The [server benchmarks](#server-benchmarks) are not such targets: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
 
 - **One pass** is the work the time is for.
 - **Time** is the median sample divided by its passes, so the time of one pass. **Per frame** and **Per byte** divide it by what the pass went through.
@@ -38,7 +38,7 @@ scripts/benchmark_report.py --reference "$results"/*-reference.json --candidate 
 git worktree remove --force ../tern-before    # with what was built in it
 ```
 
-`scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way.
+`scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way. The script that drives `tern-server` and the data it loads are among them, so a build from before they were added is measured too.
 
 `scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table:
 
@@ -76,6 +76,39 @@ What they read:
 
 - **Recordings.** `shell-stream`, `thread-stream` and `shadow-turn-items` in `crates/protocol/tests/fixtures`. A workload's bytes are the bytes of its frames' text, for `values` too, so the two times of a recording in `tern-protocol/decode` add up to what decoding it costs. Its items are the stream items and call results in the frames. `decode` checks them on every pass, and the rows tern keeps of them, so an item that decodes to one tern does not know fails the run. The benchmarks that apply a recording check the state it ends in: a thread equal to the server's last snapshot, and an empty shell, whose rows are also counted after each change in a first, untimed walk.
 - **Made input.** Long lists and conversations are copies of the recorded rows with ids, places and texts of their own (`crates/conversation/benches/support`), so no wire JSON is written by hand. What each has to end as is put together from the same copies, without the code that is timed. The patches are written as `git diff` writes them, and git reads the same counts out of them. The build log has colors, Hangul and progress lines written over themselves (`crates/protocol/benches/support/log.rs`), and is longer than each place keeps. However it is cut up, every line kept has to be the one it left, in its styles. None of it depends on the time, the machine or a random number.
+
+### Server benchmarks
+
+These time what a client waits for from `tern-server`, from outside the program:
+
+| Benchmark | Workloads | What it times |
+| --- | --- | --- |
+| `tern-server/startup` | `ready` | from the start of the process until a client with the app's session gets an answer (`server.probe`) |
+| | `first-shell` | that client's first `subscribeShell`, until it is synchronized |
+| `tern-server/reads` | `long-thread/bounded` | `subscribeThread` as tern opens a thread: its 10 newest turns, and its questions |
+| | `long-thread/complete` | the same with every turn |
+| | `long-thread/resume` | the same from a sequence 120 events back, which the server answers with those events |
+| | `long-thread/history-page` | the page of 20 turns before the 10 newest, over HTTP |
+| | `shell/resume` | `subscribeShell` from a sequence 500 events back |
+
+`scripts/benchmark-server.mjs` drives the server, and `scripts/benchmark.py` runs it once for each benchmark (`DRIVEN` there), with the `tern-server` it built with `cargo build --release`. They are not `[[bench]]` targets of `crates/server`, because such a target comes with its own checkout: a build from before it would have nothing to compare, and a change to it would measure the two sides in two ways. To see only what the script prints, build the server and run it:
+
+```sh
+scripts/cargo-slot cargo build --release --locked -p tern-server
+node scripts/benchmark-server.mjs target/release/tern-server reads
+```
+
+**The data.** The rows of `crates/server/tests/fixtures/own-thread-reads.json`, which the tests of the same reads load, are copied under new ids until there are 20 projects, 201 threads, 950 turns, 2,200 messages, 4,700 rows of conversation and 36,573 events, about 100 MB (`scripts/benchmark-server/dataset.mjs`). 200 of the threads are 50 copies of four recorded ones. The last, the long thread of `tern-server/reads`, repeats the turns of `t-show` to 200 turns, with 600 messages, 1,800 rows and 12,203 events. The recording's `t-question` is left out, since its turn still runs and every start would have to end it.
+
+- Each server makes its own tables, and the rows are then loaded into them. It starts once more before anything is timed, and closes the sessions the recording left open, as after a crash. What it leaves is the data, and each measured start gets a copy of it.
+- The projects' folders do not exist, so the time of Git is in no number. Every provider is off, and nothing is fetched.
+
+**The times.**
+
+- A time ends when the last byte of the answer is there, for a stream the frame that says `synchronized`. The answer is parsed and compared with the database after that: the ids of the rows, the threads and things the missed events were about, or how many projects and threads there are. One that differs makes the run invalid, and so does a server that exits, takes over a minute for an answer or does not stop.
+- `ready` holds what the server does before it accepts a client: it reads the `PATH` of a login shell with a profile of one line (outside Windows), opens the database, reads the system's TLS roots and recovers what an earlier process left. It reads the stored projections as they are and rebuilds none from the events, so it is a start, not a replay. The file cache is warm, so it is no cold start either.
+- `tern-server/reads` asks one server again and again, so its caches are warm, while `first-shell` is the first read a server makes.
+- No turn runs. The recording's provider, `devReplay`, was upstream's and is not in `tern-server`, and the time of a turn is mostly its provider's.
 
 ## Result format
 
@@ -123,7 +156,7 @@ One document on standard output, and nothing else there:
 | Field | Meaning |
 | --- | --- |
 | `format`, `started` | The format, and when the run started, in UTC. |
-| `metadata` | What it was measured from and on: `commit`, `uncommitted_changes`, `rustc`, `cargo`, `compiler_flags` (`RUSTFLAGS` and `CARGO_PROFILE_*` in the environment), `python`, `os`, `arch`, `cpu`, `cores`, and `runner_image` on GitHub's hosted runners, `null` elsewhere. |
+| `metadata` | What it was measured from and on: `commit`, `uncommitted_changes`, `rustc`, `cargo`, `compiler_flags` (`RUSTFLAGS` and `CARGO_PROFILE_*` in the environment), `python`, `node` (`null` without one), `os`, `arch`, `cpu`, `cores`, and `runner_image` on GitHub's hosted runners, `null` elsewhere. |
 | `benchmarks` | Each valid document as printed, with the build's `profile`, how long cargo took to build it and the program to run as `build_seconds` and `run_seconds`, and the SHA-256 of each workload's fixture as `fixture_sha256`. A build that found everything compiled takes about a second. |
 | `invalid` | Each benchmark without a result that counts, with the `reason`. |
 
@@ -143,9 +176,9 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 
 A benchmark never reads or writes the real tern data, credentials or anyone's own files.
 
-- Every run has a scratch `HOME`, temporary XDG directories, `TERN_KEYCHAIN=off`, and no `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. `scripts/benchmark.py` sets this for each benchmark, with the folders Windows uses (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`), and removes the scratch folder afterwards. A plain `cargo bench` does not, so set it yourself for a benchmark that starts a program or opens a profile.
-- One that needs a server or a provider uses scratch base folders and fake providers, binds servers to loopback, enforces deadlines, and stops every process it started, whether it passes or fails (the pattern in `scripts/smoke-server.mjs`).
-- Benchmark code stays in `benches/`, out of what tern ships, and adds no crate without the maintainer's approval ([Rust rules](rust.md#dependencies-and-unsafe)).
+- Every run has a scratch `HOME`, temporary XDG directories, `TERN_KEYCHAIN=off`, and no `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. `scripts/benchmark.py` sets this for each benchmark, with the folders Windows uses (`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`) and a temporary folder, and removes the scratch folder afterwards. A plain `cargo bench` does not, so set it yourself for a benchmark that starts a program or opens a profile.
+- One that needs a server or a provider uses scratch base folders and fake providers, binds servers to loopback, enforces deadlines, and stops every process it started, whether it passes or fails (the pattern in `scripts/smoke-server.mjs`). `scripts/benchmark-server/server.mjs` does so for `tern-server`, with an environment it makes itself, whose `PATH` has stand-ins for the agents before the system's own programs.
+- Benchmark code stays in `benches/` and `scripts/`, out of what tern ships, and adds no crate without the maintainer's approval ([Rust rules](rust.md#dependencies-and-unsafe)).
 
 ## Adding a benchmark
 
@@ -156,3 +189,5 @@ A benchmark never reads or writes the real tern data, credentials or anyone's ow
 5. Choose the passes so that a sample takes several milliseconds, far above the clock's resolution on every OS, and the whole target less than half a minute.
 6. Use the same code on every OS. Only a value or an adapter that has to differ does.
 7. Add it to [Benchmarks](#benchmarks) above. `scripts/benchmark.py` finds it by itself.
+
+A benchmark of a whole program is a script in `scripts/` instead, which gets the program to run and prints the same document. Add it to `DRIVEN` in `scripts/benchmark.py`, and keep the rules above that are not about cargo.

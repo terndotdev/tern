@@ -138,6 +138,11 @@ jobs:
           ref: ${{ needs.revisions.outputs.candidate }}
           path: candidate
           persist-credentials: false
+      # It drives tern-server for the benchmarks of the whole program.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
       - name: Build both and run their benchmarks by turns
         run: ${{ matrix.python }} tools/scripts/benchmark.py --ab reference candidate --output results
       # Also after a benchmark failed: the report names it with the reason, and
