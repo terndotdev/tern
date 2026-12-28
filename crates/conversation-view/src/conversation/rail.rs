@@ -45,6 +45,9 @@ const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
 const CARD_WIDTH: Pixels = px(320.);
 const GROUP: &str = "message-rail";
+/// How near to the first loaded question a gesture asks for the page before
+/// it, in questions, so that it lands by the time the gesture is there.
+const AHEAD: usize = 10;
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -57,20 +60,12 @@ pub(super) struct Rail {
     rows: Vec<usize>,
     hover: Option<Hover>,
     selection: Option<Selection>,
-    wanted: Option<Wanted>,
-    gesture: Gesture,
-    motion: Motion,
-}
-
-/// A question to go to once the pages up to it are loaded.
-struct Wanted {
-    id: SharedString,
+    /// The question to go to once the pages up to it are loaded, and
     /// [`ScrollerState::scrolls`] when it was picked: a scroll since then
     /// calls it off.
-    scrolls: usize,
-    /// Asks for the pages once the gesture that came to the question has
-    /// paused. Until then none is asked for.
-    pause: Option<Task<()>>,
+    wanted: Option<(SharedString, usize)>,
+    gesture: Gesture,
+    motion: Motion,
 }
 
 // A jump near the end can leave several earlier questions above its target.
@@ -184,19 +179,11 @@ impl Rail {
         self.selection
             .take_if(|s| s.top.is_some_and(|previous| previous != top));
         self.wanted
-            .take_if(|wanted| wanted.scrolls != state.scrolls());
-    }
-
-    /// The question a gesture that goes on has come to, while it is not
-    /// loaded.
-    fn passing(&self) -> Option<usize> {
-        let wanted = self.wanted.as_ref()?;
-        wanted.pause.as_ref()?;
-        self.by_id.get(&wanted.id).copied()
+            .take_if(|(_, scrolls)| *scrolls != state.scrolls());
     }
 
     fn current(&self, first: usize) -> usize {
-        let wanted = self.wanted.as_ref().map(|wanted| &wanted.id);
+        let wanted = self.wanted.as_ref().map(|(id, _)| id);
         wanted
             .or(self.selection.as_ref().map(|s| &s.id))
             .and_then(|id| self.by_id.get(id).copied())
@@ -241,9 +228,14 @@ impl Rail {
         steps
     }
 
-    /// Moves the preview `steps` questions on from the reader's. Returns the
-    /// reader's and the one it came to.
-    fn step(&mut self, steps: isize, state: &ScrollerState) -> Option<(usize, usize)> {
+    /// Moves the preview `steps` questions on from the reader's, back to
+    /// `first` at most. Returns the reader's and the one it came to.
+    fn step(
+        &mut self,
+        steps: isize,
+        first: usize,
+        state: &ScrollerState,
+    ) -> Option<(usize, usize)> {
         // Ignore the sliver of the preceding row left by a prepend. At
         // the bottom reading_row reports the last row, but we want the
         // question at the top even when several fit on the last screen.
@@ -257,6 +249,7 @@ impl Rail {
         let current = self.current(self.up_to(reading).saturating_sub(1));
         let h = self.hover.as_mut().filter(|_| steps != 0)?;
         let next = current.saturating_add_signed(steps).min(self.ids.len() - 1);
+        let next = next.max(first.min(current));
         h.id = self.ids[next].clone();
         h.stepped = true;
         Some((current, next))
@@ -626,7 +619,7 @@ fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut C
     let gesture = gesture::distance(event)
         .and_then(|distance| c.rail.gesture.step(distance, event.touch_phase, now));
     let steps = match (gesture, event.delta) {
-        (Some(steps), _) => steps,
+        (Some(steps), _) => return glide(view, steps, cx),
         (None, ScrollDelta::Lines(lines)) => c.rail.notch(lines.y),
         // It scrolls as it does over the text, whatever scrolls in the rows
         // behind the card.
@@ -637,26 +630,39 @@ fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut C
             return;
         }
     };
-    let stepped = c.rail.step(steps, c.scroller.read(cx));
-    // At either boundary leave the reader's place in a long answer intact.
-    match stepped.filter(|(current, index)| current != index) {
-        Some((_, index)) if gesture.is_some() => pass(view, index, cx),
-        Some((_, index)) => go(view, index, cx),
-        // The gesture goes on, and the pages wait with it.
-        None if gesture.is_some() => {
-            if let Some(index) = c.rail.passing() {
-                pass(view, index, cx);
-            }
-        }
-        None => {}
-    }
-    let Some((_, index)) = stepped else {
+    let Some((current, index)) = c.rail.step(steps, 0, c.scroller.read(cx)) else {
         return;
     };
+    // At either boundary leave the reader's place in a long answer intact.
+    if current != index {
+        go(view, index, cx);
+    }
     // The rail consumes the wheel before it reaches the list. Fetch at
     // the boundary, keeping the same question until the next wheel step.
-    let c = view.conversation();
-    if index == 0 && c.rail.passing().is_none() && c.older_to_come() {
+    if index == 0 && view.conversation().older_to_come() {
+        super::load_older(view, cx);
+    }
+    cx.notify();
+}
+
+/// Goes `steps` questions on with a gesture. The card never goes without the
+/// conversation: where no more are loaded, both wait for the next page, as a
+/// scroll of the text does.
+fn glide<V: Host>(view: &mut V, steps: isize, cx: &mut Context<V>) {
+    if steps == 0 {
+        return;
+    }
+    let c = view.conversation_mut();
+    // It goes from where the reader is, not on to a question picked before.
+    c.stay_here(cx);
+    let first = c.rail.not_loaded();
+    let Some((current, index)) = c.rail.step(steps, first, c.scroller.read(cx)) else {
+        return;
+    };
+    if current != index {
+        go(view, index, cx);
+    }
+    if steps < 0 && index < first + AHEAD && view.conversation().older_to_come() {
         super::load_older(view, cx);
     }
     cx.notify();
@@ -682,42 +688,12 @@ fn go<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
         c.scroller
             .update(cx, |state, cx| state.scroll_to_item(row, cx));
     } else {
-        want(c, id, None, cx);
+        let state = c.scroller.read(cx);
+        // The scrollbar can be on its way to another place.
+        state.cancel_drag();
+        c.rail.wanted = Some((id, state.scrolls()));
         super::load_older(view, cx);
     }
-}
-
-fn want(c: &mut Conversation, id: SharedString, pause: Option<Task<()>>, cx: &App) {
-    let state = c.scroller.read(cx);
-    // The scrollbar can be on its way to another place.
-    state.cancel_drag();
-    c.rail.wanted = Some(Wanted {
-        id,
-        scrolls: state.scrolls(),
-        pause,
-    });
-}
-
-/// Goes to a question a gesture has come to. While it goes on over those that
-/// are not loaded, only the card and its mark move with it.
-fn pass<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
-    let c = view.conversation_mut();
-    if c.rail.row(question).is_some() {
-        go(view, question, cx);
-        return;
-    }
-    let paused = cx.spawn(async move |view, cx| {
-        cx.background_executor().timer(gesture::PAUSE).await;
-        let _ = view.update(cx, |view, cx| {
-            let c = view.conversation_mut();
-            c.rail.moved(c.scroller.read(cx));
-            if let Some(question) = c.rail.passing() {
-                go(view, question, cx);
-            }
-        });
-    });
-    let id = c.rail.ids[question].clone();
-    want(c, id, Some(paused), cx);
 }
 
 /// Goes on to the question wanted once a page landed. After one that failed
@@ -725,19 +701,16 @@ fn pass<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
 pub(super) fn go_on<V: Host>(view: &mut V, cx: &mut Context<V>) {
     let c = view.conversation_mut();
     c.rail.moved(c.scroller.read(cx));
-    let Some(wanted) = &c.rail.wanted else {
+    let Some((id, _)) = &c.rail.wanted else {
         return;
     };
-    let question = c.rail.by_id.get(&wanted.id).copied();
+    let question = c.rail.by_id.get(id).copied();
     if c.thread.older_error().is_some() {
         c.rail.wanted = None;
         c.scroller
             .update(cx, |state, cx| state.scroll_to_item(0, cx));
     } else if let Some(question) = question {
-        // A gesture that goes on asks for no page yet.
-        if c.rail.row(question).is_some() || c.rail.passing().is_none() {
-            go(view, question, cx);
-        }
+        go(view, question, cx);
     } else {
         // A rewind took it away meanwhile.
         c.rail.wanted = None;

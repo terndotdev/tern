@@ -946,49 +946,41 @@ fn a_click_loads_the_pages_up_to_its_question_and_then_goes_there(cx: &mut TestA
     assert_eq!(reading(&view, cx).0, "q2");
 }
 
-type Stop = fn(&mut View, &mut Context<View>);
-
-/// What stops the way to a question that is not loaded, from the newest of 30
-/// with the last five loaded, and the row the reader is at then.
-const STOPS: [(&str, Stop, &str); 4] = [
-    (
-        "a scroll",
-        |view, cx| {
-            let scroller = &view.conversation.scroller;
-            scroller.update(cx, |state, cx| {
-                state.scroll_by(px(-300.), cx);
-                // From the first row loaded this is the only one that moves.
-                state.scroll_by(px(20.), cx);
-            });
-        },
-        "a27",
-    ),
-    (
-        "a loaded question",
-        |view, cx| super::rail::jump(view, &"q26".into(), cx),
-        "q26",
-    ),
-    (
-        "a message",
-        |view, cx| view.conversation.stay_here(cx),
-        "a29",
-    ),
-    (
-        "another thread",
-        |view, cx| {
-            view.conversation.reset();
-            view.set_rows(cx);
-        },
-        "nothing",
-    ),
-];
-
 #[gpui_kit::test]
 fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_question(
     cx: &mut TestAppContext,
 ) {
+    type Stop = fn(&mut View, &mut Context<View>);
+    let stops: [(&str, Stop, &str); 4] = [
+        (
+            "a scroll",
+            |view, cx| {
+                let scroller = &view.conversation.scroller;
+                scroller.update(cx, |state, cx| state.scroll_by(px(-300.), cx));
+            },
+            "a27",
+        ),
+        (
+            "a loaded question",
+            |view, cx| super::rail::jump(view, &"q26".into(), cx),
+            "q26",
+        ),
+        (
+            "a message",
+            |view, cx| view.conversation.stay_here(cx),
+            "a29",
+        ),
+        (
+            "another thread",
+            |view, cx| {
+                view.conversation.reset();
+                view.set_rows(cx);
+            },
+            "nothing",
+        ),
+    ];
     let (view, cx) = whole_rail(30, 25, cx);
-    for (name, stop, place) in STOPS {
+    for (name, stop, place) in stops {
         let list = Some((0..30).map(listed).collect());
         receive_with(&view, turns(25..30), list, Some("c1"), cx);
         view.update(cx, |view, cx| {

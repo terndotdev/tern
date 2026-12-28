@@ -11,7 +11,7 @@ use tern_ui::scroller::ScrollerState;
 
 use super::super::rail::gesture::{PAUSE, QUESTION};
 use super::{
-    STOPS, View, asked_for, lit, marks, older, rail_and_rows, reading, receive_with, turns,
+    View, asked_for, click_mark, marks, older, rail_and_rows, reading, receive_with, turns,
     whole_rail,
 };
 
@@ -256,95 +256,75 @@ fn a_card_that_gets_lower_under_the_pointer_keeps_the_gesture(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn the_pages_up_to_a_question_load_once_the_gesture_to_it_has_paused(cx: &mut TestAppContext) {
+fn the_conversation_goes_with_the_card_to_questions_that_were_not_loaded(cx: &mut TestAppContext) {
+    // Pages of five questions, each `late` events after it was asked for.
+    for late in [0, 10] {
+        let (view, cx) = whole_rail(30, 25, cx);
+        let mark = marks(cx)[27].center();
+        point_at(mark, cx);
+        let (mut landed, mut waited) = (0, 0);
+        for at in 0..8 * 32 {
+            if asked_for(&view, cx).len() > landed {
+                waited += 1;
+            }
+            if waited > late {
+                (landed, waited) = (landed + 1, 0);
+                let first = 25 - 5 * landed;
+                let next = format!("c{}", landed + 1);
+                let page = (turns(first..first + 5), (first > 0).then_some(&*next));
+                older(&view, &format!("c{landed}"), Ok(page), cx);
+            }
+            event(mark, TouchPhase::Moved, QUESTION / 8., cx);
+            let (row, _) = reading(&view, cx);
+            let card = cx.debug_bounds(format!("preview-{row}").leak());
+            assert!(at < 7 || card.is_some(), "event {at} left {row}");
+        }
+        assert_eq!(reading(&view, cx), ("q0".into(), px(0.)), "{late} late");
+        assert_eq!(asked_for(&view, cx), ["c1", "c2", "c3", "c4", "c5"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_gesture_waits_with_the_card_for_a_page_that_is_late(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(30, 25, cx);
+    let mark = marks(cx)[27].center();
+    point_at(mark, cx);
+    drag(mark, -12, cx);
+    assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
+    assert!(shows(25, cx));
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    // What went by meanwhile is not made up for, and the page brings no other.
+    older(&view, "c1", Ok((turns(10..25), Some("c2"))), cx);
+    assert_eq!(reading(&view, cx).0, "q25");
+    assert_eq!(asked_for(&view, cx), ["c1"]);
+    drag(mark, -3, cx);
+    assert_eq!(reading(&view, cx), ("q22".into(), px(0.)));
+    assert!(shows(22, cx));
+
+    // After one that failed it stays there, until the reader asks again.
+    drag(mark, -12, cx);
+    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+    older(&view, "c2", Err("offline"), cx);
+    drag(mark, -12, cx);
+    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
+    assert_eq!(reading(&view, cx), ("q10".into(), px(0.)));
+    assert!(shows(10, cx));
+    assert!(view.read_with(cx, |v, _| v.conversation.thread.older_error().is_some()));
+}
+
+#[gpui_kit::test]
+fn a_gesture_calls_off_the_way_to_a_question_picked_before(cx: &mut TestAppContext) {
     let (view, cx) = whole_rail(30, 25, cx);
     scroll(&view, cx, |state, cx| {
         state.scroll_to_item(4, cx);
     });
-    let (place, at_first) = (reading(&view, cx), lit(cx));
-    assert_eq!(place, ("q27".into(), px(0.)));
+    click_mark(2, cx);
+    assert_eq!(asked_for(&view, cx), ["c1"]);
     let mark = marks(cx)[27].center();
     point_at(mark, cx);
-    // Two of them are loaded. Over the others only the card goes on.
-    drag(mark, -12, cx);
-    assert!(shows(15, cx));
-    assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
-    let first_loaded = lit(cx);
-    assert!(first_loaded.0 < at_first.0);
-    // The fingers hardly move, but the gesture still goes on.
-    for _ in 0..8 {
-        wait(PAUSE / 2, cx);
-        event(mark, TouchPhase::Moved, px(-1.), cx);
-    }
-    assert!(shows(15, cx));
-    assert!(asked_for(&view, cx).is_empty());
-    wait(PAUSE, cx);
-    assert_eq!(asked_for(&view, cx), ["c1"]);
-
-    // It goes on from there while the page is on its way, which then brings
-    // no other until it pauses again.
-    drag(mark, -5, cx);
-    older(&view, "c1", Ok((turns(20..25), Some("c2"))), cx);
-    assert_eq!(asked_for(&view, cx), ["c1"]);
-    assert_eq!(
-        (reading(&view, cx).0, lit(cx)),
-        ("q25".into(), first_loaded)
-    );
-    drag(mark, 2, cx);
-    wait(PAUSE, cx);
-    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
-    older(&view, "c2", Ok((turns(10..20), Some("c3"))), cx);
-    assert_eq!(reading(&view, cx), ("q12".into(), px(0.)));
-    assert!(shows(12, cx));
-    assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
-}
-
-#[gpui_kit::test]
-fn a_gesture_back_to_a_loaded_question_asks_for_no_page(cx: &mut TestAppContext) {
-    let (view, cx) = whole_rail(30, 25, cx);
-    let mark = marks(cx)[27].center();
-    point_at(mark, cx);
-    scroll(&view, cx, |state, cx| {
-        state.scroll_to_item(0, cx);
-    });
-    drag(mark, -3, cx);
-    assert!(shows(22, cx));
-    drag(mark, 4, cx);
-    wait(PAUSE, cx);
-    assert!(asked_for(&view, cx).is_empty());
+    drag(mark, -1, cx);
     assert!(shows(26, cx));
-    assert_eq!(reading(&view, cx), ("q26".into(), px(0.)));
-}
-
-#[gpui_kit::test]
-fn a_page_that_brings_the_question_a_gesture_is_at_goes_there(cx: &mut TestAppContext) {
-    let (view, cx) = whole_rail(30, 25, cx);
-    let mark = marks(cx)[27].center();
-    point_at(mark, cx);
-    scroll(&view, cx, |state, cx| {
-        state.scroll_to_item(0, cx);
-    });
-    view.update(cx, super::super::load_older);
-    drag(mark, -3, cx);
-    older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
-    assert_eq!(reading(&view, cx), ("q22".into(), px(0.)));
-    wait(PAUSE, cx);
+    older(&view, "c1", Ok((turns(5..25), Some("c2"))), cx);
     assert_eq!(asked_for(&view, cx), ["c1"]);
-}
-
-#[gpui_kit::test]
-fn what_stops_the_way_to_a_question_stops_that_of_a_gesture(cx: &mut TestAppContext) {
-    for (name, stop, _) in STOPS {
-        let (view, cx) = whole_rail(30, 25, cx);
-        let mark = marks(cx)[27].center();
-        point_at(mark, cx);
-        drag(mark, -8, cx);
-        assert!(shows(20, cx), "{name}");
-        view.update(cx, |view, cx| {
-            stop(view, cx);
-            cx.notify();
-        });
-        wait(PAUSE, cx);
-        assert!(asked_for(&view, cx).is_empty(), "{name}");
-    }
+    assert_eq!(reading(&view, cx).0, "q26");
 }
