@@ -34,6 +34,15 @@ impl Shown<'_> {
         self.press("enter");
         assert!(!self.asks());
     }
+
+    fn selected(&mut self) -> Option<String> {
+        let (fake, page) = (self.fake.clone(), self.page.clone());
+        self.cx.update(|window, cx| {
+            let workflows = fake.read(cx).workflows.as_ref()?;
+            let run = page.read(cx).selected_run(workflows, window)?;
+            Some(run.to_string())
+        })
+    }
 }
 
 /// The title of the last rename that was sent.
@@ -149,4 +158,19 @@ fn a_run_that_somebody_deleted_is_said_to_be_gone(cx: &mut TestAppContext) {
     assert!(!shown.shows("workflow-step-decide"));
     assert!(shown.shows("workflow-run-gone"));
     assert!(!shown.shows("workflow-run-retry"), "it does not come back");
+}
+
+#[gpui_kit::test]
+fn the_rename_key_is_for_the_open_run_and_not_for_what_is_in_it(cx: &mut TestAppContext) {
+    let mut shown = on_runs(cx);
+    assert_eq!(shown.selected(), None);
+    shown.click(RUN_1);
+    assert_eq!(shown.selected().as_deref(), Some("run-1"));
+    // Return opens the row that the arrows came to.
+    shown.press("down");
+    assert_eq!(shown.selected(), None);
+    shown.press("enter");
+    assert_eq!(shown.selected().as_deref(), Some("run-3"));
+    shown.click("workflow-step-first-answer");
+    assert_eq!(shown.selected(), None);
 }

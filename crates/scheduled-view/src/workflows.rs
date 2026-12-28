@@ -46,6 +46,7 @@ use tern_scheduled::workflows::{Command, Done, Failure, Filter};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
+pub use edits::rename;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
 use question::Decisions;
@@ -416,6 +417,18 @@ impl WorkflowsPage {
                 open.is_some() && command.trigger() == open
             }
         }
+    }
+
+    /// The run of `workflows` that the rename key is for: the open one, while
+    /// the keys are on the page itself or on its row in the list.
+    pub fn selected_run(&self, workflows: &Workflows, window: &Window) -> Option<WorkflowRunId> {
+        if self.section(Some(workflows)) != Section::Runs {
+            return None;
+        }
+        let open = workflows.open_run()?.id();
+        let row = self.entries.focused_key(window);
+        let on_row = row == Some(&EntryId::Run(open.clone()));
+        (on_row || self.focus.is_focused(window)).then(|| open.clone())
     }
 
     /// Opens the inspector or puts it away, as the user asked.

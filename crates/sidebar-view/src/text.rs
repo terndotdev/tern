@@ -212,7 +212,7 @@ static EN: Text = Text {
     pin_or_unpin: "Pin or Unpin",
     settle_or_unsettle: "Settle or Unsettle",
     regenerate_title: "Regenerate Title",
-    rename_selected_thread: "Rename Selected Thread",
+    rename_selected_thread: "Rename Selected Thread or Run",
     jump_to_thread_n: |n| format!("Open Thread {n} in the List"),
     close_archive: "Close Archived Threads",
 
@@ -413,7 +413,7 @@ static KO: Text = Text {
     pin_or_unpin: "고정 또는 고정 해제",
     settle_or_unsettle: "완료 표시 또는 해제",
     regenerate_title: "제목 다시 만들기",
-    rename_selected_thread: "선택한 스레드 이름 변경",
+    rename_selected_thread: "선택한 스레드나 워크플로우 이름 변경",
     jump_to_thread_n: |n| format!("목록의 {n}번째 스레드 열기"),
     close_archive: "보관된 스레드 닫기",
 

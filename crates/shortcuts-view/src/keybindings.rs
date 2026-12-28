@@ -255,10 +255,14 @@ pub const KEEPS_ITS_KEYS: [&str; 1] = ["Terminal"];
 
 /// Whether two commands that work in these key contexts can be reached by
 /// the same keystroke: both in the same place, or one anywhere and the other
-/// in a place that does not keep its keys.
+/// in a place that does not keep its keys. A command can work in one place `||`
+/// another.
 fn overlaps(left: Option<&str>, right: Option<&str>) -> bool {
     match (left, right) {
-        (Some(left), Some(right)) => left == right,
+        (Some(left), Some(right)) => {
+            let mut places = left.split(" || ");
+            places.any(|place| right.split(" || ").any(|other| other == place))
+        }
         (None, Some(context)) | (Some(context), None) => !KEEPS_ITS_KEYS.contains(&context),
         (None, None) => true,
     }
@@ -688,6 +692,12 @@ mod tests {
             conflicts(&bindings, "docker.toggle", &keys("cmd-z")),
             ["thread.undo"]
         );
+        // One that works in several places meets what works in either.
+        assert!(overlaps(
+            Some("Workspace || Settings"),
+            Some("Page || Settings")
+        ));
+        assert!(!overlaps(Some("Workspace || Settings"), Some("Page")));
         // Two that work in different contexts never meet.
         let mut overrides = Overrides::default();
         let error = overrides.assign(&COMMANDS, "thread.undo", Some(keys("escape")), false);

@@ -427,6 +427,20 @@ impl Workspace {
         })
     }
 
+    /// The page, which has the rename key for the open run.
+    pub(super) fn render_workflows_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = self.workflows.clone()?;
+        let keys = div()
+            .size_full()
+            .on_action(
+                cx.listener(|this, _: &RenameThread, window, cx| this.press_rename(window, cx)),
+            )
+            .capture_key_down(cx.listener(|this, event, window, cx| {
+                this.rename_key_down(event, window, cx);
+            }));
+        Some(keys.child(page).into_any_element())
+    }
+
     /// Draws the page again, whose content the workspace holds.
     pub(super) fn draw_workflows(&self, cx: &mut Context<Self>) {
         if let Some(page) = &self.workflows {

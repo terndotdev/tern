@@ -1,6 +1,6 @@
 //! What a person makes of a run itself: the mark of a pinned one, the dialog
 //! that renames one, and the question before one is deleted. The run's menu
-//! ([`super::menus`]) leads here.
+//! ([`super::menus`]) and the rename key lead here.
 
 use std::cell::Cell;
 use std::rc::Rc;

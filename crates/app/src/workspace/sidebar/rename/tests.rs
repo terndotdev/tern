@@ -7,13 +7,17 @@ use gpui_kit::{
     TestAppContext, VisualTestContext,
 };
 use tern_backend::{Backend, Recorded};
+use tern_connections::servers::ServerKey;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
+use tern_scheduled::workflows::Command as WorkflowCommand;
 
 use crate::keymap::{self, PRIMARY_IS_CONTROL, RENAME_KEY};
 use crate::prefs;
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, open_window};
+use crate::workspace::test_support::{
+    self, SERVER, open_window, receive_workflows, turn_workflows,
+};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -57,8 +61,9 @@ fn open(
     (workspace, renames, cx)
 }
 
-fn click(thread: &'static str, modifiers: gpui_kit::Modifiers, cx: &mut VisualTestContext) {
-    let row = cx.debug_bounds(thread).unwrap();
+fn click(row: &'static str, modifiers: gpui_kit::Modifiers, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(row);
+    let row = bounds.unwrap_or_else(|| panic!("{row} is not on screen"));
     cx.simulate_click(row.center(), modifiers);
     draw(cx);
 }
@@ -332,6 +337,72 @@ fn one_shown_in_scratch(cx: &mut TestAppContext) {
         this.sidebar_epoch += 1;
         cx.notify();
     });
+    draw(cx);
+    press(RENAME_KEY, cx);
+    assert!(!asks(cx));
+}
+
+#[test]
+fn the_contexts_are_the_sidebars_and_the_pages() {
+    let contexts = [
+        crate::workspace::find::SIDEBAR_CONTEXT,
+        tern_scheduled_view::workflows::CONTEXT,
+    ];
+    assert_eq!(super::RENAME_CONTEXT, contexts.join(" || "));
+}
+
+#[test]
+fn the_key_renames_the_open_run() {
+    run("run_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn run_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, _, cx) = open(cx);
+    cx.update(|_, cx| {
+        workspace.update(cx, |this, cx| {
+            receive_workflows(this, &ServerKey(SERVER.into()), cx);
+        });
+        turn_workflows(true, &workspace, cx);
+    });
+    draw(cx);
+    click("sidebar-tab-workflows", Default::default(), cx);
+    // No run is open, so there is nothing for it.
+    focus_sidebar(&workspace, cx);
+    press(RENAME_KEY, cx);
+    assert!(!asks(cx));
+
+    let title = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, _| {
+            let sent = this.servers.active().unwrap().workflows.commands();
+            sent.iter().find_map(|sent| match sent.command() {
+                WorkflowCommand::Rename(input) => Some(input.title.clone()),
+                _ => None,
+            })
+        })
+    };
+    // The page has the focus once a run is opened, and the sidebar on request.
+    for (name, in_sidebar) in [("Queues", false), ("Caches", true)] {
+        click("sidebar-run-run-2", Default::default(), cx);
+        if in_sidebar {
+            focus_sidebar(&workspace, cx);
+        }
+        press(RENAME_KEY, cx);
+        assert!(asks(cx), "{name}");
+        cx.simulate_input(name);
+        hold("enter", false, cx);
+        assert!(!asks(cx));
+        assert_eq!(title(cx).as_deref(), Some(name));
+        // The key that saved is still down: it does not ask again.
+        hold("enter", true, cx);
+        release("enter", cx);
+        assert!(!asks(cx));
+    }
+
+    // What is on the page keeps the key.
+    click("sidebar-run-run-2", Default::default(), cx);
+    cx.simulate_keystrokes("tab");
     draw(cx);
     press(RENAME_KEY, cx);
     assert!(!asks(cx));
