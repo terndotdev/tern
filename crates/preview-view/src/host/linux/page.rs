@@ -380,9 +380,9 @@ impl Page {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_zoom(&self) -> f64 {
+    pub(crate) fn test_zoom(&self) -> Option<f64> {
         use webkit6::prelude::WebViewExt as _;
-        self.surface.upgrade().unwrap().view.zoom_level()
+        Some(self.surface.upgrade()?.view.zoom_level())
     }
 
     #[cfg(test)]
