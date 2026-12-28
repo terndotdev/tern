@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, Global, InteractiveElement as _,
     IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers, ParentElement as _, Pixels, Render,
     Styled as _, Task, TestAppContext, VisualTestContext, Window, div, px, size,
 };
@@ -49,7 +49,7 @@ const ANSWERS_IN: Duration = Duration::from_millis(50);
 
 /// The app's side of the page.
 pub(super) struct Fake {
-    workflows: Option<Workflows>,
+    pub(super) workflows: Option<Workflows>,
     shell: Shell,
     /// The threads agents started, on a server that says them.
     coordination: Option<Coordination>,
@@ -61,7 +61,7 @@ pub(super) struct Fake {
     picker_open: bool,
     /// What went to the server, oldest first.
     pub(super) sent: Vec<(CommandId, Command)>,
-    /// What a form sent, and why the next one fails.
+    /// What a form sent, and why the next thing it asks or sends fails.
     carried_out: Vec<Command>,
     fails: Option<Failure>,
     /// The runs the user muted, and the threads that go with one they deleted.
@@ -304,6 +304,9 @@ impl Host for FakeHost {
     }
 
     fn startable(&self, workflow: &str, cx: &mut App) -> Task<Result<Startable, Unready>> {
+        if let Some(failure) = self.0.update(cx, |fake, _| fake.fails.take()) {
+            return Task::ready(Err(Unready::Failed(failure)));
+        }
         let workflows = self.0.read(cx).workflows.as_ref().unwrap();
         Task::ready(testing::startable(workflows, workflow, Timestamp::now()))
     }
@@ -377,9 +380,39 @@ impl Render for Beside {
     }
 }
 
+/// The address of the server on screen.
+struct OnScreen(&'static str);
+
+impl Global for OnScreen {}
+
+/// Another server, which has the same runs, workflows and schedules.
+pub(super) fn other_server() -> Workflows {
+    let now = Timestamp::now();
+    let config = serde_json::json!({
+        "providers": [],
+        "environment": {
+            "environmentId": "there",
+            "capabilities": {
+                "workflows": true,
+                "workflowDefinitions": true,
+                "workflowRunEditing": true,
+            },
+        },
+    });
+    let mut other = testing::shaped_workflows(now);
+    other.config(&serde_json::from_value(config).unwrap());
+    let definitions = Box::new(testing::workflow_definitions(now));
+    other.receive(WorkflowEvent::Definitions(definitions));
+    let schedules = Box::new(testing::workflow_schedules(now));
+    other.receive(WorkflowEvent::Triggers(schedules));
+    other
+}
+
 /// The page `width` wide in a window, focused as the app opens it.
 struct Shown<'a> {
     fake: Entity<Fake>,
+    /// What the server has that is not on screen, once there are two.
+    away: Option<Workflows>,
     page: Entity<WorkflowsPage>,
     cx: &'a mut VisualTestContext,
 }
@@ -390,6 +423,7 @@ impl<'a> Shown<'a> {
             gpui_kit::init(cx);
             // The app's own shortcut (`workflows.close`).
             cx.bind_keys([KeyBinding::new("escape", CloseWorkflows, Some(CONTEXT))]);
+            cx.set_global(OnScreen("ws://home"));
             cx.new(|_| Fake::new(workflows))
         });
         let host = Rc::new(FakeHost(fake.clone()));
@@ -406,7 +440,12 @@ impl<'a> Shown<'a> {
         page.update(cx, |_, cx| {
             cx.observe(&fake, |_, _, cx| cx.notify()).detach();
         });
-        let mut shown = Self { fake, page, cx };
+        let mut shown = Self {
+            fake,
+            away: None,
+            page,
+            cx,
+        };
         shown.resize(width, 500.);
         shown
     }
@@ -434,27 +473,19 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// Puts another server on screen, which has all the same.
+    /// Puts another server on screen, which has all the same, or the first one
+    /// again.
     fn switch_server(&mut self) {
-        let now = Timestamp::now();
-        let config = serde_json::json!({
-            "providers": [],
-            "environment": {
-                "environmentId": "there",
-                "capabilities": {
-                    "workflows": true,
-                    "workflowDefinitions": true,
-                    "workflowRunEditing": true,
-                },
-            },
+        let mut next = self.away.take().unwrap_or_else(other_server);
+        self.cx.update(|_, cx| {
+            let shown = cx.global_mut::<OnScreen>();
+            shown.0 = match shown.0 {
+                "ws://home" => "ws://there",
+                _ => "ws://home",
+            };
         });
-        let mut other = testing::shaped_workflows(now);
-        other.config(&serde_json::from_value(config).unwrap());
-        let definitions = Box::new(testing::workflow_definitions(now));
-        other.receive(WorkflowEvent::Definitions(definitions));
-        let schedules = Box::new(testing::workflow_schedules(now));
-        other.receive(WorkflowEvent::Triggers(schedules));
-        self.change(|workflows| *workflows = other);
+        self.change(|workflows| std::mem::swap(workflows, &mut next));
+        self.away = Some(next);
     }
 
     fn change(&mut self, change: impl FnOnce(&mut Workflows)) {

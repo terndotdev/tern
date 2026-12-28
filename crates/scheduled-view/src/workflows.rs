@@ -892,18 +892,49 @@ fn environment_of(app: &dyn Host, cx: &App) -> Option<String> {
     environment.map(str::to_owned)
 }
 
+/// The server that was on screen as a menu or a question about something of it
+/// opened, which both can outlast. Another one can have a workflow of the same
+/// name, and a run or a schedule of the same id when one of the two took in a
+/// backup of the other.
+#[derive(Clone)]
+pub(crate) struct ShownServer {
+    app: Rc<dyn Host>,
+    environment: Option<String>,
+}
+
+impl ShownServer {
+    pub(crate) fn now(app: &Rc<dyn Host>, cx: &App) -> Self {
+        Self {
+            app: app.clone(),
+            environment: environment_of(&**app, cx),
+        }
+    }
+
+    /// The one that `workflows` are of, for what the app draws of them itself:
+    /// it cannot be asked while it draws.
+    pub(crate) fn of(app: &Rc<dyn Host>, workflows: &Workflows) -> Self {
+        Self {
+            app: app.clone(),
+            environment: workflows.environment().map(str::to_owned),
+        }
+    }
+
+    /// Whether it is still the one on screen.
+    pub(crate) fn is_shown(&self, cx: &App) -> bool {
+        environment_of(&*self.app, cx) == self.environment
+    }
+}
+
 /// `act` for a question that asks about something of the server on screen: it
-/// does nothing once another server is there. That one can have a workflow of
-/// the same name, and a run or a schedule of the same id when one of the two
-/// took in a backup of the other.
+/// does nothing once another server is there.
 fn on_this_server(
     app: Rc<dyn Host>,
     act: impl Fn(&dyn Host, &mut App) + 'static,
     cx: &App,
 ) -> Rc<dyn Fn(&mut App)> {
-    let asked = environment_of(&*app, cx);
+    let server = ShownServer::now(&app, cx);
     Rc::new(move |cx| {
-        if environment_of(&*app, cx) == asked {
+        if server.is_shown(cx) {
             act(&*app, cx);
         }
     })

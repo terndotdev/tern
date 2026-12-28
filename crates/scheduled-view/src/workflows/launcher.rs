@@ -9,6 +9,8 @@
 //!   first.
 //! - The dialog stays open until the server answered, and then the run or the
 //!   schedule opens.
+//! - All of it is about the server that was active as the dialog opened. While
+//!   another one is, the form keeps what was filled in and sends nothing.
 
 use std::rc::Rc;
 
@@ -17,6 +19,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use jiff::tz::TimeZone;
 use tern_protocol::ids::ProjectId;
 use tern_protocol::scheduled_task::Schedule;
 use tern_protocol::shell::ModelSelection;
@@ -35,7 +38,7 @@ use tern_ui::surfaces;
 use super::question::aside;
 use super::run::{note, skeleton};
 use super::{Go, Host, names};
-use crate::host::{self, TaskChoices};
+use crate::host::{self, ServerId, TaskChoices};
 use crate::pickers;
 use crate::schedule_editor::{Changed, ScheduleEditor};
 use text::t;
@@ -79,7 +82,10 @@ pub(super) fn open<P: EventEmitter<Go>>(
     });
     let launcher = cx.new(|cx| {
         let mut launcher = Launcher {
+            server: host::active_server(cx),
+            current: app.current_project(cx),
             app,
+            offer: Offer::default(),
             workflow,
             title,
             purpose,
@@ -119,6 +125,11 @@ pub(super) fn open<P: EventEmitter<Go>>(
 
 struct Launcher {
     app: Rc<dyn Host>,
+    /// The server that is to run the workflow or keep the schedule.
+    server: Option<ServerId>,
+    /// The project of it that the user came from.
+    current: Option<ProjectId>,
+    offer: Offer,
     workflow: String,
     /// What the workflow is called.
     title: SharedString,
@@ -131,6 +142,14 @@ struct Launcher {
     sending: bool,
     error: Option<SharedString>,
     finish: Finish,
+}
+
+/// What the launcher's server has for a run, as it last was the active one.
+#[derive(Default)]
+struct Offer {
+    choices: TaskChoices,
+    /// The model a new thread starts with in the project the form names.
+    own: Option<ModelSelection>,
 }
 
 /// What the user fills in.
@@ -190,6 +209,7 @@ impl Form {
     fn new(
         startable: Startable,
         launcher: &Launcher,
+        zone: Option<TimeZone>,
         window: &mut Window,
         cx: &mut Context<Launcher>,
     ) -> Self {
@@ -226,8 +246,6 @@ impl Form {
                 None => launcher.title.clone(),
             };
             let name = cx.new(|cx| InputState::new(window, cx).default_value(title));
-            let workflows = launcher.app.workflows(cx);
-            let zone = workflows.and_then(Workflows::time_zone);
             let saved = edited.map(|trigger| &trigger.schedule);
             let saved = saved.or(startable.template().schedule.as_ref());
             let when = cx.new(|cx| ScheduleEditor::new(saved, KINDS, zone, window, cx));
@@ -260,38 +278,66 @@ impl Form {
         Some(field)
     }
 
-    fn chosen(&self, choices: &TaskChoices, app: &dyn Host, cx: &App) -> Chosen<'_> {
-        let current = app.current_project(cx);
+    fn project<'a>(
+        &'a self,
+        choices: &'a TaskChoices,
+        current: Option<&ProjectId>,
+    ) -> Option<&'a ProjectId> {
         let listed = choices.projects.iter().map(|project| &project.id);
-        let project = self.filled.project(listed, current.as_ref()).cloned();
+        self.filled.project(listed, current)
+    }
+
+    fn chosen(&self, offer: &Offer, current: Option<&ProjectId>, cx: &App) -> Chosen<'_> {
         let agents = self.filled.agents(&Offered {
-            models: &choices.models,
-            own: project
-                .as_ref()
-                .and_then(|project| host::default_task_model(project, cx)),
+            models: &offer.choices.models,
+            own: offer.own.clone(),
             select: &|model| host::task_model(model, None, cx),
         });
-        Chosen { project, agents }
+        Chosen {
+            project: self.project(&offer.choices, current).cloned(),
+            agents,
+        }
     }
 }
 
 impl Launcher {
+    /// Whether the launcher's server is the active one.
+    fn is_here(&self, cx: &App) -> bool {
+        host::is_active(self.server.as_ref(), cx)
+    }
+
+    /// Takes in what the server has for a run now, unless another one is active
+    /// and would answer for it.
+    fn follow(&mut self, cx: &App) {
+        if !self.is_here(cx) {
+            return;
+        }
+        let choices = host::task_choices(cx);
+        let form = self.form.as_ref().and_then(|form| form.as_ref().ok());
+        let project = form.and_then(|form| form.project(&choices, self.current.as_ref()));
+        let own = project.and_then(|project| host::default_task_model(project, cx));
+        self.offer = Offer { choices, own };
+    }
+
     /// Asks the server what the workflow takes.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_here(cx) {
+            return;
+        }
         self.form = None;
         let answer = self.app.startable(&self.workflow, cx);
+        // Another server can be active by the time this one answers.
+        let autonomy = self.app.autonomy(cx);
+        let zone = self.app.workflows(cx).and_then(Workflows::time_zone);
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             // Closed, the dialog has nothing to show it in.
             let _ = this.update_in(cx, |this, window, cx| {
                 let startable = match this.purpose {
                     Purpose::Start => answer,
-                    _ => {
-                        let autonomy = this.app.autonomy(cx);
-                        answer.and_then(|startable| startable.on_schedule(autonomy))
-                    }
+                    _ => answer.and_then(|startable| startable.on_schedule(autonomy)),
                 };
-                let form = startable.map(|startable| Form::new(startable, this, window, cx));
+                let form = startable.map(|startable| Form::new(startable, this, zone, window, cx));
                 this.form = Some(form);
                 cx.notify();
             });
@@ -329,6 +375,13 @@ impl Launcher {
         self.changed(cx);
     }
 
+    /// Has the run work in `project`, whose own model only its server knows.
+    fn pick_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if self.is_here(cx) {
+            self.change(|filled| filled.pick_project(project), cx);
+        }
+    }
+
     fn is_scheduled(&self) -> bool {
         !matches!(self.purpose, Purpose::Start)
     }
@@ -348,13 +401,19 @@ impl Launcher {
     }
 
     fn is_ready(&self, cx: &App) -> bool {
-        matches!(self.form, Some(Ok(_))) && self.is_connected(cx) && !self.is_off(cx)
+        let fills = matches!(self.form, Some(Ok(_)));
+        fills && self.is_here(cx) && self.is_connected(cx) && !self.is_off(cx)
     }
 
     /// Why it cannot be sent, or came to nothing. What keeps the fields from
     /// showing stands in their place.
     fn problem(&self, cx: &App) -> Option<SharedString> {
         let text = t(cx);
+        if !self.is_here(cx) {
+            // What is on its way goes on where it was sent.
+            let waits = !self.sending;
+            return waits.then(|| (text.server_changed)(self.is_scheduled()).into());
+        }
         let fills = matches!(self.form, Some(Ok(_)));
         self.error.clone().or_else(|| match fills {
             true if !self.is_connected(cx) => Some((text.offline)(self.is_scheduled()).into()),
@@ -366,12 +425,12 @@ impl Launcher {
     /// What the form sends as it is filled in, or why nothing can be sent yet.
     /// A field that is at fault takes the keys.
     fn command(&mut self, window: &mut Window, cx: &mut App) -> Option<Result<Command, String>> {
+        self.follow(cx);
         let Some(Ok(form)) = &self.form else {
             return None;
         };
         let text = t(cx);
-        let choices = host::task_choices(cx);
-        let chosen = form.chosen(&choices, &*self.app, cx);
+        let chosen = form.chosen(&self.offer, self.current.as_ref(), cx);
         let written = |input: &str| {
             let field = form.field(input);
             field.map_or_else(String::new, |field| field.value(cx))
@@ -436,7 +495,10 @@ impl Launcher {
                 match answer {
                     Ok(done) => {
                         window.close_dialog(cx);
-                        (this.finish)(done, cx);
+                        // Another server's page has none of it.
+                        if this.is_here(cx) {
+                            (this.finish)(done, cx);
+                        }
                     }
                     Err(failure) => {
                         let why = t(cx).unsent(&failure, this.is_scheduled());
@@ -468,7 +530,7 @@ impl Launcher {
             .outline()
             .small()
             .label(text.try_again)
-            .disabled(!self.is_connected(cx))
+            .disabled(!self.is_here(cx) || !self.is_connected(cx))
             .on_click(cx.listener(|launcher, _, window, cx| launcher.read(window, cx)));
         note(cx.theme().danger, line)
             .debug_selector(|| "launcher-unready".into())
@@ -478,8 +540,8 @@ impl Launcher {
 
     fn render_form(&self, form: &Form, cx: &Context<Self>) -> Vec<AnyElement> {
         let text = t(cx);
-        let choices = host::task_choices(cx);
-        let chosen = form.chosen(&choices, &*self.app, cx);
+        let choices = &self.offer.choices;
+        let chosen = form.chosen(&self.offer, self.current.as_ref(), cx);
         let template = form.template();
         let names = names(&self.workflow, cx);
         let mut fields: Vec<AnyElement> = self
@@ -495,7 +557,7 @@ impl Launcher {
             let name = names.input(&input.name).to_owned();
             let control = match input.kind {
                 WorkflowInputKind::Project => {
-                    Some(self.render_project(&choices, chosen.project.as_ref(), cx))
+                    Some(self.render_project(choices, chosen.project.as_ref(), cx))
                 }
                 WorkflowInputKind::Text => form
                     .field(&input.name)
@@ -507,7 +569,7 @@ impl Launcher {
         if !chosen.agents.is_empty() {
             let agents = launch::agents(template).zip(&chosen.agents);
             let agents = agents.map(|(input, (_, agent))| {
-                self.render_agent(form, &choices, input, agent.as_ref(), cx)
+                self.render_agent(form, choices, input, agent.as_ref(), cx)
             });
             let agents = v_flex()
                 .gap_2()
@@ -559,9 +621,7 @@ impl Launcher {
             t(cx).choose_project,
             move |project, cx| {
                 // The dialog outlives its menus.
-                let _ = launcher.update(cx, |launcher, cx| {
-                    launcher.change(|filled| filled.pick_project(project), cx)
-                });
+                let _ = launcher.update(cx, |launcher, cx| launcher.pick_project(project, cx));
             },
         )
     }
@@ -658,6 +718,7 @@ fn labeled(
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow(cx);
         let fields = match &self.form {
             None => vec![skeleton(t(cx).loading, cx).into_any_element()],
             Some(Err(unready)) => vec![self.render_unready(unready, cx)],

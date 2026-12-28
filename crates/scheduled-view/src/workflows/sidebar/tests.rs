@@ -20,7 +20,7 @@ use super::{Host, Shown, runs};
 use crate::step_bar::step_bar;
 use crate::thread_panel::WorkflowsHost;
 use crate::workflows::tests::menus::{copies, items, pick, right_click};
-use crate::workflows::tests::{Fake as Page, FakeHost};
+use crate::workflows::tests::{Fake as Page, FakeHost, other_server};
 
 /// The app: the list, and the bar while a step's thread is on screen.
 struct Fake {
@@ -112,6 +112,16 @@ fn open(workflows: Workflows, cx: &mut TestAppContext) -> (Entity<Fake>, &mut Vi
     (made.unwrap(), cx)
 }
 
+/// The runs of the server that the menus ask, once it said which it is.
+fn known() -> Workflows {
+    let now = Timestamp::now();
+    let mut workflows = testing::workflows(now);
+    testing::keep_definitions(&mut workflows, true);
+    let runs = Box::new(testing::workflow_runs(now));
+    workflows.receive(WorkflowEvent::Runs(runs));
+    workflows
+}
+
 fn press(selector: &'static str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let bounds = cx.debug_bounds(selector);
@@ -126,7 +136,7 @@ fn take_asked(fake: &Entity<Fake>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui_kit::test]
 fn a_run_opens_and_its_threads_fold_without_opening_it(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     press("sidebar-run-run-2", cx);
     assert_eq!(take_asked(&fake, cx), ["run-2"]);
     press("sidebar-workflows-page", cx);
@@ -144,7 +154,7 @@ fn a_run_opens_and_its_threads_fold_without_opening_it(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn the_bar_over_a_steps_thread_leads_to_its_run_and_other_steps(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("step-bar").is_none());
     press("sidebar-step-run-2-first-answer", cx);
@@ -162,7 +172,7 @@ fn the_bar_over_a_steps_thread_leads_to_its_run_and_other_steps(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     right_click("sidebar-run-run-2", cx);
     assert!(take_asked(&fake, cx).is_empty());
@@ -193,7 +203,7 @@ fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     press("sidebar-step-run-2-first-answer", cx);
     press("step-bar-steps", cx);
     right_click("step-bar-thread-run-2-second-answer", cx);
@@ -207,6 +217,39 @@ fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppCon
     press("step-bar-steps", cx);
     let row = "step-bar-thread-run-2-second-answer";
     assert!(cx.debug_bounds(row).is_some());
+}
+
+#[gpui_kit::test]
+fn the_menus_do_nothing_once_another_server_is_on_screen(cx: &mut TestAppContext) {
+    let (fake, cx) = open(known(), cx);
+    let page = fake.read_with(cx, |fake, _| fake.page.clone());
+    let mut away = Some(other_server());
+    let mut switch = |cx: &mut VisualTestContext| {
+        page.update(cx, |page, _| std::mem::swap(&mut page.workflows, &mut away));
+    };
+    let first = "sidebar-step-run-2-first-answer";
+    press(first, cx);
+    for (row, item) in [
+        ("sidebar-run-run-2", "Open"),
+        (first, "Open Thread"),
+        (first, "Show in Run"),
+    ] {
+        right_click(row, cx);
+        switch(cx);
+        pick(item, cx);
+        switch(cx);
+    }
+    // The bar's stays the list of the threads, and opens none.
+    press("step-bar-steps", cx);
+    let threads = items(cx);
+    switch(cx);
+    right_click("step-bar-thread-run-2-second-answer", cx);
+    assert_eq!(items(cx), threads);
+    cx.simulate_keystrokes("down down enter");
+    assert!(items(cx).is_empty());
+    assert!(take_asked(&fake, cx).is_empty());
+    let thread = fake.read_with(cx, |fake, _| fake.thread.clone());
+    assert_eq!(thread, Some(ThreadId("run-2-first-answer".into())));
 }
 
 #[gpui_kit::test]

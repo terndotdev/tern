@@ -18,7 +18,7 @@ use tern_ui::one_line::one_line;
 
 use crate::thread_panel::WorkflowsHost;
 use crate::workflows::text::t;
-use crate::workflows::{Host, marks, menus, names, workflow_title};
+use crate::workflows::{Host, ShownServer, marks, menus, names, workflow_title};
 
 /// How tall the bar is.
 pub const HEIGHT: f32 = 36.;
@@ -144,6 +144,7 @@ fn steps_menu<H: WorkflowsHost>(
             (row.thread.id.clone(), name, state, menus::presses(row, cx))
         })
         .collect();
+    let server = ShownServer::of(app, workflows);
     let (current, app) = (thread.clone(), app.clone());
     Some(
         Button::new("step-bar-steps")
@@ -158,11 +159,15 @@ fn steps_menu<H: WorkflowsHost>(
                     let turn = {
                         let (shown, app) = (shown.clone(), app.clone());
                         let (name, presses) = (name.clone(), presses.clone());
+                        let server = server.clone();
                         let thread = WorkflowThread {
                             thread_id: id.clone(),
                             environment_id: None,
                         };
                         Rc::new(move |window: &mut Window, cx: &mut App| {
+                            if !server.is_shown(cx) {
+                                return;
+                            }
                             // It is there to be pressed.
                             let _ = shown.update(cx, |menu, cx| {
                                 menu.rebuild(window, cx, |menu, window, cx| {
@@ -193,7 +198,7 @@ fn steps_menu<H: WorkflowsHost>(
                     menu.item(
                         PopupMenuItem::element(row)
                             .checked(*id == current)
-                            .on_click(menus::press(&presses[0])),
+                            .on_click(menus::only_on(&server, menus::press(&presses[0]))),
                     )
                 })
             })

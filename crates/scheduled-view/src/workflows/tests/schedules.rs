@@ -112,6 +112,40 @@ fn an_edit_keeps_what_was_saved_and_takes_the_version_of_now(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_schedule_waits_for_the_server_its_form_was_opened_on(cx: &mut TestAppContext) {
+    let mut shown = Shown::schedules(1100., cx);
+    let forms: [fn(&mut Shown); 2] = [
+        |shown| {
+            shown.click(NOTES);
+            shown.click("workflow-schedule-edit");
+        },
+        |shown| {
+            shown.click("workflow-section-library");
+            shown.click("workflow-entry-custom/release-notes");
+            shown.click("workflow-schedule");
+        },
+    ];
+    for (saved, open) in forms.into_iter().enumerate() {
+        open(&mut shown);
+        shown.write("Typed here.");
+        shown.switch_server();
+        shown.click("launcher-send");
+        shown.wait();
+        assert_eq!(shown.saved().len(), saved);
+        assert!(shown.is_open());
+
+        shown.switch_server();
+        shown.click("launcher-send");
+        shown.wait();
+        assert!(!shown.is_open());
+        let sent = shown.saved();
+        assert_eq!(sent.len(), saved + 1);
+        let brief = sent[saved].input["brief"].as_str().unwrap();
+        assert!(brief.contains("Typed here."), "{brief}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_switch_and_the_delete_button_change_the_open_schedule(cx: &mut TestAppContext) {
     let mut shown = Shown::schedules(1100., cx);
     shown.click(NIGHTLY);

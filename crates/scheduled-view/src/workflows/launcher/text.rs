@@ -43,6 +43,8 @@ pub(super) struct Text {
     // Why nothing can be sent, or came of it. What takes a flag says it of a
     // schedule for `true`, and else of a run.
     pub offline: fn(bool) -> &'static str,
+    /// Once another server is the active one.
+    pub server_changed: fn(bool) -> &'static str,
     pub off: &'static str,
     pub missing: fn(&str, Why) -> String,
     unanswered: fn(bool) -> &'static str,
@@ -108,6 +110,10 @@ static EN: Text = Text {
         true => "Not connected to the server. You can save once it's back.",
         false => "Not connected to the server. You can start once it's back.",
     },
+    server_changed: |scheduled| match scheduled {
+        true => "The active server changed. Switch back to the one this was opened on to save.",
+        false => "The active server changed. Switch back to the one this was opened on to start.",
+    },
     off: "Workflows are off on this server. Turn them on in Settings > Labs.",
     missing: |input, why| match why {
         Why::Empty => format!("Fill in '{input}'."),
@@ -171,6 +177,10 @@ static KO: Text = Text {
     offline: |scheduled| match scheduled {
         true => "서버와 연결이 끊겼어요. 다시 연결되면 저장할 수 있어요.",
         false => "서버와 연결이 끊겼어요. 다시 연결되면 시작할 수 있어요.",
+    },
+    server_changed: |scheduled| match scheduled {
+        true => "현재 서버가 바뀌었어요. 원래 서버로 돌아가면 저장할 수 있어요.",
+        false => "현재 서버가 바뀌었어요. 원래 서버로 돌아가면 시작할 수 있어요.",
     },
     off: "이 서버에서 워크플로우가 꺼져 있어요. 설정의 실험실에서 켜세요.",
     missing: |input, why| match why {

@@ -34,14 +34,14 @@ use tern_ui::room::in_room;
 use tern_ui::surfaces;
 
 use super::launcher::{self, Purpose};
-use super::menus::{self, Press};
+use super::menus::{self, Press, only_on};
 use super::question::failure_card;
 use super::rows::{Move, Place, Rows};
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
 use super::{
-    Go, Host, Leave, NARROW, library, list, marks, names, on_this_server, open_pane, side_by_side,
-    workflow_title,
+    Go, Host, Leave, NARROW, ShownServer, library, list, marks, names, on_this_server, open_pane,
+    side_by_side, workflow_title,
 };
 use crate::{host, pickers};
 use text::t;
@@ -251,6 +251,7 @@ impl SchedulesPane {
             (entry.workflow().to_owned(), title)
         };
         let startable: Vec<_> = startable.map(workflow).collect();
+        let server = ShownServer::now(&self.app, cx);
         let (app, pane) = (self.app.clone(), cx.weak_entity());
         let button = Button::new("workflow-new-schedule")
             .debug_selector(|| "workflow-new-schedule".into())
@@ -265,11 +266,11 @@ impl SchedulesPane {
                     let (app, pane) = (app.clone(), pane.clone());
                     let (workflow, name) = (workflow.clone(), title.clone());
                     let item = PopupMenuItem::new(title.clone());
-                    menu.item(item.on_click(move |_, window, cx| {
+                    menu.item(item.on_click(only_on(&server, move |_, window, cx| {
                         let (app, pane) = (app.clone(), pane.clone());
                         let (workflow, name) = (workflow.clone(), name.clone());
                         launcher::open(app, workflow, name, Purpose::Schedule, pane, window, cx);
-                    }))
+                    })))
                 })
             });
         h_flex().child(button)

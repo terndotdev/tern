@@ -6,7 +6,7 @@ use tern_protocol::workflow::{WorkflowErrorReason, WorkflowRequestError, Workflo
 use tern_providers_interface::ModelChoice;
 
 use super::*;
-use crate::host::{self, TaskChoices, TaskProject};
+use crate::host::{self, ServerId, TaskChoices, TaskProject};
 
 /// What the fake server has for a run.
 struct Offered(TaskChoices);
@@ -36,7 +36,12 @@ pub(super) fn choices() -> TaskChoices {
 pub(super) fn offer(choices: TaskChoices, cx: &mut App) {
     cx.set_global(Offered(choices));
     cx.set_global(host::Host {
-        server: |_| None,
+        server: |cx| {
+            Some(ServerId {
+                address: cx.global::<OnScreen>().0.into(),
+                environment: None,
+            })
+        },
         backend: |_| None,
         task_choices: |cx| cx.global::<Offered>().0.clone(),
         default_task_model: |_, _| Some(testing::models()[0].selection()),
@@ -55,6 +60,15 @@ impl<'a> Shown<'a> {
         shown.click(entry);
         shown.click("workflow-start");
         shown
+    }
+
+    /// Has the server on screen offer `choices`.
+    pub(super) fn offers(&mut self, choices: TaskChoices) {
+        self.cx.update(|window, cx| {
+            cx.set_global(Offered(choices));
+            window.refresh();
+        });
+        self.draw();
     }
 
     pub(super) fn is_open(&mut self) -> bool {
@@ -147,10 +161,7 @@ fn nothing_starts_without_an_agent_or_a_connection(cx: &mut TestAppContext) {
     shown.write("Fix the cache");
     shown.click("launcher-send");
     assert_eq!(shown.started(), []);
-    shown.cx.update(|window, cx| {
-        cx.set_global(Offered(choices()));
-        window.refresh();
-    });
+    shown.offers(choices());
     shown.change(|workflows| workflows.status(&ConnectionStatus::Disconnected("Gone.".into())));
     shown.click("launcher-send");
     assert_eq!(shown.started(), []);
@@ -158,6 +169,69 @@ fn nothing_starts_without_an_agent_or_a_connection(cx: &mut TestAppContext) {
     shown.change(|workflows| *workflows = testing::workflow_library(Timestamp::now()));
     shown.click("launcher-send");
     assert_eq!(shown.started()[0].input["brief"], "Fix the cache");
+}
+
+#[gpui_kit::test]
+fn a_start_waits_for_the_server_it_was_opened_on(cx: &mut TestAppContext) {
+    let mut shown = Shown::starting(RELEASE, choices(), cx);
+    shown.write("Fix the cache");
+    shown.switch_server();
+    // That one has other projects and no agent.
+    shown.offers(TaskChoices {
+        connected: true,
+        projects: vec![project("elsewhere")],
+        models: Vec::new(),
+    });
+    shown.click("launcher-send");
+    assert_eq!(shown.started(), []);
+    assert!(shown.is_open());
+    // The form still offers what its own server has.
+    shown.click("launcher-project");
+    assert_eq!(menus::items(shown.cx), ["app", "docs"]);
+    shown.press("escape");
+
+    shown.switch_server();
+    shown.offers(choices());
+    shown.click("launcher-send");
+    shown.wait();
+    assert!(!shown.is_open());
+    let started = shown.started();
+    let [start] = &started[..] else {
+        panic!("{started:?}")
+    };
+    assert_eq!(start.input["project"], "app");
+    assert_eq!(start.input["brief"], "Fix the cache");
+    assert_eq!(shown.open_run().as_deref(), Some("run-1"));
+}
+
+#[gpui_kit::test]
+fn a_run_that_started_does_not_open_on_the_next_server(cx: &mut TestAppContext) {
+    let mut shown = Shown::starting(RELEASE, choices(), cx);
+    shown.write("Fix the cache");
+    shown.click("launcher-send");
+    shown.switch_server();
+    shown.wait();
+    assert_eq!(shown.started().len(), 1);
+    assert!(!shown.is_open());
+    assert_eq!(shown.open_run(), None);
+}
+
+#[gpui_kit::test]
+fn what_a_workflow_takes_is_asked_of_its_own_server_again(cx: &mut TestAppContext) {
+    cx.update(|cx| offer(choices(), cx));
+    let mut shown = Shown::library(1100., cx);
+    shown.click(RELEASE);
+    shown
+        .fake
+        .update(shown.cx, |fake, _| fake.fails = Some(Failure::Unanswered));
+    shown.click("workflow-start");
+    assert!(shown.shows("launcher-unready"));
+    shown.switch_server();
+    shown.click("launcher-again");
+    assert!(shown.shows("launcher-unready"));
+    shown.switch_server();
+    shown.click("launcher-again");
+    assert!(!shown.shows("launcher-unready") && shown.shows("launcher-project"));
 }
 
 #[gpui_kit::test]
