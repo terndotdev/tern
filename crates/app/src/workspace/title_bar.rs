@@ -19,10 +19,14 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // GPUI stores the menus on Linux and Windows but only macOS draws them.
+        let menu =
+            cfg!(any(target_os = "linux", windows)).then(|| self.render_app_menu(window, cx));
         if self.settings.is_some() {
-            return top_bar::over_page::<Self>(px(SETTINGS_COLUMN), cx);
+            return top_bar::over_page::<Self>(px(SETTINGS_COLUMN), menu, cx);
         }
         let shown = TopBar {
+            menu,
             sidebar: top_bar::Sidebar {
                 width: (!self.sidebar_hidden).then(|| px(self.sidebar_width(window, cx))),
                 toggle: sidebar_text(cx).toggle_sidebar,

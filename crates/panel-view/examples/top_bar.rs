@@ -89,7 +89,7 @@ impl Example {
 
     fn bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.shows == Shows::Page {
-            return top_bar::over_page::<Self>(px(SIDEBAR), cx);
+            return top_bar::over_page::<Self>(px(SIDEBAR), None, cx);
         }
         let new_thread = self.shows == Shows::NewThread;
         let theme = cx.theme();
@@ -99,6 +99,7 @@ impl Example {
             .text_color(theme.muted_foreground)
             .child("#42");
         let shown = top_bar::TopBar {
+            menu: None,
             sidebar: Sidebar {
                 width: self.sidebar.then(|| px(SIDEBAR)),
                 toggle: "Toggle Sidebar",

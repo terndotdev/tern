@@ -93,6 +93,7 @@ use tern_ui::text;
 
 mod accounts;
 mod alerts;
+mod app_menu;
 mod archive_page;
 mod claude_install;
 mod claude_sdk;
@@ -400,6 +401,7 @@ pub struct Workspace {
     /// The menu of the "+" after the panel's tabs, and whether it is open.
     add_menu: Entity<launcher::Launcher>,
     add_menu_open: bool,
+    app_menu: Option<app_menu::Open>,
     _launcher_events: [Subscription; 2],
     /// The edits of files on their way to the server, by file.
     file_saves: tern_conversation::file_saves::FileSaves<file_saves::Writer>,
@@ -622,6 +624,7 @@ impl Workspace {
             let was_active = this.window_active;
             this.window_active = window.is_window_active();
             if !this.window_active {
+                this.close_app_menu(window, cx);
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
@@ -735,6 +738,7 @@ impl Workspace {
             panel_launcher,
             add_menu,
             add_menu_open: false,
+            app_menu: None,
             _launcher_events: launcher_events,
             file_saves: Default::default(),
             restore_drawer_on_launch: saved_panels.terminal.mode != PanelMode::Collapsed,
@@ -1860,6 +1864,7 @@ impl Render for Workspace {
         });
         v_flex()
             .key_context(CONTEXT)
+            .on_action(cx.listener(Self::toggle_app_menu))
             .track_focus(&self.focus_handle)
             // Before anything in the panel sees the key, as it is the
             // shortcut's.

@@ -24,6 +24,7 @@ pub struct Strings {
     pub window_failed: &'static str,
     pub backend_failed: &'static str,
     // The menu bar.
+    pub app_menu: &'static str,
     pub menu_quit: &'static str,
     pub menu_file: &'static str,
     pub menu_new_thread: &'static str,
@@ -138,6 +139,7 @@ pub static EN: Strings = Strings {
     window_failed: "Could not open the main window. Close other apps and restart tern.",
     backend_failed: "Could not start a server connection. Close other apps and restart tern.",
     menu_quit: "Quit tern",
+    app_menu: "Application menu",
     menu_file: "File",
     menu_new_thread: "New Thread",
     menu_new_thread_without_project: "New Thread Without a Project",
@@ -256,6 +258,7 @@ pub static KO: Strings = Strings {
     window_failed: "기본 창을 열지 못했어요. 다른 앱을 닫고 tern을 다시 여세요.",
     backend_failed: "서버 연결을 시작하지 못했어요. 다른 앱을 닫고 tern을 다시 여세요.",
     menu_quit: "tern 종료",
+    app_menu: "앱 메뉴",
     menu_file: "파일",
     menu_new_thread: "새 스레드",
     menu_new_thread_without_project: "프로젝트 없는 새 스레드",

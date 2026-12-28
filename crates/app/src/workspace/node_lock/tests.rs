@@ -428,3 +428,86 @@ fn lets_go_in_scratch(cx: &mut TestAppContext) {
     draw(cx);
     assert!(!locked(&workspace, cx));
 }
+
+#[test]
+fn application_menu_follows_the_keymap_and_the_start_screen() {
+    run("app_menu_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn app_menu_in_scratch(cx: &mut TestAppContext) {
+    use crate::keymap;
+    use tern_shortcuts_view::keybindings::Overrides;
+
+    let (workspace, cx) = open_window(cx);
+    let keys = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+    };
+    let menu = |cx: &mut VisualTestContext| cx.debug_bounds("app-menu-content").is_some();
+    let button = cx.debug_bounds("application-menu");
+    if cfg!(target_os = "macos") {
+        assert!(button.is_none());
+        assert!(
+            keymap::commands()
+                .iter()
+                .all(|command| command.id != "app.menu")
+        );
+        return;
+    }
+    let button = button.unwrap().center();
+    cx.update(|window, cx| {
+        crate::hear_appearance_and_language(cx);
+        crate::set_menus(cx);
+        workspace.read(cx).sidebar_focus.clone().focus(window, cx);
+    });
+    draw(cx);
+    cx.simulate_click(button, Default::default());
+    draw(cx);
+    assert!(menu(cx));
+    keys("down right escape", cx);
+    assert!(!menu(cx));
+    assert!(cx.update(|window, cx| workspace.read(cx).sidebar_focus.is_focused(window)));
+
+    // View > Toggle Sidebar. The right arrow never runs an action.
+    keys("f10 down down down right down right", cx);
+    assert!(menu(cx));
+    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    keys("enter", cx);
+    assert!(!menu(cx));
+    assert!(workspace.read_with(cx, |this, _| this.sidebar_hidden));
+
+    cx.update(|window, cx| {
+        let keys = serde_json::json!({"app.menu": "f9", "sidebar.toggle": "ctrl-shift-b"});
+        keymap::set(Overrides::read(Some(&keys), keymap::commands()), cx);
+        workspace.read(cx).focus_handle.clone().focus(window, cx);
+    });
+    draw(cx);
+    keys("ctrl-shift-b f10", cx);
+    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    assert!(!menu(cx));
+    keys("f9 down down down enter down", cx);
+    assert!(menu(cx));
+
+    // Losing Node closes the old menu even with an enabled command selected.
+    start_with(missing(), &workspace, cx);
+    assert!(locked(&workspace, cx));
+    assert!(!menu(cx));
+    keys("f9 down down down right", cx);
+    assert!(menu(cx));
+    // The sidebar toggle just below the separator is now disabled.
+    let toggle = cx.debug_bounds("application-menu-row-2").unwrap().center();
+    cx.simulate_click(toggle, Default::default());
+    draw(cx);
+    assert!(menu(cx));
+    assert!(!workspace.read_with(cx, |this, _| this.sidebar_hidden));
+    // Only Appearance and Language can be entered. Choose Dark.
+    keys("right left right down down enter", cx);
+    assert!(!menu(cx));
+    assert_eq!(
+        cx.update(|_, cx| prefs::get(cx).appearance),
+        Appearance::Dark
+    );
+    assert!(locked(&workspace, cx));
+}

@@ -34,6 +34,8 @@ use crate::workspace::Workspace;
 gpui_kit::actions!(
     tern,
     [
+        /// Opens the application menu when the desktop has no native menu bar.
+        ToggleAppMenu,
         /// Ends the app.
         Quit,
         /// Shows the settings in place of the workspace.
