@@ -1,7 +1,7 @@
-//! A server's workflow runs in the app's sidebar, where its Workflows tab shows
-//! them in place of the threads: what needs the user, what is under way and
-//! what ended last. Under a run are the threads its steps work in, which are on
-//! no other list.
+//! A server's workflow runs in the app's sidebar, in place of the threads while
+//! the Workflows page is open: what needs the user, what is under way and what
+//! ended last. Under a run are the threads its steps work in, which are on no
+//! other list.
 
 use std::rc::Rc;
 
