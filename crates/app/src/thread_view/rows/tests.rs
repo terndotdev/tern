@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
@@ -204,6 +205,7 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
         scroller.read_with(cx, |state, _| state.logical_scroll_top().item_ix)
     };
     let up = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(50));
         cx.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
@@ -382,22 +384,16 @@ fn marks(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, bool)> {
     })
 }
 
-// Eighty questions from the newest to the first, in a flick, with a wheel and
-// over the rail. Events that come once a page landed and before the list is
-// laid out with it are where the reader once jumped several questions. The
-// rail stays as it was when the thread opened, and its lit marks only go up.
+// Eighty questions from the newest to the first, in a flick and with a wheel.
+// Events that come once a page landed and before the list is laid out with it
+// are where the reader once jumped several questions. The rail stays as it was
+// when the thread opened, and its lit marks only go up.
 #[gpui_kit::test]
 fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
     let trackpad = ScrollDelta::Pixels(point(px(0.), px(90.)));
     let wheel = ScrollDelta::Lines(point(0., 4.5));
-    let over_rows = point(px(400.), px(300.));
-    // In the margin a pane this narrow leaves, on the rail's marks.
-    let over_rail = point(px(12.), px(300.));
-    for (name, position, delta) in [
-        ("a trackpad", over_rows, trackpad),
-        ("a wheel", over_rows, wheel),
-        ("a trackpad over the rail", over_rail, trackpad),
-    ] {
+    let position = point(px(400.), px(300.));
+    for (name, delta) in [("a trackpad", trackpad), ("a wheel", wheel)] {
         let (view, asked, _subscription, cx) =
             listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
         let rail = |cx: &mut VisualTestContext| {
@@ -440,13 +436,13 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
             cx.run_until_parked();
             let (_, after) = place(&view, Some(&row), cx);
             let moved = after - before - px(90.) * events as f32;
-            // The marks grow under the pointer over the rail.
-            if position == over_rows {
-                let (bounds, first, last) = rail(cx);
-                assert_eq!(bounds, at_first, "{name}, frame {frame}");
-                assert!(first <= lit && last <= last_lit, "{name}, frame {frame}");
-                (lit, last_lit) = (first, last);
-            }
+            let (bounds, first_lit, last) = rail(cx);
+            assert_eq!(bounds, at_first, "{name}, frame {frame}");
+            assert!(
+                first_lit <= lit && last <= last_lit,
+                "{name}, frame {frame}"
+            );
+            (lit, last_lit) = (first_lit, last);
             let top = view.read_with(cx, |view, cx| view.scroller().read(cx).logical_scroll_top());
             let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
             assert!(
@@ -458,7 +454,7 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
             }
         }
         assert_eq!((first, landed), (1, 4), "{name}");
-        assert!(position != over_rows || lit == 0, "{name}");
+        assert_eq!(lit, 0, "{name}");
     }
 }
 

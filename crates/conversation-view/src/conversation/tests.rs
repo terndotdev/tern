@@ -20,6 +20,8 @@ use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
 
+mod gestures;
+
 /// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
 struct View {
@@ -696,40 +698,6 @@ fn marks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
 }
 
 #[gpui_kit::test]
-fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut TestAppContext) {
-    let (view, cx) = rail_and_rows(40, cx);
-    let reading = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |v, cx| {
-            let top = v.conversation.scroller.read(cx).logical_scroll_top();
-            px(900.) * top.item_ix as f32 + top.offset_in_item
-        })
-    };
-    let (rail, card) = (point(px(76.), px(250.)), point(px(200.), px(250.)));
-    for position in [rail, card] {
-        view.update(cx, |v, cx| {
-            let scroller = &v.conversation.scroller;
-            scroller.update(cx, |s, cx| s.scroll_to_item(20, cx));
-            cx.notify();
-        });
-        for position in [rail, position] {
-            cx.simulate_mouse_move(position, None, Default::default());
-            cx.run_until_parked();
-        }
-        let before = reading(cx);
-        // A flick up with its momentum, and part of the way back down.
-        for delta in [2., 24., 180., 420., 310., 90., 11.5, -700., -37.5] {
-            cx.simulate_event(ScrollEvent {
-                position,
-                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-        }
-        assert_eq!(before - reading(cx), px(300.), "from {position:?}");
-    }
-}
-
-#[gpui_kit::test]
 fn the_marks_stay_around_the_middle_as_others_join_them(cx: &mut TestAppContext) {
     let ask = |ids: Range<usize>| -> Vec<Value> {
         ids.map(|i| asked(i, &format!("q{i}"), "Question"))
@@ -957,41 +925,49 @@ fn a_click_loads_the_pages_up_to_its_question_and_then_goes_there(cx: &mut TestA
     assert_eq!(reading(&view, cx).0, "q2");
 }
 
+type Stop = fn(&mut View, &mut Context<View>);
+
+/// What stops the way to a question that is not loaded, from the newest of 30
+/// with the last five loaded, and the row the reader is at then.
+const STOPS: [(&str, Stop, &str); 4] = [
+    (
+        "a scroll",
+        |view, cx| {
+            let scroller = &view.conversation.scroller;
+            scroller.update(cx, |state, cx| {
+                state.scroll_by(px(-300.), cx);
+                // From the first row loaded this is the only one that moves.
+                state.scroll_by(px(20.), cx);
+            });
+        },
+        "a27",
+    ),
+    (
+        "a loaded question",
+        |view, cx| super::rail::jump(view, &"q26".into(), cx),
+        "q26",
+    ),
+    (
+        "a message",
+        |view, cx| view.conversation.stay_here(cx),
+        "a29",
+    ),
+    (
+        "another thread",
+        |view, cx| {
+            view.conversation.reset();
+            view.set_rows(cx);
+        },
+        "nothing",
+    ),
+];
+
 #[gpui_kit::test]
 fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_question(
     cx: &mut TestAppContext,
 ) {
-    type Stop = fn(&mut View, &mut Context<View>);
-    let stops: [(&str, Stop, &str); 4] = [
-        (
-            "a scroll",
-            |view, cx| {
-                let scroller = &view.conversation.scroller;
-                scroller.update(cx, |state, cx| state.scroll_by(px(-300.), cx));
-            },
-            "a27",
-        ),
-        (
-            "a loaded question",
-            |view, cx| super::rail::jump(view, &"q26".into(), cx),
-            "q26",
-        ),
-        (
-            "a message",
-            |view, cx| view.conversation.stay_here(cx),
-            "a29",
-        ),
-        (
-            "another thread",
-            |view, cx| {
-                view.conversation.reset();
-                view.set_rows(cx);
-            },
-            "nothing",
-        ),
-    ];
     let (view, cx) = whole_rail(30, 25, cx);
-    for (name, stop, place) in stops {
+    for (name, stop, place) in STOPS {
         let list = Some((0..30).map(listed).collect());
         receive_with(&view, turns(25..30), list, Some("c1"), cx);
         view.update(cx, |view, cx| {
