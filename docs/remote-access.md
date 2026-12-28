@@ -25,6 +25,7 @@ Every claim is one of three, apart from what the maintainer **decided**, which [
 - Someone who uses tern for work may need a paid Tailscale plan. tern says so before they sign in.
 - The tailnet through the Tailscale app stays a baseline to measure against, not a mode of tern's.
 - A choice to keep the computer awake while remote access is on, off by default.
+- If the browser client comes in before [the library it needs fixed](#the-page-that-hung-after-a-lock) has a release with the fix, it uses a fork in the `terndotdev` organization, as tern does for `gpui-kit`.
 
 **Not decided:** whether any route ships, the direction included, whether the Go helper comes in, and whether the PWA may come from an outside host. [The questions](#questions-for-the-maintainer) say when each is settled.
 
@@ -170,7 +171,7 @@ What it taught, all **confirmed**:
 
 - **The cause** is in [`coder/websocket`][coder-ws], the library Tailscale's client uses for WebSockets in a browser, and not in Tailscale's code, iOS or tern's. While one part of the client closes a connection and waits for the browser to say it is closed, the handler for an error waits for that part. The browser says nothing more until the handler returns, so both wait forever. A phone that slept gets there easily, since the connection died while the page could not be told.
 - **What showed it:** a trace the hung iPhone left behind, whose calls match that handler, and a page with that library alone, which hangs in WebKit 27.2 on a Mac every time. Chromium 161 does not hang there. The newest release, v1.8.17, hangs as v1.8.15 does, which Tailscale v1.106.8 uses.
-- **The fix** is one line: the handler closes the connection from a goroutine of its own. With it that page does not hang, and the iPhone came back 4 of 4 times, once of them on mobile data. It is reported as [coder/websocket#629][coder-ws-629]. Until a release has a fix, tern's build of the client has to carry this one, and drop it then.
+- **The fix** is one line: the handler closes the connection from a goroutine of its own. With it that page does not hang, and the iPhone came back 4 of 4 times, once of them on mobile data. It is reported as [coder/websocket#629][coder-ws-629]. Until a release has a fix, tern's build of the client has to carry this one. **Decided:** it comes from a fork in the `terndotdev` organization, pinned with a `replace` line in the client's `go.mod`. The fork is made when the client comes into the repository, not before, and goes once a release has the fix.
 
 **Proposal: the client runs in a worker, not in the page.** This hang took the whole tab with it. A page can end a worker that stopped answering and start another, which costs about as much as opening the page again. Nobody has tried it yet. A worker cannot read `localStorage`, so the page has to hand it the device's key or keep that elsewhere.
 
