@@ -100,6 +100,8 @@ fn painted<'a>(
         view.pages.painter = Some(Painter {
             frame: page.frame.clone(),
             _told: told,
+            // The fake has no profile and drives every page in the test.
+            reusable: true,
             page: None,
         });
         view.paints = true;
