@@ -15,16 +15,16 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use harness::{Benchmark, Measured, Workload, expect};
-use history::{LIVE_EVENTS, ROWS_PER_TURN, Template};
+use history::{EVENTS_ANSWERED, EVENTS_UNTIL_STEERED, LiveTurn, Template};
 use recording::Recording;
 use tern_conversation::find::{
-    Occurrence, Segment, entry_source, find_in, markdown_segments, plain_segments,
+    Occurrence, Place, Segment, entry_source, find_in, markdown_segments, plain_segments,
 };
-use tern_conversation::markdown::{answer_images, composed_link_labels, plain_text};
+use tern_conversation::markdown::{MarkdownImage, answer_images, composed_link_labels, plain_text};
 use tern_conversation::timeline::Entry;
 use tern_conversation::{Author, Thread};
-use tern_protocol::thread::{ThreadProjection, ThreadStreamItem, TurnItemContent};
-use text::{ANSWER_SEGMENTS, QUERIES, QUESTION_SEGMENTS, Query};
+use tern_protocol::thread::{ThreadProjection, ThreadStreamItem};
+use text::{QUERIES, Query};
 
 #[path = "../../protocol/benches/support/harness.rs"]
 mod harness;
@@ -171,7 +171,8 @@ fn ends_as_recorded(thread: &Thread, last: &ThreadProjection) -> Result<(), Stri
 }
 
 /// One more turn that streams into a conversation of `messages` messages, all of
-/// them made from rows of the recording.
+/// them made from rows of the recording. It hides rows in both ways an event
+/// does: the turn before it is rolled back, and it is steered itself.
 fn streamed(
     recording: &Recording,
     template: &Template,
@@ -180,42 +181,55 @@ fn streamed(
 ) -> Result<Measured, String> {
     let turns = messages / 2;
     let before = template.thread(turns);
-    let events = template.live_turn(turns, before.sequence);
-    expect("the events of a turn", LIVE_EVENTS, events.len())?;
-    let answer = text::answer(turns);
+    let LiveTurn {
+        until_steered,
+        answered,
+        after,
+    } = template.live_turn(turns, before.sequence);
+    expect(
+        "the events of a turn",
+        (EVENTS_UNTIL_STEERED, EVENTS_ANSWERED),
+        (until_steered.len(), answered.len()),
+    )?;
+    let events = until_steered.len() + answered.len();
+    let once_steered = after.visible_turn_items.split_last().map(|(_, rows)| rows);
     Workload {
         id: format!("messages-{messages}/stream-a-turn"),
         version: 1,
         fixture: Some(recording.path.clone()),
-        counts: vec![("messages", messages), ("items", events.len())],
+        counts: vec![("messages", messages), ("items", events)],
         passes,
     }
     .measure(|| {
-        let (mut thread, events) = (before.clone(), events.clone());
-        let last = thread.sequence + events.len() as u64;
+        let mut thread = before.clone();
+        let (until_steered, answered) = (until_steered.clone(), answered.clone());
         let mut applied = 0;
         let start = Instant::now();
-        for item in events {
+        for item in until_steered {
             applied += usize::from(thread.apply(black_box(item)));
         }
-        let elapsed = start.elapsed();
-        expect("the events that took", LIVE_EVENTS, black_box(applied))?;
-        expect("the thread's sequence", last, thread.sequence)?;
-        expect("a run under way", false, thread.is_working())?;
+        let mut elapsed = start.elapsed();
+        // An event hides what it has to at once. Each later one that hides rows
+        // would make up for one that did not, so the end does not tell.
         let rows = thread
             .projection
             .as_ref()
-            .map(|now| &now.visible_turn_items);
-        let rows = rows.ok_or("the thread lost its conversation")?;
-        expect("the rows", (turns + 1) * ROWS_PER_TURN, rows.len())?;
-        match rows.last().map(|row| &row.item.content) {
-            Some(TurnItemContent::AssistantMessage {
-                text,
-                streaming: false,
-                ..
-            }) if *text == answer => Ok(elapsed),
-            other => Err(format!("the last row is not the whole answer: {other:?}")),
+            .map(|now| &now.visible_turn_items[..]);
+        if rows != once_steered {
+            return Err("the rows after the steer are not the ones to show".to_owned());
         }
+        let start = Instant::now();
+        for item in answered {
+            applied += usize::from(thread.apply(black_box(item)));
+        }
+        elapsed += start.elapsed();
+        expect("the events that took", events, black_box(applied))?;
+        let last = before.sequence + events as u64;
+        expect("the thread's sequence", last, thread.sequence)?;
+        if thread.projection.as_ref() != Some(&after) {
+            return Err("the thread is not the one the turn has to leave".to_owned());
+        }
+        Ok(elapsed)
     })
 }
 
@@ -225,46 +239,44 @@ fn markdown() -> Result<[Measured; 4], String> {
     let (decomposed, shown): (Vec<String>, Vec<String>) =
         (0..ANSWERS).map(text::decomposed_answer).unzip();
     let plain: Vec<String> = (0..ANSWERS).map(text::plain_answer).collect();
+    let images = answers.iter().enumerate().map(|(index, answer)| {
+        let (src, alt) = text::image(index);
+        let offset = answer.find("![").unwrap_or_default();
+        vec![MarkdownImage { src, alt, offset }]
+    });
+    let images: Vec<Vec<MarkdownImage>> = images.collect();
+    let as_written: Vec<Option<&str>> = answers.iter().map(|text| Some(&text[..])).collect();
     Ok([
-        read_answers("plain-text", 2, &answers, plain_text, |index, text| {
-            *text == plain[index]
-        })?,
-        read_answers(
-            "answer-images",
-            2,
-            &answers,
-            answer_images,
-            |index, images| {
-                matches!(&images[..], [image] if image.src == text::image(index)
-                && answers[index][image.offset..].starts_with("![Screenshot "))
-            },
-        )?,
+        read_answers("plain-text", 2, &answers, plain_text, &plain)?,
+        read_answers("answer-images", 2, &answers, answer_images, &images)?,
         // Nothing to compose, which most answers are: it only looks.
         read_answers(
             "link-labels/composed",
             400,
             &answers,
-            |answer| matches!(composed_link_labels(answer), Cow::Borrowed(_)),
-            |_, borrowed| *borrowed,
+            |answer| match composed_link_labels(answer) {
+                Cow::Borrowed(text) => Some(text),
+                Cow::Owned(_) => None,
+            },
+            &as_written,
         )?,
         read_answers(
             "link-labels/decomposed",
             2,
             &decomposed,
             |answer| composed_link_labels(answer).into_owned(),
-            |index, text| *text == shown[index],
+            &shown,
         )?,
     ])
 }
 
-/// Times `read` on every answer. `right` says whether it gave what it should
-/// for the answer at an index.
-fn read_answers<T>(
+/// Times `read` on every answer, which has to give what is `expected` of each.
+fn read_answers<'a, T: PartialEq>(
     part: &str,
     passes: u32,
-    answers: &[String],
-    read: impl Fn(&str) -> T,
-    right: impl Fn(usize, &T) -> bool,
+    answers: &'a [String],
+    read: impl Fn(&'a str) -> T,
+    expected: &[T],
 ) -> Result<Measured, String> {
     Workload {
         id: format!("markdown/{part}"),
@@ -283,8 +295,9 @@ fn read_answers<T>(
             found.push(black_box(read(black_box(answer))));
         }
         let elapsed = start.elapsed();
-        match (0..).zip(&found).find(|(index, text)| !right(*index, text)) {
-            Some((index, _)) => Err(format!("answer {index} was not read as it should be")),
+        expect("the answers read", expected.len(), found.len())?;
+        match found.iter().zip(expected).position(|(a, b)| a != b) {
+            Some(index) => Err(format!("answer {index} was not read as it should be")),
             None => Ok(elapsed),
         }
     })
@@ -312,7 +325,9 @@ fn find(thread: &Thread, messages: usize, passes: u32) -> Result<[Measured; 2], 
         .collect();
     expect("the messages", messages, sources.len())?;
     let bytes = sources.iter().map(|(_, source)| source.len()).sum();
-    let segments = messages / 2 * (QUESTION_SEGMENTS + ANSWER_SEGMENTS);
+    let segments: Vec<Vec<String>> = (0..messages / 2)
+        .flat_map(|turn| [text::question_segments(turn), text::answer_segments(turn)])
+        .collect();
 
     let prepared = Workload {
         id: format!("find-{messages}/segments"),
@@ -325,8 +340,12 @@ fn find(thread: &Thread, messages: usize, passes: u32) -> Result<[Measured; 2], 
         let start = Instant::now();
         let rows = read_rows(black_box(&sources));
         let elapsed = start.elapsed();
-        let found = rows.iter().map(|row| row.segments.len()).sum();
-        expect("the segments", segments, found)?;
+        for (row, expected) in rows.iter().zip(&segments) {
+            let found: Vec<&str> = row.segments.iter().map(Segment::text).collect();
+            if found != *expected {
+                return Err(format!("expected the segments {expected:?}, got {found:?}"));
+            }
+        }
         Ok(elapsed)
     })?;
 
@@ -396,12 +415,18 @@ fn check(query: &Query, row: &Row, found: &[Occurrence]) -> Result<(), String> {
     // No text here changes its length in lowercase, and none has a query in its
     // markup, so a search of the lowercase source finds the same ranges.
     let (source, wanted) = (row.source.to_lowercase(), query.text.to_lowercase());
-    let said = source
-        .match_indices(&wanted)
-        .map(|(at, text)| at..at + text.len());
+    // An answer's code block comes after all the text a query is in.
+    let code = source.find("```");
+    let said = source.match_indices(&wanted).map(|(at, text)| Occurrence {
+        place: match code {
+            Some(start) if at > start => Place::Code(start),
+            _ => Place::Text,
+        },
+        range: at..at + text.len(),
+    });
     expect(
         format!("the places of {:?}", query.text),
-        said.collect::<Vec<_>>(),
-        found.iter().map(|at| at.range.clone()).collect(),
+        &said.collect::<Vec<_>>()[..],
+        found,
     )
 }

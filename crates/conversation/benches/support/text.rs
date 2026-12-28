@@ -34,6 +34,7 @@ pub fn decomposed_answer(index: usize) -> (String, String) {
 }
 
 fn with_link(index: usize, label: &str, target: &str) -> String {
+    let (file, shows) = image(index);
     format!(
         "## Step {index}: keep the thread list steady\n\
          \n\
@@ -58,14 +59,16 @@ fn with_link(index: usize, label: &str, target: &str) -> String {
          }}\n\
          ```\n\
          \n\
-         ![Screenshot {index}]({})",
-        image(index)
+         ![{shows}]({file})"
     )
 }
 
-/// The file of the image in the answer at `index`.
-pub fn image(index: usize) -> String {
-    format!("/work/shots/{index}.png")
+/// The file of the image in the answer at `index`, and what it shows.
+pub fn image(index: usize) -> (String, String) {
+    (
+        format!("/work/shots/{index}.png"),
+        format!("Screenshot {index}"),
+    )
 }
 
 /// [`answer`] as it reads without its markup.
@@ -95,9 +98,43 @@ pub fn plain_answer(index: usize) -> String {
     )
 }
 
-/// How many runs of text find reads a [`question`] and an [`answer`] as.
-pub const QUESTION_SEGMENTS: usize = 3;
-pub const ANSWER_SEGMENTS: usize = 16;
+/// The runs of text find reads a [`question`] as: its lines.
+pub fn question_segments(index: usize) -> Vec<String> {
+    let question = question(index);
+    let lines = question.lines().filter(|line| !line.is_empty());
+    lines.map(str::to_owned).collect()
+}
+
+/// The runs of text find reads an [`answer`] as: a block, a list item or a
+/// table's cell each. The image is none.
+pub fn answer_segments(index: usize) -> Vec<String> {
+    vec![
+        format!("Step {index}: keep the thread list steady"),
+        format!(
+            "The list now reads only the rows that changed, so thread {index} keeps its place. \
+             {COMPOSED} has the whole reason."
+        ),
+        format!("스크롤 위치는 thread_{index}를 열 때 한 번만 계산합니다."),
+        "Read crates/core/src/shell.rs first".to_owned(),
+        format!("Skip rows older than {index} minutes"),
+        "Café와 👩‍💻도 그대로 둡니다".to_owned(),
+        "File".to_owned(),
+        "Before".to_owned(),
+        "After".to_owned(),
+        "shell.rs".to_owned(),
+        format!("{index} ms"),
+        "1 ms".to_owned(),
+        "스레드.rs".to_owned(),
+        "12 ms".to_owned(),
+        "3 ms".to_owned(),
+        format!(
+            "fn apply_{index}(rows: &mut Vec<Row>) {{\n\
+             \x20   // 바뀐 행만 남깁니다.\n\
+             \x20   rows.retain(|row| row.is_visible());\n\
+             }}"
+        ),
+    ]
+}
 
 /// Something typed into the find bar.
 pub struct Query {
