@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use serde_json::json;
 use tern_preview::host::Frame;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use wry::WebViewExtWindows as _;
 
 use super::scripts;
@@ -30,6 +31,7 @@ pub(super) struct Viewport {
     waiting: Cell<Option<Frame>>,
     focus: Cell<bool>,
     size: Cell<Size>,
+    original: Cell<Size>,
     status: Cell<Status>,
 }
 
@@ -133,24 +135,81 @@ impl Viewport {
     fn send(self: &Rc<Self>, view: &View) {
         let Some(native) = view.get() else { return };
         let sent = self.size.get();
+        let page = native.raw().webview();
+        let pending = self.clone();
+        let weak = Rc::downgrade(view);
+        if sent.is_some() && self.original.get().is_none() {
+            // No panel layout exists yet. Remember this controller's own
+            // CSS size, not the selected tab's frame or a device preset.
+            measure(&page, move |original| {
+                let Some(view) = weak.upgrade() else { return };
+                pending.original.set(original);
+                if original.is_some() {
+                    pending.send(&view);
+                } else {
+                    pending.complete(&view, sent, false);
+                }
+            });
+            return;
+        }
         let (method, params) = match sent {
             Some((width, height)) => (
                 "Emulation.setDeviceMetricsOverride",
-                json!({"width": width, "height": height, "deviceScaleFactor": 0, "mobile": false}),
+                // Changing the surface as well leaves WebView2 at the
+                // emulated size even after a successful clear while hidden.
+                json!({"width": width, "height": height, "deviceScaleFactor": 0,
+                       "mobile": false, "dontSetVisibleSize": true}),
             ),
             None => ("Emulation.clearDeviceMetricsOverride", json!({})),
         };
-        let pending = self.clone();
-        let view = Rc::downgrade(view);
-        scripts::call(&native.raw().webview(), method, params, move |result| {
-            let Some(view) = view.upgrade() else { return };
-            if pending.finished(sent, result.is_ok()) {
-                pending.send(&view);
-            } else if let Some(frame) = pending.waiting.take() {
-                pending.apply(&view, frame, true);
+        scripts::call(&page, method, params, move |result| {
+            let Some(view) = weak.upgrade() else { return };
+            if result.is_ok()
+                && sent.is_none()
+                && pending.waiting.get().is_none()
+                && pending.original.get().is_some()
+                && let Some(native) = view.get()
+            {
+                measure(&native.raw().webview(), move |actual| {
+                    if let Some(view) = weak.upgrade() {
+                        pending.cleared(&view, actual);
+                    }
+                });
+            } else {
+                pending.complete(&view, sent, result.is_ok());
             }
         });
     }
+
+    fn cleared(self: &Rc<Self>, view: &View, actual: Size) {
+        self.complete(
+            view,
+            None,
+            actual.is_some() && actual == self.original.get(),
+        );
+    }
+
+    fn complete(self: &Rc<Self>, view: &View, sent: Size, success: bool) {
+        if sent.is_none() && success {
+            self.original.set(None);
+        }
+        if self.finished(sent, success) {
+            self.send(view);
+        } else if let Some(frame) = self.waiting.take() {
+            self.apply(view, frame, true);
+        }
+    }
+}
+
+fn measure(page: &ICoreWebView2, done: impl FnOnce(Size) + 'static) {
+    scripts::call(page, "Page.getLayoutMetrics", json!({}), move |result| {
+        done(result.ok().and_then(|value| {
+            let layout = &value["cssLayoutViewport"];
+            let width = u32::try_from(layout["clientWidth"].as_u64()?).ok()?;
+            let height = u32::try_from(layout["clientHeight"].as_u64()?).ok()?;
+            Some((width, height))
+        }));
+    });
 }
 
 #[cfg(test)]
@@ -203,6 +262,25 @@ mod tests {
         assert!(tab.request(None));
         assert!(!tab.finished(None, true));
         assert_eq!(tab.ready(), Ok(true));
+    }
+
+    #[test]
+    fn a_successful_clear_must_restore_the_measured_layout_before_fill_succeeds() {
+        let tab = Rc::new(Viewport::default());
+        let view = View::default();
+        let original = Some((775, 612));
+        let phone = Some((390, 844));
+        tab.original.set(original);
+        assert!(tab.request(phone));
+        assert!(!tab.finished(phone, true));
+        assert!(tab.request(None));
+        tab.cleared(&view, phone);
+        assert!(tab.ready().is_err());
+        assert_eq!(tab.original.get(), original);
+        assert!(tab.request(None));
+        tab.cleared(&view, original);
+        assert_eq!(tab.ready(), Ok(true));
+        assert_eq!(tab.original.get(), None);
     }
 
     #[test]
