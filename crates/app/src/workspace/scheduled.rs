@@ -4,7 +4,7 @@ use super::*;
 use tern_git::branches;
 use tern_protocol::scheduled_task::ScheduledTask;
 use tern_protocol::vcs::ListRefsResult;
-use tern_scheduled_view::host::{Host, TaskChoices, TaskProject};
+use tern_scheduled_view::host::{Host, ServerId, TaskChoices, TaskProject};
 
 impl Workspace {
     /// Shows the active server's scheduled tasks on the settings page.
@@ -66,6 +66,7 @@ fn workspace(cx: &App) -> Option<Entity<Workspace>> {
 /// threads.
 pub fn install_scheduled(cx: &mut App) {
     cx.set_global(Host {
+        server,
         backend,
         task_choices,
         default_task_model,
@@ -74,6 +75,16 @@ pub fn install_scheduled(cx: &mut App) {
         open_thread,
         default_base,
     });
+}
+
+/// Which server is active, if there is one.
+fn server(cx: &App) -> Option<ServerId> {
+    let workspace = workspace(cx)?;
+    let workspace = workspace.read(cx);
+    Some(ServerId {
+        address: workspace.servers.active_key()?.origin().to_owned(),
+        environment: workspace.environment().map(str::to_owned),
+    })
 }
 
 /// The active server's backend, if there is one.
@@ -139,3 +150,6 @@ pub fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

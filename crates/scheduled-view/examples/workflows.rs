@@ -918,6 +918,7 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(ChosenLocale(None));
             cx.set_global(host::Host {
+                server: |_| None,
                 backend: |_| None,
                 task_choices,
                 default_task_model: |_, _| None,

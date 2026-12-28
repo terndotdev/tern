@@ -36,6 +36,7 @@ pub(super) fn choices() -> TaskChoices {
 pub(super) fn offer(choices: TaskChoices, cx: &mut App) {
     cx.set_global(Offered(choices));
     cx.set_global(host::Host {
+        server: |_| None,
         backend: |_| None,
         task_choices: |cx| cx.global::<Offered>().0.clone(),
         default_task_model: |_, _| Some(testing::models()[0].selection()),

@@ -48,10 +48,31 @@ pub struct TaskChoices {
     pub models: Vec<ModelChoice>,
 }
 
+/// Tells a server from the others tern follows, through every connection to
+/// it.
+#[derive(Debug, Clone)]
+pub struct ServerId {
+    /// Where tern reaches it.
+    pub address: String,
+    /// The id it gives itself, once it said so.
+    pub environment: Option<String>,
+}
+
+impl ServerId {
+    /// Whether both are one server. Another one can come to answer at the same
+    /// address, which their own ids tell once both are known.
+    fn is(&self, other: &Self) -> bool {
+        let own = self.environment.as_ref().zip(other.environment.as_ref());
+        self.address == other.address && own.is_none_or(|(one, other)| one == other)
+    }
+}
+
 /// How the section reaches the active server and the threads, which the
 /// app puts in place.
 #[derive(Clone, Copy)]
 pub struct Host {
+    /// Which server is active, if there is one.
+    pub server: fn(&App) -> Option<ServerId>,
     /// The active server's backend, if there is one.
     pub backend: fn(&App) -> Option<Backend>,
     /// The projects and models a task can use on the active server.
@@ -76,6 +97,22 @@ impl Global for Host {}
 
 fn host(cx: &App) -> Option<Host> {
     cx.try_global::<Host>().copied()
+}
+
+/// Which server is active, for a menu or a dialog about something of it. It
+/// asks [`is_active`] before it acts, as another can be active by then.
+pub fn active_server(cx: &App) -> Option<ServerId> {
+    (host(cx)?.server)(cx)
+}
+
+/// Whether `server`, which was active before, is so now. Another one can have a
+/// task of the same id, when one of the two took in a backup of the other.
+pub fn is_active(server: Option<&ServerId>, cx: &App) -> bool {
+    match (server, active_server(cx)) {
+        (Some(server), Some(active)) => server.is(&active),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The projects and models a task can use on the active server.
@@ -136,5 +173,31 @@ pub fn find_base(
 pub fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
     if let Some(host) = host(cx) {
         (host.open_thread)(thread, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_server_is_known_again_through_another_connection() {
+        let server = |address: &str, environment: Option<&str>| ServerId {
+            address: address.into(),
+            environment: environment.map(str::to_owned),
+        };
+        let home = server("ws://home", Some("home"));
+        assert!(home.is(&home));
+        // Paired again, it is yet to say which it is.
+        assert!(home.is(&server("ws://home", None)));
+        assert!(server("ws://home", None).is(&home));
+        for other in [
+            server("ws://there", Some("there")),
+            server("ws://there", None),
+            // Another one took the address.
+            server("ws://home", Some("there")),
+        ] {
+            assert!(!home.is(&other), "{other:?}");
+        }
     }
 }
