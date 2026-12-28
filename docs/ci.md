@@ -232,7 +232,7 @@ gh workflow run ci-benchmarks.yml -f candidate=<branch> -f desktop=only
 
 - **candidate** is a branch, a tag, a commit or `refs/pull/<number>/head`, which is how a fork's pull request is named.
 - **reference** is named the same way. Left empty, it is the commit where the candidate left `main`, its merge base. A commit already on `main` is its own merge base, so the run warns that it compares one build with itself: name the commit before it, `<commit>^`. A comparison of a build with itself on purpose shows the noise of the runners.
-- **desktop** says whether to compare how tern starts and the memory it holds as well: `with` the other benchmarks, which it is when left alone, `without` it, or `only` it. That takes one to two hours on each system, most of it building, and far longer than the others ([The desktop benchmarks](#the-desktop-benchmarks)).
+- **desktop** says whether to compare how tern starts and the memory it holds as well: `with` the other benchmarks, which it is when left alone, `without` it, or `only` it. That takes 45 minutes to an hour and a half on each system, most of it building, and far longer than the others ([The desktop benchmarks](#the-desktop-benchmarks)).
 
 `revisions` turns both into commits, so every system builds the same two even when a branch moves. Then each system has a job on an image the workflow names, which does all of this on the one runner:
 
@@ -260,7 +260,7 @@ A loop added to `decode_frame` for a test was compared four times as well. The t
 
 Each system has a second job, `<system> desktop`, which measures how soon tern can be used and how much memory it holds ([Desktop benchmarks](performance.md#desktop-benchmarks)). It goes as the first one does, with `scripts/benchmark-desktop.py --ab` in place of `scripts/benchmark.py --ab`: a table in the run's summary, and the results as the artifact `benchmarks-desktop-<system>`.
 
-- **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which takes a release 25 to 40 minutes. The two share nothing that cargo builds: from one folder the candidate would run the reference's crates, and every change would be within noise. So both take the whole time, and the job may run for three hours.
+- **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which took 15 to 22 minutes on Linux and 26 to 35 on Windows in three runs on 2026-12-29. The two share nothing that cargo builds: from one folder the candidate would run the reference's crates, and every change would be within noise. So both take the whole time. Measuring takes about 14 minutes, a job ended after 44 to 85, and it may run for three hours.
 - **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
 - **What it shows.** Compared are two builds on one runner, whose screen nobody sees, so the numbers say whether a change made tern slower, not how fast it is on a person's computer.
 

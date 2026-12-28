@@ -163,6 +163,12 @@ class Startup(StandIns):
             self.assertEqual(works[f"{start}/conversation"]["counts"]["rows"], 24)
         self.assertFalse(self.server_runs())
 
+    def test_the_build_both_benchmarks_share_counts_once(self):
+        self.side.facts = {"build_seconds": 60.4}
+        with contextlib.redirect_stderr(io.StringIO()):
+            report = self.side.run(["tern/startup", "tern/memory"])
+        self.assertEqual([kept["build_seconds"] for kept in report["benchmarks"]], [60.4, 0])
+
     def test_a_frame_from_before_a_milestone_does_not_show_it(self):
         with self.side.start() as tern:
             shown = tern.thread_list(THREADS)

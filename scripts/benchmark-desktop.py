@@ -229,6 +229,8 @@ class Side:
                 report["invalid"].append({"benchmark": name, "reason": str(problem)})
                 continue
             taken = {"run_seconds": benchmark.seconds_since(start)}
+            if report["benchmarks"]:
+                taken["build_seconds"] = 0  # One build serves all, and counts once.
             report["benchmarks"].append({**document, **self.facts, **taken})
             report["invalid"] += [
                 {"benchmark": name, "workload": workload, "reason": reason}
