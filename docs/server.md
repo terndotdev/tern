@@ -107,7 +107,7 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
 
 ### The remote listener
 
-`--listen-remote <address:port>` opens a second listener for clients on other computers (`crates/server/src/own/remote.rs`; the rules are in `crates/server-auth/src/remote.rs`). It takes only a loopback address: whatever faces the network in front of it ends TLS on this computer. The listener for this computer (`--listen`) keeps every route, so never put a proxy in front of that one.
+`--listen-remote <address:port>` opens a second listener for clients on other computers (`crates/server/src/own/remote.rs`; the rules are in `crates/server-auth/src/remote.rs`). It takes only a loopback address: whatever faces the network in front of it ends TLS on this computer. The listener for this computer (`--listen`) keeps every route, so never put a proxy in front of that one. How a phone may reach this listener without a proxy of the user's own is designed, not decided, in [Remote access](remote-access.md).
 
 - **Its own routes.** The router names what a remote client needs: the web client, the environment descriptor, pairing, tickets, `/ws`, thread history, assets and the device hub. A route added to the other listener is not reachable here until someone adds it. `/mcp` is not here. The descriptor, which anyone may read, leaves out this computer's name and model.
 - **What a session may do.** Whatever it was granted, a session here never has `settings:write`, `providers:manage`, `environment:maintain`, `access:*` or `relay:*`, and a code traded here grants none of them. The session of tern's own app is refused, as are the calls that only the app on the server's computer makes (`macApp.share` and the like).

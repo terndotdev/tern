@@ -64,7 +64,8 @@ older browsers differ in how they apply `'self'` to WebSockets.
 On localhost or HTTPS, use the browser's install or Add to Home Screen command.
 tern opens in a standalone window. Plain HTTP on a LAN still supports the
 browser client. To install from another device, use an HTTPS address in front
-of [the remote listener](server.md#the-remote-listener).
+of [the remote listener](server.md#the-remote-listener). Ways to reach it from
+outside the local network are compared in [Remote access](remote-access.md).
 
 Each build caches only its public, content-hashed scripts, styles and icons.
 The starting page always comes from the server, so the next online launch
