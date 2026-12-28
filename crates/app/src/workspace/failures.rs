@@ -23,6 +23,7 @@ impl Workspace {
             attempt,
             thread,
             fork,
+            regeneration,
         } = refused;
         // Leaving a server ended what its refusals would end, and what is
         // under way here is another server's.
@@ -37,6 +38,14 @@ impl Workspace {
             if let Some(thread) = &thread {
                 self.view_of(thread, cx)
                     .update(cx, |view, cx| view.command_refused(thread, cx));
+            }
+            // Its menu item is back to try again. A request whose answer was
+            // lost with the connection fails here too: if the server took it
+            // all the same, the thread's row names it after the reconnect,
+            // which keeps the item off until it ends.
+            if let Some(request) = &regeneration {
+                self.regenerating.retain(|asked| &asked.id != request);
+                cx.notify();
             }
         }
         self.say_failure(from, thread.as_ref(), attempt, reason.into(), cx);

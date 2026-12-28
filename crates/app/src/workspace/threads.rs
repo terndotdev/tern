@@ -60,15 +60,26 @@ impl Workspace {
             .threads
             .iter()
             .any(|row| row.id == thread && row.title_regeneration.is_some());
-        if busy || self.regenerating.iter().any(|(id, _)| id == &thread) {
+        if busy || self.regenerating.iter().any(|asked| asked.thread == thread) {
             return;
         }
         self.error = None;
         self.notice = None;
-        let (request, command) = title::regenerate(thread.clone());
+        let (request, command) = title::regenerate(thread);
         backend.dispatch(command);
-        self.regenerating.push((thread, request));
+        self.regenerating.push(request);
         cx.notify();
+    }
+
+    /// Takes in that the server took `request` for a new title as the
+    /// shell's change with `sequence`.
+    pub(super) fn regeneration_taken(&mut self, request: &CommandId, sequence: u64) {
+        let mut asked = self.regenerating.iter_mut();
+        if let Some(asked) = asked.find(|asked| &asked.id == request) {
+            asked.taken_at = Some(sequence);
+            // The rows may have come this far before the answer did.
+            self.settle_regenerations();
+        }
     }
 
     /// Tells how the title generations that ended went.
@@ -76,23 +87,18 @@ impl Workspace {
         // The rows, apart from the rest of the workspace this changes.
         let shell = active_shell(&self.servers);
         let mut ended = Vec::new();
-        self.regenerating.retain(|(thread, request)| {
-            let Some(row) = shell.threads.iter().find(|row| &row.id == thread) else {
-                // A thread deleted meanwhile has no title to tell of.
-                return false;
-            };
-            match title::outcome(row, request) {
+        self.regenerating
+            .retain(|request| match title::outcome(shell, request) {
                 Some(outcome) => {
                     ended.push(outcome);
                     false
                 }
                 None => true,
-            }
-        });
+            });
         let t = tern_sidebar_view::text::text(self.locale);
         for outcome in ended {
             match outcome {
-                Outcome::Renamed => {}
+                Outcome::Renamed | Outcome::Dropped => {}
                 Outcome::Kept => self.notice = Some(t.title_kept.into()),
                 Outcome::Failed(reason) => {
                     self.error = Some((t.title_failed)(reason.as_deref()).into())
@@ -491,3 +497,6 @@ impl Workspace {
 pub(super) fn send_launch(backend: &Backend, launch: LaunchThread, images: Vec<Outgoing>) {
     backend.launch(launch, images)
 }
+
+#[cfg(test)]
+mod tests;

@@ -330,7 +330,7 @@ pub struct Workspace {
     opening_attachments:
         std::collections::HashMap<String, (String, tern_core::panel::owners::Owner)>,
     /// The title generations asked for and not yet ended.
-    regenerating: Vec<(ThreadId, CommandId)>,
+    regenerating: Vec<title::Request>,
     /// The thread actions that can still be undone.
     undos: Undos,
     /// Ends the undo notice a while after the latest action.

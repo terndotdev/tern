@@ -507,6 +507,9 @@ impl Workspace {
                 self.launched = Some(thread);
                 self.open_launched(cx);
             }
+            Event::RegenerationTaken(request, sequence) => {
+                self.regeneration_taken(&request, sequence);
+            }
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::Shell(_)
