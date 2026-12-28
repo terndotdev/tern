@@ -105,6 +105,11 @@ class Results(unittest.TestCase):
         self.refused(result(workload(counts={"frames": 0})), "it counts no work")
         self.refused(result(workload(counts={"frames": 1, "items": 2.5})), "items is 2.5")
 
+    def test_memory_says_which_measure_of_it_the_bytes_are(self):
+        self.refused(result(workload(unit="bytes")), "measure is None")
+        memory = result(workload(unit="bytes", measure="physical footprint"))
+        self.assertEqual(benchmark.read(json.dumps(memory), NAME), memory)
+
 
 class Programs(unittest.TestCase):
     def test_the_program_is_the_one_cargo_built_for_the_target(self):
@@ -379,6 +384,19 @@ class Table(unittest.TestCase):
         shown = benchmark.row(found, workload(counts={"messages": 3}, samples=[40_000]))
         self.assertTrue(shown.startswith("| tern-protocol/decode v2 |"))
         self.assertTrue(shown.endswith("| 3 messages | 4.00 us | - | - | - |"))
+
+    def test_memory_and_single_workloads_without_a_number_are_named(self):
+        idle = workload(counts={"threads": 2}, unit="bytes", measure="footprint", passes=1)
+        idle["samples"] = [120_000_000, 124_000_000]
+        lacking = {"benchmark": NAME, "workload": "loaded/app", "reason": "it opens\n no thread"}
+        on = {"commit": "a", "uncommitted_changes": False, "cpu": "A CPU", "os": "Linux"}
+        on.update(arch="x86_64", runner_image=None, rustc="rustc 1.99.0")
+        shown = benchmark.table(
+            {"metadata": on, "benchmarks": [result(idle)], "invalid": [lacking]}
+        )
+        self.assertIn("| 2 threads | 122.00 MB | - | - |", shown)
+        self.assertIn("\n\nMemory is the footprint of each process.\n", shown)
+        self.assertIn(f"- {NAME} loaded/app: it opens no thread\n", shown)
 
 
 if __name__ == "__main__":
