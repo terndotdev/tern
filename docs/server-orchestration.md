@@ -767,13 +767,14 @@ Clients start, follow and decide workflow runs over `/ws` (#1180). The types are
 
 | Method | Kind | Scope | What it does |
 | :-- | :-- | :-- | :-- |
-| `workflows.subscribe` | stream | `orchestration:read` | The templates, every unfinished run, the last 50 that ended and the open questions |
+| `workflows.subscribe` | stream | `orchestration:read` | The templates, every unfinished run, the pinned ones that ended, the last 50 of the others that ended and the open questions |
 | `workflows.subscribeRun` | stream | `orchestration:read` | One run with its plan, steps and worktrees, until it has ended and every worktree it made is removed |
-| `workflows.history` | unary | `orchestration:read` | The runs that ended before the ones a client has, 50 a page |
+| `workflows.history` | unary | `orchestration:read` | The runs that ended before the ones a client has, 50 a page, without the pinned ones |
 | `workflows.plan` | unary | `orchestration:read` | The plan a start would follow |
 | `workflows.start` | unary | `orchestration:operate` | Starts a run, or returns the one its key started before |
 | `workflows.pause` | unary | `orchestration:operate` | Lets the steps under way finish and starts no other until the run is resumed |
 | `workflows.resume`, `workflows.cancel` | unary | `orchestration:operate` | Goes on with a paused run, or ends one |
+| `workflows.setPinned`, `workflows.rename`, `workflows.delete` | unary | `orchestration:operate` | [Pins, renames or deletes](#pinned-renamed-and-deleted-runs) a run |
 | `workflows.setStepAgents` | unary | `orchestration:operate` | Gives steps that have not started [other agents](#other-agents-for-a-runs-steps) |
 | `workflows.retryWithAgents` | unary | `orchestration:operate` | Goes on with a paused run, trying the steps that failed again with other agents |
 | `workflows.answer`, `workflows.withdraw` | unary | `orchestration:operate` | Decides an open question |
@@ -795,7 +796,18 @@ Clients start, follow and decide workflow runs over `/ws` (#1180). The types are
 - **Carried through.** A request that changes something runs on a task of its own, so a client that disconnects right after it leaves no cancelled run whose agents still work.
 - **Worktrees** (#1186). A run's view lists every worktree it made with its folder, its branch, the commit it started from and the steps that worked in it, also once it is removed. A client names a worktree by its run and its key, never by a path. Removing one needs the scope `vcs.removeWorktree` does, since it deletes a branch and a folder. When the server keeps the worktree, the refusal is `kept` and says why ([Afterwards](#workflow-worktrees-in-own-mode)). A run that has ended is still followed while a worktree is left, so every client sees when one is removed.
 - **tern's side.** The backend follows the runs on every connection to a server with workflows, and one run while it is on screen (`crates/backend/src/workflows.rs`). `tern_scheduled::workflows` keeps what each server sent, marks it stale while the connection is down, and sends a command only on the connection the user made it on: one whose answer was lost shows as failed, and tern never sends it again by itself. It reads older runs with `workflows.history` a page at a time as the user asks for them, and lets go of them when it may have missed a run that ended, so the list never has a gap. The app shows them on a page of their own ([Workflows page](ui.md#workflows-page)).
-- **Support.** A server that answers these methods says so with the `workflows` capability in its environment. With workflows turned off it still lists its runs, and a start, a resume or a retry is refused with `off`. A server that can change the agents of steps, and pause a run, says for each agent step of a run's plan whether it takes another (`agentEditable`) or why not (`agentLock`). An older one says neither, and a client then offers no change.
+- **Support.** A server that answers these methods says so with the `workflows` capability in its environment. With workflows turned off it still lists its runs, and a start, a resume or a retry is refused with `off`. A server that can change the agents of steps, and pause a run, says for each agent step of a run's plan whether it takes another (`agentEditable`) or why not (`agentLock`). An older one says neither, and a client then offers no change. One that can pin, rename and delete runs says so with the `workflowRunEditing` capability.
+
+#### Pinned, renamed and deleted runs
+
+A person can pin, rename and delete a run (#1637, `pin_run`, `rename_run` and `delete_run` in `crates/server-scheduled/src/workflows/store.rs`). The [workflow tools](#the-workflow-tools-on-mcp) have none of the three, so an agent cannot delete a run. Muting one is the app's own ([notifications](notifications.md#when-a-workflow-run-tells-the-user)).
+
+- **The record.** `workflow_runs` has two columns of tern's, `tern_title` and `tern_pinned_at`, both empty for the runs of an older database. An older tern reads the run without them and leaves them alone. Neither moves `updated_at`, by which a paused run is known to have rested.
+- **A new title** is only what people see. `title` stays the one the run was started with, which its steps' threads, their prompts and what the coordinator is told go by, and clients get that one beside the new one (`startedTitle`). An empty title, or the one it was started with, takes the new one away.
+- **A pinned run that ended** is in every snapshot of `workflows.subscribe` until it is unpinned, and in no page of `workflows.history`.
+- **Deleting** takes the run with its steps, waits and references in one transaction, and only once it has ended. The threads of its steps and the worktrees it made stay, and tern no longer follows those worktrees.
+- **No second start.** The key the run was started under stays in `workflow_store` (`tern/deleted-runs/<workflow>/<key>`), so no schedule, issue on GitHub or start sent again starts what the person deleted. A start under it is refused as `invalid`. Starting the workflow anew has a key of its own.
+- **Older pages.** A snapshot says at which revision a run that had ended was last pinned, unpinned, renamed or deleted (`historyRevision`). A client whose older pages were read before that reads them again.
 
 ### Workflow schedules in own mode
 
