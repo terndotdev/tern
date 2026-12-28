@@ -86,6 +86,18 @@ Each workload above is measured three times over: `<workload>` is its time, `<wo
 - Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag. The `version`s did not go up for that look, so the times of a build from before [#1208](https://github.com/terndotdev/tern/issues/1208) still compare with those of one after it. On an M1 Mac the fastest runs of every workload of `tern-protocol/decode` and `tern-command-output/output` were within 3% with and without it, some faster and some slower. So in such a comparison, a difference that small may be the counter's.
 - A workload that does not allocate the same each time, for example because a hash map gets a new random seed, has samples that differ, and both scripts say by how much it varies. A change has to be larger than that to count.
 
+### Why no instructions are counted
+
+How many instructions a workload runs would vary far less than its time, but no one tool counts them on every system, and a measure that cannot be taken on all of them is left out on all of them. So a tool for each was tried on 2026-12-29, on the runner images of the [CI: Benchmarks workflow](ci.md#ci-benchmarks) ([#1208](https://github.com/terndotdev/tern/issues/1208)). Each workload ran by itself with one pass and with 3 to 51, so that the difference leaves out the start of the program, and all of that three times over with one build:
+
+| System | Tool | What came of it |
+| --- | --- | --- |
+| Linux (`ubuntu-24.04`) | Valgrind 3.22.0, Cachegrind | It counted all 33 workloads in 8 minutes, and the three counts of each were within 0.04% of each other. |
+| macOS (`macos-26`, arm64) | Valgrind's [fork for Apple silicon](https://github.com/LouisBrunner/valgrind-macos), built from commit `e5da40c1e` | It stopped with an internal error on 3 of the 10 workloads tried: the system's `malloc` calls a Mach trap the fork does not know (`mach_vm_reclaim_update_kernel_accounting_trap`). A [fix](https://github.com/LouisBrunner/valgrind-macos/pull/220) for macOS 27 was open. The counts of the other 7 were 3% to 61% apart. |
+| Windows (`windows-2025-vs2026`) | DynamoRIO 11.3.0-1, `drmemtrace` with `basic_counts` | A run took 1.5 to 4.5 minutes, so only 6 workloads were done after nearly two hours, when the trial was stopped. Their counts were 0.07% to 19% apart. A newer weekly build was not reached. |
+
+It is worth another try once the fork runs on the macOS of the runners and there is a faster counter for Windows. `gungraun` is no way around it, since it does not run on Windows, and GitHub's virtual machines are reported not to offer hardware counters on Linux and macOS.
+
 ### Server benchmarks
 
 These time what a client waits for from `tern-server`, from outside the program:
