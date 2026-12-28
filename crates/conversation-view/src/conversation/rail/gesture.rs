@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 
-/// How far a gesture goes for one question: three lines of text, as far as a
-/// notch of a wheel scrolls. Set by hand, so change it here.
-pub(in crate::conversation) const QUESTION: Pixels = px(60.);
-/// The least time from one question to the next, however fast the gesture.
-const PACE: Duration = Duration::from_millis(40);
+/// How far a gesture goes for one question, and the least time from one to the
+/// next, however fast it is. Set by hand on a real trackpad, so that a flick
+/// passes about as many questions as one over the text does.
+pub(in crate::conversation) const QUESTION: Pixels = px(45.);
+const PACE: Duration = Duration::from_millis(24);
 /// How long nothing comes before a gesture has paused. What comes next is
 /// another one, even where nothing says so.
 pub(in crate::conversation) const PAUSE: Duration = Duration::from_millis(250);

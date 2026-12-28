@@ -177,7 +177,7 @@ fn a_flick_moves_a_few_questions_and_none_of_its_events_more_than_one(cx: &mut T
             one(TouchPhase::Ended, 0., cx);
         }
         assert!(shows(at, cx), "{system}");
-        assert!((2..=6).contains(&(39 - at)), "{system}: {}", 39 - at);
+        assert!((2..=8).contains(&(39 - at)), "{system}: {}", 39 - at);
     }
 }
 
