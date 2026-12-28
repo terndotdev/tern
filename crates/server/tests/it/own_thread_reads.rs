@@ -3,7 +3,9 @@
 //!
 //! `own_mode_matches_the_recorded_upstream` loads the rows recorded in
 //! `fixtures/own-thread-reads.json` into a new database, makes the recorded reads of own mode
-//! and compares them with the digests of upstream's answers.
+//! and compares them with the digests of upstream's answers. A client that asks for the thread's
+//! questions gets them beside the same snapshot
+//! (`a_client_that_asks_gets_the_threads_questions_beside_the_same_snapshot`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -373,22 +375,29 @@ fn digests(observations: &[Observation]) -> Vec<Observation> {
 
 // ---- The recorded comparison ----
 
+/// Own mode on a new folder in `dir` with the recorded rows, whose workspace is `root`.
+async fn recorded_own(
+    recorded: &Value,
+    dir: &Path,
+    root: &Path,
+) -> TestResult<(std::sync::Arc<own::Own>, String)> {
+    std::fs::create_dir_all(root.join("main"))?;
+    let base = dir.join("own");
+    let db = own::db::Database::open(&base.join("userdata"))?;
+    let path = db.path().to_owned();
+    drop(db);
+    let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
+    load_rows(&path, root, &seed)?;
+    start_own(&base).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn own_mode_matches_the_recorded_upstream() -> TestResult {
     let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("workspace");
-    std::fs::create_dir_all(root.join("main"))?;
-    let base = dir.path().join("own");
-    {
-        let db = own::db::Database::open(&base.join("userdata"))?;
-        let path = db.path().to_owned();
-        drop(db);
-        let seed: BTreeMap<String, Vec<Value>> = serde_json::from_value(recorded["seed"].clone())?;
-        load_rows(&path, &root, &seed)?;
-    }
     let resumes: BTreeMap<String, Vec<i64>> = serde_json::from_value(recorded["resumes"].clone())?;
-    let (_own, address) = start_own(&base).await?;
+    let (_own, address) = recorded_own(&recorded, dir.path(), &root).await?;
     let (port, token) = recorded_endpoint(&address)?;
     let target = Target {
         address: &address,
@@ -407,5 +416,44 @@ async fn own_mode_matches_the_recorded_upstream() -> TestResult {
         "own mode differs from the recording:\n{}",
         differences.join("\n")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_asks_gets_the_threads_questions_beside_the_same_snapshot() -> TestResult {
+    let recorded: Value = serde_json::from_str(&std::fs::read_to_string(FIXTURE)?)?;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("workspace");
+    let (_own, address) = recorded_own(&recorded, dir.path(), &root).await?;
+    let mut listed = 0;
+    for thread in RECORDED {
+        let whole = opening(&address, &subscribe_payload(thread, None, false)).await?;
+        let rows = whole.items[0]["projection"]["visibleTurnItems"].as_array();
+        let questions: Vec<&Value> = rows
+            .into_iter()
+            .flatten()
+            .filter(|row| row["item"]["type"] == "user_message")
+            .map(|row| &row["sourceItemId"])
+            .collect();
+        listed += questions.len();
+        for bounded in [true, false] {
+            let mut payload = subscribe_payload(thread, None, bounded);
+            let without = opening(&address, &payload).await?;
+            payload["acceptQuestions"] = json!(true);
+            let mut with = opening(&address, &payload).await?;
+            let list = with.items[0]
+                .as_object_mut()
+                .and_then(|item| item.shift_remove("questions"))
+                .ok_or("the snapshot has no questions")?;
+            assert!(same_text(&observed(&without), &observed(&with)), "{thread}");
+            let list = list.as_array().ok_or("the questions are no list")?;
+            let ids: Vec<&Value> = list
+                .iter()
+                .map(|question| &question["sourceItemId"])
+                .collect();
+            assert_eq!(ids, questions, "{thread}");
+        }
+    }
+    assert!(listed > 10, "the recorded threads have questions: {listed}");
     Ok(())
 }

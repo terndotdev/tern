@@ -26,6 +26,8 @@ pub struct SubscribeInput {
     pub after_sequence: Option<i64>,
     pub completion_marker: bool,
     pub bounded: bool,
+    /// Whether a snapshot comes with the thread's questions, which only tern asks for.
+    pub questions: bool,
 }
 
 impl SubscribeInput {
@@ -63,6 +65,7 @@ impl SubscribeInput {
             after_sequence,
             completion_marker: flag("requestCompletionMarker")?,
             bounded: flag("acceptBoundedSnapshot")?,
+            questions: flag("acceptQuestions")?,
         })
     }
 }

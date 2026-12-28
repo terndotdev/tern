@@ -13,8 +13,10 @@ use crate::ids::{
     MessageId, NodeId, ProviderSessionId, ProviderThreadId, RunAttemptId, RunId, RuntimeRequestId,
     ScheduledTaskId, ThreadId, TurnItemId,
 };
+pub use questions::{QuestionAttachment, ThreadQuestion};
 pub use subagents::{NativeTaskRef, Subagent, SubagentOrigin, SubagentStatus};
 
+mod questions;
 mod subagents;
 
 /// Takes a [`SubscribeThreadInput`] and streams [`ThreadStreamItem`]s: a snapshot
@@ -85,6 +87,9 @@ pub struct SubscribeThreadInput {
     /// cursor to read older pages from [`THREAD_HISTORY_PATH`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accept_bounded_snapshot: Option<bool>,
+    /// Take the thread's questions with a snapshot, those before its rows too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept_questions: Option<bool>,
 }
 
 /// The HTTP route, under `/api/orchestration/threads/{threadId}`, that returns
@@ -124,6 +129,11 @@ pub enum ThreadStreamItem {
         /// than it holds.
         #[serde(default)]
         has_more_history: bool,
+        /// Every question of the thread, the oldest first, with those among
+        /// the snapshot's rows. A server that has no list, or could not read
+        /// it, sends none.
+        #[serde(default)]
+        questions: Option<Vec<ThreadQuestion>>,
     },
     /// One change. The server merges changes that land within 50 ms of each
     /// other into one frame, but each still has its own sequence.

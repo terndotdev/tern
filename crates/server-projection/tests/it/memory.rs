@@ -1,11 +1,14 @@
 //! What reads of a long thread hold at their peak (#1391): a page or a walk holds the thread's
-//! index and the few items it shows, never the thread.
+//! index and the few items it shows, never the thread, and its questions hold no more than the
+//! start of each text.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 
 use serde_json::json;
-use tern_server_projection::reads::{timeline_page, walk_timeline};
+use tern_server_projection::legacy::Legacy;
+use tern_server_projection::reads::{Reads, SubscribeInput, timeline_page, walk_timeline};
 use tern_server_store::db::Database;
 
 /// The system's allocator, counting the bytes each thread has in use and the most it has had, so
@@ -134,4 +137,40 @@ fn a_read_of_a_long_thread_holds_little_of_it() {
         assert_eq!(rows, ITEMS);
     });
     assert!(held < THREAD_BYTES / 4, "a walk held {held} bytes");
+}
+
+#[test]
+fn a_threads_questions_hold_only_the_start_of_their_texts() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Database::open(dir.path()).unwrap());
+    long_thread(&db).unwrap();
+    // Every other item is a question then, with a text as long as the outputs.
+    db.write::<_, rusqlite::Error>(|tx| {
+        tx.execute_batch(
+            "UPDATE orchestration_v2_projection_turn_items SET type = 'user_message',
+               payload_json = json_set(payload_json, '$.type', 'user_message',
+                 '$.messageId', turn_item_id, '$.inputIntent', 'steer',
+                 '$.text', json_extract(payload_json, '$.output'))
+             WHERE type = 'command_execution'",
+        )
+    })
+    .unwrap();
+    let reads = Reads::new(db.clone(), Legacy::new(db));
+    let open = |questions: bool| {
+        let input = json!({
+            "threadId": "long", "acceptBoundedSnapshot": true, "acceptQuestions": questions,
+        });
+        let input = SubscribeInput::read(&input).unwrap();
+        peak(|| {
+            let opening = reads.open(&input).unwrap();
+            let listed = opening.items[0]["questions"].as_array().map(Vec::len);
+            assert_eq!(listed, questions.then_some(ITEMS / 2));
+        })
+    };
+    let without = open(false);
+    let with = open(true);
+    assert!(
+        with < without + THREAD_BYTES / 8,
+        "a snapshot held {without} bytes, and {with} with the questions"
+    );
 }

@@ -4,7 +4,8 @@
 //!
 //! The index is only the index columns of the thread's items, so what these reads hold grows
 //! with a thread's length and not with its content. `projection::snapshot` holds all of that as
-//! JSON values, several times the bytes the database stores (#1391).
+//! JSON values, several times the bytes the database stores (#1391). `conversation` reads the index
+//! of the messages alone, for the thread's questions (`questions`).
 //! A fork's index starts with its source's rows through the run it was forked from, then a
 //! marker row. What the index holds and how a fork's is put together are
 //! `tern-server-projection-model`'s `history::index`.
@@ -25,14 +26,74 @@ use tern_server_projection_model::records::TimelineQuery;
 /// How many items [`walk`] holds at a time.
 const WALKED_AT_ONCE: usize = 64;
 
+/// What an index reads of a thread: its runs and their attempts, as JSON objects, and its items.
+struct Columns {
+    runs: &'static str,
+    attempts: &'static str,
+    items: &'static str,
+}
+
+/// Every item, with the runs and attempts as stored.
+const TIMELINE: Columns = Columns {
+    runs: "SELECT payload_json FROM orchestration_v2_projection_runs \
+         WHERE thread_id = ?1 ORDER BY ordinal ASC",
+    attempts: "SELECT payload_json FROM orchestration_v2_projection_run_attempts \
+         WHERE thread_id = ?1 ORDER BY run_id ASC, attempt_ordinal ASC",
+    items: "SELECT item.turn_item_id, item.run_id,
+          CASE WHEN item.type = 'run_interrupt_result' THEN item.node_id END AS node_id,
+          item.type, item.ordinal,
+          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent,
+          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.createdBy') END AS created_by
+        FROM orchestration_v2_projection_turn_items AS item
+        WHERE item.thread_id = ?1
+        ORDER BY item.ordinal ASC, item.turn_item_id ASC",
+};
+
+/// The messages and plans that show as rows, with what tells of a run and an attempt which of
+/// them do. Clients leave out a queued message until it is delivered, also once its run left the
+/// queue (`timeline::entries` in `tern-conversation`).
+///
+/// The index named passes over the work between them, most of a thread. It is a partial one,
+/// which SQLite takes only for a query that says `type NOT IN` as the index does. Left to choose,
+/// SQLite reads every item for the index that has their order.
+const CONVERSATION: Columns = Columns {
+    runs: "SELECT json_object('id', run_id, 'ordinal', ordinal, 'status', status,
+          'startedAt', json_extract(payload_json, '$.startedAt'))
+        FROM orchestration_v2_projection_runs WHERE thread_id = ?1 ORDER BY ordinal ASC",
+    attempts: "SELECT json_object('runId', run_id, 'rootNodeId', root_node_id, 'status', status)
+        FROM orchestration_v2_projection_run_attempts WHERE thread_id = ?1",
+    items: "SELECT turn_item_id, run_id, NULL, type, ordinal,
+          CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,
+          NULL
+        FROM orchestration_v2_projection_turn_items
+          INDEXED BY orchestration_v2_projection_turn_items_conversation_idx
+        WHERE thread_id = ?1
+          AND type NOT IN (
+            'command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool'
+          )
+          AND type IN ('user_message', 'assistant_message', 'proposed_plan')
+          AND NOT (status = 'pending' AND input_intent IS 'queued_turn')
+        ORDER BY ordinal ASC, turn_item_id ASC",
+};
+
 /// `readTimelineIndex`, with the index of every thread it was forked from.
 pub fn index(transaction: &Transaction<'_>, thread_id: &str) -> Result<Index, ReadError> {
-    read_index(transaction, thread_id, &HashSet::new())
+    read_index(transaction, thread_id, &TIMELINE, &HashSet::new())
+}
+
+/// The messages and plans [`index`] shows, in the same order and with a fork's markers among them,
+/// less the queued messages clients leave out.
+pub fn conversation(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+) -> Result<Vec<IndexRow>, ReadError> {
+    read_index(transaction, thread_id, &CONVERSATION, &HashSet::new()).map(|index| index.visible)
 }
 
 fn read_index(
     transaction: &Transaction<'_>,
     thread_id: &str,
+    columns: &Columns,
     seen: &HashSet<String>,
 ) -> Result<Index, ReadError> {
     let thread: Option<String> = transaction
@@ -56,24 +117,9 @@ fn read_index(
         }
         Ok(out)
     };
-    let runs = payloads(
-        "SELECT payload_json FROM orchestration_v2_projection_runs \
-         WHERE thread_id = ?1 ORDER BY ordinal ASC",
-    )?;
-    let attempts = payloads(
-        "SELECT payload_json FROM orchestration_v2_projection_run_attempts \
-         WHERE thread_id = ?1 ORDER BY run_id ASC, attempt_ordinal ASC",
-    )?;
-    let mut statement = transaction.prepare_cached(
-        "SELECT item.turn_item_id, item.run_id,
-          CASE WHEN item.type = 'run_interrupt_result' THEN item.node_id END AS node_id,
-          item.type, item.ordinal,
-          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent,
-          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.createdBy') END AS created_by
-        FROM orchestration_v2_projection_turn_items AS item
-        WHERE item.thread_id = ?1
-        ORDER BY item.ordinal ASC, item.turn_item_id ASC",
-    )?;
+    let runs = payloads(columns.runs)?;
+    let attempts = payloads(columns.attempts)?;
+    let mut statement = transaction.prepare_cached(columns.items)?;
     let items: Vec<IndexItem> = statement
         .query_map([thread_id], |row| {
             Ok(IndexItem {
@@ -95,7 +141,7 @@ fn read_index(
     };
     let mut seen = seen.clone();
     seen.insert(thread_id.to_owned());
-    let source = read_index(transaction, &source_id, &seen)?;
+    let source = read_index(transaction, &source_id, columns, &seen)?;
     let inherited = match run_ordinal(&source.runs, &source_run) {
         Some(source_ordinal) => {
             let members = projection::fork_source_run_ids(transaction, thread_id)?;
@@ -107,7 +153,7 @@ fn read_index(
 }
 
 /// A column `json_extract` read: text, or nothing for any other value.
-fn optional_text(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
+pub(super) fn optional_text(value: rusqlite::types::ValueRef<'_>) -> Option<String> {
     match value {
         rusqlite::types::ValueRef::Text(text) => Some(String::from_utf8_lossy(text).into_owned()),
         _ => None,

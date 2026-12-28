@@ -26,6 +26,7 @@ fn load(this: &Workspace, p: ThreadProjection, cx: &mut Context<Workspace>) {
                 projection: Box::new(p),
                 history_cursor: None,
                 has_more_history: false,
+                questions: None,
             },
             cx,
         );

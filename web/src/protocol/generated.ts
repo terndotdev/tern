@@ -2109,6 +2109,7 @@ export type thread$SubscribeThreadInput = {
   "afterSequence"?: number;
   "requestCompletionMarker"?: boolean;
   "acceptBoundedSnapshot"?: boolean;
+  "acceptQuestions"?: boolean;
 };
 // Shape is defined by hand in Rust.
 export type thread$ThreadEvent = unknown;
@@ -2144,6 +2145,7 @@ export type thread$ThreadStreamItem = ({ "kind": "snapshot"; } & ({
   "projection": thread$ThreadProjection;
   "historyCursor"?: string | null;
   "hasMoreHistory"?: boolean;
+  "questions"?: Array<thread$questions$ThreadQuestion> | null;
 })) | ({ "kind": "event"; } & ({ "sequence": number; "event": thread$ThreadEvent; })) | { "kind": "synchronized"; } | { "kind": "unknown" | string; };
 export type thread$TokenUsage = {
   "usedTokens": number;
@@ -2247,6 +2249,19 @@ export type thread$UserInputQuestion = {
 };
 export type thread$UserMessageInputIntent = "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer" | "unknown" | string;
 export type thread$WebSearchResult = { "title"?: string | null; "url"?: string | null; };
+
+export type thread$questions$QuestionAttachment = { "type": string; "name": string; };
+export type thread$questions$ThreadQuestion = {
+  "sourceThreadId": ids$ThreadId;
+  "sourceItemId": ids$TurnItemId;
+  "runId"?: ids$RunId;
+  "text"?: string;
+  "messageId"?: ids$MessageId;
+  "createdBy"?: string;
+  "scheduled"?: boolean;
+  "attachments"?: Array<thread$questions$QuestionAttachment>;
+  "answer"?: string;
+};
 
 export type thread$subagents$NativeTaskRef = { "nativeId"?: string | null; "strength": string; };
 export type thread$subagents$Subagent = {
