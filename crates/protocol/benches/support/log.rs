@@ -1,6 +1,9 @@
 //! The output of a long build, for the benchmarks that show what a program
 //! prints: colors, Hangul and progress lines written over themselves, and what
 //! is left to see of each line at the end.
+//!
+//! `tern-command-output/output` and `tern-terminal/emulator` both read it. When
+//! what it makes changes, raise the versions of their workloads.
 
 /// What a program printed.
 pub struct Log {
@@ -12,8 +15,17 @@ pub struct Log {
 /// One line as it is left.
 pub struct Shown {
     pub text: String,
-    /// The number of the color it starts in, out of a terminal's 256.
-    pub color: Option<u8>,
+    /// The style it starts in, when it has one. The rest of it is plain.
+    pub style: Option<Style>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Style {
+    /// How much of the line it covers, in bytes.
+    pub len: usize,
+    /// The number of its color, out of a terminal's 256.
+    pub color: u8,
+    pub bold: bool,
 }
 
 /// How often a progress line is written before it stands at 100%.
@@ -29,20 +41,17 @@ pub fn build(count: usize) -> Log {
     for number in 0..count {
         let line = match number % 8 {
             0 => log.styled(
-                2,
-                "1;32",
+                ("1;32", 2, true),
                 "   Compiling",
                 &format!(" crate-{number} v1.0.0"),
             ),
             1 => log.styled(
-                208,
-                "38;5;208",
+                ("38;5;208", 208, false),
                 "warning",
                 &format!(": 쓰지 않는 값 {number}"),
             ),
             2 => log.styled(
-                4,
-                "34",
+                ("34", 4, false),
                 "  -->",
                 &format!(" src/module/file_{number}.rs:12:5"),
             ),
@@ -61,17 +70,21 @@ pub fn build(count: usize) -> Log {
 impl Log {
     fn plain(&mut self, text: String) -> Shown {
         self.text.push_str(&text);
-        Shown { text, color: None }
+        Shown { text, style: None }
     }
 
-    /// A line that starts in the style of the codes `sgr`, whose color is
-    /// `color`, and goes on without one.
-    fn styled(&mut self, color: u8, sgr: &str, start: &str, rest: &str) -> Shown {
+    /// A line that starts in the style of the codes `sgr`, which stand for
+    /// `color` and `bold`, and goes on without one.
+    fn styled(&mut self, (sgr, color, bold): (&str, u8, bool), start: &str, rest: &str) -> Shown {
         self.text
             .push_str(&format!("\u{1b}[{sgr}m{start}\u{1b}[0m{rest}"));
         Shown {
             text: format!("{start}{rest}"),
-            color: Some(color),
+            style: Some(Style {
+                len: start.len(),
+                color,
+                bold,
+            }),
         }
     }
 
@@ -93,7 +106,7 @@ impl Log {
         }
         Shown {
             text: bar,
-            color: None,
+            style: None,
         }
     }
 

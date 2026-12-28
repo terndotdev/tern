@@ -121,32 +121,45 @@ fn measure(
     })
 }
 
-/// Checks that the frame's rows show `lines`, in their colors, and nothing
+/// Checks that the frame's rows show `lines`, in their styles, and nothing
 /// below them.
 fn shows(frame: &Frame, lines: &[Shown]) -> Result<(), String> {
     expect("the rows", ROWS, frame.rows.len())?;
     for (row, line) in frame.rows.iter().zip(lines) {
-        expect("a row", &line.text, &text(row))?;
-        let color = match line.color {
-            Some(208) => ORANGE,
-            Some(color) => PALETTE.ansi[usize::from(color)],
-            None => FOREGROUND,
-        };
-        let first = row.first().map(|span| span.fg);
-        expect("the color it starts in", Some(color), first)?;
+        shows_line(row, line)?;
     }
     let below = frame.rows.iter().skip(lines.len());
     expect("the text below", 0, below.map(Vec::len).sum())
 }
 
-/// A row's text, with the blank cells its runs leave out.
-fn text(row: &[Span]) -> String {
+/// Checks one row: its text, with the blank cells its runs leave out, and the
+/// style of each run.
+fn shows_line(row: &[Span], line: &Shown) -> Result<(), String> {
     let mut text = String::new();
     let mut col = 0;
     for span in row {
         text.extend(std::iter::repeat_n(' ', usize::from(span.col - col)));
+        let style = line.style.filter(|style| text.len() < style.len);
         text.push_str(&span.text);
         col = span.col + span.cells;
+        if style.is_some_and(|style| text.len() > style.len) {
+            return Err(format!("a style goes on past its end in {span:?}"));
+        }
+        let expected = Span {
+            fg: match style.map(|style| style.color) {
+                Some(208) => ORANGE,
+                Some(color) => PALETTE.ansi[usize::from(color)],
+                None => FOREGROUND,
+            },
+            bg: None,
+            bold: style.is_some_and(|style| style.bold),
+            italic: false,
+            underline: false,
+            strike: false,
+            selected: false,
+            ..span.clone()
+        };
+        expect("a run of a row", &expected, span)?;
     }
-    text
+    expect("a row", &line.text, &text)
 }

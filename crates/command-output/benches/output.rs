@@ -13,8 +13,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use harness::{Benchmark, Measured, Workload, expect};
-use log::{Log, Shown};
-use tern_command_output::{Color, CommandOutput, Line};
+use log::{Log, Shown, Style};
+use tern_command_output::{Color, CommandOutput, Pen, Run, StyledText};
 use tern_protocol::thread::{CommandOutputFrame, OutputFrameKind};
 
 #[path = "../../protocol/benches/support/harness.rs"]
@@ -126,40 +126,63 @@ fn docker_log(log: &Log, size: usize) -> Result<Measured, String> {
 /// The text to draw of what a command step kept.
 fn styled(log: &Log) -> Result<Measured, String> {
     let output = CommandOutput::finished(&log.text);
-    let lines: Vec<String> = output.lines().map(text).collect();
-    let shown = lines.join("\n");
-    let shown = shown.trim_end();
+    let expected = drawn(kept(log, &output, STEP_LIMIT)?);
     Workload {
         id: "command-step/styled".to_owned(),
         version: 1,
         fixture: None,
-        counts: vec![("lines", lines.len()), ("bytes", shown.len())],
+        counts: vec![
+            ("lines", output.line_count()),
+            ("bytes", expected.text.len()),
+        ],
         passes: 300,
     }
     .measure(|| {
         let start = Instant::now();
         let styled = black_box(black_box(&output).styled());
         let elapsed = start.elapsed();
-        if styled.text != shown {
-            return Err("the text to draw is not the lines that were kept".to_owned());
+        if styled != expected {
+            return Err("the text to draw is not the lines kept, in their styles".to_owned());
         }
-        let covered = styled.spans.iter().map(|(len, _)| len).sum();
-        expect("the bytes the styles cover", shown.len(), covered)?;
         Ok(elapsed)
     })
 }
 
-/// Checks that `output` holds the log's last lines, in their colors, as many as
-/// `limit` UTF-16 units take, and says that it dropped the others.
-fn kept(log: &Log, output: &CommandOutput, limit: usize) -> Result<(), String> {
+/// What there is to draw of `lines`, read from the log rather than the output.
+fn drawn(lines: &[Shown]) -> StyledText {
+    let mut drawn = StyledText::default();
+    // How much plain text there is since the last style, line breaks included.
+    let mut plain = 0;
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            drawn.text.push('\n');
+            plain += 1;
+        }
+        drawn.text.push_str(&line.text);
+        plain += line.text.len();
+        if let Some(style) = line.style {
+            let before = plain - line.text.len();
+            if before > 0 {
+                drawn.spans.push((before, Pen::default()));
+            }
+            drawn.spans.push((style.len, pen(style)));
+            plain = line.text.len() - style.len;
+        }
+    }
+    drawn.spans.push((plain, Pen::default()));
+    drawn
+}
+
+/// Checks that `output` holds the log's last lines, in their styles, as many as
+/// `limit` UTF-16 units take, and says that it dropped the others. Returns them.
+fn kept<'a>(log: &'a Log, output: &CommandOutput, limit: usize) -> Result<&'a [Shown], String> {
     expect("having dropped output", true, output.truncated())?;
     // After the last line break is one more line, with nothing on it yet.
     let count = output.line_count() - 1;
     let last = log.lines.len().saturating_sub(count);
     let mut units = 0;
     for (line, shown) in output.lines().zip(&log.lines[last..]) {
-        expect("a line", &shown.text, &text(line))?;
-        expect("the color it starts in", shown.color, color(line))?;
+        expect("a line", &runs(shown)[..], line.runs())?;
         units += length(shown);
     }
     // One more line would have been too much.
@@ -171,7 +194,7 @@ fn kept(log: &Log, output: &CommandOutput, limit: usize) -> Result<(), String> {
             "expected the last lines that fit in {limit} units, got {units} units of {count} lines"
         ));
     }
-    Ok(())
+    Ok(&log.lines[last..])
 }
 
 /// Checks that how the output was cut up made no difference, in any style either.
@@ -187,13 +210,25 @@ fn length(line: &Shown) -> usize {
     line.text.encode_utf16().count() + 1
 }
 
-fn text(line: &Line) -> String {
-    line.runs().iter().map(|run| run.text.as_str()).collect()
+/// The runs of one style a line is made of.
+fn runs(line: &Shown) -> Vec<Run> {
+    let run = |pen, text: &str| Run {
+        pen,
+        text: text.to_owned(),
+    };
+    match line.style {
+        Some(style) => {
+            let (start, rest) = line.text.split_at(style.len);
+            vec![run(pen(style), start), run(Pen::default(), rest)]
+        }
+        None => vec![run(Pen::default(), &line.text)],
+    }
 }
 
-fn color(line: &Line) -> Option<u8> {
-    match line.runs().first()?.pen.fg? {
-        Color::Indexed(color) => Some(color),
-        Color::Rgb(..) => None,
+fn pen(style: Style) -> Pen {
+    Pen {
+        fg: Some(Color::Indexed(style.color)),
+        bold: style.bold,
+        ..Pen::default()
     }
 }
