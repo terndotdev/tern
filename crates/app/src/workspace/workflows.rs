@@ -56,7 +56,7 @@ pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
 impl Workspace {
     /// Shows the active server's workflows in place of the conversation and
     /// its panel.
-    fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What covers the whole window makes way for it.
         self.close_usage(window, cx);
         if self.settings.is_some() {
