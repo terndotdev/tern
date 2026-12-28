@@ -12,9 +12,8 @@
 use std::borrow::Cow;
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use history::{EVENTS_ANSWERED, EVENTS_UNTIL_STEERED, LiveTurn, Template};
 use recording::Recording;
 use tern_conversation::find::{
@@ -121,13 +120,13 @@ fn recorded(
     .measure(|| {
         let events = events.clone();
         let mut thread = Thread::default();
-        let start = Instant::now();
+        let region = Region::start();
         for item in events {
             black_box(thread.apply(black_box(item)));
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         ends_as_recorded(&thread, last)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
@@ -150,15 +149,15 @@ fn decoded(
     }
     .measure(|| {
         let mut thread = Thread::default();
-        let start = Instant::now();
+        let region = Region::start();
         black_box(recording).decode(|item| {
             black_box(thread.apply(serde_json::from_value(item)?));
             Ok(())
         })?;
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         ends_as_recorded(&thread, last)?;
         expect("the thread's sequence", sequence, thread.sequence)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
@@ -204,11 +203,11 @@ fn streamed(
         let mut thread = before.clone();
         let (until_steered, answered) = (until_steered.clone(), answered.clone());
         let mut applied = 0;
-        let start = Instant::now();
+        let region = Region::start();
         for item in until_steered {
             applied += usize::from(thread.apply(black_box(item)));
         }
-        let mut elapsed = start.elapsed();
+        let mut cost = region.stop();
         // An event hides what it has to at once. Each later one that hides rows
         // would make up for one that did not, so the end does not tell.
         let rows = thread
@@ -218,18 +217,18 @@ fn streamed(
         if rows != once_steered {
             return Err("the rows after the steer are not the ones to show".to_owned());
         }
-        let start = Instant::now();
+        let region = Region::start();
         for item in answered {
             applied += usize::from(thread.apply(black_box(item)));
         }
-        elapsed += start.elapsed();
+        cost += region.stop();
         expect("the events that took", events, black_box(applied))?;
         let last = before.sequence + events as u64;
         expect("the thread's sequence", last, thread.sequence)?;
         if thread.projection.as_ref() != Some(&after) {
             return Err("the thread is not the one the turn has to leave".to_owned());
         }
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
@@ -290,15 +289,15 @@ fn read_answers<'a, T: PartialEq>(
     }
     .measure(|| {
         let mut found = Vec::with_capacity(answers.len());
-        let start = Instant::now();
+        let region = Region::start();
         for answer in answers {
             found.push(black_box(read(black_box(answer))));
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         expect("the answers read", expected.len(), found.len())?;
         match found.iter().zip(expected).position(|(a, b)| a != b) {
             Some(index) => Err(format!("answer {index} was not read as it should be")),
-            None => Ok(elapsed),
+            None => Ok(cost),
         }
     })
 }
@@ -337,16 +336,16 @@ fn find(thread: &Thread, messages: usize, passes: u32) -> Result<[Measured; 2], 
         passes,
     }
     .measure(|| {
-        let start = Instant::now();
+        let region = Region::start();
         let rows = read_rows(black_box(&sources));
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         for (row, expected) in rows.iter().zip(&segments) {
             let found: Vec<&str> = row.segments.iter().map(Segment::text).collect();
             if found != *expected {
                 return Err(format!("expected the segments {expected:?}, got {found:?}"));
             }
         }
-        Ok(elapsed)
+        Ok(cost)
     })?;
 
     let rows = read_rows(&sources);
@@ -363,7 +362,7 @@ fn find(thread: &Thread, messages: usize, passes: u32) -> Result<[Measured; 2], 
     }
     .measure(|| {
         let mut found: Vec<Vec<Vec<Occurrence>>> = Vec::with_capacity(QUERIES.len());
-        let start = Instant::now();
+        let region = Region::start();
         for query in &QUERIES {
             let text = black_box(query.text);
             found.push(
@@ -372,13 +371,13 @@ fn find(thread: &Thread, messages: usize, passes: u32) -> Result<[Measured; 2], 
                     .collect(),
             );
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         for (query, found) in QUERIES.iter().zip(&found) {
             for (row, found) in rows.iter().zip(found) {
                 check(query, row, found)?;
             }
         }
-        Ok(elapsed)
+        Ok(cost)
     })?;
     Ok([prepared, searched])
 }

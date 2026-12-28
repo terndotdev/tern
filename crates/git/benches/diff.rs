@@ -11,9 +11,8 @@
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use tern_git::diff::{FileStatus, Line, LineKind, Patch};
 
 #[path = "../../protocol/benches/support/harness.rs"]
@@ -80,25 +79,25 @@ fn measure(name: &str, made: Made, passes: u32) -> Result<[Measured; 2], String>
         passes,
     };
     let parsed = workload("parse").measure(|| {
-        let start = Instant::now();
+        let region = Region::start();
         let patch = black_box(Patch::parse(black_box(&made.text)));
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         check_files(&made, &patch)?;
-        Ok(elapsed)
+        Ok(cost)
     })?;
 
     let patch = Patch::parse(&made.text);
     let numbered = workload("lines").measure(|| {
         let mut files = Vec::with_capacity(made.files.len());
-        let start = Instant::now();
+        let region = Region::start();
         for index in 0..made.files.len() {
             files.push(black_box(patch.lines(black_box(index))));
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         for (file, lines) in made.files.iter().zip(&files) {
             check_lines(file, &patch, lines)?;
         }
-        Ok(elapsed)
+        Ok(cost)
     })?;
     Ok([parsed, numbered])
 }

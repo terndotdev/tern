@@ -10,9 +10,8 @@
 
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use log::{Log, Shown};
 use tern_terminal::emulator::{Rgb, SCROLLBACK};
 use tern_terminal::{Emulator, Frame, GridSize, Palette, Span};
@@ -97,12 +96,12 @@ fn measure(
     }
     .measure(|| {
         let mut terminal = Emulator::new(SIZE, PALETTE);
-        let start = Instant::now();
+        let region = Region::start();
         for chunk in chunks {
             take(&mut terminal, black_box(chunk));
         }
         let mut terminal = black_box(terminal);
-        let elapsed = start.elapsed();
+        let cost = region.stop();
 
         // Every line kept, a screen at a time from the oldest one in the history.
         // The cursor's row, below the last line, is still empty.
@@ -117,7 +116,7 @@ fn measure(
         let cursor = terminal.frame().cursor.clone();
         let cursor = cursor.map(|cursor| (cursor.col, cursor.row));
         expect("the cursor", Some((0, SIZE.rows - 1)), cursor)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
