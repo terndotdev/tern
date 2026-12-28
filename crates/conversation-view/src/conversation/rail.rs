@@ -3,6 +3,7 @@
 //! can follow its visible rows in the same frame, including during a resize,
 //! without moving the list or asking for another layout.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -51,6 +52,9 @@ const AHEAD: usize = 10;
 /// How long the pointer is on the marks before the card shows. One on its way
 /// from the sidebar to the conversation is over them for less.
 pub(super) const REST: Duration = Duration::from_millis(300);
+/// How long the card stays once the pointer has left it and the marks, which
+/// one on its way from one to the other can do.
+pub(super) const GRACE: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -64,9 +68,15 @@ pub(super) struct Rail {
     hover: Option<Hover>,
     /// Whether the card shows for `hover`: the pointer has been on the marks
     /// for [`REST`], or a step came before that. It lasts until the pointer
-    /// leaves both the marks and the card.
+    /// has left both the marks and the card.
     rested: bool,
     resting: Option<Task<()>>,
+    /// Where the pointer was when it was last on the marks or the card. While
+    /// it has not moved since, a card that got lower under it is not left.
+    over: Option<Point<Pixels>>,
+    leaving: Option<Leaving>,
+    /// Where the card was drawn last, in the window.
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
     selection: Option<Selection>,
     /// The question to go to once the pages up to it are loaded, and
     /// [`ScrollerState::scrolls`] when it was picked: a scroll since then
@@ -81,6 +91,14 @@ pub(super) struct Rail {
 struct Selection {
     id: SharedString,
     top: Option<ListOffset>,
+}
+
+/// The pointer on neither the marks nor the card, which still shows.
+struct Leaving {
+    since: Instant,
+    /// How far from the card it was then.
+    away: f32,
+    _look_again: Task<()>,
 }
 
 struct Hover {
@@ -102,6 +120,46 @@ impl Rail {
         self.hover = None;
         self.rested = false;
         self.resting = None;
+        self.over = None;
+        self.leaving = None;
+    }
+
+    /// Follows the pointer as the rail is drawn. Once it has left the marks
+    /// and the card, the card goes after [`GRACE`], unless it is back by then
+    /// or has come nearer to the card.
+    fn follow<V: Host>(&mut self, pointer: Point<Pixels>, on_marks: bool, cx: &Context<V>) {
+        let card = self.card.take();
+        let shows = self.hover.is_some() && self.rested;
+        let on_card = shows
+            && (card.is_some_and(|card| card.contains(&pointer)) || self.over == Some(pointer));
+        if on_marks || on_card {
+            self.over = Some(pointer);
+            self.leaving = None;
+            return;
+        }
+        let Some(card) = card.filter(|_| shows) else {
+            self.leave();
+            return;
+        };
+        let now = cx.background_executor().now();
+        let away = distance(card, pointer);
+        if let Some(leaving) = &self.leaving {
+            if now.duration_since(leaving.since) < GRACE {
+                return;
+            }
+            if away >= leaving.away {
+                self.leave();
+                return;
+            }
+        }
+        self.leaving = Some(Leaving {
+            since: now,
+            away,
+            _look_again: cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(GRACE).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }),
+        });
     }
 
     /// Calls off going to a question that is not loaded.
@@ -356,6 +414,13 @@ impl Layout {
     }
 }
 
+/// How far a point is from the nearest side of `bounds` around it.
+fn distance(bounds: Bounds<Pixels>, point: Point<Pixels>) -> f32 {
+    let x = (bounds.left() - point.x).max(point.x - bounds.right());
+    let y = (bounds.top() - point.y).max(point.y - bounds.bottom());
+    f32::from(x.max(px(0.))).hypot(f32::from(y.max(px(0.))))
+}
+
 /// Interpolate from the lengths on screen, even if the pointer crosses
 /// several marks before the previous transition finishes.
 #[derive(Clone, Default)]
@@ -461,14 +526,11 @@ pub fn overlay<V: Host>(
             let lit = rail.visible(top.item_ix..state.item_count(), viewport, |i| {
                 state.item_bounds(i)
             });
-            let pointer = window.mouse_position() - area.origin;
+            let pointer = window.mouse_position();
+            let on_marks = layout.strip().contains(&(pointer - area.origin));
+            rail.follow(pointer, on_marks, cx);
             let card = rail.hover.as_ref().filter(|_| rail.rested);
             let card = card.map(|h| layout.card(h.y, area.size.height));
-            if !layout.strip().contains(&pointer)
-                && !card.is_some_and(|card| card.contains(&pointer))
-            {
-                rail.leave();
-            }
             // The card stays under the pointer. The mark follows its question,
             // even after a prepend changes the groups under that pointer.
             let center = rail
@@ -863,6 +925,7 @@ fn preview<V: Host>(
     let theme = cx.theme();
     let id = hover.id.clone();
     let (question, answer) = texts(c, c.rail.by_id[&id]);
+    let drawn = c.rail.card.clone();
     v_flex()
         .id("preview-space")
         .absolute()
@@ -874,18 +937,26 @@ fn preview<V: Host>(
         // Only the card itself takes clicks. The transparent room above
         // and below a short answer still belongs to the conversation.
         .on_mouse_move(cx.listener(|view, _: &MouseMoveEvent, _, cx| {
-            if view.conversation_mut().rail.hover.take().is_some() {
+            if view.conversation().rail.leaving.is_none() {
                 cx.notify();
             }
         }))
         // The card can get lower under the pointer from one question to the
-        // next. What goes on there is still the rail's: a pointer that moved
-        // off the card has no preview any more.
-        .on_scroll(cx.listener(scroll))
+        // next. What goes on there without a move is still the rail's.
+        .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
+            if view.conversation().rail.over == Some(event.position) {
+                scroll(view, event, window, cx);
+            }
+        }))
         .child(
+            // What hides its overflow has its border left out of where it
+            // takes the pointer. The card is one element further in, so that
+            // its border is part of it.
             v_flex()
                 .id("question-preview")
                 .debug_selector(|| format!("preview-{id}"))
+                .relative()
+                .min_h_0()
                 .cursor_pointer()
                 .occlude()
                 .on_hover(cx.listener(|_, over: &bool, _, cx| {
@@ -895,26 +966,38 @@ fn preview<V: Host>(
                 }))
                 .on_scroll(cx.listener(scroll))
                 .on_click(cx.listener(move |view, _, _, cx| jump(view, &id, cx)))
-                .overflow_hidden()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
-                .text_sm()
-                .line_height(px(20.))
-                .text_color(theme.popover_foreground)
-                .px_3()
-                .py_2()
-                .gap_1()
-                .child(div().truncate().font_medium().child(question))
-                .children(answer.map(|a| {
-                    div()
-                        .line_clamp(3)
-                        .text_ellipsis()
-                        .text_color(theme.muted_foreground)
-                        .child(a)
-                })),
+                .child(
+                    canvas(
+                        move |bounds, _, _| drawn.set(Some(bounds)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    v_flex()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .shadow_md()
+                        .text_sm()
+                        .line_height(px(20.))
+                        .text_color(theme.popover_foreground)
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .child(div().truncate().font_medium().child(question))
+                        .children(answer.map(|a| {
+                            div()
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .text_color(theme.muted_foreground)
+                                .child(a)
+                        })),
+                ),
         )
 }
 

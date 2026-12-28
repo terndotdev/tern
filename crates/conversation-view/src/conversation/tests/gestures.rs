@@ -9,6 +9,7 @@ use gpui_kit::{
 use serde_json::json;
 use tern_ui::scroller::ScrollerState;
 
+use super::super::rail::GRACE;
 use super::super::rail::gesture::{PAUSE, QUESTION};
 use super::{
     View, asked_for, click_mark, marks, older, rail_and_rows, reading, receive_with, rest_on,
@@ -250,6 +251,9 @@ fn a_card_that_gets_lower_under_the_pointer_keeps_the_gesture(cx: &mut TestAppCo
     drag(edge, -1, cx);
     let card = cx.debug_bounds("preview-q4").unwrap();
     assert!(!card.contains(&edge));
+    // Nor does it go while the pointer does not move.
+    wait(GRACE * 2, cx);
+    assert!(shows(4, cx));
     drag(edge, -2, cx);
     assert!(shows(2, cx));
     assert_eq!(reading(&view, cx), ("q2".into(), px(0.)));

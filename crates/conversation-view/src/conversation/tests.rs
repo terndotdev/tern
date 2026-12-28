@@ -13,7 +13,7 @@ use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 use tern_ui::scroller::Scroller;
 
-use super::rail::REST;
+use super::rail::{GRACE, REST};
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Items, SentImages};
@@ -22,6 +22,7 @@ use crate::steps::Need;
 use crate::{chip_text, user_messages};
 
 mod gestures;
+mod pointing;
 
 /// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
@@ -448,6 +449,8 @@ fn a_pointer_that_only_passes_over_the_marks_brings_up_no_card(cx: &mut TestAppC
     to(point(px(200.), other.y), cx);
     assert!(cx.debug_bounds("preview-q7").is_some());
     to(point(px(600.), other.y), cx);
+    cx.executor().advance_clock(GRACE);
+    cx.run_until_parked();
     to(other, cx);
     assert!(cx.debug_bounds("preview-q7").is_none());
     // A click needs no card, and a notch brings it up at once.
