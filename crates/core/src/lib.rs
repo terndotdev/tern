@@ -4,12 +4,14 @@
 //! crate knows nothing about the UI, so it runs in tests without GPUI.
 
 pub mod activity;
+mod asked;
 pub mod cli;
 pub mod command;
 mod connection;
 pub mod dirs;
 pub mod file_picker;
 pub mod label_text;
+mod memo;
 pub mod menus;
 pub mod outgoing;
 pub mod panel;
@@ -21,10 +23,14 @@ pub mod text_find;
 pub mod timestamps;
 pub mod tone;
 pub mod transport;
+mod unique;
 pub mod usage_pace;
 
+pub use asked::{Answer, Asked, Job, Ticket};
 pub use connection::{ConnectError, Connection, Endpoint, RpcError, Subscription};
+pub use memo::{Inputs, Kept, Memo};
 pub use shell::{
     Shell, ThreadActivity, has_unseen_completion, is_settled, is_usage_limited, matches_query,
     waits_on_background_work,
 };
+pub use unique::Unique;

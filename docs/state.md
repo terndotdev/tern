@@ -1,0 +1,110 @@
+# Window state
+
+**Merged through [step 1](https://github.com/terndotdev/tern/issues/1568) of 18.** Only the shared types in `tern-core` and `tern-ui` are in place. The app still uses `Workspace`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
+
+The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
+
+## One input at a time
+
+```mermaid
+flowchart TD
+    Event[Server event] --> Route[route]
+    Route -->|state changes| Queue[Input queue]
+    Route -->|items, output, frames| Views
+    Queue --> Apply[State::apply]
+    Apply --> Open
+    Apply --> Request
+    Apply --> Effect
+    Open -->|edits from a closing view| Queue
+    Request -->|answer| Queue
+    Apply -->|queue empty| Shown
+    Apply -->|queue empty| Wakes
+    Shown -->|changed values| Views
+    Wakes -->|time is up| Queue
+    Views -->|asks, measurements, reports| Queue
+```
+
+`State::apply(input, now) -> Out` runs four steps in order.
+
+1. **End what is over.** Expire a notice, a question or the one-second clock. This part only changes what shows. It has no access to `Out`, so it cannot issue a request.
+2. **Apply the input.** Change the state for this event, action, answer or wake.
+3. **Act on what follows.** Open a thread that just started, then leave one that disappeared. Handle timeouts that call for work here, such as a side chat that failed to start or a run to resume. An answer that arrives just in time takes effect first.
+4. **Compare what to ask.** Derive `Followed` from the new state and compare it with the requests already made. For example, changing the selection changes which Git status the window needs. The action that changes the selection has no refresh call to remember.
+
+After **each input**, `Desk` applies `Open` (which views and connections must exist), starts each `Request` (work with an answer), then carries out each `Effect` (such as focus or a toast). Edits returned by a closing view go back into the queue.
+
+Once **the queue is empty**, `Desk` drops unneeded connections, works out `Shown` and `Wakes` once, sends changed values to the views and schedules the next wake. A batch of 256 events draws once. A thread that ends and restarts in that batch still gets a new stream.
+
+`route` sends conversation items, terminal output and device frames straight to their views. Two kinds of input come back only when they differ from the last report.
+
+- `Drawn` carries a measurement only a frame knows.
+- `Told` carries what a conversation knows about itself, such as whether it is working or waiting on a question. The state takes that report before the next event.
+
+## Where the pieces live
+
+| Layer | Crate | Responsibility |
+| --- | --- | --- |
+| Core | `tern-core` | Identities, revisions, memoized values and requests |
+| Foundation | `tern-ui` | `Sends<T>`, which lets any view send a request |
+| Feature | Logic crates such as `tern-git` | Feature decisions and the type of value a view draws |
+| Feature | View crates such as `tern-git-view` | Draw the value and send actions through `Asks` |
+| App | `tern-state` in `crates/state` | `State`, `Input`, `apply`, `Open`, `Shown` and `Wakes`. No GPUI, async code or view dependencies |
+| App | `tern` | `Desk`, `Stage`, `route`, `Door` and the window frame |
+
+`tern-state` belongs to the App layer because it knows every feature. A feature never depends on the window. The [crate rules](crates.md) also apply during the move.
+
+## Group fields by lifetime
+
+`State` holds `window: ForWindow`, `servers: Vec<Server>` and `on_screen: Option<OnScreen>`. Each group owns its fields privately in one file. Its constructor names every field. No group derives `Default`, so adding a field requires deciding how it starts.
+
+| Group | Ends when | Examples |
+| --- | --- | --- |
+| `ForWindow` | The window closes | File saves, Claude accounts, language |
+| `Server` | The server is removed | Threads, terminals, configuration |
+| `Connected` | The connection drops | A question about spending usage |
+| `OnScreen` | The window switches servers | Selected rows, archive, side chats, panels |
+| `OnLink` | The window switches servers or the connection drops | Git reads |
+| `OnThread`, `Draft` | The selection changes to another thread | Folds, visits, last command error |
+| `OnStream` | The selection changes or the stream restarts | A stop in progress, answers given |
+| `OnSection` | The settings section changes | Theme being edited, shortcut being recorded |
+| `Panel` | Its thread disappears | Open files. A draft becoming a thread keeps its panel number |
+| `Asked<T>` | An answer arrives or its owner goes away | A single pending request |
+
+A switch replaces the whole group with `Some(OnScreen::new(id))`. That drops all of the previous server's selection and pending reads together. `ServerKey` identifies a server across pairings. A fresh `ServerId` identifies one connection, and a fresh `StreamId` tells a view when its stream starts over.
+
+## Identities, derived values and work
+
+- `Unique::fresh()` supplies a process-wide identity. Window IDs such as `ServerId`, `PlaceId` and `Slot` wrap one. Callers cannot construct one from a number.
+- `Kept<T>::get` borrows the value. `change` assigns a fresh revision before lending it mutably. Replacing a value also gives it a distinct revision. Keep cells, atomics and anything else mutable through a shared reference out of it.
+- Use `Memo<I, V>` for costly results such as sidebar rows and the model list. Its inputs are one `Kept` or nested pairs of them. `of` reuses the last result while all revisions match. The plain function in `Memo::new` cannot capture a local. It must also avoid reading globals.
+- `Asked::new` returns the question to keep and the `Ticket` to send. Only the original question opens the resulting `Answer`, including an error. A late answer cannot satisfy a new request of the same type.
+- `Ticket::read` and `Ticket::write` produce a `Job` that maps the answer to an input. Dropping the question cancels a read. A write runs to completion even if its owner leaves, so switching threads does not interrupt a file save. `Door` waits to deliver a result while the window is busy and stops when it closes.
+
+## Views and the window
+
+A view receives one complete value, including its language, before it draws for the first time. It names every field as it draws. Entity views receive their values when the queue empties. For parts of the frame it draws itself, `Desk` derives a value from `&State` as it draws.
+
+A view's `Asks` exposes the actions it can send. `Sends<T>` wraps an action immediately and defers delivery until the sending update ends. For a click, `Input::At(PlaceId, Ask)` carries the place **last drawn**. If the window moves on before delivery, the state drops the click. An edit that must survive a move, such as a typed title, names its target directly.
+
+The old host callbacks have four roles.
+
+| Role | How the view gets it |
+| --- | --- |
+| Actions and values, such as the sidebar footer, side chats and thread panel sections | A value and `Asks` |
+| An immediate answer, such as the top bar's `may_close` | A callback from `Desk`. The buttons still send actions |
+| A row in sight or a menu as it opens | A function that builds one row's value |
+| A drag, popover or dialog | An entity or controller in `Stage` that sends its decisions through `Asks` |
+
+The conversation, composer and settings sections follow the same rules. `Layers` keeps focus from returning to a page that has gone away. Preferences, the theme and app-wide UI settings remain globals. When a preference affects a decision, its change enters the queue as an input.
+
+`Desk` holds `state`, `stage`, `open`, `shown`, `runs` (connections), `wake`, `place`, `asks`, `door` and the window's subscriptions. `Stage` groups the GPUI objects into `conversations`, `pages`, `pickers`, `panels`, `terminals`, `devices`, `chrome` and `modals`.
+
+## Checks and migration
+
+The app builds in its shipping configuration and with `--no-default-features`, which compiles the state as a private app module. The second check catches public methods nobody calls and inputs nobody sends. The app's Clippy rules restrict `Context::entity`, `Context::weak_entity`, `AnyWindowHandle::update` and `WindowHandle::update` to prevent a window update from re-entering itself.
+
+Name every case in `route` and `apply`. Take apart `Followed`, `Open`, `Shown`, `Wakes` and view values by name. Avoid `_ =>`, `..` and `field: _`. Explain intentional no-ops in a comment. The compiler catches a missing choice. Review and tests still check lifetimes, routing, ordering, hidden mutation, global reads and cycles between views.
+
+Each step preserves visible behavior and adds each part of the flow with its first caller. Check for overlapping pull requests first and let them land. Move each field in full, removing it from `Workspace` or its `Server` in the same change. New window state goes straight to its lifetime group in `tern-state` once that crate exists. The list in `scripts/old-state.txt` only shrinks.
+
+During the move, old code reads through `&State` and sends inputs for changes. It keeps no second copy. For a shared event, `State::apply` runs first, then the remaining handler in its original order. Tests move with their logic into plain state tests. Wiring tests stay in the app. Keep this page and the crate map current as each step lands.

@@ -27,9 +27,12 @@ pub mod rename_dialog;
 pub mod resize;
 pub mod room;
 pub mod scroller;
+mod sends;
 pub mod shortcut;
 pub mod surfaces;
 pub mod text;
 pub mod textures;
 pub mod theme;
 pub mod zoom;
+
+pub use sends::Sends;

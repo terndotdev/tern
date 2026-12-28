@@ -23,6 +23,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - Put a module in `<module>.rs` beside its folder, never in `<module>/mod.rs`. Clippy's `mod_module_files` lint enforces it.
 - Name what tern writes, sends or shows tern, not T3 Code. The former names it still reads are in `docs/server.md` ("Former names").
 - How errors are handled, when a dependency or `unsafe` is acceptable, what a finished change has run and how it is reported are in `docs/rust.md`.
+- How the window takes inputs, keeps state and gives views what they draw is in `docs/state.md`.
 
 ## Porting
 
