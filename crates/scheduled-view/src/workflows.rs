@@ -910,6 +910,15 @@ impl ShownServer {
         }
     }
 
+    /// The one that `workflows` are of, for what the app draws of them itself:
+    /// it cannot be asked while it draws.
+    pub(crate) fn of(app: &Rc<dyn Host>, workflows: &Workflows) -> Self {
+        Self {
+            app: app.clone(),
+            environment: workflows.environment().map(str::to_owned),
+        }
+    }
+
     /// Whether it is still the one on screen.
     pub(crate) fn is_shown(&self, cx: &App) -> bool {
         environment_of(&*self.app, cx) == self.environment

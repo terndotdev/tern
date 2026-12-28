@@ -144,7 +144,7 @@ fn steps_menu<H: WorkflowsHost>(
             (row.thread.id.clone(), name, state, menus::presses(row, cx))
         })
         .collect();
-    let server = ShownServer::now(app, cx);
+    let server = ShownServer::of(app, workflows);
     let (current, app) = (thread.clone(), app.clone());
     Some(
         Button::new("step-bar-steps")

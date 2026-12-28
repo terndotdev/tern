@@ -112,6 +112,16 @@ fn open(workflows: Workflows, cx: &mut TestAppContext) -> (Entity<Fake>, &mut Vi
     (made.unwrap(), cx)
 }
 
+/// The runs of the server that the menus ask, once it said which it is.
+fn known() -> Workflows {
+    let now = Timestamp::now();
+    let mut workflows = testing::workflows(now);
+    testing::keep_definitions(&mut workflows, true);
+    let runs = Box::new(testing::workflow_runs(now));
+    workflows.receive(WorkflowEvent::Runs(runs));
+    workflows
+}
+
 fn press(selector: &'static str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let bounds = cx.debug_bounds(selector);
@@ -126,7 +136,7 @@ fn take_asked(fake: &Entity<Fake>, cx: &mut VisualTestContext) -> Vec<String> {
 
 #[gpui_kit::test]
 fn a_run_opens_and_its_threads_fold_without_opening_it(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     press("sidebar-run-run-2", cx);
     assert_eq!(take_asked(&fake, cx), ["run-2"]);
     press("sidebar-workflows-page", cx);
@@ -144,7 +154,7 @@ fn a_run_opens_and_its_threads_fold_without_opening_it(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn the_bar_over_a_steps_thread_leads_to_its_run_and_other_steps(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(cx.debug_bounds("step-bar").is_none());
     press("sidebar-step-run-2-first-answer", cx);
@@ -162,7 +172,7 @@ fn the_bar_over_a_steps_thread_leads_to_its_run_and_other_steps(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     right_click("sidebar-run-run-2", cx);
     assert!(take_asked(&fake, cx).is_empty());
@@ -193,7 +203,7 @@ fn the_right_button_opens_a_menu_and_no_row(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     press("sidebar-step-run-2-first-answer", cx);
     press("step-bar-steps", cx);
     right_click("step-bar-thread-run-2-second-answer", cx);
@@ -211,7 +221,7 @@ fn the_menu_of_the_bar_turns_into_that_of_one_of_its_threads(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn the_menus_do_nothing_once_another_server_is_on_screen(cx: &mut TestAppContext) {
-    let (fake, cx) = open(testing::workflows(Timestamp::now()), cx);
+    let (fake, cx) = open(known(), cx);
     let page = fake.read_with(cx, |fake, _| fake.page.clone());
     let mut away = Some(other_server());
     let mut switch = |cx: &mut VisualTestContext| {
