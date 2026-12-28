@@ -45,3 +45,12 @@ The same workflow keeps a separate `tern-windows-installer-test` artifact for 14
 - The Preview panel opens a page in WebView2. Test its address bar, reload and find actions, and ordinary editing in a page field. The default tern shortcuts use Ctrl.
 
 If the server does not start, the notice in the window says why, and `%LOCALAPPDATA%\tern\tern-server.log` holds what it printed. To start over, quit tern and delete `%LOCALAPPDATA%\tern`. To remove the ZIP build, delete its extracted folder. The installed app shares the same data.
+
+## Drawing a browser page under a menu
+
+The interactive tab is a Wry child HWND. A GPUI element cannot draw over it. When a menu opens, the tab disables input to the child and asks WebView2 for the pixels currently on screen. The first frame that draws them schedules the child to hide on the next frame. The page keeps its document, scroll position and form values.
+
+- `host/windows/overlay.rs` calls `CapturePreview` on the UI thread and returns an in-memory PNG of the viewport at device resolution. A page needs to have reached content loading. The capture reads only the WebView2 surface.
+- `panel/overlay.rs` decodes the PNG on the background executor. `panel/surface.rs` draws the BGRA pixels into the clipped logical bounds used for the native child. Resizing scales the still until the child returns. A document change drops the picture. If the user switches tabs, the child stays hidden until its tab returns.
+- WebView2 can hold a capture until a script dialog is answered. For an alert, confirmation or prompt, the tab disables the child and uses `SetWindowRgn` to cut the rounded card out of the child at the window's current DPI. This leaves the rest of the page in place without resizing it. If a menu opens over that card, the tab uses GPUI hit testing after popup placement to find the rectangle where the menu blocks the pointer. It rounds the full popup before subtracting it from the child so a popup crossing the edge of the page keeps its straight sides. Closing the menu restores just that part. The last overlay to close gives input back to the child.
+- An inline page can reuse the capture and drawing steps with its own web view. Capture alone supplies neither isolated storage nor input forwarding, and does not establish that a hidden view has rendered its page. Keep the tab's profile, file grants and navigation policy separate from inline pages.

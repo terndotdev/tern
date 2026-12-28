@@ -615,6 +615,30 @@ impl Session {
         self.visible == Some(true)
     }
 
+    /// A native child would sit over the window's own dialog.
+    pub fn dialog_over_child(&self) -> bool {
+        self.dialog().is_some() && self.view.covers()
+    }
+
+    /// Keep the viewport unchanged. If the child cannot make room, the
+    /// user must still be able to answer the dialog.
+    pub fn clip_dialog(&mut self, card: Frame, radius: f32, menu: Option<Frame>) {
+        if self.page_shows()
+            && self.dialog_over_child()
+            && !self.view.clip_dialog(card, radius, menu)
+        {
+            self.set_shown(false);
+        }
+    }
+
+    /// Hands input to the window while a menu or dialog covers a child
+    /// view. Only a page already on screen can supply its picture.
+    pub fn cover(&mut self, picture: Option<crate::host::Answer<Vec<u8>>>) {
+        if self.readiness == Readiness::Ready && (picture.is_none() || self.page_shows()) {
+            self.view.cover(picture);
+        }
+    }
+
     /// Nothing loaded yet, so the tab offers the local servers.
     pub fn is_blank(&self) -> bool {
         self.target.is_none()

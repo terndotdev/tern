@@ -37,6 +37,8 @@ pub struct FakeWebView {
     pub page: Option<Page>,
     /// Whether it says that it sits over what tern draws.
     pub covers: bool,
+    /// Lets a test complete a child window's picture after it was requested.
+    pub pictures: Option<tokio::sync::mpsc::UnboundedSender<Answer<Vec<u8>>>>,
 }
 
 impl FakeWebView {
@@ -48,6 +50,7 @@ impl FakeWebView {
                 calls: calls.clone(),
                 page: None,
                 covers: false,
+                pictures: None,
             },
             calls,
         )
@@ -72,6 +75,21 @@ impl WebView for FakeWebView {
 
     fn covers(&self) -> bool {
         self.covers
+    }
+
+    fn cover(&mut self, picture: Option<Answer<Vec<u8>>>) {
+        self.record(format!("cover {}", picture.is_some()));
+        if let (Some(pictures), Some(answer)) = (&self.pictures, picture) {
+            let _ = pictures.send(answer);
+        }
+    }
+
+    fn clip_dialog(&mut self, card: Frame, _: f32, menu: Option<Frame>) -> bool {
+        self.record(match menu {
+            Some(menu) => format!("clip dialog and menu {:.0}x{:.0}", menu.width, menu.height),
+            None => "clip dialog".into(),
+        });
+        !card.is_empty()
     }
 
     fn set_dark(&mut self, dark: bool) {

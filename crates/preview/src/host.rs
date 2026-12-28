@@ -71,6 +71,15 @@ pub trait WebView {
     fn covers(&self) -> bool {
         false
     }
+    /// A native child above the window stops taking input and returns a PNG
+    /// of the current viewport before the window hides it. None releases it.
+    /// A page drawn by the window needs no stand-in.
+    fn cover(&mut self, _picture: Option<Answer<Vec<u8>>>) {}
+    /// Leave the page visible around a script dialog but give the window
+    /// the keys and pointer. A child may be unable to capture a paused page.
+    fn clip_dialog(&mut self, _card: Frame, _radius: f32, _menu: Option<Frame>) -> bool {
+        false
+    }
     /// Draws pages that follow the system's appearance dark or light, as
     /// tern's theme is.
     fn set_dark(&mut self, dark: bool);

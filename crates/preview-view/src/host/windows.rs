@@ -5,6 +5,7 @@
 
 mod files;
 mod keyboard;
+mod overlay;
 mod scripts;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -44,6 +45,7 @@ pub(super) struct WindowsWebView {
     state: Rc<State>,
     frame: Frame,
     visible: bool,
+    clip: overlay::Clip,
 }
 
 struct ParentWindow(RawWindowHandle);
@@ -97,6 +99,7 @@ struct State {
     loading: Cell<Option<u64>>,
     requested: RefCell<Option<String>>,
     document: Rc<Cell<u64>>,
+    covered: Cell<bool>,
     dialog: PendingDialog,
 }
 
@@ -174,6 +177,7 @@ impl WindowsWebView {
             loading: Cell::new(None),
             requested: RefCell::new(None),
             document: Rc::new(Cell::new(0)),
+            covered: Cell::new(false),
             dialog: PendingDialog::default(),
         });
         let native = Rc::new(OnceCell::new());
@@ -216,6 +220,7 @@ impl WindowsWebView {
             state,
             frame: Frame::default(),
             visible: false,
+            clip: overlay::Clip::default(),
         })
     }
 
@@ -289,7 +294,9 @@ impl WindowsWebView {
                 .controller()
                 .add_GotFocus(
                     &FocusChangedEventHandler::create(Box::new(move |_, _| {
-                        focused.send(HostEvent::Focused);
+                        if !focused.covered.get() {
+                            focused.send(HostEvent::Focused);
+                        }
                         Ok(())
                     })),
                     &mut 0,
@@ -322,6 +329,22 @@ impl WindowsWebView {
 
     fn page(&self) -> ICoreWebView2 {
         self.native().raw().webview()
+    }
+
+    fn yield_input(&self, covered: bool) {
+        if self.state.covered.replace(covered) == covered {
+            return;
+        }
+        let child = self.native().raw();
+        if covered {
+            let _ = child.focus_parent();
+        }
+        // SAFETY: Wry owns this child HWND on the calling UI thread.
+        // The return value describes its previous disabled state.
+        unsafe {
+            let _ =
+                windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(child.hwnd(), !covered);
+        }
     }
 
     fn script(
@@ -585,6 +608,20 @@ impl WebView for WindowsWebView {
         true
     }
 
+    fn cover(&mut self, picture: Option<Answer<Vec<u8>>>) {
+        self.clip.clear(self.native().raw().hwnd());
+        self.yield_input(picture.is_some());
+        if let Some(answer) = picture {
+            overlay::capture(&self.page(), answer);
+        }
+    }
+
+    fn clip_dialog(&mut self, card: Frame, radius: f32, menu: Option<Frame>) -> bool {
+        self.yield_input(true);
+        self.clip
+            .apply(self.native().raw().hwnd(), self.frame, card, radius, menu)
+    }
+
     // WebView2's preferred color scheme belongs to the shared profile.
     fn set_dark(&mut self, _: bool) {}
 
@@ -637,7 +674,9 @@ impl WebView for WindowsWebView {
     }
 
     fn focus(&mut self) {
-        let _ = self.native().raw().focus();
+        if !self.state.covered.get() {
+            let _ = self.native().raw().focus();
+        }
     }
 
     fn blur(&mut self) {

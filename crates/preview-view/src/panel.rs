@@ -8,8 +8,8 @@
 //! [`surface`]. On macOS the window draws it beneath tern's own content, so
 //! menus and dialogs show over it. A web view that sits over the window
 //! instead would cover them, so there the workspace tells the tab when
-//! something is open over it ([`PreviewPanel::set_shown`]) and the page
-//! hides until it closes.
+//! something is open over it ([`PreviewPanel::set_visibility`]). A picture
+//! stands in for the child under a menu. A script dialog clips it instead.
 
 mod automation;
 mod chrome;
@@ -18,6 +18,7 @@ mod files;
 mod find_bar;
 mod first_page;
 mod idle;
+mod overlay;
 mod servers;
 mod surface;
 mod unreachable;
@@ -169,6 +170,8 @@ pub struct PreviewPanel {
     raster: Option<(crate::host::linux::Page, FocusHandle, Task<()>)>,
     /// The tab shows, with nothing of tern's over it.
     shown: bool,
+    overlay: Option<overlay::Overlay>,
+    restore_child: bool,
     dark: Option<bool>,
     /// The size and appearance an agent gave the page.
     viewport: Viewport,
@@ -251,6 +254,8 @@ impl PreviewPanel {
             #[cfg(target_os = "linux")]
             raster: None,
             shown: false,
+            overlay: None,
+            restore_child: false,
             dark: None,
             viewport: Viewport::default(),
             color_scheme: ColorScheme::default(),
@@ -342,7 +347,7 @@ impl PreviewPanel {
         self.idle.selected = selected;
         self.shown = shown;
         self.schedule_discard(cx);
-        self.session.borrow_mut().set_shown(shown);
+        self.sync_overlay(cx);
         self.sync_watch();
         cx.notify();
     }
@@ -466,10 +471,20 @@ impl PreviewPanel {
 
     fn receive(&mut self, event: HostEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event == HostEvent::Focused {
+            if self.overlay.is_some() || !self.idle.selected {
+                return;
+            }
             // The page has the keyboard; the tab takes the window's focus so
             // its shortcuts and Cmd-F reach it.
             window.focus(&self.focus, cx);
             return;
+        }
+        if matches!(event, HostEvent::Committed | HostEvent::Failed { .. })
+            && let Some(overlay) = &mut self.overlay
+        {
+            // An old document's picture must never cover its successor.
+            *overlay = overlay::Overlay::default();
+            self.session.borrow_mut().set_shown(false);
         }
         if event == HostEvent::Committed {
             self.watch_edits();
@@ -777,10 +792,7 @@ impl PreviewPanel {
             let page = page.element(place, focus.clone());
             return self.framed(page, cx);
         }
-        self.framed(
-            surface::surface(self.session.clone(), self.page.clone()),
-            cx,
-        )
+        self.framed(surface::surface(self, cx), cx)
     }
 }
 
@@ -805,11 +817,7 @@ impl Render for PreviewPanel {
         let floating_find_bar = find_open.then(|| self.floating_find_bar(cx)).flatten();
         let overrides = self.render_overrides(cx);
         let dialog = self.render_dialog(window, cx);
-        let (over, above) = if crate::host::COMPOSITED {
-            (dialog, None)
-        } else {
-            (None, dialog)
-        };
+        self.restore_child_focus(window, cx);
         let body = self.render_body(cx);
         let first_page = self.render_first_page(cx);
         v_flex()
@@ -837,7 +845,6 @@ impl Render for PreviewPanel {
             .child(chrome)
             .children(overrides)
             .children(find_bar)
-            .children(above)
             .child(
                 div()
                     .relative()
@@ -846,7 +853,7 @@ impl Render for PreviewPanel {
                     .child(body)
                     .children(first_page)
                     .children(floating_find_bar)
-                    .children(over),
+                    .children(dialog),
             )
     }
 }
