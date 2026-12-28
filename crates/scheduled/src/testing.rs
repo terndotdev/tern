@@ -179,6 +179,7 @@ pub fn workflow_runs(now: Timestamp) -> WorkflowRunsSnapshot {
             },
         ],
         history: None,
+        history_revision: 0,
         questions: vec![WorkflowQuestion {
             run_id: WorkflowRunId("run-1".into()),
             name: "decide".into(),
@@ -577,6 +578,8 @@ fn run(id: &str, title: &str, started_at: String, updated_at: String) -> Workflo
         version: 1,
         definition_hash: None,
         title: title.into(),
+        started_title: None,
+        pinned_at: None,
         subject: Some(WorkflowRunSubject {
             kind: "project".into(),
             key: PROJECT.into(),

@@ -150,6 +150,62 @@ fn history_pages_neither_skip_nor_repeat_a_run() {
 }
 
 #[test]
+fn a_pinned_run_stays_in_the_snapshot_and_a_deleted_one_is_in_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, clock) = (Fake::new(), TestClock::new());
+    let read = async |engine: &Arc<Engine>| {
+        let first = engine.overview().await.unwrap();
+        let mut older = Vec::new();
+        if first.history.is_some() {
+            older = engine.history(first.history.clone()).await.unwrap().runs;
+        }
+        (first, older)
+    };
+    let (old, deleted) = life(dir.path(), &[1], &fake, &clock, async |engine| {
+        let mut runs = Vec::new();
+        for at in 0..WORKFLOW_HISTORY_PAGE + 2 {
+            runs.push(ended(&engine, &format!("k{at}")).await);
+            clock.advance(Duration::from_secs(1));
+        }
+        let (first, older) = read(&engine).await;
+        assert_eq!((first.runs.len(), older.len()), (WORKFLOW_HISTORY_PAGE, 2));
+        assert_eq!(first.history_revision, 0);
+
+        let (old, deleted) = (runs[0].clone(), runs[1].clone());
+        engine.store.pin_run(&old, true).unwrap();
+        engine.store.rename_run(&old, "The first").unwrap();
+        engine.store.delete_run(&deleted).unwrap();
+        (old, deleted)
+    });
+    // As every client reads them that comes back, or that reads them anew.
+    life(dir.path(), &[1], &fake, &clock, async |engine| {
+        let (first, older) = read(&engine).await;
+        let pinned = &first.runs[0];
+        assert_eq!(pinned.run_id.as_str(), old);
+        assert_eq!(pinned.title, "The first");
+        assert_eq!(pinned.started_title.as_deref(), Some("review k0"));
+        assert!(pinned.pinned_at.is_some());
+        assert_eq!(first.runs.len(), WORKFLOW_HISTORY_PAGE + 1);
+        assert_eq!((older, first.history), (Vec::new(), None));
+        assert_eq!(first.history_revision, first.revision);
+        let gone = engine.detail(&deleted).await;
+        assert!(matches!(gone, Err(StoreError::NoRun(_))));
+
+        // Another run changes, and none that has ended.
+        ended(&engine, "late").await;
+        let later = engine.overview().await.unwrap();
+        assert!(later.revision > first.revision);
+        assert_eq!(later.history_revision, first.history_revision);
+
+        engine.store.pin_run(&old, false).unwrap();
+        let (first, older) = read(&engine).await;
+        assert!(first.runs.iter().all(|run| run.run_id.as_str() != old));
+        assert_eq!(older.last().unwrap().title, "The first");
+        assert_eq!(first.history_revision, first.revision);
+    });
+}
+
+#[test]
 fn a_run_in_detail_shows_its_plan_and_steps_without_who_decided_from_where() {
     let dir = tempfile::tempdir().unwrap();
     let (fake, clock) = (Fake::new(), TestClock::new());

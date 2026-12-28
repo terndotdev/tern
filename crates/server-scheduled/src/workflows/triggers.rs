@@ -470,7 +470,10 @@ fn start_due(
     let configuration = &trigger.configuration;
     let key = format!("trigger:{}:{}", trigger.id, iso(due));
     // An occurrence comes up again only when the server's clock was set back past it.
-    if store::run_by_key(transaction, &configuration.workflow, &key)?.is_some() {
+    let workflow = &configuration.workflow;
+    if store::run_by_key(transaction, workflow, &key)?.is_some()
+        || store::was_deleted(transaction, workflow, &key)?
+    {
         return Ok(None);
     }
     if let Some(why) = blocked(transaction, trigger, refused)? {

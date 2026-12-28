@@ -5,8 +5,9 @@
 //! Methods and fields named as in `upstream/packages/contracts/src/workflow.ts`
 //! mean the same there. tern adds the methods that start and plan a run,
 //! withdraw a question, page through the runs that have ended, follow one run,
-//! pause it, give its steps other agents, remove a worktree it made, save
-//! what starts runs on a schedule, and write and approve definitions.
+//! pause it, pin, rename and delete it, give its steps other agents, remove a
+//! worktree it made, save what starts runs on a schedule, and write and
+//! approve definitions.
 //!
 //! - A client names a template and its inputs, and never sends a plan, a path
 //!   or a command: the server builds every plan from its own templates or from
@@ -80,6 +81,24 @@ pub const RESUME_WORKFLOW_RUN: &str = "workflows.resume";
 /// Takes a [`WorkflowCancelInput`]. The run ends for good, and the turns its
 /// agent steps are at stop.
 pub const CANCEL_WORKFLOW_RUN: &str = "workflows.cancel";
+
+/// Takes a [`WorkflowPinInput`]. A pinned run stays in
+/// [`WorkflowRunsSnapshot::runs`] once it has ended, until it is unpinned.
+///
+/// A server that has this, [`RENAME_WORKFLOW_RUN`] and
+/// [`DELETE_WORKFLOW_RUN`] says so with
+/// `EnvironmentCapabilities::workflow_run_editing`.
+pub const PIN_WORKFLOW_RUN: &str = "workflows.setPinned";
+
+/// Takes a [`WorkflowRenameInput`]. Only what people see of the run is called
+/// that: its steps, their threads and what its agents are told keep the title
+/// it was started with.
+pub const RENAME_WORKFLOW_RUN: &str = "workflows.rename";
+
+/// Takes a [`WorkflowRunRef`]. The run goes for good with its steps and what
+/// they came to, once it has ended; the server refuses one that has not. The
+/// threads and the worktrees of its steps stay.
+pub const DELETE_WORKFLOW_RUN: &str = "workflows.delete";
 
 /// Takes a [`WorkflowAnswerInput`] and returns the [`WorkflowDecision`] it
 /// made.
@@ -262,7 +281,14 @@ pub struct WorkflowRun {
     pub run_id: WorkflowRunId,
     pub workflow: String,
     pub version: u32,
+    /// What a person renamed it to, or else what it was started with.
     pub title: String,
+    /// The title it was started with, on a run that a person renamed.
+    #[serde(default)]
+    pub started_title: Option<String>,
+    /// When a person pinned it, if it is pinned.
+    #[serde(default)]
+    pub pinned_at: Option<String>,
     #[serde(default)]
     pub subject: Option<WorkflowRunSubject>,
     /// The thread whose agent started it, and is told when it ends or needs a
@@ -298,20 +324,27 @@ pub struct WorkflowRun {
     pub ended_at: Option<String>,
 }
 
-/// Every run that has not ended, the newest that have, and what they ask.
+/// Every run that has not ended, those that have and are pinned, the newest of
+/// the others that have, and what they ask.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowRunsSnapshot {
     pub revision: u64,
     /// The templates a run can be started from, with every version of each.
     pub workflows: Vec<WorkflowTemplate>,
-    /// The runs that have not ended, the newest first, then the first page of
-    /// those that have, the last to end first.
+    /// The runs that have not ended, the newest first, then those that have and
+    /// are pinned, then the first page of the others that have, each with the
+    /// last to end first.
     pub runs: Vec<WorkflowRun>,
     /// Where the page after goes on ([`WORKFLOW_HISTORY`]). `None` when `runs`
     /// holds every run.
     #[serde(default)]
     pub history: Option<WorkflowHistoryCursor>,
+    /// The revision at which a run that had ended was last pinned, unpinned,
+    /// renamed or deleted. What a client read before it of the runs that are
+    /// not in `runs` may no longer be so. 0 when none ever was.
+    #[serde(default)]
+    pub history_revision: u64,
     /// The open questions, the first asked first.
     pub questions: Vec<WorkflowQuestion>,
 }
@@ -331,7 +364,8 @@ pub struct WorkflowHistoryInput {
     pub before: Option<WorkflowHistoryCursor>,
 }
 
-/// [`WORKFLOW_HISTORY_PAGE`] runs that have ended, the last to end first.
+/// [`WORKFLOW_HISTORY_PAGE`] runs that have ended and are not pinned, the last
+/// to end first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowHistoryPage {
     pub revision: u64,
@@ -720,6 +754,21 @@ pub struct WorkflowCancelInput {
     /// decides on it that the run should not go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<WorkflowQuestionRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPinInput {
+    pub run_id: WorkflowRunId,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRenameInput {
+    pub run_id: WorkflowRunId,
+    /// Empty for the title it was started with.
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

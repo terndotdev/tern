@@ -152,6 +152,7 @@ export type ProtocolMethods = {
   "workflows.answer": { input: workflow$WorkflowAnswerInput; result: workflow$WorkflowDecision; };
   "workflows.approveDefinition": { input: workflow$definitions$WorkflowApproveInput; result: workflow$definitions$WorkflowDefinitionDetail; };
   "workflows.cancel": { input: workflow$WorkflowCancelInput; result: void; };
+  "workflows.delete": { input: workflow$WorkflowRunRef; result: void; };
   "workflows.deleteTrigger": { input: workflow$triggers$WorkflowTriggerRef; result: void; };
   "workflows.history": { input: workflow$WorkflowHistoryInput; result: workflow$WorkflowHistoryPage; };
   "workflows.pause": { input: workflow$WorkflowRunRef; result: workflow$WorkflowPauseResult; };
@@ -159,10 +160,12 @@ export type ProtocolMethods = {
   "workflows.readDefinition": { input: workflow$definitions$WorkflowDefinitionRef; result: workflow$definitions$WorkflowDefinitionDetail; };
   "workflows.removeDefinition": { input: workflow$definitions$WorkflowDefinitionRef; result: void; };
   "workflows.removeWorktree": { input: workflow$WorkflowWorktreeRef; result: workflow$WorkflowWorktree; };
+  "workflows.rename": { input: workflow$WorkflowRenameInput; result: void; };
   "workflows.resume": { input: workflow$WorkflowRunRef; result: workflow$WorkflowResumeResult; };
   "workflows.retryWithAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
   "workflows.saveDraft": { input: workflow$definitions$WorkflowDraftInput; result: workflow$definitions$WorkflowDefinitionDetail; };
   "workflows.saveTrigger": { input: workflow$triggers$WorkflowTriggerSaveInput; result: workflow$triggers$WorkflowTrigger; };
+  "workflows.setPinned": { input: workflow$WorkflowPinInput; result: workflow$WorkflowRunsSnapshot; };
   "workflows.setStepAgents": { input: workflow$agents$WorkflowStepAgentsInput; result: void; };
   "workflows.setTriggerEnabled": { input: workflow$triggers$WorkflowTriggerSwitchInput; result: workflow$triggers$WorkflowTrigger; };
   "workflows.start": { input: workflow$WorkflowStartInput; result: workflow$WorkflowStartResult; };
@@ -1526,6 +1529,7 @@ export type server$EnvironmentCapabilities = {
   "customHooks"?: boolean;
   "workflows"?: boolean;
   "workflowDefinitions"?: boolean;
+  "workflowRunEditing"?: boolean;
   "coordination"?: boolean;
 };
 export type server$EnvironmentDescriptor = {
@@ -2570,6 +2574,7 @@ export type workflow$WorkflowPath = {
   "ends": workflow$WorkflowRunStatus | null;
 };
 export type workflow$WorkflowPauseResult = { "paused": boolean; };
+export type workflow$WorkflowPinInput = { "runId": ids$WorkflowRunId; "pinned": boolean; };
 export type workflow$WorkflowPlan = {
   "start": Array<string>;
   "steps": Array<workflow$WorkflowPlanStep>;
@@ -2607,6 +2612,7 @@ export type workflow$WorkflowQuestion = {
 };
 export type workflow$WorkflowQuestionRef = { "name": string; "questionId": ids$WorkflowQuestionId; };
 export type workflow$WorkflowReference = { "step": string; "thread": workflow$WorkflowThread | null; };
+export type workflow$WorkflowRenameInput = { "runId": ids$WorkflowRunId; "title": string; };
 export type workflow$WorkflowRequestError = {
   "_tag": "WorkflowRequestError";
   "message": string;
@@ -2619,6 +2625,8 @@ export type workflow$WorkflowRun = {
   "workflow": string;
   "version": number;
   "title": string;
+  "startedTitle": string | null;
+  "pinnedAt": string | null;
   "subject": workflow$WorkflowRunSubject | null;
   "coordinator": workflow$WorkflowThread | null;
   "status": workflow$WorkflowRunStatus;
@@ -2654,6 +2662,7 @@ export type workflow$WorkflowRunsSnapshot = {
   "workflows": Array<workflow$WorkflowTemplate>;
   "runs": Array<workflow$WorkflowRun>;
   "history": workflow$WorkflowHistoryCursor | null;
+  "historyRevision": number;
   "questions": Array<workflow$WorkflowQuestion>;
 };
 export type workflow$WorkflowStartInput = {

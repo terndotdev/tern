@@ -10,6 +10,9 @@
 //! The records have a revision, which goes up with every write that changes one of them and is
 //! kept beside them, so it never goes back when the server starts again. What is read together
 //! with it is known to be older or newer than what was read before.
+//!
+//! A person can delete a run that has ended. The key it was started under is kept, so that what
+//! started it, such as a schedule or an issue on GitHub, does not start it again.
 
 use std::fmt;
 use std::sync::Arc;
@@ -29,6 +32,7 @@ use super::{
 };
 use crate::schedule::iso;
 use tern_server_store::db::Database;
+use tern_server_wire::schema::js_trim;
 
 /// The engine tag tern's executor records on its runs.
 pub const ENGINE: &str = "tern";
@@ -46,9 +50,17 @@ pub(super) const TITLE_KEPT: usize = 200;
 /// workflows' own.
 const REVISION_KEY: &str = "tern/revision";
 
+/// Where the revision is kept beside it at which a person last changed which runs have ended or
+/// what one of them is called.
+const HISTORY_KEY: &str = "tern/history-revision";
+
+/// What the keys of the runs a person deleted start with there; the workflow and the key a run was
+/// started under follow.
+const DELETED_KEYS: &str = "tern/deleted-runs/";
+
 pub(super) const SUMMARY_COLUMNS: &str = "run_id, workflow, version, engine_tag, idempotency_key, title, \
      subject_json, status, detail, result_json, pauses, held, started_at, updated_at, ended_at, \
-     json_extract(tern_definition_json, '$.hash'), \
+     json_extract(tern_definition_json, '$.hash'), tern_title, tern_pinned_at, \
      (SELECT c.key FROM workflow_run_references c \
       WHERE c.run_id = workflow_runs.run_id AND c.origin = 'coordinator')";
 
@@ -70,6 +82,8 @@ pub enum StoreError {
     },
     /// The run has not ended, so it is still needed.
     Unfinished(String),
+    /// A person deleted the run of the workflow that was started under the same key.
+    Deleted(String),
     /// No person approved that version of the definition, or the approval was taken back.
     NotApproved {
         workflow: String,
@@ -113,6 +127,11 @@ impl fmt::Display for StoreError {
             Self::Unfinished(run_id) => write!(
                 f,
                 "Workflow run {run_id} has not ended. Cancel it before deleting it."
+            ),
+            Self::Deleted(workflow) => write!(
+                f,
+                "The run of the workflow {workflow} that this start made was deleted, so it is \
+                 not started again. Start the workflow anew for another run."
             ),
             Self::NotApproved { workflow, version } => write!(
                 f,
@@ -262,7 +281,9 @@ pub(super) fn read_summary(row: &Row<'_>) -> rusqlite::Result<RunSummary> {
         updated_at: row.get(13)?,
         ended_at: row.get(14)?,
         definition_hash: row.get(15)?,
-        coordinator: row.get(16)?,
+        renamed: row.get(16)?,
+        pinned_at: row.get(17)?,
+        coordinator: row.get(18)?,
     })
 }
 
@@ -271,10 +292,10 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<Run> {
         summary: read_summary(row)?,
         // A run started before inputs were kept has none to recover.
         input: row
-            .get::<_, Option<Json>>(17)?
+            .get::<_, Option<Json>>(19)?
             .map_or(Value::Null, |Json(value)| value),
         definition: row
-            .get::<_, Option<Json>>(18)?
+            .get::<_, Option<Json>>(20)?
             .map(|Json(kept)| Kept::read(kept)),
     })
 }
@@ -624,11 +645,83 @@ pub(super) fn end_run(
 
 /// The records' revision in `transaction`: 0 before anything was recorded.
 pub(super) fn revision(transaction: &Transaction<'_>) -> rusqlite::Result<u64> {
+    kept_revision(transaction, REVISION_KEY)
+}
+
+/// The revision at which a run that had ended was last pinned, unpinned, renamed or deleted: 0 when
+/// none ever was. A client reads its older pages of them again after it.
+pub(super) fn history_revision(transaction: &Transaction<'_>) -> rusqlite::Result<u64> {
+    kept_revision(transaction, HISTORY_KEY)
+}
+
+fn kept_revision(transaction: &Transaction<'_>, key: &str) -> rusqlite::Result<u64> {
     let revision: Option<i64> = transaction
         .prepare_cached("SELECT CAST(value_json AS INTEGER) FROM workflow_store WHERE key = ?1")?
-        .query_row([REVISION_KEY], |row| row.get(0))
+        .query_row([key], |row| row.get(0))
         .optional()?;
     Ok(revision.map_or(0, i64::unsigned_abs))
+}
+
+/// Keeps that this write, which [`WorkflowStore::write`] gives the next revision, changes a run
+/// that has ended.
+fn history_changes(transaction: &Transaction<'_>, at: &str) -> rusqlite::Result<()> {
+    let next = revision(transaction)? + 1;
+    transaction
+        .prepare_cached(
+            "INSERT INTO workflow_store (key, value_json, updated_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (key) DO UPDATE \
+             SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+        )?
+        .execute(params![HISTORY_KEY, next.to_string(), at])?;
+    Ok(())
+}
+
+/// Where it is kept that a person deleted the run started under the workflow and key.
+fn deleted_key(workflow: &str, key: &str) -> String {
+    format!("{DELETED_KEYS}{workflow}/{key}")
+}
+
+/// Whether a person deleted the run that was started under the workflow and key.
+pub(super) fn was_deleted(
+    transaction: &Transaction<'_>,
+    workflow: &str,
+    key: &str,
+) -> rusqlite::Result<bool> {
+    transaction
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM workflow_store WHERE key = ?1)")?
+        .query_row([deleted_key(workflow, key)], |row| row.get(0))
+}
+
+/// Sets what a person sees of the run in `column` and leaves the time of its last change, which
+/// says how long a paused run has rested.
+fn set_shown(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    column: &str,
+    value: Option<&str>,
+    at: &str,
+) -> Result<(), StoreError> {
+    let ended: Option<bool> = transaction
+        .prepare_cached(&format!(
+            "UPDATE workflow_runs SET {column} = ?2 WHERE run_id = ?1 AND {column} IS NOT ?2 \
+             RETURNING ended_at IS NOT NULL"
+        ))?
+        .query_row(params![run_id, value], |row| row.get(0))
+        .optional()?;
+    if ended == Some(true) {
+        history_changes(transaction, at)?;
+    }
+    Ok(())
+}
+
+fn summary(transaction: &Transaction<'_>, run_id: &str) -> Result<RunSummary, StoreError> {
+    transaction
+        .prepare_cached(&format!(
+            "SELECT {SUMMARY_COLUMNS} FROM workflow_runs WHERE run_id = ?1"
+        ))?
+        .query_row([run_id], read_summary)
+        .optional()?
+        .ok_or_else(|| StoreError::NoRun(run_id.to_owned()))
 }
 
 /// The run's steps in the order they were last started; see [`WorkflowStore::steps`].
@@ -708,6 +801,12 @@ pub(super) fn start_run(
     run: &NewRun,
     at: &str,
 ) -> Result<(Run, bool), StoreError> {
+    if was_deleted(transaction, &run.workflow, &run.idempotency_key)? {
+        // An older tern, which knows nothing of the key, may have started it again.
+        let again = run_by_key(transaction, &run.workflow, &run.idempotency_key)?;
+        let again = again.ok_or_else(|| StoreError::Deleted(run.workflow.clone()))?;
+        return Ok((again, false));
+    }
     let title = if run.title.trim().is_empty() {
         format!("{} {}", run.workflow, run.idempotency_key)
     } else {
@@ -857,7 +956,8 @@ impl WorkflowStore {
     }
 
     /// Starts a run, or returns the one already started under the workflow and key, whatever it
-    /// was started with and however it ended. `true` when this call started it.
+    /// was started with and however it ended. `true` when this call started it. A key whose run a
+    /// person deleted starts none.
     pub fn start(&self, run: &NewRun) -> Result<(Run, bool), StoreError> {
         let at = self.stamp();
         self.write(|transaction| start_run(transaction, run, &at))
@@ -1104,14 +1204,49 @@ impl WorkflowStore {
         self.write(|transaction| end_run(transaction, run_id, outcome, detail, result, &at))
     }
 
-    /// Deletes a run that has ended, with everything kept for it.
-    pub fn delete_run(&self, run_id: &str) -> Result<(), StoreError> {
+    /// Pins the run, or unpins it. It stays pinned when it ends.
+    pub fn pin_run(&self, run_id: &str, pinned: bool) -> Result<(), StoreError> {
+        let at = self.stamp();
         self.write(|transaction| {
-            match live(transaction, run_id) {
-                Err(StoreError::Ended { .. }) => {}
-                Ok(_) => return Err(StoreError::Unfinished(run_id.to_owned())),
-                Err(error) => return Err(error),
+            let since = summary(transaction, run_id)?.pinned_at;
+            let pinned = pinned.then(|| since.unwrap_or_else(|| at.clone()));
+            let pinned = pinned.as_deref();
+            set_shown(transaction, run_id, "tern_pinned_at", pinned, &at)
+        })
+    }
+
+    /// Calls the run `title` where people see it, or what it was started with again when that is
+    /// empty. Its steps' threads and its agents go on by what it was started with.
+    pub fn rename_run(&self, run_id: &str, title: &str) -> Result<(), StoreError> {
+        let at = self.stamp();
+        let title = js_trim(cut(js_trim(title), TITLE_KEPT));
+        self.write(|transaction| {
+            let started = summary(transaction, run_id)?.title;
+            let title = Some(title).filter(|title| !title.is_empty() && *title != started);
+            set_shown(transaction, run_id, "tern_title", title, &at)
+        })
+    }
+
+    /// Deletes a run that has ended, with everything kept for it but the key it was started
+    /// under, which starts no other. The threads of its steps and its worktrees stay.
+    pub fn delete_run(&self, run_id: &str) -> Result<(), StoreError> {
+        let at = self.stamp();
+        self.write(|transaction| {
+            let run = summary(transaction, run_id)?;
+            if !run.status.has_ended() {
+                return Err(StoreError::Unfinished(run_id.to_owned()));
             }
+            transaction
+                .prepare_cached(
+                    "INSERT INTO workflow_store (key, value_json, updated_at) \
+                     VALUES (?1, ?2, ?3) ON CONFLICT (key) DO NOTHING",
+                )?
+                .execute(params![
+                    deleted_key(&run.workflow, &run.idempotency_key),
+                    json!({ "runId": run_id }).to_string(),
+                    at
+                ])?;
+            history_changes(transaction, &at)?;
             for table in [
                 "workflow_steps",
                 "workflow_waits",
@@ -1579,8 +1714,59 @@ mod tests {
         assert_eq!(store.run(&id).unwrap(), None);
         assert!(store.steps(&id).unwrap().is_empty());
         assert!(matches!(store.delete_run(&id), Err(StoreError::NoRun(_))));
-        // The key is free again once its run is gone.
-        assert!(store.start(&second_opinion("k", "caching")).unwrap().1);
+        // What started it does not start it again, also after a restart.
+        for store in [store, open(&dir)] {
+            let again = store.start(&second_opinion("k", "caching"));
+            assert!(matches!(again, Err(StoreError::Deleted(_))));
+        }
+        assert!(
+            open(&dir)
+                .start(&second_opinion("k2", "caching"))
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn a_pin_and_a_name_outlive_a_restart_and_change_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        let started = store.start(&second_opinion("k", "caching")).unwrap().0;
+        let started = started.summary;
+        store.pin_run(&started.id, true).unwrap();
+        store
+            .rename_run(&started.id, "  Cache the reads \n")
+            .unwrap();
+        drop(store);
+
+        let store = open(&dir);
+        let kept = store.run(&started.id).unwrap().unwrap().summary;
+        assert_eq!(kept.renamed.as_deref(), Some("Cache the reads"));
+        assert!(kept.pinned_at.is_some());
+        let as_before = RunSummary {
+            renamed: None,
+            pinned_at: None,
+            ..kept.clone()
+        };
+        assert_eq!(as_before, started);
+
+        // Both can change once it has ended too.
+        store
+            .run_ended(&started.id, Outcome::Completed, None, &json!("yes"))
+            .unwrap();
+        store.pin_run(&started.id, true).unwrap();
+        let ended = store.run(&started.id).unwrap().unwrap().summary;
+        assert_eq!(ended.pinned_at, kept.pinned_at);
+        store.pin_run(&started.id, false).unwrap();
+        for title in [" ", started.title.as_str()] {
+            store.rename_run(&started.id, "Reads").unwrap();
+            store.rename_run(&started.id, title).unwrap();
+            let kept = store.run(&started.id).unwrap().unwrap().summary;
+            assert_eq!((kept.renamed, kept.pinned_at), (None, None), "{title:?}");
+        }
+        for changed in [store.pin_run("gone", true), store.rename_run("gone", "a")] {
+            assert!(matches!(changed, Err(StoreError::NoRun(_))));
+        }
     }
 
     #[test]

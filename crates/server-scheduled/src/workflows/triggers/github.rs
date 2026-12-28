@@ -135,7 +135,12 @@ impl WorkflowStore {
                     watch.read_to = look.read_to;
                     watch.started.extend(look.found.map(|item| item.number));
                     trigger.watch = Some(watch);
-                    if let Some(run) = run {
+                    // It is found again after the filter's repository was changed and changed back.
+                    let deleted = run.as_ref().map(|run| {
+                        store::was_deleted(transaction, &run.workflow, &run.idempotency_key)
+                    });
+                    let deleted = deleted.transpose()?.unwrap_or_default();
+                    if let Some(run) = run.filter(|_| !deleted) {
                         let (run, new) = store::start_run(transaction, &run, &at)?;
                         started = new.then(|| run.summary.id.clone());
                         trigger.last_run = Some(LastRun {

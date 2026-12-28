@@ -128,6 +128,15 @@ impl ServerConfig {
                 .is_some_and(|environment| environment.capabilities.workflow_definitions)
     }
 
+    /// Whether it also pins, renames and deletes the runs of its workflows.
+    pub fn supports_workflow_run_editing(&self) -> bool {
+        self.supports_workflows()
+            && self
+                .environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.workflow_run_editing)
+    }
+
     pub fn supports_coordination(&self) -> bool {
         self.environment
             .as_ref()
@@ -197,6 +206,10 @@ pub struct EnvironmentCapabilities {
     /// (`crate::workflow::READ_WORKFLOW_DEFINITION`).
     #[serde(default)]
     pub workflow_definitions: bool,
+    /// Whether a person can pin, rename and delete the runs of its workflows
+    /// (`crate::workflow::PIN_WORKFLOW_RUN`).
+    #[serde(default)]
+    pub workflow_run_editing: bool,
     /// Whether it streams the threads its agents started, with what each is at
     /// (`crate::coordination`).
     #[serde(default)]

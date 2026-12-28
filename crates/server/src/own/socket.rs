@@ -956,6 +956,9 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
         | workflow::SET_WORKFLOW_STEP_AGENTS
         | workflow::RETRY_WORKFLOW_STEPS
         | workflow::CANCEL_WORKFLOW_RUN
+        | workflow::PIN_WORKFLOW_RUN
+        | workflow::RENAME_WORKFLOW_RUN
+        | workflow::DELETE_WORKFLOW_RUN
         | workflow::ANSWER_WORKFLOW_QUESTION
         | workflow::WITHDRAW_WORKFLOW_QUESTION
         | workflow::REMOVE_WORKFLOW_WORKTREE

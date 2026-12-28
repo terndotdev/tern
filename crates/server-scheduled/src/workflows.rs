@@ -120,7 +120,12 @@ pub struct RunSummary {
     /// What runs it: [`store::ENGINE`] for tern's executor.
     pub engine: String,
     pub idempotency_key: String,
+    /// What it was started with, which its steps' threads and its agents go by.
     pub title: String,
+    /// What a person renamed it to, for people to see.
+    pub renamed: Option<String>,
+    /// When a person pinned it, if it is pinned.
+    pub pinned_at: Option<String>,
     pub subject: Option<Subject>,
     pub status: RunStatus,
     /// Why it is paused or how it ended, or what it waits on: `question` or `agent` and the step,

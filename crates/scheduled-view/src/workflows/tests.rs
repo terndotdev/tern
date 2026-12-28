@@ -694,6 +694,7 @@ fn the_page_says_why_there_are_no_runs_or_why_they_may_be_old(cx: &mut TestAppCo
             workflows: Vec::new(),
             runs: Vec::new(),
             history: None,
+            history_revision: 0,
             questions: Vec::new(),
         })));
     });
