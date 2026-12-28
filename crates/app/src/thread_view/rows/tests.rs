@@ -3,15 +3,17 @@ use std::rc::Rc;
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, Subscription, TestAppContext,
-    VisualTestContext, point, px, size,
+    Bounds, Context, Entity, Pixels, PlatformInput, ScrollDelta, ScrollEvent, Subscription,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
-use tern_protocol::ids::{ThreadId, TurnItemId};
+use tern_conversation::outbox::Intent;
+use tern_protocol::ids::{MessageId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage, ThreadStreamItem};
 
-use super::super::{ThreadView, ThreadViewEvent, conversation};
+use super::super::{Place, ThreadView, ThreadViewEvent, conversation};
 
 /// Prompts named `{name}-{n}` for `n` in `range`, each `lines` lines long.
 fn prompts(name: &str, range: std::ops::Range<usize>, lines: usize) -> Vec<Value> {
@@ -57,6 +59,22 @@ fn thread<'a>(
     Subscription,
     &'a mut VisualTestContext,
 ) {
+    listed_thread(cx, rows, None, cursor)
+}
+
+/// [`thread`], with `questions`, the list of the whole thread's, unless the
+/// server is an older one.
+fn listed_thread<'a>(
+    cx: &'a mut TestAppContext,
+    rows: Vec<Value>,
+    questions: Option<Vec<Value>>,
+    cursor: Option<&str>,
+) -> (
+    Entity<ThreadView>,
+    Rc<RefCell<Vec<String>>>,
+    Subscription,
+    &'a mut VisualTestContext,
+) {
     cx.update(gpui_kit::component::init);
     let (view, cx) = cx.add_window_view(ThreadView::new);
     cx.simulate_resize(size(px(720.), px(600.)));
@@ -78,7 +96,8 @@ fn thread<'a>(
             "runs": [], "messages": [], "visibleTurnItems": rows,
             "attempts": [], "runtimeRequests": [], "turnItems": []
         },
-        "historyCursor": cursor, "hasMoreHistory": cursor.is_some()
+        "historyCursor": cursor, "hasMoreHistory": cursor.is_some(),
+        "questions": questions
     }))
     .unwrap();
     view.update(cx, |view, cx| {
@@ -315,6 +334,15 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
         .collect()
 }
 
+/// Questions 1 to 80 of [`turns`] as the server lists them.
+fn listed_questions() -> Vec<Value> {
+    let listed = |n| {
+        let id = format!("question-{n}");
+        json!({ "sourceThreadId": "thread", "sourceItemId": id, "text": id })
+    };
+    (1..81).map(listed).collect()
+}
+
 /// The row at the top of the view, or `row` once it is lower, and its place.
 fn place(
     view: &Entity<ThreadView>,
@@ -334,9 +362,30 @@ fn place(
     })
 }
 
+/// The marks of the rail as painted, from the top: where each is, and whether
+/// it is lit.
+fn marks(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, bool)> {
+    cx.update(|window, cx| {
+        let scale = window.scale_factor();
+        let foreground = cx.theme().foreground;
+        let quads = window.painted_quads().into_iter();
+        let mut marks: Vec<_> = quads
+            .map(|quad| {
+                let bounds = quad.bounds.map(|side| px(side.as_f32() / scale));
+                (bounds, quad.background == foreground.into())
+            })
+            .filter(|(bounds, _)| bounds.size == size(px(8.), px(2.)))
+            .collect();
+        // A quad with round corners is painted in parts.
+        marks.dedup();
+        marks
+    })
+}
+
 // Eighty questions from the newest to the first, in a flick, with a wheel and
 // over the rail. Events that come once a page landed and before the list is
-// laid out with it are where the reader once jumped several questions.
+// laid out with it are where the reader once jumped several questions. The
+// rail stays as it was when the thread opened, and its lit marks only go up.
 #[gpui_kit::test]
 fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
     let trackpad = ScrollDelta::Pixels(point(px(0.), px(90.)));
@@ -349,7 +398,16 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
         ("a wheel", over_rows, wheel),
         ("a trackpad over the rail", over_rail, trackpad),
     ] {
-        let (view, asked, _subscription, cx) = thread(cx, turns(71..81), Some("c1"));
+        let (view, asked, _subscription, cx) =
+            listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
+        let rail = |cx: &mut VisualTestContext| {
+            let marks = marks(cx);
+            let lit = marks.iter().position(|(_, lit)| *lit).unwrap();
+            let last = marks.iter().rposition(|(_, lit)| *lit).unwrap();
+            let bounds: Vec<_> = marks.into_iter().map(|(bounds, _)| bounds).collect();
+            (bounds, lit, last)
+        };
+        let (at_first, mut lit, mut last_lit) = rail(cx);
         cx.simulate_mouse_move(position, None, Default::default());
         let event = PlatformInput::Scroll(ScrollEvent {
             position,
@@ -382,6 +440,13 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
             cx.run_until_parked();
             let (_, after) = place(&view, Some(&row), cx);
             let moved = after - before - px(90.) * events as f32;
+            // The marks grow under the pointer over the rail.
+            if position == over_rows {
+                let (bounds, first, last) = rail(cx);
+                assert_eq!(bounds, at_first, "{name}, frame {frame}");
+                assert!(first <= lit && last <= last_lit, "{name}, frame {frame}");
+                (lit, last_lit) = (first, last);
+            }
             let top = view.read_with(cx, |view, cx| view.scroller().read(cx).logical_scroll_top());
             let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
             assert!(
@@ -393,6 +458,53 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
             }
         }
         assert_eq!((first, landed), (1, 4), "{name}");
+        assert!(position != over_rows || lit == 0, "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_message_sent_or_another_thread_stops_the_way_to_a_question(cx: &mut TestAppContext) {
+    type Stop = fn(&mut ThreadView, &mut Context<ThreadView>);
+    let stops: [(&str, Stop, usize); 3] = [
+        ("nothing", |_, _| {}, 2),
+        (
+            "a message",
+            |view, cx| {
+                view.show_sent_at(
+                    Place::Thread(ThreadId("thread".into())),
+                    ThreadId("thread".into()),
+                    MessageId("sent".into()),
+                    "Next".into(),
+                    "Next".into(),
+                    Vec::new(),
+                    Vec::new(),
+                    Intent::Turn,
+                    cx,
+                );
+            },
+            1,
+        ),
+        (
+            "another thread",
+            |view, cx| {
+                view.open(Some(ThreadId("another".into())), cx);
+                view.open(Some(ThreadId("thread".into())), cx);
+            },
+            1,
+        ),
+    ];
+    for (name, stop, pages) in stops {
+        let (view, asked, _subscription, cx) =
+            listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
+        let mark = marks(cx)[2].0.center();
+        cx.simulate_mouse_move(mark, None, Default::default());
+        cx.run_until_parked();
+        cx.simulate_click(mark, Default::default());
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), ["c1"]);
+        view.update(cx, stop);
+        answer(&view, "c1", Ok(page(turns(51..71), Some("c2"))), cx);
+        assert_eq!(asked.borrow().len(), pages, "{name}");
     }
 }
 

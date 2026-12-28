@@ -1,6 +1,7 @@
-//! Shortcuts to the loaded questions. The list lays out first, so the
-//! marks can follow its visible rows in the same frame, including during
-//! a resize, without moving the list or asking for another layout.
+//! Shortcuts to the thread's questions, those in rows not loaded yet too, so
+//! a page that lands changes no mark. The list lays out first, so the marks
+//! can follow its visible rows in the same frame, including during a resize,
+//! without moving the list or asking for another layout.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -10,12 +11,17 @@ use std::time::Instant;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
 use tern_conversation::Author;
+use tern_conversation::message_context::{answer_text, display_text};
+use tern_conversation::user_message;
+use tern_core::label_text::composed;
+use tern_l10n::Locale;
+use tern_protocol::thread::ThreadQuestion;
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 use tern_ui::scroller::ScrollerState;
 
 use crate::rows::GUTTER;
-use crate::text::t;
+use crate::text::{t, text};
 
 use super::{Conversation, Host, Row};
 
@@ -28,6 +34,10 @@ const GAP: Pixels = px(10.);
 /// one, as T3 Code's.
 const ENDS: Rems = rems(14.75);
 const LEAST_ROOM: Rems = rems(4.);
+/// How little of a turn's end at the top of the viewport does not light its
+/// mark: a page that lands shows as much of the row before the reader's, in the
+/// room the list had above its first one.
+const END: Rems = rems(0.5);
 const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
 const CARD_WIDTH: Pixels = px(320.);
@@ -35,11 +45,19 @@ const GROUP: &str = "message-rail";
 
 #[derive(Default)]
 pub(super) struct Rail {
-    /// Rebuilt on splices only, never on a scroll or a streaming text update.
-    questions: Vec<usize>,
+    /// Every question, oldest first: those not loaded, then those in the
+    /// rows. Rebuilt when either change, never on a scroll or a streaming
+    /// text update.
+    ids: Vec<SharedString>,
     by_id: HashMap<SharedString, usize>,
+    /// The rows of those loaded, the last of `ids`.
+    rows: Vec<usize>,
     hover: Option<Hover>,
     selection: Option<Selection>,
+    /// The question to go to once the pages up to it are loaded, and
+    /// [`ScrollerState::scrolls`] when it was picked: a scroll since then
+    /// calls it off.
+    wanted: Option<(SharedString, usize)>,
     motion: Motion,
 }
 
@@ -64,9 +82,29 @@ impl Rail {
         self.motion = Motion::default();
     }
 
-    pub(super) fn read(&mut self, rows: &[Row]) {
-        self.questions.clear();
-        self.by_id.clear();
+    /// Calls off going to a question that is not loaded.
+    pub(super) fn stay(&mut self) {
+        self.wanted = None;
+    }
+
+    /// Whether the questions not loaded are still `older`.
+    pub(super) fn follows(&self, older: &[ThreadQuestion]) -> bool {
+        self.ids[..self.not_loaded()]
+            .iter()
+            .map(SharedString::as_ref)
+            .eq(older
+                .iter()
+                .map(|question| question.source_item_id.as_str()))
+    }
+
+    pub(super) fn read(&mut self, older: &[ThreadQuestion], rows: &[Row]) {
+        self.rows.clear();
+        self.ids.clear();
+        self.ids.extend(
+            older
+                .iter()
+                .map(|question| SharedString::from(question.source_item_id.0.clone())),
+        );
         for (index, row) in rows.iter().enumerate() {
             if let Row::Message {
                 author: Author::User,
@@ -74,10 +112,11 @@ impl Rail {
                 ..
             } = row
             {
-                self.by_id.insert(id.clone(), self.questions.len());
-                self.questions.push(index);
+                self.ids.push(id.clone());
+                self.rows.push(index);
             }
         }
+        self.by_id = self.ids.iter().cloned().zip(0..).collect();
         if self
             .hover
             .as_ref()
@@ -87,15 +126,32 @@ impl Rail {
         }
     }
 
-    fn point_at(&mut self, layout: Layout, y: Pixels, rows: &[Row]) -> bool {
+    /// How many questions are not loaded.
+    fn not_loaded(&self) -> usize {
+        self.ids.len() - self.rows.len()
+    }
+
+    /// The row of a question, once it is loaded.
+    fn row(&self, question: usize) -> Option<usize> {
+        self.rows
+            .get(question.checked_sub(self.not_loaded())?)
+            .copied()
+    }
+
+    /// How many questions there are up to a row, with it.
+    fn up_to(&self, row: usize) -> usize {
+        self.not_loaded() + self.rows.partition_point(|&q| q <= row)
+    }
+
+    fn point_at(&mut self, layout: Layout, y: Pixels) -> bool {
         // The same pointer position can come through again after a prepend
         // or a wheel event. Keep the question the reader actually saw.
         if self.hover.as_ref().is_some_and(|h| h.y == y) {
             return false;
         }
-        let index = layout.index(y, self.questions.len());
+        let index = layout.index(y, self.ids.len());
         self.hover = Some(Hover {
-            id: rows[self.questions[index]].id().clone(),
+            id: self.ids[index].clone(),
             y,
             remainder: self.hover.as_ref().map_or(0., |h| h.remainder),
             stepped: false,
@@ -107,37 +163,55 @@ impl Rail {
         self.selection = Some(Selection { id, top: None });
     }
 
-    fn moved(&mut self, top: ListOffset) {
-        if let Some(selection) = &self.selection
-            && selection.top.is_some_and(|previous| previous != top)
-        {
-            self.selection = None;
-        }
+    fn moved(&mut self, state: &ScrollerState) {
+        let top = state.logical_scroll_top();
+        self.selection
+            .take_if(|s| s.top.is_some_and(|previous| previous != top));
+        self.wanted
+            .take_if(|(_, scrolls)| *scrolls != state.scrolls());
     }
 
     fn current(&self, first: usize) -> usize {
-        self.selection
-            .as_ref()
-            .and_then(|s| self.by_id.get(&s.id).copied())
+        let wanted = self.wanted.as_ref().map(|(id, _)| id);
+        wanted
+            .or(self.selection.as_ref().map(|s| &s.id))
+            .and_then(|id| self.by_id.get(id).copied())
             .unwrap_or(first)
     }
 
-    fn step(&mut self, lines: f32, rows: &[Row], state: &ScrollerState) -> Option<(usize, usize)> {
+    /// The questions whose turns intersect the viewport. An answer, its work
+    /// and changes belong to the preceding question even when it is off screen
+    /// or not loaded.
+    fn visible(
+        &self,
+        rows: Range<usize>,
+        viewport: Bounds<Pixels>,
+        bounds: impl Fn(usize) -> Option<Bounds<Pixels>>,
+    ) -> Range<usize> {
+        let mut seen = rows
+            .map_while(|i| bounds(i).map(|b| (i, b)))
+            .take_while(|(_, b)| b.top() < viewport.bottom())
+            .filter(|(_, b)| b.bottom() > viewport.top())
+            .map(|(i, _)| i);
+        let Some(first) = seen.next() else {
+            return 0..0;
+        };
+        let last = seen.last().unwrap_or(first);
+        self.up_to(first).saturating_sub(1)..self.up_to(last)
+    }
+
+    fn step(&mut self, lines: f32, state: &ScrollerState) -> Option<(usize, usize)> {
         // Ignore the sliver of the preceding row left by a prepend. At
         // the bottom reading_row reports the last row, but we want the
         // question at the top even when several fit on the last screen.
+        self.moved(state);
         let top = state.logical_scroll_top();
-        self.moved(top);
         let reading = if state.is_scrolled_up() {
             state.reading_row().unwrap_or(top.item_ix)
         } else {
             top.item_ix
         };
-        let first = self
-            .questions
-            .partition_point(|&row| row <= reading)
-            .saturating_sub(1);
-        let current = self.current(first);
+        let current = self.current(self.up_to(reading).saturating_sub(1));
         let h = self.hover.as_mut()?;
         // One notch can report several lines. Accumulate fractional lines
         // in units of one question.
@@ -151,15 +225,9 @@ impl Rail {
             return None;
         }
         h.remainder -= steps as f32;
-        let next = current
-            .saturating_add_signed(steps)
-            .min(self.questions.len() - 1);
-        let id = rows[self.questions[next]].id().clone();
-        h.id = id.clone();
+        let next = current.saturating_add_signed(steps).min(self.ids.len() - 1);
+        h.id = self.ids[next].clone();
         h.stepped = true;
-        if next != current {
-            self.select(id);
-        }
         Some((current, next))
     }
 }
@@ -248,27 +316,6 @@ impl Layout {
     }
 }
 
-/// The questions whose turns intersect the viewport. An answer, its work
-/// and changes belong to the preceding question even when it is off screen.
-fn visible(
-    questions: &[usize],
-    rows: Range<usize>,
-    viewport: Bounds<Pixels>,
-    bounds: impl Fn(usize) -> Option<Bounds<Pixels>>,
-) -> Range<usize> {
-    let mut seen = rows
-        .map_while(|i| bounds(i).map(|b| (i, b)))
-        .take_while(|(_, b)| b.top() < viewport.bottom())
-        .filter(|(_, b)| b.bottom() > viewport.top())
-        .map(|(i, _)| i);
-    let Some(first) = seen.next() else {
-        return 0..0;
-    };
-    let last = seen.last().unwrap_or(first);
-    let start = questions.partition_point(|&q| q <= first).saturating_sub(1);
-    start..questions.partition_point(|&q| q <= last)
-}
-
 /// Interpolate from the lengths on screen, even if the pointer crosses
 /// several marks before the previous transition finishes.
 #[derive(Clone, Default)]
@@ -355,23 +402,25 @@ pub fn overlay<V: Host>(
             let (gutter, rem) = (view.gutter(), window.rem_size());
             let conversation = view.conversation_mut();
             let rail = &mut conversation.rail;
-            let count = rail.questions.len();
+            let count = rail.ids.len();
             let Some(layout) = Layout::new(area.size, above, width, gutter, rem, count) else {
                 rail.dismiss();
                 return div();
             };
             let state = conversation.scroller.read(cx);
             let top = state.logical_scroll_top();
-            rail.moved(top);
+            rail.moved(state);
             if let Some(selection) = &mut rail.selection {
                 selection.top = Some(top);
             }
-            let lit = visible(
-                &rail.questions,
-                top.item_ix..state.item_count(),
-                state.viewport(),
-                |i| state.item_bounds(i),
-            );
+            // With a pixel of rounding.
+            let end = END.to_pixels(rem) + px(1.);
+            let mut viewport = state.viewport();
+            viewport.origin.y += end;
+            viewport.size.height -= end;
+            let lit = rail.visible(top.item_ix..state.item_count(), viewport, |i| {
+                state.item_bounds(i)
+            });
             let pointer = window.mouse_position() - area.origin;
             if let Some(h) = &rail.hover
                 && !layout.strip().contains(&pointer)
@@ -393,7 +442,7 @@ pub fn overlay<V: Host>(
             } else {
                 rail.motion.follow(center, layout.marks, Instant::now());
             }
-            let buttons = controls(conversation, area, layout, lit, rem, cx);
+            let buttons = controls(&conversation.rail, area, layout, lit, rem, cx);
             let mut body = div().size_full().child(buttons);
             if let Some(h) = &conversation.rail.hover {
                 let card = layout.card(h.y, area.size.height);
@@ -411,22 +460,19 @@ fn button_overhang(rem: Pixels) -> Pixels {
 }
 
 fn controls<V: Host>(
-    conversation: &Conversation,
+    rail: &Rail,
     area: Bounds<Pixels>,
     layout: Layout,
     lit: Range<usize>,
     rem: Pixels,
     cx: &Context<V>,
 ) -> impl IntoElement {
-    let rail = &conversation.rail;
-    let count = rail.questions.len();
+    let count = rail.ids.len();
     let first = rail.current(lit.start);
     let overhang = button_overhang(rem);
     let t = t(cx);
     let arrow = |name: &'static str, icon, label: &'static str, index: Option<usize>| {
-        let id = index
-            .and_then(|i| rail.questions.get(i))
-            .map(|&row| conversation.rows[row].id().clone());
+        let id = index.and_then(|i| rail.ids.get(i)).cloned();
         div()
             .id(name)
             .w(ARROW_WIDTH)
@@ -460,11 +506,10 @@ fn controls<V: Host>(
         .cursor_pointer()
         .child(marks(layout, count, lit, rail.motion.clone()))
         .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-            let c = view.conversation_mut();
+            let rail = &mut view.conversation_mut().rail;
             if event.pressed_button.is_none()
-                && c.rail.questions.len() == count
-                && c.rail
-                    .point_at(layout, event.position.y - area.top(), &c.rows)
+                && rail.ids.len() == count
+                && rail.point_at(layout, event.position.y - area.top())
             {
                 cx.notify();
             }
@@ -476,20 +521,19 @@ fn controls<V: Host>(
         }))
         .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
             // A click dismisses the preview without moving the pointer.
-            let c = view.conversation_mut();
-            if c.rail.hover.is_none() && c.rail.questions.len() == count {
-                c.rail
-                    .point_at(layout, event.position.y - area.top(), &c.rows);
+            let rail = &mut view.conversation_mut().rail;
+            if rail.hover.is_none() && rail.ids.len() == count {
+                rail.point_at(layout, event.position.y - area.top());
             }
             scroll(view, event, window, cx);
         }))
         .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-            let c = view.conversation();
-            let id = if let Some(h) = &c.rail.hover {
+            let rail = &view.conversation().rail;
+            let id = if let Some(h) = &rail.hover {
                 h.id.clone()
-            } else if c.rail.questions.len() == count {
+            } else if rail.ids.len() == count {
                 let i = layout.index(event.position().y - area.top(), count);
-                c.rows[c.rail.questions[i]].id().clone()
+                rail.ids[i].clone()
             } else {
                 return;
             };
@@ -532,33 +576,65 @@ fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut C
         }
         ScrollDelta::Lines(lines) => lines.y,
     };
-    let Some((current, index)) = c.rail.step(lines, &c.rows, c.scroller.read(cx)) else {
+    let Some((current, index)) = c.rail.step(lines, c.scroller.read(cx)) else {
         return;
     };
     // At either boundary leave the reader's place in a long answer intact.
     if current != index {
-        let row = c.rail.questions[index];
-        c.scroller
-            .update(cx, |state, cx| state.scroll_to_item(row, cx));
+        go(view, index, cx);
     }
     // The rail consumes the wheel before it reaches the list. Fetch at
     // the boundary, keeping the same question until the next wheel step.
-    if index == 0 && c.older_to_come() {
+    if index == 0 && view.conversation().older_to_come() {
         super::load_older(view, cx);
     }
     cx.notify();
 }
 
-fn jump<V: Host>(view: &mut V, id: &SharedString, cx: &mut Context<V>) {
-    let c = view.conversation_mut();
-    c.rail.hover = None;
-    if let Some(&index) = c.rail.by_id.get(id) {
-        c.rail.select(id.clone());
-        let row = c.rail.questions[index];
-        c.scroller
-            .update(cx, |state, cx| state.scroll_to_item(row, cx));
+pub(super) fn jump<V: Host>(view: &mut V, id: &SharedString, cx: &mut Context<V>) {
+    let rail = &mut view.conversation_mut().rail;
+    rail.hover = None;
+    if let Some(&index) = rail.by_id.get(id) {
+        go(view, index, cx);
     }
     cx.notify();
+}
+
+/// Scrolls to a question. One that is not loaded stays wanted while the pages
+/// up to it load, one after another, and the reader stays where they are.
+fn go<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
+    let c = view.conversation_mut();
+    let id = c.rail.ids[question].clone();
+    if let Some(row) = c.rail.row(question) {
+        c.rail.wanted = None;
+        c.rail.select(id);
+        c.scroller
+            .update(cx, |state, cx| state.scroll_to_item(row, cx));
+    } else {
+        c.rail.wanted = Some((id, c.scroller.read(cx).scrolls()));
+        super::load_older(view, cx);
+    }
+}
+
+/// Goes on to the question wanted once a page landed. After one that failed
+/// it goes to the first message instead, where why shows, with the retry.
+pub(super) fn go_on<V: Host>(view: &mut V, cx: &mut Context<V>) {
+    let c = view.conversation_mut();
+    c.rail.moved(c.scroller.read(cx));
+    let Some((id, _)) = &c.rail.wanted else {
+        return;
+    };
+    let question = c.rail.by_id.get(id).copied();
+    if c.thread.older_error().is_some() {
+        c.rail.wanted = None;
+        c.scroller
+            .update(cx, |state, cx| state.scroll_to_item(0, cx));
+    } else if let Some(question) = question {
+        go(view, question, cx);
+    } else {
+        // A rewind took it away meanwhile.
+        c.rail.wanted = None;
+    }
 }
 
 /// Shape only a short prefix, including when an answer spans many screens.
@@ -571,13 +647,31 @@ fn excerpt(text: &str) -> SharedString {
         .into()
 }
 
-fn texts(rows: &[Row], turn: Range<usize>) -> (SharedString, Option<SharedString>) {
+/// The start of a question and of its answer, for its card.
+pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<SharedString>) {
+    let next = c.rail.row(question + 1).unwrap_or(c.rows.len());
+    let Some(row) = c.rail.row(question) else {
+        let Some(asked) = c.thread.older_questions().get(question) else {
+            return (SharedString::default(), None);
+        };
+        // The end of its answer can be loaded, and longer by now.
+        let loaded = (question + 1 == c.rail.not_loaded()).then(|| answer(&c.rows[..next]));
+        return (
+            older_question(asked, question, c.locale),
+            loaded.flatten().or_else(|| {
+                asked
+                    .answer
+                    .as_deref()
+                    .map(|text| excerpt(&answer_text(text)))
+            }),
+        );
+    };
     let Row::Message {
         text,
         attachments,
         images,
         ..
-    } = &rows[turn.start]
+    } = &c.rows[row]
     else {
         return (SharedString::default(), None);
     };
@@ -589,17 +683,47 @@ fn texts(rows: &[Row], turn: Range<usize>) -> (SharedString, Option<SharedString
     } else {
         excerpt(text)
     };
-    // Opening a turn's work can reveal earlier assistant notes. Keep
-    // showing the start of the final answer in either state.
-    let answer = rows[turn.start + 1..turn.end]
+    (question, answer(&c.rows[row + 1..next]))
+}
+
+/// The start of the answer in the rows of a turn. Opening a turn's work can
+/// reveal earlier assistant notes. Keep showing the start of the final answer
+/// in either state.
+fn answer(rows: &[Row]) -> Option<SharedString> {
+    rows.iter().rev().find_map(|row| match row {
+        Row::Message { text, .. } if !text.trim().is_empty() => Some(excerpt(text)),
+        Row::Plan { markdown, .. } => Some(excerpt(markdown)),
+        _ => None,
+    })
+}
+
+/// The start of a question that is not loaded, as its row will show it.
+fn older_question(asked: &ThreadQuestion, index: usize, locale: Locale) -> SharedString {
+    let t = text(locale);
+    let Some(text) = &asked.text else {
+        return (t.earlier_question)(index + 1).into();
+    };
+    let (text, _) = user_message::presentation(
+        text,
+        asked.message_id.as_ref().map_or("", |id| &id.0),
+        asked.created_by.as_deref(),
+        None,
+        asked.scheduled,
+    );
+    let shown = display_text(text);
+    if !shown.trim().is_empty() {
+        return excerpt(&shown);
+    }
+    let (images, files): (Vec<_>, Vec<_>) = asked
+        .attachments
         .iter()
-        .rev()
-        .find_map(|row| match row {
-            Row::Message { text, .. } if !text.trim().is_empty() => Some(excerpt(text)),
-            Row::Plan { markdown, .. } => Some(excerpt(markdown)),
-            _ => None,
-        });
-    (question, answer)
+        .partition(|sent| sent.kind == "image");
+    if files.is_empty() {
+        let image = images.first().map(|sent| sent.name.clone());
+        return image.unwrap_or_default().into();
+    }
+    let names: Vec<_> = files.iter().map(|sent| sent.name.as_str()).collect();
+    (t.attached)(&composed(&names.join(", "))).into()
 }
 
 fn preview<V: Host>(
@@ -610,10 +734,7 @@ fn preview<V: Host>(
 ) -> impl IntoElement {
     let theme = cx.theme();
     let id = hover.id.clone();
-    let i = c.rail.by_id[&id];
-    let questions = &c.rail.questions;
-    let end = questions.get(i + 1).copied().unwrap_or(c.rows.len());
-    let (question, answer) = texts(&c.rows, questions[i]..end);
+    let (question, answer) = texts(c, c.rail.by_id[&id]);
     v_flex()
         .id("preview-space")
         .absolute()
@@ -668,8 +789,7 @@ fn preview<V: Host>(
 #[cfg(test)]
 mod tests {
     use super::{
-        ARROW_WIDTH, BUTTON, GUTTER, Layout, MARK_INSET, Motion, REST_LENGTH, button_overhang,
-        visible,
+        ARROW_WIDTH, BUTTON, GUTTER, Layout, MARK_INSET, Motion, REST_LENGTH, Rail, button_overhang,
     };
     use gpui_kit::{Bounds, Pixels, point, px, rems, size};
     use std::time::{Duration, Instant};
@@ -678,19 +798,28 @@ mod tests {
         Bounds::new(point(px(0.), px(top)), size(px(900.), px(height)))
     }
 
+    /// A rail with no more questions than those in `rows`.
+    fn loaded(rows: &[usize]) -> Rail {
+        Rail {
+            ids: vec!["question".into(); rows.len()],
+            rows: rows.to_vec(),
+            ..Rail::default()
+        }
+    }
+
     #[test]
     fn a_small_scroll_from_the_bottom_keeps_every_intersecting_turn_lit() {
-        let questions = [0, 2, 4, 6, 8, 10];
+        let rail = loaded(&[0, 2, 4, 6, 8, 10]);
         let viewport = rect(100., 240.);
         for shift in [0., 4., 30.] {
-            let lit = visible(&questions, 6..12, viewport, |i| {
+            let lit = rail.visible(6..12, viewport, |i| {
                 Some(rect(40. + (i - 6) as f32 * 50. + shift, 50.))
             });
             assert_eq!(lit, 3..6);
         }
         // Rows merely touching either edge and measured overdraw do not count.
         assert_eq!(
-            visible(&questions, 5..12, rect(100., 200.), |i| {
+            rail.visible(5..12, rect(100., 200.), |i| {
                 Some(rect((i - 4) as f32 * 50., 50.))
             }),
             3..5
@@ -699,9 +828,10 @@ mod tests {
 
     #[test]
     fn a_streaming_answer_spanning_screens_keeps_its_offscreen_question_lit() {
+        let rail = loaded(&[0, 4, 7]);
         for height in [1600., 3200., 6400.] {
             for top in [0., -850., 400. - height] {
-                let lit = visible(&[0, 4, 7], 8..9, rect(0., 400.), |i| {
+                let lit = rail.visible(8..9, rect(0., 400.), |i| {
                     assert_eq!(i, 8);
                     Some(rect(top, height))
                 });
