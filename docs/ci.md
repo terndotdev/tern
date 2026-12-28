@@ -76,7 +76,7 @@ Enable automatic code review for the repository in Codex settings with the trigg
 Each job says what it guarantees once it passes. Its name starts with the platform it checks (`linux-`, `macos`, `windows-`), or with `common-` when no platform makes a difference. `check` and `changes` have no prefix: the ruleset requires `check` by that name, and `changes` only selects the others.
 
 - **changes** decides which jobs the change needs and which crates they check, from the paths it touches (`scripts/ci-changes.py`; see [When jobs run](#when-jobs-run)).
-- **common-lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each (`scripts/check-layers.py`, [crates](crates.md#budgets)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), the generated TypeScript types match the wire schema (`scripts/protocol-ts.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
+- **common-lint**: the code is formatted (`cargo fmt --check`), views take colors from the theme only (`scripts/check-colors.sh`, [ui](ui.md)), crates depend on lower layers only and stay within their size budgets and build one integration test binary each, and the window gains no state outside `tern-state` (`scripts/check-layers.py`, [crates](crates.md#the-check)), the wire schema is current and the change keeps the protocol compatible (`scripts/check-schema.py`, [The wire schema](#the-wire-schema)), the generated TypeScript types match the wire schema (`scripts/protocol-ts.py --check`), and the scripts' own tests pass (`scripts/test_*.py`, with `unittest`). Nothing compiles.
 - **linux-server**: the affected crates of `tern-server` and its `tern-server-*` areas pass clippy with `-D warnings`, their tests (`cargo nextest`) and their doc tests on Linux, and then, when `tern-server` is affected or the Claude adapter changed, `tern-server`'s tests that need Node pass with Node 26.13.1 and the adapter's packages installed in `bridge/` ([Tests that need Node](#tests-that-need-node)). They do not use GPUI, so this job needs no system libraries.
 - **linux-client-clippy** and **linux-client-test**: the affected crates of the client do the same on Linux, as two jobs side by side, with the system libraries GPUI's Linux backend links against (`scripts/ci-gpui-packages.sh`, which installs them while the cache restores). Now and then a mirror takes minutes for what takes seconds otherwise: of 554 jobs up to 2026-12-22, 14 waited 6 to 20 minutes for the packages after their cache, where the median was 12 seconds. So the script stops a slow download, goes on from the next mirror, and fails with the install's log when it is not done after 11 minutes.
 - **macos** (`.github/workflows/ci-macos.yml`, which `ci.yml` calls with the selection): the affected crates of both sides pass the same checks on macOS in one job, which compiles their `cfg(target_os = "macos")` blocks, with `TERN_KEYCHAIN=off`, and the tests that need Node pass there too when they run on Linux. A pull request runs it only when it changes code macOS alone builds, a dependency or the job itself ([macOS on a pull request](#macos-on-a-pull-request)). The merge queue skips it so GitHub's hosted macOS runner shortages do not stall merges; instead, pushes to `main` run it post-merge across the whole workspace (and save `main`'s Rust cache), and its daily run on `main` checks the whole workspace as well ([When jobs run](#when-jobs-run)).
@@ -91,7 +91,7 @@ Each job says what it guarantees once it passes. Its name starts with the platfo
 - **package** (`.github/workflows/ci-windows-package.yml`), not part of `check`: a release build of tern for Windows with the packed adapter, as a folder to try on a PC ([Windows](windows.md)). Neither program needs a Visual C++ runtime DLL, and `tern.exe`, started from a folder with a space and Hangul in its path on a scratch profile, starts its server, keeps its files in `%LOCALAPPDATA%\tern`, and takes the server down with it (`scripts/smoke-windows.py`). A release build takes much longer than the jobs `check` waits for, so it runs by hand on a branch, and by itself only when a pull request changes how the folder or installer is made. The same job builds and tests two installer versions and keeps them in a separate test artifact for 14 days.
 - **check**: the required status above.
 
-Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`.
+Every job that builds crates runs its checks through `scripts/ci-rust.sh` (`clippy`, `test`, `doc`, `node`), so Linux, macOS and Windows run the same commands. All Rust jobs build with `--locked`, and clippy runs with `-D warnings`. When the crates include the app, `clippy` checks it twice ([The app's second check](#the-apps-second-check)).
 
 `common-bridge` also loads the packaged web build through `tern-server`'s HTTP
 listener. It packs that build in a temporary folder behind a symlink, as macOS's
@@ -100,6 +100,24 @@ macOS release smoke reads the client from the app bundle, and the Linux smoke
 reads it from each installed package. These checks open the entry, load its
 scripts and styles, follow an SPA route, and check that the descriptor, auth, API
 and WebSocket routes keep their responses.
+
+## The app's second check
+
+rustc says nothing of a `pub` item of a library that no other crate uses. `tern-state` holds what the window knows ([Window state](state.md)), and there an input nobody sends or a method nobody calls is a mistake. So the app is checked twice:
+
+- **As it ships**, with its default feature `split`: `tern-state` is a crate, and an edit to it rebuilds only that crate and the app.
+- **With `--no-default-features`:** `crates/app/src/main.rs` takes the source of `tern-state` as a private module, `state`. There rustc reports what nobody uses of it, and `-D warnings` fails.
+
+`scripts/ci-rust.sh clippy` runs the second right after the first whenever the crates it is given include `tern`, on Linux, macOS and Windows, and `scripts/verify` does so before a push. A change to `tern-state` selects `tern`, which uses it.
+
+What this asks of the code:
+
+- `crates/app` says `crate::state::...`, never `tern_state`.
+- Paths inside `crates/state` start with `super::`, not `crate::`, and what it depends on is in the `Cargo.toml` of `crates/app` too.
+- A lint that fires on a public item of `tern-state` in only one of the two checks, and has to be silenced, takes `#[allow]` with its reason. `#[expect]` would be unfulfilled in the other check.
+- What only one system uses is reported on the others. Put it behind the same `cfg` as its caller.
+
+The second check names the same crates and targets as the first and only turns the default features off, which no crate but the app has. So Cargo finds everything else built and checks the app alone again, which takes 8 to 10 seconds on an M-series Mac. Naming only the app, or leaving out the tests, makes Cargo choose other features for what the app uses and check 42 to 55 more crates, in 16 to 59 seconds. The tests hide nothing, since Cargo checks the app without them too. Each build keeps its own files in the target folder, so neither makes the other start over.
 
 ## The wire schema
 
@@ -156,7 +174,7 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `.claude/` | common-lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/old-state.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `.claude/` | common-lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |

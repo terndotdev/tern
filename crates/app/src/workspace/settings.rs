@@ -1,6 +1,7 @@
 //! The model and modes of a thread, or of a new one, and what their controls
 //! change. The controls are `tern_providers_view`'s (`modes`,
 //! `provider_notice`).
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use super::*;
 use tern_composer::command;

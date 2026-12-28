@@ -3,6 +3,7 @@
 //! the keys stay where the user has them. A thread that is not on screen stays
 //! off it: its tab waits in its panel, and takes in what it shows as the
 //! thread comes on screen, as every tab put away does.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::time::{Duration, Instant};
 

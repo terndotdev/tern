@@ -95,7 +95,7 @@ impl Workspace {
                 }
                 None => true,
             });
-        let t = tern_sidebar_view::text::text(self.locale);
+        let t = tern_sidebar_view::text::text(self.state.locale());
         for outcome in ended {
             match outcome {
                 Outcome::Renamed | Outcome::Dropped => {}

@@ -1,6 +1,6 @@
 # Window state
 
-**Merged through [step 1](https://github.com/terndotdev/tern/issues/1568) of 18.** Only the shared types in `tern-core` and `tern-ui` are in place. The app still uses `Workspace`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
+**Merged through [step 2](https://github.com/terndotdev/tern/issues/1569) of 18.** `tern-state` holds the window's first field, its language, which one `Input` changes through `State::apply`. The checks below run. There is no queue yet, and everything else is still in `Workspace`, its `Server`, `ThreadView` and `SettingsPage`. This page describes the complete design in [#1567](https://github.com/terndotdev/tern/issues/1567).
 
 The window has one queue of inputs and one place that changes what it knows, `State::apply`. This keeps decisions together even when a server event, a click and a timer all affect the same thread. A test can give the state those inputs and a time, then check what follows without opening a window.
 
@@ -101,10 +101,12 @@ The conversation, composer and settings sections follow the same rules. `Layers`
 
 ## Checks and migration
 
-The app builds in its shipping configuration and with `--no-default-features`, which compiles the state as a private app module. The second check catches public methods nobody calls and inputs nobody sends. The app's Clippy rules restrict `Context::entity`, `Context::weak_entity`, `AnyWindowHandle::update` and `WindowHandle::update` to prevent a window update from re-entering itself.
+The app is linted in its shipping configuration and with `--no-default-features`, which compiles the state as a private app module. The [second check](ci.md#the-apps-second-check) catches public methods nobody calls and inputs nobody sends.
+
+`crates/app/clippy.toml` bans `Context::entity`, `Context::weak_entity`, `AnyWindowHandle::update` and `WindowHandle::update` to prevent a window update from re-entering itself. Code that has not moved yet says so with `#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]` at the top of its file. Once a file no longer calls them, the build fails until that line goes. A file with modules of its own besides its tests puts `#[expect]` on the statement instead, or on the function where a statement cannot take it, since the line at its top would let those modules off too. Code that runs outside every update gives that as the reason.
 
 Name every case in `route` and `apply`. Take apart `Followed`, `Open`, `Shown`, `Wakes` and view values by name. Avoid `_ =>`, `..` and `field: _`. Explain intentional no-ops in a comment. The compiler catches a missing choice. Review and tests still check lifetimes, routing, ordering, hidden mutation, global reads and cycles between views.
 
-Each step preserves visible behavior and adds each part of the flow with its first caller. Check for overlapping pull requests first and let them land. Move each field in full, removing it from `Workspace` or its `Server` in the same change. New window state goes straight to its lifetime group in `tern-state` once that crate exists. The list in `scripts/old-state.txt` only shrinks.
+Each step preserves visible behavior and adds each part of the flow with its first caller. Check for overlapping pull requests first and let them land. Move each field in full, removing it from `Workspace` or its `Server` in the same change. New window state goes straight to its lifetime group in `tern-state`. `scripts/old-state.txt` lists the fields still to move and [only shrinks](crates.md#the-windows-old-fields).
 
 During the move, old code reads through `&State` and sends inputs for changes. It keeps no second copy. For a shared event, `State::apply` runs first, then the remaining handler in its original order. Tests move with their logic into plain state tests. Wiring tests stay in the app. Keep this page and the crate map current as each step lands.

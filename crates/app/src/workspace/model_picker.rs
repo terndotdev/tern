@@ -73,6 +73,7 @@ pub(super) fn new(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Entity<ModelPicker> {
+    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
     let host = WorkspaceModelPickerHost {
         workspace: cx.weak_entity(),
         pane,

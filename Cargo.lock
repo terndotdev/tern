@@ -9050,6 +9050,7 @@ dependencies = [
  "tern-sidebar",
  "tern-sidebar-interface",
  "tern-sidebar-view",
+ "tern-state",
  "tern-terminal",
  "tern-terminal-view",
  "tern-themes-view",
@@ -10507,6 +10508,13 @@ dependencies = [
  "tern-sidebar",
  "tern-ui",
  "tokio",
+]
+
+[[package]]
+name = "tern-state"
+version = "1.20261226.2"
+dependencies = [
+ "tern-l10n",
 ]
 
 [[package]]

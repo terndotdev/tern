@@ -9,6 +9,7 @@
 //! menu item or press reaches them, and none needs a check of its own. What is
 //! heard without the window asks [`is_locked`]: the actions of `main`, the menu
 //! bar, a clicked notification and the settings page.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_connections_view::{front, node_lock};
 

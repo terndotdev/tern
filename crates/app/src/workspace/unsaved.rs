@@ -4,6 +4,7 @@
 //! edit on its own and has no such question (`docs/ui.md`). The question is
 //! `tern_conversation_view::unsaved`'s; which files it is about and what goes
 //! on after it are here.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::time::{Duration, Instant};
 

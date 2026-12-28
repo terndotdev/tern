@@ -226,7 +226,8 @@ class Rules(unittest.TestCase):
         self.assertEqual(ci_changes.needs_of("scripts/cargo_path.py"), {"lint"})
 
     def test_the_layer_check_and_its_lists_run_lint(self):
-        for name in ("check-layers.py", "crate_size.py", "hubs.txt", "sizes-allowed.txt"):
+        lists = ("hubs.txt", "layers-allowed.txt", "old-state.txt", "sizes-allowed.txt")
+        for name in ("check-layers.py", "crate_size.py", *lists):
             self.assertEqual(ci_changes.needs_of(f"scripts/{name}"), {"lint"})
 
     def test_the_schema_check_runs_lint_and_so_do_the_crates_it_reads(self):

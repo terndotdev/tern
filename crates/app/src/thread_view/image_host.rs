@@ -1,6 +1,7 @@
 //! The thread view's images: it opens the viewer and an image's menu over
 //! itself, as `tern_conversation_view::images` asks of the view its images
 //! show in.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use gpui_kit::component::menu::PopupMenu;
 use tern_conversation::image_viewer::{self as logic, ImageFacts};

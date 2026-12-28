@@ -269,6 +269,7 @@ impl Workspace {
 
     /// What the page, and the menus of what the sidebar and the bar over a
     /// step's thread have of its runs, reach the workspace through.
+    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
     pub(super) fn workflows_host(cx: &Context<Self>) -> Rc<dyn Host> {
         Rc::new(WorkspaceHost(cx.weak_entity()))
     }
@@ -393,6 +394,7 @@ impl Workspace {
             server.workflows.dismiss(id);
         }
         // The window goes with the workspace.
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let _ = self.window.update(cx, |_, window, cx| {
             window.push_notification(note, cx);
         });

@@ -1,0 +1,19 @@
+[package]
+name = "tern-state"
+description = "What the window knows, and the one place that changes it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The crate's layer; see docs/crates.md.
+[package.metadata.tern]
+layer = "app"
+
+# What is used here the app names in its own Cargo.toml too: its second check
+# builds this crate's source as a module of the app (docs/ci.md).
+[dependencies]
+tern-l10n.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,7 @@
 //! The Usage page, which shows over the whole window from the sidebar's
 //! footer, the Go menu, the command palette and its shortcut, with the
 //! agents' usage limits under its "한도" tab.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::collections::BTreeSet;
 

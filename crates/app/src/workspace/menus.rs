@@ -1,6 +1,7 @@
 //! What the right-click menus act on: the sidebar's threads and projects, the
 //! file the panel shows, and links. `tern_sidebar_view::menus` draws the
 //! sidebar's menus and asks for these through its `Host`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
 use tern_core::{menus, paths};

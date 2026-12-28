@@ -2,6 +2,7 @@
 //! approval's row is `tern_conversation_view::approvals` and the question
 //! banner `tern_conversation_view::question_banner`; which question shows and
 //! what was given for each is `tern_conversation::questions::Answering`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use super::*;
 

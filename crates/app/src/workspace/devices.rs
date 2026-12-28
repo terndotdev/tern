@@ -1,5 +1,6 @@
 //! The device tab and its setup: listing the server's devices, opening one
 //! for the thread on screen, and closing what the user opened.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 

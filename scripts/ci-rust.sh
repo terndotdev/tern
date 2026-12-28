@@ -3,7 +3,10 @@
 # Linux, macOS and Windows check them with the same commands (docs/ci.md,
 # "Jobs"):
 #
-#   clippy  clippy with -D warnings on every target of the crates
+#   clippy  clippy with -D warnings on every target of the crates, and when
+#           they include the app, once more with tern-state built as a module
+#           of the app, where rustc sees what nobody uses of it (docs/ci.md,
+#           "The app's second check")
 #   test    their tests, with cargo-nextest
 #   doc     their doc tests, which nextest does not run (give only crates
 #           that have a library: cargo refuses a list with none)
@@ -57,6 +60,13 @@ filter=()
 case "$check" in
 clippy)
 	cargo clippy "${crates[@]}" --all-targets --locked -- -D warnings
+	for crate in "${crates[@]}"; do
+		[[ "$crate" == tern || "$crate" == --workspace ]] || continue
+		# Only the app has default features, and with the same crates and
+		# targets it finds everything else built.
+		cargo clippy "${crates[@]}" --no-default-features --all-targets --locked -- -D warnings
+		break
+	done
 	;;
 test)
 	# A crate without tests is no failure: a change may select only such crates.

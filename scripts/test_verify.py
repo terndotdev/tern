@@ -23,11 +23,17 @@ spec = importlib.util.spec_from_loader("verify", loader)
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
 
-# protocol <- core <- app, and leaf alone.
+# protocol <- core <- app, state <- app, and leaf alone.
 CRATES = {
     "tern-protocol": {"folder": "crates/protocol", "lib": True, "uses": [], "tests_use": []},
     "tern-core": {"folder": "crates/core", "lib": True, "uses": ["tern-protocol"], "tests_use": []},
-    "tern": {"folder": "crates/app", "lib": False, "uses": ["tern-core"], "tests_use": []},
+    "tern-state": {"folder": "crates/state", "lib": True, "uses": [], "tests_use": []},
+    "tern": {
+        "folder": "crates/app",
+        "lib": False,
+        "uses": ["tern-core", "tern-state"],
+        "tests_use": [],
+    },
     "tern-leaf": {"folder": "crates/leaf", "lib": True, "uses": [], "tests_use": []},
 }
 
@@ -210,8 +216,33 @@ class Verify(unittest.TestCase):
             self.commands[-1][1:], ["check", "-p", "tern", "-p", "tern-core", "--locked"]
         )
 
+    def test_a_change_to_the_app_lints_it_with_the_state_as_its_module_too(self):
+        self.write("crates/app/src/a.rs", "")
+        self.assertEqual(verify.verify("main")["crates"], ["tern"])
+        _, first, second, tests = self.commands
+        self.assertEqual(first[1:4], ["clippy", "-p", "tern"])
+        self.assertNotIn("--no-default-features", first)
+        self.assertEqual(second[1:5], ["clippy", "-p", "tern", "--no-default-features"])
+        self.assertEqual(tests[1:5], ["nextest", "run", "-p", "tern"])
+
+    def test_a_change_to_the_state_is_one_to_the_app(self):
+        self.write("crates/state/src/a.rs", "pub fn b() {}\n")
+        report = verify.verify("main")
+        self.assertEqual(report["crates"], ["tern", "tern-state"])
+        self.assertEqual(
+            self.commands[2][1:7],
+            ["clippy", "-p", "tern", "-p", "tern-state", "--no-default-features"],
+        )
+        self.assertEqual(self.results(report), ["passed", "passed", "skipped"])
+
+    def test_a_second_check_that_fails_stops_the_tests(self):
+        self.write("crates/app/src/a.rs", "")
+        self.failing = "--no-default-features"
+        self.assertEqual(self.results(verify.verify("main")), ["failed", "skipped", "skipped"])
+
     def test_committed_staged_unstaged_untracked_and_deleted_files_all_count(self):
         self.write("crates/protocol/src/a.rs", "")
+        self.write("crates/state/src/a.rs", "")
         self.commit()
         self.write("crates/core/src/a.rs", "")
         self.git("add", "-A")

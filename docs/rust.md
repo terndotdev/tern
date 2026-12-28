@@ -17,13 +17,15 @@ The rules every Rust change in tern follows, for people and agents. `CLAUDE.md` 
 
 ## Do not hide a problem
 
-- Do not silence lints with `#[allow(...)]` or `#[expect(...)]`. The only exceptions are the documented `unsafe_code` allowance and the single-lint `#[expect(..., reason = "...")]` for a proven invariant above. Do not loosen lint or test settings, delete tests or mark them `#[ignore]`.
+- Do not silence lints with `#[allow(...)]` or `#[expect(...)]`. The only exceptions are the documented `unsafe_code` allowance, the single-lint `#[expect(..., reason = "...")]` for a proven invariant above, `clippy::disallowed_methods` in `crates/app` as [Window state](state.md#checks-and-migration) says, and a single-lint `#[allow(..., reason = "...")]` on a public item of `tern-state` when the lint fires in only one of [the app's two checks](ci.md#the-apps-second-check). Do not loosen lint or test settings, delete tests or mark them `#[ignore]`.
 - Do not delete or change existing features or a person's data unless the issue asks for it.
 
 ## What is enforced today
 
 - `[workspace.lints]` in `Cargo.toml` denies `unsafe_code` and `mod_module_files` and warns on `clippy::all`. Every crate takes it with `[lints] workspace = true`.
 - Every workspace target warns on `clippy::unwrap_used`, `clippy::expect_used` and `clippy::panic` through `[workspace.lints.clippy]`. The exemptions in `clippy.toml` apply in test bodies. Check helpers, binaries, examples, build scripts and code behind optional features too.
+- `crates/app/clippy.toml` bans the methods by which the window could update itself from inside its own update ([Window state](state.md#checks-and-migration)). Clippy reads the nearest `clippy.toml` alone, so that file repeats the root's settings: change both.
+- The app is linted a second time with `tern-state` as a module of its own, which reports what nobody uses of it ([CI](ci.md#the-apps-second-check)).
 
 ## Before you finish
 

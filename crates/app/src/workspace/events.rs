@@ -113,7 +113,7 @@ impl Workspace {
                 );
                 let changed = server.shell.apply(item);
                 if project_change {
-                    server.name_no_project(self.locale);
+                    server.name_no_project(self.state.locale());
                 }
                 if server.shell.synchronized {
                     static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
@@ -195,7 +195,7 @@ impl Workspace {
                 server.workflows.config(&config);
                 server.coordination.config(&config);
                 server.config = Some(config);
-                server.name_no_project(self.locale);
+                server.name_no_project(self.state.locale());
                 self.tell_of_workflows(from, cx);
                 self.tell_of_workers(from, cx);
                 self.sync_model_options(from);

@@ -185,13 +185,13 @@ Merging needs `check` and `codex-review`. `main` merges by squash only, through 
 scripts/verify                             # every change: formats, lints and tests what it affects
 HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ignored  # when the server changes: the tests that need Node
 ./scripts/check-colors.sh                  # when a view changes: colors come from the theme
-./scripts/check-layers.py                  # when a crate grows or its dependencies change
+./scripts/check-layers.py                  # when a crate grows, its dependencies change or the window's structs change
 ./scripts/check-schema.py                  # when a wire type changes: --write updates the schema
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes
 ./scripts/check-bridge.sh                  # when bridge/ changes
 ```
 
-`scripts/verify` compares the branch, with its uncommitted and untracked files, to where it left `origin/main`. It runs rustfmt on the changed files and clippy and the tests on the changed crates, with the tests on a scratch `HOME`, and checks the crates that use them when a `pub` item, a `lib.rs` or a `Cargo.toml` changed. Then it lists what it left to CI. It runs the tests with `cargo-nextest` when that is installed (`cargo install cargo-nextest --locked`), as CI does, and with `cargo test` otherwise. `--json` prints the report as JSON.
+`scripts/verify` compares the branch, with its uncommitted and untracked files, to where it left `origin/main`. It runs rustfmt on the changed files and clippy and the tests on the changed crates, with the tests on a scratch `HOME` and [a second clippy on the app](docs/ci.md#the-apps-second-check), and checks the crates that use them when a `pub` item, a `lib.rs` or a `Cargo.toml` changed. Then it lists what it left to CI. It runs the tests with `cargo-nextest` when that is installed (`cargo install cargo-nextest --locked`), as CI does, and with `cargo test` otherwise. `--json` prints the report as JSON.
 
 `--workspace` runs are CI's job ([docs/ci.md](docs/ci.md)): do not repeat them locally. In Claude Code, a hook (`.claude/settings.json`) denies them, along with `cargo clean` and a `RUSTFLAGS` or `CARGO_PROFILE_` variable set in front of a command, which rebuild everything. When one is really needed, put `TERN_FULL=1` in front of the command.
 

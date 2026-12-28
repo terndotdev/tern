@@ -9,6 +9,11 @@ mod l10n;
 mod perf;
 mod prefs;
 mod settings_page;
+// The app's second check builds tern-state as a module of the app, where rustc
+// sees what nobody uses of it (docs/ci.md, "The app's second check").
+#[cfg(not(feature = "split"))]
+#[path = "../../state/src/lib.rs"]
+mod state;
 mod thread_view;
 mod tooltips;
 mod window_state;
@@ -25,6 +30,8 @@ use tern_preview::links::OpenLinksWith;
 use tern_search_view::text::t as search_text;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_sidebar_view::text::t as sidebar_text;
+#[cfg(feature = "split")]
+use tern_state as state;
 use tern_terminal_view::ToggleTerminal;
 use tern_ui::text;
 
@@ -504,6 +511,10 @@ fn open_settings(cx: &mut App) {
         return;
     };
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| workspace.open_settings(window, cx))
     });
@@ -519,6 +530,10 @@ fn open_scheduled_tasks(new: bool, cx: &mut App) {
         return;
     };
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.open_scheduled_tasks(new, window, cx)
@@ -539,6 +554,10 @@ fn find_without_workspace_focus(cx: &mut App) {
         return;
     }
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         if window
             .context_stack()
@@ -570,6 +589,10 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
     }
     cx.activate(true);
     if let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a click on a notification comes outside every update"
+        )]
         let _ = window.update(cx, |_, window, _| click.activate(window));
     }
     if !open_before_focus {
@@ -585,6 +608,10 @@ fn open_toast(key: &str, cx: &mut App) {
         return;
     };
     let workspace = workspace.clone();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         let _ = workspace.update(cx, |workspace, cx| workspace.open_toast(key, window, cx));
     });
@@ -760,6 +787,10 @@ fn main() -> std::process::ExitCode {
             };
             cx.set_global(MainWindow(main_window));
             if let Some(taken) = taken {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the window has opened, and nothing updates it yet"
+                )]
                 let _ = main_window.update(cx, |_, window, cx| {
                     backup::show_taken_in(taken, window, cx);
                 });

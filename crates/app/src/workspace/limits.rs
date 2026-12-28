@@ -1,6 +1,7 @@
 //! The providers' usage limits: reading them again, at a reset and when
 //! the user asks, and the thread panel's limits section, which
 //! [`tern_providers_view::limits`] draws over the workspace's state.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 use std::time::Duration;

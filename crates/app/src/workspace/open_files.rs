@@ -3,6 +3,7 @@
 //! file panel, from this Mac or from the server as
 //! `tern_conversation::file_open` chooses, and the short notice a file that
 //! could not open leaves.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::path::PathBuf;
 use std::rc::Rc;

@@ -1,0 +1,13 @@
+# Clippy reads the nearest clippy.toml alone, so this repeats the one at the root.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+
+# The window must not update itself from inside its own update, which panics only
+# once that line runs (docs/state.md, "Checks and migration").
+disallowed-methods = [
+    { path = "gpui::Context::entity", reason = "updating the window with it from its own update panics; what the window is asked goes in by `Sends`" },
+    { path = "gpui::Context::weak_entity", reason = "updating the window with it from its own update panics; what the window is asked goes in by `Sends`" },
+    { path = "gpui::AnyWindowHandle::update", reason = "it fails, and what it was to do is lost, while the window is under update" },
+    { path = "gpui::WindowHandle::update", reason = "it fails, and what it was to do is lost, while the window is under update" },
+]

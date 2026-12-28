@@ -24,7 +24,6 @@ use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command, is_settled};
 use tern_git::changes::Scope;
-use tern_l10n::Locale;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_notifications::Notifier;
 use tern_notifications::present::DismissToasts;
@@ -59,6 +58,7 @@ use tern_sidebar_view::tabs::Tab;
 use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::state::{Input, State};
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
     column_width, in_lane,
@@ -239,6 +239,9 @@ static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
     std::sync::LazyLock::new(Default::default);
 
 pub struct Workspace {
+    /// What the window knows, which takes over the fields below step by step
+    /// (docs/state.md).
+    state: State,
     /// Every server tern follows. The active one is the one the window works
     /// on: the thread on screen, the pickers and the shortcuts are its.
     servers: Servers<Server>,
@@ -494,8 +497,6 @@ pub struct Workspace {
     _thread_view_follows: Subscription,
     /// Desktop delivery can finish after the shell update drew the sidebar.
     _unseen_changes: Subscription,
-    /// The language drawn last, to see when the setting changes it.
-    locale: Locale,
     _language_changes: Subscription,
     /// Whether the window is the one the user works in, where they see
     /// for themselves what notifications would say.
@@ -514,6 +515,7 @@ impl Workspace {
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
         // The composer shows the mode and model controls, which the
         // workspace keeps.
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let catalog_workspace = workspace.clone();
         thread_view.update(cx, |view, _| {
@@ -579,6 +581,7 @@ impl Workspace {
             view.set_side_pane();
             view
         });
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let (side_catalog_workspace, side_controls_workspace) =
             (cx.weak_entity(), cx.weak_entity());
         side_view.update(cx, |view, _| {
@@ -662,6 +665,7 @@ impl Workspace {
             }
         });
         let mut this = Self {
+            state: State::new(locale),
             connect_form,
             node_lock: None,
             servers: Servers::default(),
@@ -818,7 +822,6 @@ impl Workspace {
             _thread_view_changes: thread_view_changes,
             _thread_view_follows: thread_view_follows,
             _unseen_changes: unseen_changes,
-            locale,
             _language_changes: language_changes,
             window_active: window.is_window_active(),
             _window_activation: window_activation,
@@ -1025,10 +1028,10 @@ impl Workspace {
     /// Redraws in the language the setting names, when it changed.
     fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let locale = text::locale(cx);
-        if locale == self.locale {
+        if locale == self.state.locale() {
             return;
         }
-        self.locale = locale;
+        self.state.apply(Input::Language(locale));
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
         for key in keys {
             if let Some(server) = self.servers.get_mut(&key) {
@@ -1118,7 +1121,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<ServerKey> {
         let Ok((backend, mut events)) = started else {
-            self.connection_error(l10n::strings(self.locale).backend_failed.into());
+            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into());
             cx.notify();
             return None;
         };

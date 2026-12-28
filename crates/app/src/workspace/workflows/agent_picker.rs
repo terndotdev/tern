@@ -1,6 +1,7 @@
 //! The composer's model picker over the agent of a workflow's step, which the
 //! Workflows page has beside that step. It offers what a thread can run on, and
 //! what is picked stays on the page until the user applies it.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_providers_view::model_picker::{ModelPicker, ModelPickerHost, ModelPickerState};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};

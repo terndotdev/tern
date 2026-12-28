@@ -96,8 +96,8 @@ jobs:
     if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     steps:
-      # The base commit too, which check-layers.py compares its size list with
-      # and check-schema.py the wire types.
+      # The base commit too, which check-layers.py compares its lists with and
+      # check-schema.py the wire types.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 2

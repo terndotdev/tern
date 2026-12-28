@@ -12,6 +12,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use serde_json::json;
 use tern_core::RpcError;
+use tern_l10n::Locale;
 use tern_protocol::project::{ENSURE_SCRATCH, EnsureScratchResult};
 use tern_protocol::shell::ProjectShell;
 use tern_sidebar::no_project;

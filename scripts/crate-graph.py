@@ -42,6 +42,8 @@ FEATURE_ORDER = [
     "search",
     "sidebar",
 ]
+# The app, whose edges are left out.
+APP = "tern"
 CORE_ORDER = ["tern-backend", "tern-core", "tern-command-output"]
 FOUNDATION_ORDER = ["tern-protocol", "tern-process-memory", "tern-l10n", "tern-ui"]
 PART_ROW = {"view": 0, "interface": 1, "logic": 2}
@@ -86,7 +88,7 @@ def edges(packages, tags):
     drawn = []
     for source, target in sorted(normal | (dev - normal)):
         a, b = tags[source], tags[target]
-        if a["layer"] == "app" or a.get("tier") == "app" or target in ("tern-protocol", "tern-l10n"):
+        if source == APP or a.get("tier") == "app" or target in ("tern-protocol", "tern-l10n"):
             continue
         if a["layer"] == "feature" and target == "tern-core":
             continue
@@ -207,11 +209,10 @@ def svg(packages):
                     f'font-size="12" fill="{stroke}">{part}</text>'
                 )
 
-    app = next(n for n, t in tags.items() if t["layer"] == "app")
-    ax, ay = boxes[app]
+    ax, ay = boxes[APP]
     out.append(
         f'<text x="{ax + BOX_W + 16}" y="{ay + BOX_H / 2 + 4}" font-size="12" fill="{TEXT}">'
-        "uses every crate below but the server</text>"
+        "uses tern-state and every crate below but the server</text>"
     )
     for name, tag in tags.items():
         if tag.get("tier") == "app":
