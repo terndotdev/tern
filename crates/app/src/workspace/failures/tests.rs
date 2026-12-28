@@ -290,8 +290,8 @@ const COVERS: [Cover; 6] = [
     ),
     (
         "the workflows",
-        |this, window, cx| this.open_page(Page::Workflows, window, cx),
-        |this, window, cx| this.go_back(window, cx),
+        |this, window, cx| this.toggle_workflows(window, cx),
+        |this, window, cx| this.toggle_workflows(window, cx),
     ),
     (
         "the settings",

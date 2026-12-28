@@ -53,7 +53,6 @@ use tern_sidebar::visits::{Visit, VisitTracker};
 use tern_sidebar::{ShellSidebar as _, pin_order, search};
 use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
-use tern_sidebar_view::tabs::Tab;
 
 use crate::l10n::{self, t};
 use crate::prefs;
@@ -1234,6 +1233,7 @@ impl Workspace {
         // The Workflows page goes on to the next server's runs, and tern does
         // not remember which was open on each.
         self.leave_workflows();
+        self.take_workflows_list();
         self.error = None;
         self.message_search = None;
         self._search_wait = None;
@@ -1351,7 +1351,6 @@ impl Workspace {
     /// Moves focus to the sidebar's thread search.
     fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_hidden = false;
-        self.show_sidebar_tab(Tab::Threads);
         self.leave_page();
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();

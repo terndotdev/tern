@@ -72,7 +72,6 @@ impl Workspace {
             page.update(cx, |page, cx| page.leave(cx));
             self.settings = None;
         }
-        self.show_sidebar_tab(Tab::Threads);
         self.dragged_sidebar_width = None;
         self.open_picker = None;
         self.focus_before_picker = None;

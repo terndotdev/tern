@@ -118,7 +118,7 @@ const LEAVES: [Leave; 9] = [
         this.open_page(Page::Issues, window, cx)
     }),
     ("behind the workflows", true, |this, _, window, cx| {
-        this.open_page(Page::Workflows, window, cx)
+        this.toggle_workflows(window, cx)
     }),
     ("behind the settings", true, |this, _, window, cx| {
         this.open_settings(window, cx)

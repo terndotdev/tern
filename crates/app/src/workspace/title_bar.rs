@@ -32,6 +32,11 @@ impl Workspace {
             sidebar: top_bar::Sidebar {
                 width: (!self.sidebar_hidden).then(|| px(self.sidebar_width(window, cx))),
                 toggle: sidebar_text(cx).toggle_sidebar,
+                // They are over the sidebar, and go with it.
+                tabs: match self.sidebar_hidden {
+                    true => None,
+                    false => self.render_sidebar_tabs(cx),
+                },
             },
             place: self.title_bar_place(cx),
             panel: self.title_bar_panel(tabs_width, cx),

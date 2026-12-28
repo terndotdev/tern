@@ -1,12 +1,12 @@
-//! The tabs over the sidebar's list, on a server that runs workflows: its
-//! threads, and its workflow runs. The Workflows tab says how many runs need
-//! the user and how many are under way, whichever tab is on.
+//! The two buttons over the sidebar, in the window's top bar, that go between the
+//! threads and the workflows on a server that runs these. That of the workflows
+//! has a dot while runs go on, whichever of the two is on.
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_ui::live_tooltip::LiveTooltip as _;
-use tern_ui::look::Spinner;
+use tern_ui::look::{self, Lucide};
 
 use crate::text::{Text, t};
 
@@ -19,18 +19,6 @@ pub enum Tab {
     #[default]
     Threads,
     Workflows,
-}
-
-/// The most runs a tab counts. What a screen reader says and the tooltip have
-/// the exact number, as the headings over the runs do.
-const MOST: usize = 99;
-
-/// `count` as a tab shows it, so that the label beside it always has room.
-fn shown(count: usize) -> String {
-    match count {
-        0..=MOST => count.to_string(),
-        _ => format!("{MOST}+"),
-    }
 }
 
 /// How many workflow runs go on.
@@ -72,9 +60,9 @@ fn spoken(label: &str, words: Option<&str>) -> String {
     }
 }
 
-/// The tabs, with `current` on. A press on one calls `show`, unless they are
-/// `locked`.
-pub(crate) fn tabs(
+/// The buttons, with that of `current` on. A press on one calls `show`, unless
+/// they are `locked`.
+pub fn tabs(
     current: Tab,
     live: Live,
     locked: bool,
@@ -82,108 +70,60 @@ pub(crate) fn tabs(
     cx: &App,
 ) -> Stateful<Div> {
     let text = t(cx);
+    let theme = cx.theme();
     let tabs = [Tab::Threads, Tab::Workflows].map(|value| {
-        let (selector, label) = match value {
-            Tab::Threads => ("sidebar-tab-threads", text.threads),
-            Tab::Workflows => ("sidebar-tab-workflows", text.workflows),
+        let (selector, label, icon) = match value {
+            Tab::Threads => ("sidebar-tab-threads", text.threads, Lucide::MessagesSquare),
+            Tab::Workflows => ("sidebar-tab-workflows", text.workflows, Lucide::Workflow),
         };
         let (chosen, show) = (value == current, show.clone());
         let live = (value == Tab::Workflows).then_some(live);
         let words = live.and_then(|live| live.words(text));
-        let theme = cx.theme();
-        let (muted, foreground, ring) = (
-            theme.muted_foreground,
-            theme.sidebar_accent_foreground,
-            theme.ring,
-        );
-        h_flex()
+        let said = spoken(label, words.as_deref());
+        let (muted, foreground, ring) = (theme.muted_foreground, theme.foreground, theme.ring);
+        let mark = live.and_then(|live| live.color(cx)).map(|color| {
+            div()
+                .debug_selector(|| "sidebar-runs-mark".into())
+                .absolute()
+                .top(px(1.))
+                .right(px(2.))
+                .size_1p5()
+                .rounded_full()
+                .bg(color)
+        });
+        let tab = h_flex()
             .id(selector)
             .debug_selector(|| selector.into())
             .role(Role::Tab)
-            .aria_label(spoken(label, words.as_deref()))
+            .aria_label(said.clone())
             .aria_selected(chosen)
             .when(!locked, |tab| {
                 tab.tab_index(0)
+                    .cursor_pointer()
                     .on_click(move |_, window, cx| show(value, window, cx))
             })
-            // One with marks takes the room it needs from the other.
-            .flex_auto()
-            .min_w_0()
+            .relative()
+            .flex_none()
             .h_6()
-            .px_1()
-            .gap_1p5()
+            .w(px(28.))
             .justify_center()
-            .rounded_sm()
-            .border_1()
-            .border_color(transparent_black())
+            .when(!chosen, |tab| tab.text_color(muted));
+        let hover = move |style: StyleRefinement| style.text_color(foreground);
+        look::picked_with_hover(tab, chosen, hover, cx)
             .focus_visible(move |style| style.border_color(ring))
-            .text_xs()
-            .cursor_pointer()
-            .map(|tab| match chosen {
-                true => tab
-                    .bg(theme.sidebar_accent)
-                    .font_medium()
-                    .text_color(foreground),
-                false => tab
-                    .text_color(muted)
-                    .hover(move |style| style.text_color(foreground)),
-            })
-            .child(
-                div()
-                    .debug_selector(move || format!("{selector}-label"))
-                    .min_w_0()
-                    .truncate()
-                    .child(label),
-            )
-            .children(live.map(|live| marks(live, cx)))
-            .when_some(words, |tab, words| tab.live_tooltip(words))
+            .child(Icon::new(icon).size_3p5())
+            .children(mark)
+            .live_tooltip(said)
     });
-    let theme = cx.theme();
     h_flex()
         .id("sidebar-tabs")
         .role(Role::TabList)
         .aria_label(text.sidebar_tabs)
-        .w_full()
+        .flex_none()
         .p_0p5()
         .gap_0p5()
         .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.sidebar_border)
+        .bg(theme.tab_bar_segmented)
+        .when(locked, |tabs| tabs.opacity(0.5))
         .children(tabs)
-}
-
-/// A dot and how many runs need the user, a spinner and how many are under
-/// way, each while there are any.
-fn marks(live: Live, cx: &App) -> Div {
-    let theme = cx.theme();
-    let mark = |selector: &'static str, mark: AnyElement, count: usize, color: Hsla| {
-        h_flex()
-            .debug_selector(move || selector.into())
-            .gap_1()
-            .font_medium()
-            .text_color(color)
-            .child(mark)
-            .child(shown(count))
-    };
-    h_flex()
-        .flex_none()
-        .gap_1p5()
-        .when(live.needs_review > 0, |marks| {
-            let dot = div().size_1p5().rounded_full().bg(theme.warning);
-            marks.child(mark(
-                "sidebar-runs-need-review",
-                dot.into_any_element(),
-                live.needs_review,
-                theme.warning,
-            ))
-        })
-        .when(live.running > 0, |marks| {
-            let spinner = Spinner::new().xsmall().color(theme.info);
-            marks.child(mark(
-                "sidebar-runs-running",
-                spinner.into_any_element(),
-                live.running,
-                theme.info,
-            ))
-        })
 }
