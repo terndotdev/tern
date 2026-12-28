@@ -1,6 +1,7 @@
 //! Asks before a pick moves a thread to another Google account or Codex home,
 //! as [`tern_providers::account_switch`] decides it, with the dialog of
 //! [`tern_providers_view::account_switch`].
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 

@@ -1,5 +1,6 @@
 //! Opening and renaming what is selected from the keyboard: the thread in the
 //! sidebar, or the workflow run that is open.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled_view::workflows as workflows_view;

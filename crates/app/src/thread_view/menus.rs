@@ -2,6 +2,7 @@
 //! `tern_conversation_view::message_menu` builds. A command step's menu is
 //! drawn with its step, in `tern_conversation_view::steps`, and the
 //! composer's with its text, in `tern_composer_view::field`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use gpui_kit::component::menu::PopupMenu;
 use tern_conversation::file_links::LinkItem;

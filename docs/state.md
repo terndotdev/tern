@@ -101,7 +101,9 @@ The conversation, composer and settings sections follow the same rules. `Layers`
 
 ## Checks and migration
 
-The app builds in its shipping configuration and with `--no-default-features`, which compiles the state as a private app module. The second check catches public methods nobody calls and inputs nobody sends. The app's Clippy rules restrict `Context::entity`, `Context::weak_entity`, `AnyWindowHandle::update` and `WindowHandle::update` to prevent a window update from re-entering itself.
+The app is linted in its shipping configuration and with `--no-default-features`, which compiles the state as a private app module. The [second check](ci.md#the-apps-second-check) catches public methods nobody calls and inputs nobody sends.
+
+`crates/app/clippy.toml` bans `Context::entity`, `Context::weak_entity`, `AnyWindowHandle::update` and `WindowHandle::update` to prevent a window update from re-entering itself. Code that has not moved yet says so with `#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]` at the top of its file. Once a file no longer calls them, the build fails until that line goes. A file with modules of its own puts `#[expect]` on the statement instead, since the line at its top would let those modules off too. Code that runs outside every update gives that as the reason.
 
 Name every case in `route` and `apply`. Take apart `Followed`, `Open`, `Shown`, `Wakes` and view values by name. Avoid `_ =>`, `..` and `field: _`. Explain intentional no-ops in a comment. The compiler catches a missing choice. Review and tests still check lifetimes, routing, ordering, hidden mutation, global reads and cycles between views.
 

@@ -515,6 +515,7 @@ impl Workspace {
         let thread_view = cx.new(|cx| ThreadView::new(window, cx));
         // The composer shows the mode and model controls, which the
         // workspace keeps.
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let catalog_workspace = workspace.clone();
         thread_view.update(cx, |view, _| {
@@ -580,6 +581,7 @@ impl Workspace {
             view.set_side_pane();
             view
         });
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let (side_catalog_workspace, side_controls_workspace) =
             (cx.weak_entity(), cx.weak_entity());
         side_view.update(cx, |view, _| {

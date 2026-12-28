@@ -511,6 +511,10 @@ fn open_settings(cx: &mut App) {
         return;
     };
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| workspace.open_settings(window, cx))
     });
@@ -526,6 +530,10 @@ fn open_scheduled_tasks(new: bool, cx: &mut App) {
         return;
     };
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         workspace.update(cx, |workspace, cx| {
             workspace.open_scheduled_tasks(new, window, cx)
@@ -546,6 +554,10 @@ fn find_without_workspace_focus(cx: &mut App) {
         return;
     }
     let (window, workspace) = (*window, workspace.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         if window
             .context_stack()
@@ -577,6 +589,10 @@ fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
     }
     cx.activate(true);
     if let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a click on a notification comes outside every update"
+        )]
         let _ = window.update(cx, |_, window, _| click.activate(window));
     }
     if !open_before_focus {
@@ -592,6 +608,10 @@ fn open_toast(key: &str, cx: &mut App) {
         return;
     };
     let workspace = workspace.clone();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "deferred until the window's own update is over"
+    )]
     let _ = window.update(cx, |_, window, cx| {
         let _ = workspace.update(cx, |workspace, cx| workspace.open_toast(key, window, cx));
     });
@@ -767,6 +787,10 @@ fn main() -> std::process::ExitCode {
             };
             cx.set_global(MainWindow(main_window));
             if let Some(taken) = taken {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the window has opened, and nothing updates it yet"
+                )]
                 let _ = main_window.update(cx, |_, window, cx| {
                     backup::show_taken_in(taken, window, cx);
                 });

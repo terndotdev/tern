@@ -4,6 +4,7 @@
 //! upstream's `fileSaveSessions` keeps a session open until its flush
 //! settles. This sends its reads and writes to the server that read the
 //! file, runs its timers and tells the open panels.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 use std::time::{Duration, Instant};

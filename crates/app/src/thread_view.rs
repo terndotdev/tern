@@ -816,6 +816,7 @@ impl Render for ThreadView {
                 blank::blank(blank, offer, cx)
             }
             None => {
+                #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);
                 conversation::body(self, width, self.card_room, painter, cx)

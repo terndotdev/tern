@@ -1,6 +1,7 @@
 //! The thread's pull request: its tab in the panel, its mark in the title
 //! bar, copying its number, and opening a new thread on a pull request
 //! checked out.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::branches::{Choice, Workspace as Place};

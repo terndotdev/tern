@@ -2,6 +2,7 @@
 //! sent, while the user is asked to install it. Which wait, go or go back is
 //! [`tern_providers::claude_sdk`]'s; this holds what a conversation sends,
 //! asks, and sends it or gives it back with the reason.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_protocol::command::{LaunchThread, started_subagent_message, started_subagent_thread};
 

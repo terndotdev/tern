@@ -5,6 +5,7 @@
 //! folder, which it reaches only while the server runs on this Mac. The tab
 //! itself is `tern_git_view::stash_list`, which reads the stashes and asks
 //! for commands through its `Host`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::path::PathBuf;
 

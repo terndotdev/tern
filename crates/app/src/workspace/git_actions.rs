@@ -1,6 +1,7 @@
 //! Committing the thread's work, pushing it and opening a pull request, from
 //! a row of the thread panel's Git section, as upstream's Git actions
 //! control does. `tern_git_view::thread_panel` draws the row.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_git::git_actions::{self, Failed, Reason, Request, Runs};
 use tern_git::status_reads::GitReads;

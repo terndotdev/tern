@@ -1,6 +1,7 @@
 //! Tells the user of what a server's threads, its coordinators' workers and its
 //! workflow runs came to: which alert is about what, where the user is as it
 //! bears on it, and what a click on one opens (`docs/notifications.md`).
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_notifications::present::Focus;
 use tern_notifications::workflows::News;

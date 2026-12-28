@@ -2,6 +2,7 @@
 //! of the window's threads asks; the tab of the thread's own panel does it, in
 //! front of the user when that thread is on screen. A thread that is not stays
 //! off it: its tab opens in its panel, and shows once the user goes there.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::time::{Duration, Instant};
 

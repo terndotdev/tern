@@ -2,6 +2,7 @@
 //! thread's run: when it shows, the timer that redraws it when its reset or
 //! resume time comes, and sending what its buttons make. The notice itself
 //! is `tern_conversation_view::limit_banner`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use jiff::Timestamp;
 use tern_conversation::limit_recovery;

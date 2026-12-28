@@ -1,6 +1,7 @@
 //! What the command palette lists and does, and the file picker's folder:
 //! the workspace is the palette's host. The pickers themselves are in
 //! `tern_search_view::palette`.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_backend::Backend;
 use tern_conversation::file_links::OpenHtmlWith;

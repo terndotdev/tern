@@ -1,4 +1,5 @@
 //! Rewinding the thread to before one of its messages.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use super::*;
 use tern_conversation::rewind;

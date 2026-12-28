@@ -1,5 +1,6 @@
 //! The archive, which `tern-sidebar-view` draws in place of the conversation,
 //! over the workspace's active server and its projects.
+#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 
