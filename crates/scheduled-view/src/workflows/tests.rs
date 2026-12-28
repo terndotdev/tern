@@ -1,5 +1,6 @@
 //! The page under the pointer and the keyboard, on fake runs.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -32,6 +33,7 @@ use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
 
 mod agents;
 mod coordination;
+mod edits;
 mod fan_out;
 mod first_frame;
 mod flow;
@@ -62,6 +64,9 @@ pub(super) struct Fake {
     /// What a form sent, and why the next one fails.
     carried_out: Vec<Command>,
     fails: Option<Failure>,
+    /// The runs the user muted, and the threads that go with one they deleted.
+    muted: HashSet<WorkflowRunId>,
+    pub(super) dropped: Vec<ThreadId>,
 }
 
 impl Fake {
@@ -84,6 +89,8 @@ impl Fake {
             sent: Vec::new(),
             carried_out: Vec::new(),
             fails: None,
+            muted: HashSet::new(),
+            dropped: Vec::new(),
         }
     }
 
@@ -206,6 +213,35 @@ impl Host for FakeHost {
 
     fn cancel(&self, run: &WorkflowRunId, cx: &mut App) {
         self.update(cx, |fake| fake.send(|workflows| workflows.cancel(run)));
+    }
+
+    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
+        self.update(cx, |fake| fake.send(|workflows| workflows.pin(run, pinned)));
+    }
+
+    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.send(|workflows| workflows.rename(run, title))
+        });
+    }
+
+    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
+        self.update(cx, |fake| {
+            fake.dropped = threads;
+            fake.send(|workflows| workflows.delete(run));
+        });
+    }
+
+    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
+        self.0.read(cx).muted.contains(run)
+    }
+
+    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App) {
+        self.update(cx, |fake| {
+            if !fake.muted.remove(run) {
+                fake.muted.insert(run.clone());
+            }
+        });
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {
@@ -405,7 +441,11 @@ impl<'a> Shown<'a> {
             "providers": [],
             "environment": {
                 "environmentId": "there",
-                "capabilities": {"workflows": true, "workflowDefinitions": true},
+                "capabilities": {
+                    "workflows": true,
+                    "workflowDefinitions": true,
+                    "workflowRunEditing": true,
+                },
             },
         });
         let mut other = testing::shaped_workflows(now);

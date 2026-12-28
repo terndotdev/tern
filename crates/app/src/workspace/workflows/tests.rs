@@ -2,10 +2,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
-use tern_backend::{Backend, Event, WorkflowEvent};
+use tern_backend::{Backend, Event, Recorded, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_core::Shell;
 use tern_l10n::Locale;
+use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::testing::{workflow_run, workflow_runs};
@@ -347,6 +348,37 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
     });
     assert_eq!(told(cx), (3, 0));
+}
+
+#[test]
+fn the_page_leaves_a_run_that_was_deleted_and_the_picked_threads_go() {
+    run("deleted_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn deleted_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    let (backend, mut requests) = Backend::record_requests();
+    let home = ServerKey(SERVER.into());
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.servers.get_mut(&home).unwrap().backend = backend;
+            this.open_workflow_run(WorkflowRunId("run-2".into()), window, cx);
+            // Another one went, which leaves this where it is.
+            let threads = vec![ThreadId("b".into())];
+            this.workflow_run_deleted(&home, &WorkflowRunId("run-4".into()), threads);
+            assert_eq!(open_at(this, SERVER), Some(("run-2".into(), None)));
+            this.workflow_run_deleted(&home, &WorkflowRunId("run-2".into()), Vec::new());
+            assert_eq!(open_at(this, SERVER), None);
+            assert_eq!(this.shown(), Shown::Workflows);
+        });
+    });
+    let sent = requests().into_iter().filter_map(|request| match request {
+        Recorded::Dispatch(Command::ThreadDelete { thread_id, .. }) => Some(thread_id.0),
+        _ => None,
+    });
+    assert_eq!(sent.collect::<Vec<_>>(), ["b"]);
 }
 
 /// Whether the menu bar and the palette open the page.

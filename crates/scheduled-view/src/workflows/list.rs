@@ -17,7 +17,9 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use super::menus::{self, Press};
 use super::rows::Place;
 use super::text::t;
-use super::{Host, LIST_WIDTH, WorkflowsPage, coordination, marks, names, tabs, workflow_title};
+use super::{
+    Host, LIST_WIDTH, WorkflowsPage, coordination, edits, marks, names, tabs, workflow_title,
+};
 
 const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
 
@@ -299,6 +301,7 @@ pub(super) struct Row {
     pub id: String,
     pub icon: AnyElement,
     pub title: String,
+    pub pinned: bool,
     pub ago: Option<String>,
     pub state: (&'static str, Hsla),
     /// What it is at.
@@ -317,7 +320,12 @@ impl Row {
         let ring = theme.ring;
         let (word, color) = self.state;
         let beside = self.waiting.as_ref().unwrap_or(&self.at);
+        let pinned = self.pinned.then(|| edits::text::t(cx).pinned);
         let label = format!("{}. {word}. {beside}", self.title);
+        let label = match pinned {
+            Some(pinned) => format!("{label}. {pinned}"),
+            None => label,
+        };
         let selector = self.id.clone();
         let row = v_flex()
             .id(SharedString::from(self.id))
@@ -346,6 +354,7 @@ impl Row {
                             .text_sm()
                             .child(self.title),
                     )
+                    .children(pinned.map(|_| edits::pin(cx)))
                     .children(self.ago.map(|ago| {
                         div()
                             .flex_none()
@@ -414,6 +423,7 @@ fn run_row(workflows: &Workflows, listed: &Listed, cx: &App) -> Row {
         id: format!("workflow-run-{}", run.run_id),
         icon: marks::run_icon(state, cx),
         title: names.title(run).to_owned(),
+        pinned: run.pinned_at.is_some(),
         ago: text.ago(&run.updated_at),
         state: ((text.state)(state), marks::run_color(state, cx)),
         at,

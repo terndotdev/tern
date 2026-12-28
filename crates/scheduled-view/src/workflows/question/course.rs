@@ -20,6 +20,7 @@ use tern_ui::look::{self, Lucide};
 use super::Decisions;
 use super::card::{aside, tinted};
 use super::text::t;
+use crate::workflows::edits::text::t as edits;
 use crate::workflows::library::text::t as library;
 use crate::workflows::stops::Stops;
 use crate::workflows::text::t as page;
@@ -193,8 +194,10 @@ fn said_of(sent: &Sent, refused: Option<&str>, cx: &App) -> Option<(&'static str
 /// screen. `None` for what no menu has, which the page tells of when it shows.
 pub fn failure_note(sent: &Sent, server: Option<&str>, cx: &App) -> Option<Notification> {
     let failure = sent.failure()?;
+    let gone = failure.is_not_found().then_some(edits(cx).gone);
     let refused = match sent.command() {
-        Command::Pause(_) | Command::Resume(_) | Command::Cancel(_) => None,
+        Command::Pause(_) | Command::Resume(_) | Command::Cancel(_) => gone,
+        Command::Pin(_) | Command::Rename(_) | Command::Delete(_) => gone,
         Command::SwitchTrigger(_) | Command::DeleteTrigger(_) => None,
         Command::RemoveDefinition(_) => library(cx).refused(failure),
         _ => return None,
@@ -256,7 +259,11 @@ fn listed(steps: &[&WorkflowStep], names: Names) -> Option<String> {
 }
 
 /// Whether one of the commands on `run` that `which` picks is on its way.
-fn is_sent(workflows: &Workflows, run: &WorkflowRunId, which: impl Fn(&Command) -> bool) -> bool {
+pub(in crate::workflows) fn is_sent(
+    workflows: &Workflows,
+    run: &WorkflowRunId,
+    which: impl Fn(&Command) -> bool,
+) -> bool {
     workflows
         .commands_on(run)
         .any(|sent| sent.failure().is_none() && which(sent.command()))

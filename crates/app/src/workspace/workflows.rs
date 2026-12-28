@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use tern_notifications_view::mutes;
 use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
@@ -15,9 +16,10 @@ use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::{self, Coordination};
 use tern_scheduled::workflows::launch::{Startable, Unready};
+use tern_scheduled::workflows::older::OlderPage;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
-use tern_scheduled::workflows::state::{CommandId, Workflows};
+use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, names, server};
 use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, failure_note};
 use tern_scheduled_view::{step_bar, thread_panel};
@@ -228,10 +230,28 @@ impl Workspace {
         let Some(key) = self.servers.active_key().cloned() else {
             return;
         };
-        let Some(server) = self.servers.get_mut(&key) else {
-            return;
-        };
-        let Some(page) = server::load_older(&mut server.workflows, &server.backend) else {
+        if let Some(server) = self.servers.get_mut(&key) {
+            let page = server::load_older(&mut server.workflows, &server.backend);
+            self.take_older_workflow_runs(key, page, cx);
+        }
+    }
+
+    /// Asks the server at `key` again for what a person made of the runs that
+    /// ended, as it sent its runs (`server::recheck`).
+    pub(super) fn recheck_workflows(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        if let Some(server) = self.servers.get_mut(key) {
+            let page = server::recheck(&mut server.workflows, &server.backend);
+            self.take_older_workflow_runs(key.clone(), page, cx);
+        }
+    }
+
+    fn take_older_workflow_runs(
+        &mut self,
+        key: ServerKey,
+        page: Option<impl Future<Output = OlderPage> + 'static>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = page else {
             return;
         };
         cx.spawn(async move |this, cx| {
@@ -260,6 +280,17 @@ impl Workspace {
         decide: impl FnOnce(&mut Workflows) -> Option<Command>,
         cx: &mut Context<Self>,
     ) {
+        self.send_workflow_command_then(decide, |_, _, _| {}, cx);
+    }
+
+    /// As [`Self::send_workflow_command`], and goes on with `then` on its server
+    /// once it is done.
+    fn send_workflow_command_then(
+        &mut self,
+        decide: impl FnOnce(&mut Workflows) -> Option<Command>,
+        then: impl FnOnce(&mut Self, &ServerKey, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let Some(key) = self.servers.active_key().cloned() else {
             return;
         };
@@ -282,7 +313,10 @@ impl Workspace {
             // The window can have closed meanwhile.
             let _ = this.update(cx, |this, cx| {
                 if let Some(server) = this.servers.get_mut(&key) {
-                    server.workflows.finish(answer);
+                    let done = server.workflows.finish(answer);
+                    if done.is_some() {
+                        then(this, &key, cx);
+                    }
                     this.say_workflow_failure(&key, &sent, cx);
                     this.tell_of_workflows(&key, cx);
                     this.draw_workflows(cx);
@@ -292,6 +326,46 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Deletes `run` of the active server, and `threads` of its steps once it is
+    /// gone. The page leaves it.
+    fn delete_workflow_run(
+        &mut self,
+        run: WorkflowRunId,
+        threads: Vec<ThreadId>,
+        cx: &mut Context<Self>,
+    ) {
+        let deleted = run.clone();
+        let then = move |this: &mut Self, key: &ServerKey, _: &mut Context<Self>| {
+            this.workflow_run_deleted(key, &deleted, threads)
+        };
+        self.send_workflow_command_then(|workflows| workflows.delete(&run), then, cx);
+    }
+
+    fn workflow_run_deleted(
+        &mut self,
+        key: &ServerKey,
+        run: &WorkflowRunId,
+        threads: Vec<ThreadId>,
+    ) {
+        let Some(server) = self.servers.get(key) else {
+            return;
+        };
+        for thread in threads {
+            server.backend.dispatch(command::delete_thread(thread));
+        }
+        let open = server.workflows.open_run().map(OpenRun::id);
+        if open == Some(run) && self.servers.is_active(key) {
+            self.follow_workflow_run(None);
+        }
+    }
+
+    /// Names `run` of the active server among every server's, as what is muted
+    /// is kept.
+    fn scoped_run(&self, run: &WorkflowRunId) -> Option<ServerRun> {
+        let server = self.servers.active_key()?.clone();
+        Some(ServerRun::new(server, run.clone()))
     }
 
     /// Says over the window that `command`, sent to the server at `key`, came to
@@ -588,6 +662,37 @@ impl Host for WorkspaceHost {
         self.update(cx, |workspace, cx| {
             workspace.send_workflow_command(|workflows| workflows.cancel(run), cx)
         });
+    }
+
+    fn pin(&self, run: &WorkflowRunId, pinned: bool, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.pin(run, pinned), cx)
+        });
+    }
+
+    fn rename(&self, run: &WorkflowRunId, title: &str, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.send_workflow_command(|workflows| workflows.rename(run, title), cx)
+        });
+    }
+
+    fn delete(&self, run: &WorkflowRunId, threads: Vec<ThreadId>, cx: &mut App) {
+        self.update(cx, |workspace, cx| {
+            workspace.delete_workflow_run(run.clone(), threads, cx)
+        });
+    }
+
+    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
+        let workspace = self.0.upgrade();
+        let run = workspace.and_then(|workspace| workspace.read(cx).scoped_run(run));
+        run.is_some_and(|run| mutes::is_muted(&run.key(), cx))
+    }
+
+    fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App) {
+        let workspace = self.0.upgrade();
+        if let Some(run) = workspace.and_then(|workspace| workspace.read(cx).scoped_run(run)) {
+            mutes::toggle(run.key(), cx);
+        }
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {

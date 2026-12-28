@@ -59,12 +59,12 @@ pub(in crate::workflows) fn copies(
 
 impl Shown<'_> {
     /// The items of the menu of what goes by `selector`, which stays open.
-    fn menu(&mut self, selector: &'static str) -> Vec<String> {
+    pub(super) fn menu(&mut self, selector: &'static str) -> Vec<String> {
         right_click(selector, self.cx);
         items(self.cx)
     }
 
-    fn pick(&mut self, label: &str) {
+    pub(super) fn pick(&mut self, label: &str) {
         pick(label, self.cx);
         self.draw();
     }
@@ -79,7 +79,7 @@ impl Shown<'_> {
 }
 
 /// The page on a server that keeps definitions, with all of its runs listed.
-fn on_runs(cx: &mut TestAppContext) -> Shown<'_> {
+pub(super) fn on_runs(cx: &mut TestAppContext) -> Shown<'_> {
     let workflows = testing::workflow_library(Timestamp::now());
     let mut shown = Shown::new(1100., Some(workflows), cx);
     shown.resize(1100., 1600.);
@@ -87,7 +87,7 @@ fn on_runs(cx: &mut TestAppContext) -> Shown<'_> {
     shown
 }
 
-fn open(shown: &mut Shown, run: &str) {
+pub(super) fn open(shown: &mut Shown, run: &str) {
     let run = Some(WorkflowRunId(run.into()));
     shown.change(|workflows| testing::open_workflow_run(workflows, run, Timestamp::now()));
 }
@@ -95,13 +95,23 @@ fn open(shown: &mut Shown, run: &str) {
 #[gpui_kit::test]
 fn a_runs_menu_has_what_it_takes_as_it_stands(cx: &mut TestAppContext) {
     let mut shown = on_runs(cx);
-    let goes_on = ["Open", "Pause", "-", "Copy", "-", "Cancel Run…"];
+    let going_on = |course: &'static str| {
+        let kept = ["Pin", "Mute Notifications", "-", "Copy", "-"];
+        let items = [
+            &["Open", course][..],
+            &kept,
+            &["Rename…", "-", "Cancel Run…"],
+        ];
+        items.concat()
+    };
+    let goes_on = going_on("Pause");
     // Its question is not answered from there.
     assert_eq!(shown.menu("workflow-run-run-1"), goes_on);
     assert_eq!(shown.menu("workflow-run-run-2"), goes_on);
-    let paused = ["Open", "Resume", "-", "Copy", "-", "Cancel Run…"];
+    let paused = going_on("Resume");
     assert_eq!(shown.menu("workflow-run-run-3"), paused);
-    assert_eq!(shown.menu("workflow-run-run-4"), ["Open", "-", "Copy"]);
+    let ended = ["Open", "Pin", "-", "Copy", "-", "Rename…", "-", "Delete…"];
+    assert_eq!(shown.menu("workflow-run-run-4"), ended);
     assert_eq!(shown.open_run(), None, "the right button opens no run");
 
     // One that is on its way is not asked for again, nor without a connection.
@@ -114,8 +124,25 @@ fn a_runs_menu_has_what_it_takes_as_it_stands(cx: &mut TestAppContext) {
     });
     assert_eq!(shown.menu("workflow-run-run-3"), paused);
     assert!(shown.refuses("Resume") && shown.refuses("Cancel Run…"));
+    assert!(shown.refuses("Pin") && shown.refuses("Rename…"));
     shown.pick("Open");
     assert_eq!(shown.open_run().as_deref(), Some("run-3"));
+}
+
+#[gpui_kit::test]
+fn an_older_servers_run_has_no_item_for_what_the_server_cannot_do(cx: &mut TestAppContext) {
+    let mut workflows = testing::workflows(Timestamp::now());
+    testing::keep_definitions(&mut workflows, false);
+    workflows.receive(WorkflowEvent::Runs(Box::new(testing::workflow_runs(
+        Timestamp::now(),
+    ))));
+    let mut shown = Shown::new(1100., Some(workflows), cx);
+    shown.click("workflow-filter-All");
+    // Muting is the app's own. This one cannot pause a run either.
+    let goes_on = ["Open", "Mute Notifications", "-", "Copy", "-"];
+    let goes_on = [&goes_on[..], &["Cancel Run…"]].concat();
+    assert_eq!(shown.menu("workflow-run-run-2"), goes_on);
+    assert_eq!(shown.menu("workflow-run-run-4"), ["Open", "-", "Copy"]);
 }
 
 #[gpui_kit::test]
