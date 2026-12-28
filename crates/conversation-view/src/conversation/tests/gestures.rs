@@ -11,8 +11,8 @@ use tern_ui::scroller::ScrollerState;
 
 use super::super::rail::gesture::{PAUSE, QUESTION};
 use super::{
-    View, asked_for, click_mark, marks, older, rail_and_rows, reading, receive_with, turns,
-    whole_rail,
+    View, asked_for, click_mark, marks, older, rail_and_rows, reading, receive_with, rest_on,
+    turns, whole_rail,
 };
 
 /// The time between two events of a trackpad.
@@ -99,8 +99,8 @@ fn forty(
     scroll(&view, cx, |state, cx| {
         state.scroll_to_item(question, cx);
     });
-    // The card shows once the pointer was over the marks.
-    point_at(RAIL, cx);
+    // The card shows once the pointer has been on the marks.
+    rest_on(RAIL, cx);
     point_at(position, cx);
     (view, cx)
 }
@@ -127,7 +127,7 @@ fn a_gesture_steps_through_the_questions_and_its_momentum_moves_nothing(cx: &mut
         event(TEXT, TouchPhase::Moved, px(200.), cx);
         assert_eq!(top(&view, cx), (15, px(0.)));
 
-        point_at(RAIL, cx);
+        rest_on(RAIL, cx);
         point_at(position, cx);
         event(position, TouchPhase::Started, px(0.), cx);
         drag(position, 2, cx);
@@ -243,7 +243,7 @@ fn a_card_that_gets_lower_under_the_pointer_keeps_the_gesture(cx: &mut TestAppCo
         state.scroll_to_item(10, cx);
     });
     let mark = marks(cx)[5].center();
-    point_at(mark, cx);
+    rest_on(mark, cx);
     let card = cx.debug_bounds("preview-q5").unwrap();
     let edge = point(px(200.), card.bottom() - px(4.));
     point_at(edge, cx);

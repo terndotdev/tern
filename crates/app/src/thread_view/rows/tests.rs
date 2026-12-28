@@ -199,6 +199,8 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
     let marks = cx.debug_bounds("rail-marks").unwrap();
     let position = point(px(12.), marks.bottom() - px(4.));
     cx.simulate_mouse_move(position, None, Default::default());
+    // The card shows once the pointer has been there for a moment.
+    cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
     assert!(cx.debug_bounds("preview-newest-19").is_some());
     let top = |cx: &mut VisualTestContext| {

@@ -13,6 +13,7 @@ use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 use tern_ui::scroller::Scroller;
 
+use super::rail::REST;
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Items, SentImages};
@@ -392,8 +393,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
     view.update(cx, super::load_older);
     cx.run_until_parked();
     let middle = point(px(76.), px(200.));
-    cx.simulate_mouse_move(middle, None, Default::default());
-    cx.run_until_parked();
+    rest_on(middle, cx);
     assert!(cx.debug_bounds("preview-q7").is_some());
     older(
         &view,
@@ -410,6 +410,57 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
         assert_eq!(top, 3);
         assert_eq!(c.rows[top].id().as_ref(), "q7");
     });
+}
+
+#[gpui_kit::test]
+fn a_pointer_that_only_passes_over_the_marks_brings_up_no_card(cx: &mut TestAppContext) {
+    let (view, cx) = rail_and_rows(12, cx);
+    let to = |position, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.executor().advance_clock(REST / 3);
+        cx.run_until_parked();
+    };
+    let marks = marks(cx);
+    let (mark, other) = (marks[5].center(), marks[7].center());
+    let text = point(px(200.), mark.y);
+    // From the sidebar to the conversation, and a click where the card would be.
+    for _ in 0..2 {
+        to(mark, cx);
+        to(point(mark.x + px(8.), mark.y), cx);
+        to(text, cx);
+        cx.executor().advance_clock(REST);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-q5").is_none());
+    }
+    cx.simulate_click(text, Default::default());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.clicked.len()), 1);
+
+    // The time counts from the first mark, and then each one shows at once.
+    for (position, shows) in [(mark, false), (other, false), (mark, true)] {
+        to(position, cx);
+        assert_eq!(cx.debug_bounds("preview-q5").is_some(), shows);
+    }
+    cx.simulate_mouse_move(other, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    // Onto the card and off it, it starts over.
+    to(point(px(200.), other.y), cx);
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    to(point(px(600.), other.y), cx);
+    to(other, cx);
+    assert!(cx.debug_bounds("preview-q7").is_none());
+    // A click needs no card, and a notch brings it up at once.
+    cx.simulate_click(other, Default::default());
+    cx.run_until_parked();
+    assert_eq!(reading(&view, cx), ("q7".into(), px(0.)));
+    cx.simulate_event(ScrollEvent {
+        position: other,
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q6").is_some());
 }
 
 #[gpui_kit::test]
@@ -463,8 +514,7 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     });
     cx.run_until_parked();
     let position = point(px(76.), px(29.));
-    cx.simulate_mouse_move(position, None, Default::default());
-    cx.run_until_parked();
+    rest_on(position, cx);
     assert!(cx.debug_bounds("preview-q0").is_some());
     let top = |cx: &mut VisualTestContext| {
         view.read_with(cx, |v, cx| {
@@ -673,6 +723,13 @@ fn reading(view: &Entity<View>, cx: &mut VisualTestContext) -> (String, Pixels) 
     })
 }
 
+/// Points at the marks until the card shows.
+fn rest_on(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.executor().advance_clock(REST);
+    cx.run_until_parked();
+}
+
 fn click_mark(mark: usize, cx: &mut VisualTestContext) {
     let position = marks(cx)[mark].center();
     cx.simulate_mouse_move(position, None, Default::default());
@@ -751,8 +808,7 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
         assert_eq!(view.read_with(cx, |v, _| v.clicked.len()), 4);
 
         let mark = resting[5].center();
-        cx.simulate_mouse_move(mark, None, Default::default());
-        cx.run_until_parked();
+        rest_on(mark, cx);
         assert!(cx.debug_bounds("preview-q5").is_some());
     }
     // A pane beside the conversation has the rail only beside a wide margin.

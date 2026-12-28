@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
@@ -48,6 +48,9 @@ const GROUP: &str = "message-rail";
 /// How near to the first loaded question a gesture asks for the page before
 /// it, in questions, so that it lands by the time the gesture is there.
 const AHEAD: usize = 10;
+/// How long the pointer is on the marks before the card shows. One on its way
+/// from the sidebar to the conversation is over them for less.
+pub(super) const REST: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -59,6 +62,11 @@ pub(super) struct Rail {
     /// The rows of those loaded, the last of `ids`.
     rows: Vec<usize>,
     hover: Option<Hover>,
+    /// Whether the card shows for `hover`: the pointer has been on the marks
+    /// for [`REST`], or a step came before that. It lasts until the pointer
+    /// leaves both the marks and the card.
+    rested: bool,
+    resting: Option<Task<()>>,
     selection: Option<Selection>,
     /// The question to go to once the pages up to it are loaded, and
     /// [`ScrollerState::scrolls`] when it was picked: a scroll since then
@@ -84,9 +92,16 @@ struct Hover {
 
 impl Rail {
     pub(super) fn dismiss(&mut self) {
-        self.hover = None;
+        self.leave();
         self.selection = None;
         self.motion = Motion::default();
+    }
+
+    /// Forgets the pointer, which is on neither the marks nor the card.
+    fn leave(&mut self) {
+        self.hover = None;
+        self.rested = false;
+        self.resting = None;
     }
 
     /// Calls off going to a question that is not loaded.
@@ -252,6 +267,7 @@ impl Rail {
         let next = next.max(first.min(current));
         h.id = self.ids[next].clone();
         h.stepped = true;
+        self.rested = true;
         Some((current, next))
     }
 }
@@ -446,11 +462,12 @@ pub fn overlay<V: Host>(
                 state.item_bounds(i)
             });
             let pointer = window.mouse_position() - area.origin;
-            if let Some(h) = &rail.hover
-                && !layout.strip().contains(&pointer)
-                && !layout.card(h.y, area.size.height).contains(&pointer)
+            let card = rail.hover.as_ref().filter(|_| rail.rested);
+            let card = card.map(|h| layout.card(h.y, area.size.height));
+            if !layout.strip().contains(&pointer)
+                && !card.is_some_and(|card| card.contains(&pointer))
             {
-                rail.hover = None;
+                rail.leave();
             }
             // The card stays under the pointer. The mark follows its question,
             // even after a prepend changes the groups under that pointer.
@@ -468,8 +485,7 @@ pub fn overlay<V: Host>(
             }
             let buttons = controls(&conversation.rail, area, layout, lit, rem, cx);
             let mut body = div().size_full().child(hear_gestures(cx)).child(buttons);
-            if let Some(h) = &conversation.rail.hover {
-                let card = layout.card(h.y, area.size.height);
+            if let Some((h, card)) = conversation.rail.hover.as_ref().zip(card) {
                 body = body.child(preview(conversation, h, card, cx));
             }
             body
@@ -535,6 +551,7 @@ fn controls<V: Host>(
                 && rail.ids.len() == count
                 && rail.point_at(layout, event.position.y - area.top())
             {
+                rest(view, cx);
                 cx.notify();
             }
         }))
@@ -584,6 +601,21 @@ fn controls<V: Host>(
             t.next_question,
             Some(first + 1),
         ))
+}
+
+/// Has the card show once the pointer has been on the marks for [`REST`].
+fn rest<V: Host>(view: &mut V, cx: &mut Context<V>) {
+    let rail = &mut view.conversation_mut().rail;
+    if rail.rested || rail.resting.is_some() {
+        return;
+    }
+    rail.resting = Some(cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(REST).await;
+        let _ = view.update(cx, |view, cx| {
+            view.conversation_mut().rail.rested = true;
+            cx.notify();
+        });
+    }));
 }
 
 /// Has the rail follow the trackpad wherever the pointer is. A gesture can go
