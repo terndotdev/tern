@@ -1,10 +1,10 @@
 # Remote access
 
-How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the helper, settings and screens below do not exist yet.
+How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. The first stage of the plan has passed, on local test servers only. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the helper, settings and screens below do not exist yet.
 
 Every claim is one of three, apart from what the maintainer **decided**, which [the next section](#where-things-stand) lists:
 
-- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked. Tailscale's source is read at v1.106.8 and every page on 2026-12-28 or 29.
+- **Confirmed.** Read in tern's code on `main` at `c37ce5457`, or in an official page or source, which is linked, or shown by [the first proof](#the-first-proof-the-page-as-a-device), on the terms it names. Tailscale's source is read at v1.106.8 and every page on 2026-12-28 or 29.
 - **Hypothesis.** Likely, but nothing may rest on it until a test shows it.
 - **Proposal.** What this page suggests. Nobody has agreed to it yet.
 
@@ -33,7 +33,7 @@ Every claim is one of three, apart from what the maintainer **decided**, which [
 #1168 has two modes: tailnet only, the default, and a public address as an extra.
 
 - **Tailnet only** needs the Tailscale app on the phone, so it cannot be the route a phone relies on. It is the baseline the other two are measured against.
-- **The public address** was the extra. It is now the only route to a phone whose parts all exist today, so its proof decides the most. The direction needs it too, for the minutes it takes to add a device.
+- **The public address** was the extra. It is the only route to a phone that Tailscale's released software covers as it is. The direction needs it too, for the minutes it takes to add a device.
 - **A third route** joins them: the PWA itself becomes a device of the tailnet, so nothing is public.
 - #1168 says macOS and Linux first. All three systems ship in every release now ([Releases](release.md#platform-contract)), so each stage below covers all three.
 
@@ -100,10 +100,33 @@ Tailscale publishes its client as WebAssembly, [`@tailscale/connect`][npm-connec
 - **Confirmed: it joins as an ephemeral node** ([source][src-ephemeral]). Tailscale removes such a node [30 to 60 minutes after its last activity][ephemeral], so a phone put away for an evening is no longer in the tailnet.
 - **Confirmed: it uploads its log to Tailscale**, and the package has no switch for it ([source][src-wasm-log]).
 - **Confirmed: it is large.** `main.wasm` is 28.6 MB, 7.1 MB with gzip.
-- **Confirmed: tern's page policy blocks it** (`CSP` in `crates/server/src/own/web_client.rs`). `script-src` needs [`'wasm-unsafe-eval'`][csp], and `connect-src`, today the page's own server alone, needs the [control server][src-control] and the DERP relays. **Proposal:** `https://*.tailscale.com wss://*.tailscale.com`, which covers every relay in the client's built-in list. A tailnet with relays of its own does not work then, and tern says so.
-- **Proposal:** tern builds the package itself from Tailscale's source, with a function that opens a connection and carries bytes, without the ephemeral flag and without the log upload. That is a second Go program to maintain, inside the web client.
-- **Hypothesis:** a person can join by signing in. The source names a page to visit (`notifyBrowseToURL`), while the package's own types ask for an auth key.
-- **Hypothesis:** such a build runs in Safari on an iPhone and in Chrome on Android, within the memory a page may use there.
+- **Confirmed: tern's page policy blocks it** (`CSP` in `crates/server/src/own/web_client.rs`). `script-src` needs [`'wasm-unsafe-eval'`][csp], and `connect-src`, today the page's own server alone, needs the [control server][src-control] and the DERP relays. The first proof ran under a policy with those two changes alone. **Proposal:** `https://*.tailscale.com wss://*.tailscale.com`, which covers every relay in the client's built-in list. A tailnet with relays of its own does not work then, and tern says so.
+- **Confirmed: a build of tern's own carries it.** It needs one function that opens a connection, and changes to the browser wrapper alone ([the first proof](#the-first-proof-the-page-as-a-device)). That is a second Go program to maintain, inside the web client.
+- **Confirmed: it runs in a Safari tab on an iPhone 16 Pro** for half an hour with a long thread, without being reloaded for its memory.
+- **Hypothesis:** a person can join by signing in to Tailscale. In the proof the page was given an address to visit and joined without an auth key, but the server was a test one, and the package's own types ask for a key.
+- **Hypothesis:** it runs in Chrome on Android. Only Chromium on a Mac was tried.
+
+#### The first proof: the page as a device
+
+Run on 2026-12-29 (#1680) without a Tailscale account: the control server and relay of Tailscale's own tests, a helper on `tsnet`, `tern-server` at `c9e3929fc` with `--listen-remote` on scratch data, and a page with the web client's own connection, list and thread code (`web/src/rpc.ts`, `web/src/shell.ts`, `web/src/thread.ts`). Tailscale's source is v1.106.8, built with Go 1.27.5.
+
+| To show | Result | What showed it |
+| --- | --- | --- |
+| It builds | **Yes** | 20 lines added and 54 removed in `wasm_js.go`, and a new file of 90 lines. No change to Tailscale's network code. 29.1 MB, 6.7 MB with gzip |
+| A page joins, and is the same device after a reload | **Yes** | The same key and address, and no second sign-in |
+| It carries tern | **Yes** | TLS to the helper inside the page, a code for a session, a ticket, `/ws`, the list of threads, a thread of 600 rows (5.4 MB at once, and page by page), and a new title that the list and the database then had |
+| It runs on a phone | **Yes** | Safari on an iPhone 16 Pro (iOS 27.3.1) for 10 and for 30 minutes, loading that thread again every 13 seconds. No reload but the one the page asked for. WASM's own memory stayed at 24 MB in the longer run. The whole page's was not measured. Before it: headless Chromium 161 and WebKit 27.2 on a Mac, and Safari in the iOS 27.2 Simulator |
+
+What it taught, all **confirmed**:
+
+- One function, `dial`, is enough. HTTP and the WebSocket ran over it in about 200 lines of the page's own, and the web client's code took that socket in place of the browser's.
+- The page has to bring the certificate authorities it trusts, since [Go has none in a browser][go-wasm-roots].
+- Tailscale's wrapper [never releases][src-wasm-promise] the function it makes for each call, so its memory grows with every read. The build releases it since the 30 minutes. In the 10 minutes before, WASM reached 29 MB.
+- Once, in the Simulator, the first connection after joining took over 5 seconds instead of under one. The cause is not known.
+
+**True only for the test**, so not evidence: the relay had no TLS, the page came over plain HTTP into a browser tab and not into an installed app, the certificate was of an authority made for the test, and the sign-in page approved whoever opened it. For reference only, over the local network: the 5.4 MB took the iPhone 8 seconds and a browser on the Mac 1, and a small call took 10 ms.
+
+**Still a hypothesis:** that Tailscale's control server and relays accept a page from tern's address, how fast those relays are, mobile networks, a device that stays for days, coming back after the phone froze the page, and the memory an installed app may use.
 
 **Where the first PWA comes from**, since the phone cannot reach the server before the PWA runs:
 
@@ -115,7 +138,7 @@ Tailscale publishes its client as WebAssembly, [`@tailscale/connect`][npm-connec
 
 ### The direction: Funnel to add a device, then the tailnet
 
-It joins routes 2 and 3, and every step of it is still to be proven:
+It joins routes 2 and 3. Joining a tailnet from a page and connecting over it have worked on test servers. Every other step is still to be proven:
 
 ```mermaid
 sequenceDiagram
@@ -221,6 +244,8 @@ It costs one more program to build, sign and update, 20 to 22 MB on each system 
 | Signing (confirmed) | Developer ID, and notarized until March 2027. `scripts/sign-macos-release.sh` signs `tern-server` and the adapter's files by name, so the helper has to be added there and in `scripts/bundle-macos.sh` | The package's signed checksum covers it | No Authenticode signature, like tern itself. The installer's signed checksum covers it |
 | To check (hypothesis) | No prompt for the local network or the firewall | It works without root | No firewall or antivirus warning when it starts to listen |
 
+**Confirmed: `tsnet` opens a TCP port on every address of the computer**, for calls between devices that tern does not use ([source][src-peerapi]). A firewall may ask about it, and whoever is on the same network can connect to it, though `tsnet` hangs up on anyone outside the tailnet. Where it cannot listen it goes on without the port, as in the first proof, whose helper was not allowed to. How to keep it from listening on the user's computer is open: `tsnet` has no setting for it, and Funnel's visitors arrive through the same calls.
+
 **Proposal** for CI: one Linux job tests the helper and builds it for all three systems when its folder changes. Each release build then packs and starts its own. Go joins the release toolchain, and Tailscale's BSD license joins `licenses/`. The user cannot update the helper alone, so a security fix in Tailscale's client means a tern release the same day.
 
 ## Security
@@ -275,24 +300,24 @@ The PWA belongs to its address. The session is in that origin's `localStorage`, 
 
 ## Proving it
 
-Everything in this section is a **proposal**, unless marked. Each stage is an issue of its own, opened when the one before it has its result. A stage ends with its results in this page.
+Everything in this section is a **proposal**, unless marked. Each stage is an issue of its own, opened when the one before it has its result and the maintainer says to go on. The least certain part comes first, so that nothing is built on it in vain. A stage ends with its results in this page.
 
 | Stage | What it has to show | Stops at |
 | --- | --- | --- |
-| 1. Shared Go base | Sign-in from tern, kept state, the visitor's true address, start, stop and crash, on macOS, Linux and Windows. A local test control server is enough for most of it | A system where it needs a second install, administrator rights or a CLI |
-| 2. Tailnet | The baseline numbers, and the PWA installed, paired and reconnecting through the Tailscale app | Nothing. It is the measure, not a candidate |
-| 3. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update. Opened and closed 10 times: the name, the certificate and how long until a phone finds it | [Any reason below](#when-a-route-is-dropped) |
-| 4. Tailnet from the PWA | In this order, each before the next: joining from a page, `wss://` and the RPC through it, the first delivery without a server of ours. For the last, the direction is tried first: install over Funnel, close it, then start, update tern and pair again over the tailnet alone | The first of the three that fails |
-| 5. Comparison | One table of the numbers and of the steps a person took | The maintainer chooses |
-| 6. Product | Devices and revoking first, then the listener that opens and closes while the server runs, settings and phone screens, packages for three systems | |
+| 1. The page as a device | That a page can join a tailnet by itself and carry tern, on local test servers | **Passed** on 2026-12-29 ([result](#the-first-proof-the-page-as-a-device)) |
+| 2. The same on Tailscale's network | A person signs in, on the computer and on the phone. The real control server and relays, on Wi-Fi and on mobile data. The same device after a night away, and the page's return after the phone froze it | An auth key that stays on the phone, or signing in more often than every 30 days |
+| 3. Shared Go base | Sign-in from tern, kept state, the visitor's true address, start, stop and crash, on macOS, Linux and Windows. A local test control server is enough for most of it | A system where it needs a second install, administrator rights or a CLI |
+| 4. Tailnet | The baseline numbers, and the PWA installed, paired and reconnecting through the Tailscale app | Nothing. It is the measure, not a candidate |
+| 5. Funnel | Approval without the CLI. Quality on two Korean carriers, on LTE and 5G. The same address after restarts of the helper, tern and the computer, and after an update. Opened and closed 10 times: the name, the certificate and how long until a phone finds it | [Any reason below](#when-a-route-is-dropped) |
+| 6. The handover | Install over Funnel, close it, then start, update tern and pair again over the tailnet alone | [Any reason below](#when-a-route-is-dropped) |
+| 7. Comparison | One table of the numbers and of the steps a person took | The maintainer chooses |
+| 8. Product | Devices and revoking first, then the listener that opens and closes while the server runs, settings and phone screens, packages for three systems | |
 
-The direction adds no stage and wastes none. It needs all that stage 3 proves about Funnel, and if stage 4 fails, Funnel alone is still there with its results.
-
-An experiment on 2026-12-25 ran such a helper against a local test control server only. It is not in the repository, and nothing has run against a real tailnet or a phone yet.
+**What follows from stage 1:** the direction stands, and stage 2 is next, since it is now the least certain part. It needs the maintainer's Tailscale account and iPhone. If stage 2 fails, the direction falls and stages 3 to 5 go on for Funnel alone. If it passes, stage 6 needs all that stage 5 proves about Funnel, so none of it is wasted either way.
 
 ### What to measure
 
-The same iPhone, Android phone, computer and places for every route, changing the route after each run so the hour of the day does not favor one. The limits that name a file come from what the web client does today. The rest are judgments, to be corrected against stage 2.
+The same iPhone, Android phone, computer and places for every route, changing the route after each run so the hour of the day does not favor one. The limits that name a file come from what the web client does today. The rest are judgments, to be corrected against stage 4.
 
 | Measure | How | Drop the route when | Why this limit |
 | --- | --- | --- | --- |
@@ -311,14 +336,14 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 
 - **Confirmed:** Apple says simulators run on the Mac and [do not replicate the performance or features of a device][apple-simulated]. Its retired guide adds that a simulator [uses the Mac's network connection][apple-sim-guide] and is no accurate test of memory or network speed.
 - **Confirmed:** the Android Emulator sits [behind a virtual router on the computer][emulator-network]. It can [imitate network speeds and battery levels][emulator-controls], but these are settings and not measurements.
-- **Hypothesis:** the other entries of this table. Nothing was run for it, and no official page was found on how a simulator suspends a web app or uses battery.
+- **Hypothesis:** the other entries of this table. Only route 3 was run for it, and no official page was found on how a simulator suspends a web app or uses battery.
 
 | To check | iOS Simulator | Android Emulator | Real phone |
 | --- | --- | --- | --- |
 | Pages, pairing, `wss://`, scopes, revoking, turning it off | Yes | Yes | Once, at the end |
 | Installing the PWA, its data apart from Safari's, and starting it with Funnel closed | Yes, [Home Screen web apps can be inspected there][safari-inspect] | Yes | Once, at the end |
 | Route 1 with the Tailscale app | No. [An answer on Apple's forum][apple-ne] says it cannot run VPN extensions, read as a search excerpt only | Hypothesis: images with Google Play can install it | Needed |
-| Route 3 in the browser | Hypothesis: it starts in the simulator's Safari. That would not show it fits an iPhone's memory | Hypothesis: it starts in Chrome | Needed |
+| Route 3 in the browser | Yes, the first proof ran in the simulator's Safari. That does not show it fits an iPhone's memory | Hypothesis: it starts in Chrome | Needed. An iPhone passed on test servers, no Android phone was tried |
 | The visitor's address and the limits | Only the Mac's own | Only the computer's own | Needed, on mobile data |
 | A QR code scanned with the camera, and the store being cleared | No | No | Needed |
 | Korean carriers, changing from Wi-Fi to mobile data | No | Imitated only | Needed |
@@ -340,7 +365,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 
 - Joining needs an auth key that stays on the phone. Whoever takes it could add devices to the tailnet.
 - The user has to sign in to Tailscale on the phone more often than they have to pair again, every 30 days.
-- The connection needs changes to Tailscale's network code, beyond a function added to its browser wrapper.
+- The connection needs changes to Tailscale's network code, beyond a function added to its browser wrapper. In the first proof it needed none.
 - The first PWA cannot be delivered without a server of ours.
 - It misses a limit above on either phone.
 
@@ -376,8 +401,8 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 | Question | When it is asked |
 | --- | --- |
 | 2. May the project publish the PWA as static files on an outside host such as GitHub Pages? It would be the first thing of tern's that phones load from anywhere but the user's own server | Only if the direction cannot hand over the first page |
-| 4. May a Go program of about 20 MB, and Go in the release builds, come in? | With the results of stage 1 |
-| 7. Which route ships, if any? | After stage 5 |
+| 4. May a Go program of about 20 MB, and Go in the release builds, come in? The same goes for the browser client, 6.7 MB for each phone to load | With the results of stage 3, the shared Go base |
+| 7. Which route ships, if any? | After stage 7 |
 
 [apple-ne]: https://developer.apple.com/forums/thread/101663
 [apple-sim-guide]: https://developer.apple.com/library/archive/documentation/IDEs/Conceptual/iOS_Simulator_Guide/TestingontheiOSSimulator/TestingontheiOSSimulator.html
@@ -391,6 +416,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [ephemeral]: https://tailscale.com/docs/features/ephemeral-nodes
 [funnel]: https://tailscale.com/docs/features/tailscale-funnel
 [go-panics]: https://go.dev/ref/spec#Handling_panics
+[go-wasm-roots]: https://github.com/golang/go/blob/go1.27.5/src/crypto/x509/root_wasm.go
 [https]: https://tailscale.com/docs/how-to/set-up-https-certificates
 [key-expiry]: https://tailscale.com/docs/features/access-control/key-expiry
 [libtailscale]: https://github.com/tailscale/libtailscale
@@ -413,10 +439,12 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [src-log-default]: https://github.com/tailscale/tailscale/blob/v1.106.8/tsnet/tsnet.go#L253
 [src-no-udp]: https://github.com/tailscale/tailscale/blob/v1.106.8/wgengine/magicsock/magicsock.go#L1597
 [src-nologs]: https://github.com/tailscale/tailscale/blob/v1.106.8/envknob/envknob.go#L499
+[src-peerapi]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/ipnlocal/peerapi.go#L122
 [src-query-feature]: https://github.com/tailscale/tailscale/blob/v1.106.8/client/local/local.go#L1420
 [src-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/ipn/store/stores.go#L228
 [src-wasm]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L176
 [src-wasm-log]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L92
+[src-wasm-promise]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L642
 [src-wasm-store]: https://github.com/tailscale/tailscale/blob/v1.106.8/cmd/tsconnect/wasm/wasm_js.go#L581
 [ssh-console]: https://tailscale.com/docs/features/tailscale-ssh/tailscale-ssh-console
 [sw-update]: https://www.w3.org/TR/service-workers/#update-algorithm
