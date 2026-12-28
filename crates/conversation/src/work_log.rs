@@ -20,6 +20,10 @@ use crate::timeline::{Detail, Entry, Work, WorkStatus};
 use crate::tool_output::HtmlPage;
 use tern_l10n::Locale;
 
+mod program;
+
+use program::{Syntax, program};
+
 /// What a step did, which decides how a group counts it and its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -655,23 +659,6 @@ pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The program a command runs, such as `cargo` for `cargo test`, past
-/// variables set before it.
-pub fn program(command: &str) -> Option<String> {
-    let command = crate::work_log::display_command(command);
-    command
-        .split_whitespace()
-        .find(|word| !word.contains('=') || word.starts_with('-'))
-        .map(|word| word.trim_matches(|c| c == '"' || c == '\''))
-        .map(|word| program_name(word).to_owned())
-        .filter(|word| {
-            !word.is_empty()
-                && word
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || "._-+".contains(c))
-        })
-}
-
 /// The name of the program at `path`. Windows writes it with `.exe`, in any case.
 fn program_name(path: &str) -> &str {
     let name = paths::name(path).unwrap_or(path);
@@ -683,9 +670,9 @@ fn program_name(path: &str) -> &str {
     }
 }
 
-/// The script a provider runs in the shell `command` starts, still quoted, or
-/// `None` where it is no shell's.
-fn wrapped_script(command: &str) -> Option<&str> {
+/// The script a provider runs in the shell `command` starts, still quoted,
+/// with that shell, or `None` where it is no shell's.
+fn wrapped_script(command: &str) -> Option<(Syntax, &str)> {
     let (shell, mut rest) = match command.strip_prefix(['"', '\'']) {
         // Windows keeps programs in `C:\Program Files`.
         Some(quoted) => quoted.split_once(command.chars().next()?)?,
@@ -696,19 +683,22 @@ fn wrapped_script(command: &str) -> Option<&str> {
         let (written, after) = rest.trim_start().split_once(char::is_whitespace)?;
         // The shells of Windows take a flag in any case; `bash -C` is no `-c`.
         let flag = written.to_ascii_lowercase();
-        let (script, goes_on) = match shell.as_str() {
-            "sh" | "bash" | "zsh" | "fish" | "dash" => {
-                (matches!(written, "-c" | "-lc" | "-ic" | "-lic"), false)
-            }
+        let (shell, script, goes_on) = match shell.as_str() {
+            "sh" | "bash" | "zsh" | "fish" | "dash" => (
+                Syntax::Posix,
+                matches!(written, "-c" | "-lc" | "-ic" | "-lic"),
+                false,
+            ),
             "pwsh" | "powershell" => (
+                Syntax::PowerShell,
                 matches!(&*flag, "-command" | "-c"),
                 matches!(&*flag, "-nologo" | "-noprofile" | "-noninteractive"),
             ),
-            "cmd" => (flag == "/c", matches!(&*flag, "/d" | "/s")),
-            _ => (false, false),
+            "cmd" => (Syntax::Cmd, flag == "/c", matches!(&*flag, "/d" | "/s")),
+            _ => return None,
         };
         if script {
-            return Some(after.trim());
+            return Some((shell, after.trim()));
         }
         if !goes_on {
             return None;
@@ -717,23 +707,29 @@ fn wrapped_script(command: &str) -> Option<&str> {
     }
 }
 
-/// A command as the user would type it, without the shell a provider wraps
-/// it in, such as `bash -lc '…'`, as upstream's `commandDisplayText`.
-pub fn display_command(command: &str) -> String {
+/// `command` without the shell a provider wraps it in, such as
+/// `bash -lc '…'`, and the shell that reads what is left.
+fn unwrapped(command: &str) -> (Syntax, &str) {
     let trimmed = command.trim();
-    let Some(script) = wrapped_script(trimmed) else {
-        return trimmed.to_owned();
-    };
-    for quote in ['\'', '"'] {
-        if let Some(inner) = script
-            .strip_prefix(quote)
-            .and_then(|rest| rest.strip_suffix(quote))
-            && !inner.contains(quote)
-        {
-            return inner.trim().to_owned();
+    if let Some((shell, script)) = wrapped_script(trimmed) {
+        for quote in ['\'', '"'] {
+            if let Some(inner) = script
+                .strip_prefix(quote)
+                .and_then(|rest| rest.strip_suffix(quote))
+                && !inner.contains(quote)
+            {
+                return (shell, inner.trim());
+            }
         }
     }
-    trimmed.to_owned()
+    // Agents run a command in a shell of Unix on Windows too, Git Bash.
+    (Syntax::Posix, trimmed)
+}
+
+/// A command as the user would type it, without the shell a provider wraps
+/// it in, as upstream's `commandDisplayText`.
+pub fn display_command(command: &str) -> String {
+    unwrapped(command).1.to_owned()
 }
 
 /// How a run of steps reads in one line, as upstream's `summarizeToolGroup`:
@@ -1611,6 +1607,33 @@ mod tests {
                 since: Some("2026-12-01T09:00:00Z")
             }
         );
+    }
+
+    #[test]
+    fn a_command_names_the_program_it_works_with_while_it_runs_and_after() {
+        let label = |input: &'static str, running: bool, failed: bool, locale: Locale| {
+            let detail = Some(Detail::Command {
+                input,
+                output: None,
+            });
+            let command = Work {
+                detail,
+                failed,
+                ..step("c1", Action::Command)
+            };
+            live_label(&command, running, locale)
+        };
+        let joined = "cd app; git diff | grep fn";
+        for (input, running, failed, korean, english) in [
+            (joined, true, false, "git 실행 중", "Running git"),
+            (joined, false, false, "git 실행함", "Ran git"),
+            (joined, false, true, "git 실패", "Failed git"),
+            ("cd app", true, false, "cd 실행 중", "Running cd"),
+            ("$PY a.py", true, false, "명령 실행 중", "Running command"),
+        ] {
+            assert_eq!(label(input, running, failed, Locale::Korean), korean);
+            assert_eq!(label(input, running, failed, Locale::English), english);
+        }
     }
 
     #[test]
