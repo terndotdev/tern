@@ -29,6 +29,8 @@ use crate::{chip_text, mcp_sign_in, older};
 pub mod finding;
 mod rail;
 
+pub use rail::overlay as message_rail;
+
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +42,12 @@ pub trait Host: chip_text::Host {
 
     /// Whether the thread works, or a message just sent is about to make it.
     fn working(&self) -> bool;
+
+    /// The least room at each side of the rows. [`rows::GUTTER`] has room
+    /// for the message rail too.
+    fn gutter(&self) -> Rems {
+        rows::GUTTER
+    }
 
     /// Reads the rows again, with [`Conversation::read`], and loads what
     /// they newly show.
@@ -426,10 +434,12 @@ impl Conversation {
 
 /// The conversation, in a list that scrolls, each row centered in a lane
 /// `width` wide, with `over` drawn over it, as is the status of older rows.
+/// The list alone reaches out `beside` further right, under what shows there,
+/// so its scrollbar is at the edge of that.
 pub fn body<V: Host + rows::Host + older::Host>(
     view: &V,
     width: Option<Pixels>,
-    show_message_rail: bool,
+    beside: Pixels,
     over: Option<AnyElement>,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -449,13 +459,14 @@ pub fn body<V: Host + rows::Host + older::Host>(
         },
         cx.weak_entity(),
     )
+    .gutter(view.gutter())
+    .room_beside(beside)
     .size_full();
     div()
         .relative()
         .size_full()
-        .child(list)
+        .child(div().absolute().inset_0().right(-beside).child(list))
         .children(over)
-        .children(show_message_rail.then(|| rail::overlay(width, cx)))
         .children(conversation.older_status(cx))
         .into_any_element()
 }

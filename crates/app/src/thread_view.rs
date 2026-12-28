@@ -40,7 +40,7 @@ use tern_conversation_view::conversation::{self, Conversation, finding};
 use tern_conversation_view::images;
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
-pub(crate) use tern_conversation_view::rows::in_lane;
+pub(crate) use tern_conversation_view::rows::{GUTTER, in_lane};
 use tern_conversation_view::steps::{self, Need};
 use tern_conversation_view::{
     answers, approvals, message_menu, older, turns, user_messages, viewer,
@@ -139,6 +139,14 @@ pub struct ThreadView {
     /// The chat width and text size the rows were measured at.
     column: (ChatWidth, TextSize),
     show_message_rail: bool,
+    /// The room of the thread panel's card, pinned right of the view, which
+    /// the conversation's list reaches under. The workspace sets it as it
+    /// draws, and a change of it draws the view again too.
+    pub card_room: Pixels,
+    /// How far the pane goes on over the view, as under the window's top bar,
+    /// which the message rail's middle counts. The workspace sets it too, and
+    /// a change of it changes the view's height.
+    pub above: Pixels,
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
@@ -431,6 +439,8 @@ impl ThreadView {
             _scrolling: scrolling,
             column: column_of(prefs::get(cx)),
             show_message_rail: prefs::get(cx).show_message_rail,
+            card_room: px(0.),
+            above: px(0.),
             _prefs: prefs_changes,
             composer_controls: None,
             mention_menu,
@@ -562,6 +572,12 @@ impl ThreadView {
             self.move_draft(cx);
             cx.notify();
         }
+    }
+
+    /// The list of the open thread's rows.
+    #[cfg(test)]
+    pub fn scroller(&self) -> &Entity<tern_ui::scroller::ScrollerState> {
+        self.conversation.scroller()
     }
 
     /// The cell the composer's place is kept in, read as it is laid out.
@@ -788,6 +804,8 @@ impl Render for ThreadView {
             (None, Some(NewThread::Subagent { title, .. })) => Some(Blank::NewSubagent(title)),
             _ => self.conversation.blank(),
         };
+        let rail = (blank.is_none() && self.show_message_rail)
+            .then(|| conversation::message_rail(width, self.above, cx));
         let body = match blank {
             Some(blank) => {
                 let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
@@ -797,7 +815,7 @@ impl Render for ThreadView {
             None => {
                 let this = cx.entity();
                 let painter = self.pages.render_painter(&this, cx);
-                conversation::body(self, width, self.show_message_rail, painter, cx)
+                conversation::body(self, width, self.card_room, painter, cx)
             }
         };
 
@@ -830,20 +848,23 @@ impl Render for ThreadView {
                     .child(body)
                     .children(self.render_find_bar(window, cx)),
             )
-            .children(
-                self.conversation
-                    .closed
-                    .clone()
-                    .map(|reason| blank::closed_line(reason, width, cx)),
-            )
-            // The conversation's rows sit in the list's 12px gutters, so the
-            // composer keeps the same room and its edges line up with theirs.
+            .children(self.conversation.closed.clone().map(|reason| {
+                let line = blank::closed_line(reason, width, cx);
+                if self.side_pane {
+                    line
+                } else {
+                    line.px(GUTTER)
+                }
+            }))
+            // The composer keeps the room the conversation's rows have at
+            // their sides, so its edges line up with theirs.
             .child(
                 div()
                     .flex_none()
-                    .px_3()
+                    .px(conversation::Host::gutter(self))
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
+            .children(rail)
             .children(
                 self.viewer
                     .as_ref()

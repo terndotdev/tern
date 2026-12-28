@@ -20,7 +20,8 @@ use crate::thread_panel::WorkflowsHost;
 use crate::workflows::text::t;
 use crate::workflows::{Host, marks, menus, names, workflow_title};
 
-const HEIGHT: f32 = 36.;
+/// How tall the bar is.
+pub const HEIGHT: f32 = 36.;
 
 /// How high an item of a menu is, all of which takes the right button.
 const ITEM: Rems = rems(1.625);

@@ -41,6 +41,20 @@ impl Range {
         Self { top: max, max }
     }
 
+    // The shorter thumb of a list that now reaches to `max`, with its top edge
+    // still where the kit draws it. The thumb takes its share of the track,
+    // 48px at least, and its top moves over the rest.
+    fn extended(self, max: Pixels, height: Pixels) -> Self {
+        let travel = |max| height - (height * (height / (height + max))).max(px(48.));
+        if travel(max) <= px(0.) {
+            return self;
+        }
+        Self {
+            top: max * (self.top / self.max) * (travel(self.max) / travel(max)),
+            max,
+        }
+    }
+
     // Map each side of the current position separately. Both ends of the
     // track still reach their respective ends after a measurement.
     pub(super) fn map(self, top: Pixels, to: Self) -> Pixels {
@@ -67,6 +81,8 @@ pub(super) struct Position {
     drag: Option<Drag>,
     first: usize,
     seed: bool,
+    /// Whether a request for an older page waits for `seed`.
+    waiting: bool,
     reset: bool,
     keep_thumb: bool,
 }
@@ -91,14 +107,23 @@ impl Position {
                 self.first = 0;
             }
         }
-        // A wheel can request a page well before the top. Its arrival
-        // changes the list coordinates, not the direction of the wheel.
+        // A wheel can request a page well before the top. Its arrival makes
+        // the thumb shorter, but never moves it against the wheel.
         self.keep_thumb = prepend > 0
             && !self.dragging
             && self.thumb.top > px(0.)
             && self.thumb.top < self.thumb.max;
         self.seed |= new_page;
         self.reset = true;
+    }
+
+    /// Whether to ask for an older page now. The rows of a page that just
+    /// landed count for nothing above the reader until a layout gives them
+    /// room, so the wheel's request waits for it. A drag has its own limit.
+    pub(super) fn take_request(&mut self, near: bool) -> bool {
+        let wanted = self.paging.take_request(near);
+        self.waiting = wanted && self.seed && !self.dragging;
+        wanted && !self.waiting
     }
 }
 
@@ -182,7 +207,14 @@ impl ScrollbarMoves {
             && p.drag.is_none()
             && first < self.list.item_count()
         {
-            p.drag = Some(Drag::new(&self.list, from, first, estimate, &mut height));
+            p.drag = Some(Drag::new(
+                &self.list,
+                from,
+                first,
+                size.width,
+                estimate,
+                &mut height,
+            ));
         }
         if top == p.thumb.max || (top == px(0.) && first == 0) {
             if pending.is_some() {
@@ -207,9 +239,11 @@ impl ScrollbarMoves {
         }
     }
 
-    pub(super) fn after_layout(&self, window: &mut Window, cx: &mut App) {
+    /// `width` is the rows' own, as in `before_layout`. Returns whether a
+    /// request for an older page waited for this layout.
+    pub(super) fn after_layout(&self, width: Pixels, window: &mut Window, cx: &mut App) -> bool {
         let mut p = self.position.borrow_mut();
-        let size = self.list.viewport_bounds().size;
+        let size = size(width, self.list.viewport_bounds().size.height);
         p.list = Range::of(&self.list);
         // GPUI discards hints on the first layout at a new width. Supply
         // them on the next pass, once the visible rows have real heights.
@@ -223,14 +257,18 @@ impl ScrollbarMoves {
             p.drag = None;
             p.first = 0;
         }
-        if p.keep_thumb {
-            p.keep_thumb = false;
+        if std::mem::take(&mut p.keep_thumb) && !p.dragging {
+            // Rows that turned out lower than their hints do not make the
+            // thumb longer on the way up.
+            let max = p.list.max.max(p.thumb.max);
+            p.thumb = p.thumb.extended(max, size.height);
             p.reset = false;
         }
         if !p.dragging && (p.reset || self.list.is_following_tail() || p.list.top == px(0.)) {
             p.thumb = p.list.at_tail(size.height);
             p.reset = false;
         }
+        !p.seed && std::mem::take(&mut p.waiting)
     }
 }
 

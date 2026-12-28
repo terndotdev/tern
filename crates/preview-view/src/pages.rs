@@ -834,7 +834,7 @@ impl Pages {
         view: &Entity<V>,
         cx: &App,
     ) -> AnyElement {
-        let row = div().w_full().px_1();
+        let row = div().w_full();
         let placeholder = Placeholder::new(format!("page-placeholder-{attachment}")).outlined();
         if let Some(live) = self.live(attachment) {
             let Some(picture) = &live.leaving else {
@@ -971,7 +971,6 @@ impl Pages {
         let page = div()
             .id(SharedString::from(format!("page-picture-{attachment}")))
             .w_full()
-            .px_1()
             .on_hover(move |hovered, window, cx| {
                 let _ = hover.update(cx, |view, cx| {
                     view.pages()
@@ -1002,10 +1001,7 @@ impl Pages {
         // it goes on as it was from one to the other.
         let waits = div()
             .absolute()
-            .top_0()
-            .bottom_0()
-            .left_1()
-            .right_1()
+            .inset_0()
             .child(placeholder.behind(Some(picture.clone())));
         div()
             .relative()

@@ -168,6 +168,8 @@ pub fn pinned_card<H: Host>(
         .absolute()
         .top(px(GAP))
         .right(px(GAP))
+        // The conversation's list goes on under it.
+        .occlude()
         .bg(theme.popover)
         .border_1()
         .border_color(theme.border)

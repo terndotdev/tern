@@ -13,6 +13,7 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
+use tern_protocol::ids::ThreadId;
 use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::ThreadShell;
 use tern_scheduled::testing::workflow_runs;
@@ -208,4 +209,40 @@ pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         })
     });
     (workspace, cx)
+}
+
+/// Has the server send the thread `id`, with an answer for each of `texts`.
+pub(super) fn answer(
+    this: &mut Workspace,
+    id: &str,
+    texts: &[String],
+    cx: &mut Context<Workspace>,
+) {
+    let items: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(position, text)| {
+            let answer = format!("{id}-answer-{position}");
+            json!({
+                "position": position, "visibility": "local",
+                "sourceThreadId": id, "sourceItemId": answer,
+                "item": {
+                    "id": answer, "threadId": id, "ordinal": position,
+                    "status": "completed", "type": "assistant_message",
+                    "messageId": answer, "text": text
+                }
+            })
+        })
+        .collect();
+    let snapshot = serde_json::from_value(json!({
+        "kind": "snapshot", "snapshotSequence": 0,
+        "projection": {
+            "thread": { "id": id },
+            "runs": [], "messages": [], "attempts": [],
+            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": items
+        }
+    }))
+    .unwrap();
+    let thread = Event::Thread(ThreadId(id.into()), snapshot);
+    this.receive(&ServerKey(SERVER.into()), thread, cx);
 }

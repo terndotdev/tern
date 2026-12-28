@@ -19,11 +19,11 @@ impl Drag {
         list: &ListState,
         thumb: Range,
         first: usize,
+        width: Pixels,
         estimate: Option<&RowEstimate>,
         height: &mut impl FnMut(usize) -> Pixels,
     ) -> Self {
         let anchor = list.logical_scroll_top();
-        let viewport = list.viewport_bounds().size;
         let mut edges = Vec::with_capacity(list.item_count() - first + 1);
         let mut total = px(0.);
         // Lists without text hints get a bounded sample around the reader.
@@ -35,7 +35,7 @@ impl Drag {
                 top = total + anchor.offset_in_item;
                 height(index)
             } else if let Some(estimate) = estimate {
-                estimate(index, viewport.width)
+                estimate(index, width)
             } else if (start..start + 16).contains(&index) {
                 height(index)
             } else {
@@ -46,10 +46,12 @@ impl Drag {
         edges.push(total);
         // At the tail we already know the last possible top. Otherwise
         // walk just the last viewport to find it in the same coordinates.
-        let max = if list.is_following_tail() {
+        // The rows the reader was at can be gone, which leaves them there.
+        let at_end = anchor.item_ix >= list.item_count();
+        let max = if list.is_following_tail() && !at_end {
             top
         } else {
-            let mut left = viewport.height;
+            let mut left = list.viewport_bounds().size.height;
             let mut bottom = px(0.);
             for i in (0..edges.len() - 1).rev() {
                 let h = height(first + i);
@@ -63,7 +65,10 @@ impl Drag {
         };
         Self {
             thumb,
-            list: Range { top, max },
+            list: Range {
+                top: if at_end { max } else { top },
+                max,
+            },
             edges,
         }
     }

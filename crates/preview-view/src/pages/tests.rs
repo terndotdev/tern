@@ -165,7 +165,7 @@ fn the_bytes_of_what_is_no_page_on_show_are_handed_back(cx: &mut TestAppContext)
 }
 
 /// How large the rows draw a page in a window 640px wide.
-const PAGE: Size<Pixels> = size(px(608.), px(300.));
+const PAGE: Size<Pixels> = size(px(616.), px(300.));
 
 /// A window that shows the pages `shown`, the newest at the bottom.
 fn window<'a>(

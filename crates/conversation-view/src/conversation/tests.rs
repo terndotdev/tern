@@ -3,18 +3,20 @@ use std::ops::Range;
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    App, Context, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, ScrollDelta,
-    ScrollEvent, SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
-    px, size,
+    App, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Rems, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rems, size,
 };
 use serde_json::{Value, json};
 use tern_l10n::Locale;
 use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
+use tern_ui::scroller::Scroller;
 
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Items, SentImages};
+use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
 
@@ -24,6 +26,14 @@ struct View {
     conversation: Conversation,
     images: SentImages,
     asked: Vec<String>,
+    /// The widest a row grows.
+    width: Option<Pixels>,
+    /// How tall each row is, to draw the list of them under the rail.
+    rows: Option<Pixels>,
+    /// The rows clicked.
+    clicked: Vec<usize>,
+    /// Whether it is a pane beside the main conversation.
+    side: bool,
 }
 
 impl Host for View {
@@ -37,6 +47,10 @@ impl Host for View {
 
     fn working(&self) -> bool {
         false
+    }
+
+    fn gutter(&self) -> Rems {
+        if self.side { rems(0.75) } else { GUTTER }
     }
 
     fn set_rows(&mut self, cx: &mut Context<Self>) {
@@ -66,10 +80,25 @@ impl Host for View {
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let list = self.rows.map(|height| {
+            let scroller = self.conversation.scroller.clone();
+            Scroller::new("rows", scroller, move |index, _, _| {
+                let view = view.clone();
+                div()
+                    .id(index)
+                    .w_full()
+                    .h(height)
+                    .on_click(move |_, _, cx| view.update(cx, |v, _| v.clicked.push(index)))
+            })
+            .gutter(self.gutter())
+            .size_full()
+        });
         div()
             .size_full()
             .relative()
-            .child(super::rail::overlay(Some(px(600.)), cx))
+            .children(list)
+            .child(super::message_rail(self.width, px(0.), cx))
     }
 }
 
@@ -178,7 +207,22 @@ fn view<'a>(
         conversation: Conversation::new(Locale::English, Default::default(), cx),
         images: Default::default(),
         asked: Vec::new(),
+        width: Some(px(600.)),
+        rows: None,
+        clicked: Vec::new(),
+        side: false,
     });
+    receive(&view, items, cursor, cx);
+    (view, cx)
+}
+
+/// Has the server send the whole thread, which holds `items`.
+fn receive(
+    view: &Entity<View>,
+    items: Vec<Value>,
+    cursor: Option<&str>,
+    cx: &mut VisualTestContext,
+) {
     let snapshot = json!({
         "kind": "snapshot", "snapshotSequence": 0,
         "projection": {
@@ -192,8 +236,8 @@ fn view<'a>(
         let snapshot = serde_json::from_value(snapshot).unwrap();
         view.conversation.thread.apply(snapshot);
         view.set_rows(cx);
+        cx.notify();
     });
-    (view, cx)
 }
 
 fn open_find(view: &Entity<View>, query: &str, message: Option<&str>, cx: &mut VisualTestContext) {
@@ -418,16 +462,8 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     };
     for (delta, expected, preview) in [
         (ScrollDelta::Lines(point(0., -3.)), 11, "preview-q11"),
-        (
-            ScrollDelta::Pixels(point(px(0.), px(-12.))),
-            11,
-            "preview-q11",
-        ),
-        (
-            ScrollDelta::Pixels(point(px(0.), px(-12.))),
-            12,
-            "preview-q12",
-        ),
+        (ScrollDelta::Lines(point(0., -0.5)), 11, "preview-q11"),
+        (ScrollDelta::Lines(point(0., -0.5)), 12, "preview-q12"),
         (ScrollDelta::Lines(point(0., 3.)), 11, "preview-q11"),
         (ScrollDelta::Lines(point(0., 0.5)), 11, "preview-q11"),
         (ScrollDelta::Lines(point(0., 0.5)), 10, "preview-q10"),
@@ -545,4 +581,139 @@ fn the_rail_requests_one_page_and_keeps_its_place_until_the_next_step(cx: &mut T
     older(&view, "more", Ok((vec![asked(0, "old", "Old")], None)), cx);
     assert!(cx.debug_bounds("preview-q0").is_none());
     assert!(cx.debug_bounds("preview-old").is_none());
+}
+
+/// A view of `count` questions, with the list of them under the rail, each
+/// row 900px tall.
+fn rail_and_rows(count: usize, cx: &mut TestAppContext) -> (Entity<View>, &mut VisualTestContext) {
+    let items = (0..count)
+        .map(|i| asked(i + 10, &format!("q{i}"), "Question"))
+        .collect();
+    let (view, cx) = view(items, Some("page"), cx);
+    view.update(cx, |view, cx| {
+        view.rows = Some(px(900.));
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(800.), px(400.)));
+    cx.run_until_parked();
+    (view, cx)
+}
+
+/// The marks as painted, from the top.
+fn marks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let quads = window.painted_quads().into_iter();
+        let mut marks: Vec<_> = quads
+            .map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)))
+            .filter(|quad| quad.size.height == px(2.))
+            .collect();
+        // A quad with round corners is painted in parts.
+        marks.dedup();
+        marks
+    })
+}
+
+#[gpui_kit::test]
+fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut TestAppContext) {
+    let (view, cx) = rail_and_rows(40, cx);
+    let reading = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, cx| {
+            let top = v.conversation.scroller.read(cx).logical_scroll_top();
+            px(900.) * top.item_ix as f32 + top.offset_in_item
+        })
+    };
+    let (rail, card) = (point(px(76.), px(250.)), point(px(200.), px(250.)));
+    for position in [rail, card] {
+        view.update(cx, |v, cx| {
+            let scroller = &v.conversation.scroller;
+            scroller.update(cx, |s, cx| s.scroll_to_item(20, cx));
+            cx.notify();
+        });
+        for position in [rail, position] {
+            cx.simulate_mouse_move(position, None, Default::default());
+            cx.run_until_parked();
+        }
+        let before = reading(cx);
+        // A flick up with its momentum, and part of the way back down.
+        for delta in [2., 24., 180., 420., 310., 90., 11.5, -700., -37.5] {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(before - reading(cx), px(300.), "from {position:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_marks_stay_around_the_middle_as_others_join_them(cx: &mut TestAppContext) {
+    let ask = |ids: Range<usize>| -> Vec<Value> {
+        ids.map(|i| asked(i, &format!("q{i}"), "Question"))
+            .collect()
+    };
+    let (view, cx) = view(ask(20..32), Some("page"), cx);
+    cx.simulate_resize(size(px(800.), px(400.)));
+    let place = |cx: &mut VisualTestContext| {
+        let marks = marks(cx);
+        let (first, last) = (marks[0].center().y, marks[marks.len() - 1].center().y);
+        (marks.len(), (first + last) / 2.)
+    };
+    assert_eq!(place(cx), (12, px(200.)));
+    // Older history joins above them, and a new question below.
+    view.update(cx, super::load_older);
+    older(&view, "page", Ok((ask(12..20), Some("more"))), cx);
+    assert_eq!(place(cx), (20, px(200.)));
+    receive(&view, ask(12..33), Some("more"), cx);
+    assert_eq!(place(cx), (21, px(200.)));
+}
+
+#[gpui_kit::test]
+fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppContext) {
+    let (view, cx) = rail_and_rows(12, cx);
+    let away = point(px(300.), px(10.));
+    for (window, width) in [(500., Some(px(600.))), (800., None)] {
+        view.update(cx, |view, cx| {
+            view.width = width;
+            view.clicked.clear();
+            // The marks may still be growing from the turn before.
+            view.conversation.rail.dismiss();
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(window), px(400.)));
+        cx.simulate_mouse_move(away, None, Default::default());
+        let resting = marks(cx);
+        assert_eq!(resting.len(), 12);
+        // Halfway to the text, which starts at 24px.
+        for mark in &resting {
+            assert_eq!((mark.left(), mark.right()), (px(8.), px(16.)));
+        }
+        // The text takes the pointer beside the marks, and beside the buttons
+        // that show over and under them.
+        let (top, bottom) = (resting[0].top(), resting[11].bottom());
+        for y in [top - px(15.), top, bottom, bottom + px(15.)] {
+            let text = point(px(24.5), y);
+            cx.simulate_mouse_move(text, None, Default::default());
+            cx.simulate_click(text, Default::default());
+            assert_eq!(marks(cx), resting);
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.clicked.len()), 4);
+
+        let mark = resting[5].center();
+        cx.simulate_mouse_move(mark, None, Default::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-q5").is_some());
+    }
+    // A pane beside the conversation has the rail only beside a wide margin.
+    for (window, count) in [(500., 0), (690., 0), (696., 12)] {
+        view.update(cx, |view, cx| {
+            (view.width, view.side) = (Some(px(600.)), true);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(window), px(400.)));
+        assert_eq!(marks(cx).len(), count);
+    }
 }

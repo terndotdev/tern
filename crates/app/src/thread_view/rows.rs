@@ -136,6 +136,11 @@ impl conversation::Host for ThreadView {
         ThreadView::working(self)
     }
 
+    /// A side chat and a subagent's tab are narrow, and have less.
+    fn gutter(&self) -> Rems {
+        if self.side_pane { rems(0.75) } else { GUTTER }
+    }
+
     fn set_rows(&mut self, cx: &mut Context<Self>) {
         ThreadView::set_rows(self, cx);
     }

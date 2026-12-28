@@ -12,11 +12,10 @@ use gpui_kit::component::input::Copy;
 use gpui_kit::component::text::TextView;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, Background, Bounds, ClipboardItem, Context, Entity, InteractiveElement as _, Modifiers,
+    App, Background, Bounds, ClipboardItem, Entity, InteractiveElement as _, Modifiers,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, ScrollDelta, ScrollEvent,
     Styled as _, TestAppContext, TouchPhase, VisualTestContext, Window, div, point, px, size,
 };
-use serde_json::json;
 use tern_backend::{Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::file_panel::FilePanel;
@@ -28,7 +27,7 @@ use tern_protocol::ids::ThreadId;
 use super::TextPane;
 use crate::prefs;
 use crate::workspace::listings::ListingKind;
-use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
+use crate::workspace::test_support::{self, FOLDER, SERVER, answer, open_window};
 use crate::workspace::{Links, Workspace, install_listings};
 
 fn run(test: &str) {
@@ -73,37 +72,6 @@ fn open_answer<'a>(
         draw(cx);
     }
     (workspace, cx)
-}
-
-/// Has the server send the thread `id`, with an answer for each of `texts`.
-fn answer(this: &mut Workspace, id: &str, texts: &[String], cx: &mut Context<Workspace>) {
-    let items: Vec<_> = texts
-        .iter()
-        .enumerate()
-        .map(|(position, text)| {
-            let answer = format!("{id}-answer-{position}");
-            json!({
-                "position": position, "visibility": "local",
-                "sourceThreadId": id, "sourceItemId": answer,
-                "item": {
-                    "id": answer, "threadId": id, "ordinal": position,
-                    "status": "completed", "type": "assistant_message",
-                    "messageId": answer, "text": text
-                }
-            })
-        })
-        .collect();
-    let snapshot = serde_json::from_value(json!({
-        "kind": "snapshot", "snapshotSequence": 0,
-        "projection": {
-            "thread": { "id": id },
-            "runs": [], "messages": [], "attempts": [],
-            "runtimeRequests": [], "turnItems": [], "visibleTurnItems": items
-        }
-    }))
-    .unwrap();
-    let thread = Event::Thread(ThreadId(id.into()), snapshot);
-    this.receive(&ServerKey(SERVER.into()), thread, cx);
 }
 
 /// Where the answer's image shows.

@@ -44,6 +44,7 @@ use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_interface::modes;
 use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
+use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::command as sidebar_command;
 use tern_sidebar::selection::Selection;
@@ -59,7 +60,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::thread_view::{
-    CommandCatalog, ComposerParts, SideChatDraft, ThreadView, ThreadViewEvent,
+    CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
+    column_width, in_lane,
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
@@ -1754,8 +1756,16 @@ impl Workspace {
                 .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
         }
         if self.selected_thread().is_some() || self.opened_subagent_title.is_some() {
+            let step_bar = self.render_step_bar(cx);
+            // The pane starts at the window's top, over both bars.
+            let above = match step_bar {
+                Some(_) => look::TOP_BAR_HEIGHT + step_bar::HEIGHT,
+                None => look::TOP_BAR_HEIGHT,
+            };
+            self.thread_view
+                .update(cx, |view, _| view.above = px(above));
             return main
-                .children(self.render_step_bar(cx))
+                .children(step_bar)
                 .child(div().flex_1().min_h_0().child(self.cached_thread_view()));
         }
         let t = t(cx);
@@ -1815,8 +1825,12 @@ impl Render for Workspace {
             let main = self.render_main(cx).into_any_element();
             let conversation = self.with_player(main, cx);
             // The pinned thread card sits in the conversation's top right
-            // corner, and the conversation keeps room for it.
+            // corner, and the conversation keeps room for it. Only its list
+            // goes on under the card, for its scrollbar at the edge.
             let card = self.render_pinned_thread_card(window, cx);
+            let card_room = self.pinned_card_room(cx);
+            self.thread_view
+                .update(cx, |view, _| view.card_room = card_room);
             let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()
@@ -1830,7 +1844,7 @@ impl Render for Workspace {
                         .flex()
                         .flex_1()
                         .min_w_0()
-                        .pr(self.pinned_card_room(cx))
+                        .pr(card_room)
                         .child(conversation),
                 )
                 .child(
@@ -2337,7 +2351,7 @@ enum Target {
 /// `content` in the column the composer is in, as far in from the
 /// conversation's sides as the composer is.
 fn in_column(content: AnyElement, cx: &App) -> Div {
-    crate::thread_view::in_lane(content, crate::thread_view::column_width(cx))
+    in_lane(content, column_width(cx)).px(GUTTER)
 }
 
 /// The shell of the active server among `servers`, apart from the rest of
