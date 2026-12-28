@@ -27,5 +27,10 @@ uuid.workspace = true
 [dev-dependencies]
 tern-conversation.workspace = true
 
+# Times reading patches, with a `main` of its own; see docs/performance.md.
+[[bench]]
+name = "diff"
+harness = false
+
 [lints]
 workspace = true

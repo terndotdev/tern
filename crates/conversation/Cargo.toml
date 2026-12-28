@@ -29,5 +29,11 @@ tern-l10n.workspace = true
 unicode-segmentation.workspace = true
 uuid.workspace = true
 
+# Times following, reading and searching a conversation, with a `main` of its
+# own; see docs/performance.md.
+[[bench]]
+name = "conversation"
+harness = false
+
 [lints]
 workspace = true

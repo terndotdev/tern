@@ -31,5 +31,11 @@ unicode-properties.workspace = true
 ureq.workspace = true
 uuid.workspace = true
 
+# Times applying the shell stream, with a `main` of its own; see
+# docs/performance.md.
+[[bench]]
+name = "shell"
+harness = false
+
 [lints]
 workspace = true

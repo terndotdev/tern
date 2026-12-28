@@ -54,8 +54,28 @@ What cannot be compared ([Comparing two results](#comparing-two-results)) is lis
 | --- | --- | --- |
 | `tern-protocol/decode` (`crates/protocol/benches/decode.rs`) | `<recording>/envelope` | `decode_frame` on each frame the server sent |
 | | `<recording>/values` | the values out of those frames as their own types, as the client decodes them next |
+| `tern-core/shell` (`crates/core/benches/shell.rs`) | `shell-stream/apply` | `Shell::apply` on the recorded items, decoded before, 64 times over |
+| | `shell-stream/decode-and-apply` | the same items once, from the text of their frames |
+| | `threads-<count>/apply` | `Shell::apply` on a change to every thread of a list, then a tenth archived and as many new ones |
+| `tern-conversation/conversation` (`crates/conversation/benches/conversation.rs`) | `thread-stream/apply` | `Thread::apply` on the recorded events, decoded before |
+| | `thread-stream/decode-and-apply` | everything in the recording, from the text of its frames |
+| | `messages-<count>/stream-a-turn` | `Thread::apply` on the events of one more turn in a conversation that long: the last turn is rolled back, and the new one is steered and then streams its answer in 40 parts |
+| | `markdown/plain-text`, `markdown/answer-images` | `plain_text` and `answer_images` on 50 answers |
+| | `markdown/link-labels/composed`, `.../decomposed` | `composed_link_labels` on answers with nothing to compose, and on ones with a file name in decomposed Hangul |
+| | `find-<count>/segments` | reading every message into the segments find searches |
+| | `find-<count>/search` | `find_in` for five queries over all of them: English, Korean, an accent with Hangul and an emoji, code, and one that is nowhere |
+| `tern-git/diff` (`crates/git/benches/diff.rs`) | `many-files/parse`, `large-file/parse` | `Patch::parse` on a patch of 1,200 files, and on one file of 40,400 lines |
+| | `many-files/lines`, `large-file/lines` | `Patch::lines` on every file of that patch |
+| `tern-command-output/output` (`crates/command-output/benches/output.rs`) | `command-step/<size>-byte-frames` | `CommandOutput::apply` on a build log of 4,000 lines in frames of that size |
+| | `docker-log/<size>-byte-chunks` | `CommandOutput::push` on one of 12,000 lines, with the limit of the Docker tab |
+| | `command-step/styled` | `CommandOutput::styled` on what the step kept |
+| `tern-terminal/emulator` (`crates/terminal/benches/emulator.rs`) | `feed/<size>-byte-chunks` | `Emulator::feed` on the log of 12,000 lines in chunks of that size |
+| | `replay` | `Emulator::replay` on the same log at once |
 
-The recordings are `shell-stream`, `thread-stream` and `shadow-turn-items` in `crates/protocol/tests/fixtures`. A workload's bytes are the bytes of its frames' text, for `values` too, so the two times of a recording add up to what decoding it costs. Its items are the stream items and call results in the frames. The benchmark checks them on every pass, and the rows tern keeps of them, so an item that decodes to one tern does not know fails the run.
+What they read:
+
+- **Recordings.** `shell-stream`, `thread-stream` and `shadow-turn-items` in `crates/protocol/tests/fixtures`. A workload's bytes are the bytes of its frames' text, for `values` too, so the two times of a recording in `tern-protocol/decode` add up to what decoding it costs. Its items are the stream items and call results in the frames. `decode` checks them on every pass, and the rows tern keeps of them, so an item that decodes to one tern does not know fails the run. The benchmarks that apply a recording check the state it ends in: a thread equal to the server's last snapshot, and an empty shell, whose rows are also counted after each change in a first, untimed walk.
+- **Made input.** Long lists and conversations are copies of the recorded rows with ids, places and texts of their own (`crates/conversation/benches/support`), so no wire JSON is written by hand. What each has to end as is put together from the same copies, without the code that is timed. The patches are written as `git diff` writes them, and git reads the same counts out of them. The build log has colors, Hangul and progress lines written over themselves (`crates/protocol/benches/support/log.rs`), and is longer than each place keeps. However it is cut up, every line kept has to be the one it left, in its styles. None of it depends on the time, the machine or a random number.
 
 ## Result format
 
@@ -88,10 +108,10 @@ One document on standard output, and nothing else there:
 | Field | Meaning |
 | --- | --- |
 | `benchmark` | The target, as `<crate>/<target>`. |
-| `version` | The benchmark's version. It goes up when the target times its workloads another way, such as with other work inside the timed region or another number of samples. |
+| `version` | The benchmark's version. It goes up when the target times its workloads another way, such as with other work inside the timed region or another number of samples. The harness sets the warm-up and the samples of every target, so a change to either raises all of their versions. |
 | `workloads[].id` | Names the workload within its benchmark, and stays the same for as long as it asks the same question. |
-| `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change. |
-| `workloads[].fixture` | The file it reads, from the repository's root with `/`. A workload that makes its own input has none. |
+| `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
+| `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
 | `workloads[].counts` | What one pass works through, as whole numbers by name. The table shows the time per frame and per byte for the names `frames` and `bytes`. |
 | `workloads[].unit` | The unit of the samples: `ns`, nanoseconds. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
@@ -129,10 +149,10 @@ A benchmark never reads or writes the real tern data, credentials or anyone's ow
 
 ## Adding a benchmark
 
-1. Add `crates/<crate>/benches/<target>.rs` and a `[[bench]]` with `harness = false` to the crate's `Cargo.toml`. Time with `std::time::Instant`, and pass inputs and results through `std::hint::black_box`.
+1. Add `crates/<crate>/benches/<target>.rs` and a `[[bench]]` with `harness = false` to the crate's `Cargo.toml`. Include `crates/protocol/benches/support/harness.rs` as a module by its path, as the others do: it runs the warm-up and the samples and prints the document. Time with `std::time::Instant`, and pass inputs and results through `std::hint::black_box`.
 2. Keep reading files, preparing and copying inputs, checking results, dropping them and printing outside the timed region.
-3. Check what every pass gave, such as counts, the final state or a digest, against numbers written in the target, so a fast wrong answer never counts. When a check fails, print what was expected, what came and what to do on standard error, print no document, and exit with 1.
-4. Refuse to run when built with debug assertions.
-5. Choose the passes so that a sample takes several milliseconds, far above the clock's resolution on every OS, and the whole target a few seconds.
+3. Check what every pass gave against numbers written in the target or a result put together without the code it times, so a fast wrong answer never counts. Compare the whole of it, such as the final state with every field, style and place, or a digest: a count or a title lets an answer through that left out the rest. When the end does not show a step, such as a row that came and went, stop the clock and look in between. Return what was expected and what came as the error. The harness then prints it with what to do on standard error, prints no document and exits with 1. Break the code it times, leaving out one thing after the other, and see that it does.
+4. Start it through the harness's `Benchmark::run`, which refuses to run when built with debug assertions.
+5. Choose the passes so that a sample takes several milliseconds, far above the clock's resolution on every OS, and the whole target less than half a minute.
 6. Use the same code on every OS. Only a value or an adapter that has to differ does.
 7. Add it to [Benchmarks](#benchmarks) above. `scripts/benchmark.py` finds it by itself.
