@@ -277,7 +277,7 @@ mod tests {
             "tern-page://localhost/index.html",
             "tern-page://localhost.example/page.html",
             "tern-page://other.localhost/page.html",
-            "file:///page.html",
+            "file://localhost/page.html",
         ] {
             assert_eq!(read(other).status(), StatusCode::NOT_FOUND);
         }
