@@ -6,16 +6,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use image::ImageEncoder as _;
-use image::codecs::png::PngEncoder;
 use serde_json::{Value, json};
 use tern_preview::automation::World;
 use tern_preview::host::{Answer, Detail, PICTURE};
 use tern_protocol::preview_automation::Screenshot;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, CoTaskMemPWSTR};
+
+use super::super::png;
 
 fn call(
     page: &ICoreWebView2,
@@ -159,12 +157,7 @@ pub(super) fn picture(page: ICoreWebView2, detail: Detail, zoom: f64, answer: An
                 let encoded = result["data"]
                     .as_str()
                     .ok_or("WebView2 returned no picture.")?;
-                let bytes = STANDARD
-                    .decode(encoded)
-                    .map_err(|error| error.to_string())?;
-                image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                    .map(|image| image.into_rgba8())
-                    .map_err(|error| error.to_string())
+                png::decode(encoded)
             });
             let _ = answer.send(captured.and_then(|image| {
                 let (width, height) = image.dimensions();
@@ -176,25 +169,7 @@ pub(super) fn picture(page: ICoreWebView2, detail: Detail, zoom: f64, answer: An
                 };
                 let width = (f64::from(width) * scale).round().max(1.) as u32;
                 let height = (f64::from(height) * scale).round().max(1.) as u32;
-                let image = if scale == 1. {
-                    image
-                } else {
-                    image::imageops::resize(
-                        &image,
-                        width,
-                        height,
-                        image::imageops::FilterType::Triangle,
-                    )
-                };
-                let mut png = Vec::new();
-                PngEncoder::new(&mut png)
-                    .write_image(&image, width, height, image::ExtendedColorType::Rgba8)
-                    .map_err(|error| error.to_string())?;
-                Ok(Screenshot {
-                    data: STANDARD.encode(png),
-                    width,
-                    height,
-                })
+                png::screenshot(image, width, height)
             }));
         },
     );

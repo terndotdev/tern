@@ -9,6 +9,8 @@
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(windows, test))]
+mod png;
 mod unavailable;
 #[cfg(windows)]
 mod windows;
