@@ -22,10 +22,12 @@ use objc2_core_media::{
     CMVideoFormatDescriptionCreateFromH264ParameterSets,
 };
 use objc2_core_video::{
-    CVImageBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetHeight,
-    CVPixelBufferGetWidth, kCVPixelBufferIOSurfacePropertiesKey,
-    kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
-    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    CVImageBuffer, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
+    kCVPixelBufferPixelFormatTypeKey, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
 };
 use objc2_video_toolbox::{
     VTDecodeFrameFlags, VTDecodeInfoFlags, VTDecompressionOutputCallbackRecord,
@@ -263,6 +265,58 @@ fn surface_attributes() -> CFRetained<CFDictionary<CFString, CFType>> {
     CFDictionary::from_slices(&keys, &values)
 }
 
+/// The colors of `picture` at `points`, each from 0 to 1 across and down, as red,
+/// green and blue the way GPUI's surface shader turns them. `None` for a picture
+/// in another format, or whose pixels cannot be read.
+pub fn colors_at<const N: usize>(
+    picture: &CVPixelBuffer,
+    points: [(f32, f32); N],
+) -> Option<[[f32; 3]; N]> {
+    if CVPixelBufferGetPixelFormatType(picture) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+        return None;
+    }
+    // SAFETY: the buffer is valid, and unlocked below with the same flags.
+    if unsafe { CVPixelBufferLockBaseAddress(picture, CVPixelBufferLockFlags::ReadOnly) } != 0 {
+        return None;
+    }
+    // One byte of `plane`, whose pixels take `size` each, at a point.
+    let byte = |plane: usize, size: usize, at: usize, (x, y): (f32, f32)| {
+        let (width, height) = (
+            CVPixelBufferGetWidthOfPlane(picture, plane),
+            CVPixelBufferGetHeightOfPlane(picture, plane),
+        );
+        let place = |part: f32, whole: usize| {
+            let last = whole.checked_sub(1)?;
+            Some(((part * whole as f32).max(0.) as usize).min(last))
+        };
+        let (x, y) = (place(x, width)?, place(y, height)?);
+        let base = CVPixelBufferGetBaseAddressOfPlane(picture, plane).cast::<u8>();
+        if base.is_null() {
+            return None;
+        }
+        let offset = y * CVPixelBufferGetBytesPerRowOfPlane(picture, plane) + x * size + at;
+        // SAFETY: the buffer is locked, and the point is within the plane.
+        Some(f32::from(unsafe { *base.add(offset) }) / 255.)
+    };
+    let color = |point| {
+        let luma = byte(0, 1, 0, point)?;
+        let (blue, red) = (byte(1, 2, 0, point)? - 0.5, byte(1, 2, 1, point)? - 0.5);
+        Some([
+            luma + 1.402 * red,
+            luma - 0.3441 * blue - 0.7141 * red,
+            luma + 1.772 * blue,
+        ])
+    };
+    let colors = points.map(color);
+    // SAFETY: it was locked above, and nothing reads it after this.
+    unsafe { CVPixelBufferUnlockBaseAddress(picture, CVPixelBufferLockFlags::ReadOnly) };
+    let mut found = [[0.; 3]; N];
+    for (found, color) in found.iter_mut().zip(colors) {
+        *found = color?.map(|part: f32| part.clamp(0., 1.));
+    }
+    Some(found)
+}
+
 /// Turns frames a quarter or a half, reusing its output buffers.
 pub struct Rotator {
     session: CFRetained<VTPixelRotationSession>,
@@ -360,5 +414,64 @@ impl Drop for Rotator {
     fn drop(&mut self) {
         // SAFETY: no rotation runs while it drops.
         unsafe { self.session.invalidate() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small picture, red on the left and blue on the right.
+    fn red_and_blue() -> CFRetained<CVPixelBuffer> {
+        let attributes = surface_attributes();
+        let mut buffer: *mut CVPixelBuffer = ptr::null_mut();
+        // SAFETY: the out pointer is valid, and a successful create returned a
+        // retained buffer.
+        let buffer = unsafe {
+            let status = CVPixelBufferCreate(
+                None,
+                4,
+                4,
+                kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                Some(attributes.as_opaque()),
+                NonNull::from(&mut buffer),
+            );
+            assert_eq!(status, 0);
+            CFRetained::from_raw(NonNull::new(buffer).unwrap())
+        };
+        // SAFETY: each byte written is within a row of its plane, while the
+        // buffer is locked.
+        unsafe {
+            CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
+            for (plane, rows) in [
+                (0, [[76, 76, 29, 29]; 4].as_slice()),
+                (1, &[[85, 255, 255, 107]; 2]),
+            ] {
+                let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>();
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(&buffer, plane);
+                for (row, bytes) in rows.iter().enumerate() {
+                    ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(row * stride), 4);
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0));
+        }
+        buffer
+    }
+
+    #[test]
+    fn a_pictures_colors_are_read_where_it_is_asked() {
+        let picture = red_and_blue();
+        // Also a point past its edges, which counts as on them.
+        let colors = colors_at(&picture, [(0.1, 0.1), (0.9, 0.9), (1.5, -1.)]).unwrap();
+        let near = |color: [f32; 3], wanted: [f32; 3]| {
+            let far = color
+                .iter()
+                .zip(wanted)
+                .any(|(one, other)| (one - other).abs() > 0.02);
+            assert!(!far, "{color:?}, not {wanted:?}");
+        };
+        near(colors[0], [1., 0., 0.]);
+        near(colors[1], [0., 0., 1.]);
+        near(colors[2], [0., 0., 1.]);
     }
 }

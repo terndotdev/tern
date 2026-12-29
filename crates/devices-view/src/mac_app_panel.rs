@@ -32,10 +32,12 @@ use tern_devices::mac_app::permissions::{self as access, Gate, Permission, Permi
 use tern_devices::mac_app::windows::{self, AppGroup, AppWindow, Lost};
 use tern_devices::mac_app::zoom::{self, Zoom};
 use tern_devices::mac_app::{Picture, capture_size, key_press};
+use tern_devices::mini_player;
 use tern_protocol::mac_app::{MacAppAction, SharedWindow};
 use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
 
+use crate::corners;
 use crate::mac_app::{self, Button as MouseKind, Capture, Modifiers, Mouse, RunningApp, Target};
 use crate::place::{Float, OpenWindow, Place};
 
@@ -886,8 +888,14 @@ impl MacAppPanel {
 
     /// The mirrored window alone, filling `place` and taking its clicks and
     /// keys, for a place other than the panel; or what became of it. None
-    /// while nothing is mirrored.
-    pub fn screen(&mut self, place: &Place, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// while nothing is mirrored. The floating player shows it `bare`, with
+    /// the round corners of its card.
+    pub fn screen(
+        &mut self,
+        place: &Place,
+        bare: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let entity = cx.entity_id();
         let content = match &self.mirror {
             Some(mirror) => {
@@ -897,7 +905,8 @@ impl MacAppPanel {
                     f32::from(area.width),
                     f32::from(area.height),
                 );
-                self.render_picture(mirror, place, size, cx)
+                let radii = bare.then(|| mini_player::corner_radii([0.; 4]));
+                self.render_picture(mirror, place, size, radii, cx)
             }
             // The player and the window go back to the panel to pick another.
             None => self.render_status(false, cx)?.into_any_element(),
@@ -968,13 +977,14 @@ impl MacAppPanel {
             )
     }
 
-    /// The window's picture at `size`, taking scrolls and the input
-    /// method's text.
+    /// The window's picture at `size`, with corners of `radii` if any, taking
+    /// scrolls and the input method's text.
     fn render_picture(
         &self,
         mirror: &Mirror,
         place: &Place,
         (width, height): (f32, f32),
+        radii: Option<[f32; 4]>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (bounds, drawn) = (place.bounds.clone(), self.drawn.clone());
@@ -987,9 +997,16 @@ impl MacAppPanel {
             .flex_none()
             .w(px(width))
             .h(px(height))
-            .bg(cx.theme().muted)
-            .when_some(mirror.picture.clone(), |this, picture| {
-                this.child(surface(picture.0).size_full().object_fit(ObjectFit::Fill))
+            .map(|this| match (mirror.picture.clone(), radii) {
+                (Some(picture), Some(radii)) => {
+                    this.child(corners::rounded_video(picture.0, radii))
+                }
+                (Some(picture), None) => this
+                    .bg(cx.theme().muted)
+                    .child(surface(picture.0).size_full().object_fit(ObjectFit::Fill)),
+                (None, radii) => {
+                    corners::round(this, radii.unwrap_or_default()).bg(cx.theme().muted)
+                }
             })
             // A scroll on the picture is the app's, not the panel's.
             .on_scroll(cx.listener(move |this, event, window, cx| {
@@ -1033,7 +1050,7 @@ impl MacAppPanel {
             (0., 0.)
         };
         let overflows = size.0 > space.0 + 0.5 || size.1 > space.1 + 0.5;
-        let picture = self.render_picture(mirror, &self.place, size, cx);
+        let picture = self.render_picture(mirror, &self.place, size, None, cx);
         let rail = self.render_rail(mirror, cx);
         let viewport = self.viewport.clone();
         let track = canvas(move |bounds, _, _| viewport.set(bounds), |_, _, _, _| {})

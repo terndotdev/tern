@@ -54,7 +54,7 @@ Nothing else may work here, so the window draws this screen, or the settings, in
 
 A screen from the panel, such as a device, can float as a card over the conversation, as T3 Code's preview mini player does (`upstream/apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx`). The card and the separate window are `tern-devices-view`'s `mini_player`.
 
-- **Card:** the screen alone, without the device's frame, with its own rounded corners (at least 12px), a `border` and a soft shadow. It opens in the bottom right, 12px from the edges, above the composer and never over it.
+- **Card:** the screen alone, without the device's frame, with its own rounded corners (at least 12px), a `border` and a soft shadow. What it lies over shows around the corners. macOS draws a video as a rectangle, so `corners.rs` draws it in bands that end where the corners do. It opens in the bottom right, 12px from the edges, above the composer and never over it.
 - **Size:** it keeps the screen's shape. It starts in a 320px box, is never smaller than 240 by 150, and never larger than the conversation area. When the window or a panel narrows, it shrinks to fit without forgetting its size.
 - **Controls:** a pill in its top right corner shows on hover, with icon buttons for the right panel, a separate window and close. Only the screen scales with the card: the pill and its buttons keep their `look.rs` sizes at every card size, and never carry text that scales.
 - **Moving:** drag the pill to move the card and its edges or corners to resize it. A press becomes a drag after 6px.
