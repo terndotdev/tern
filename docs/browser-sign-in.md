@@ -41,7 +41,7 @@ No CI job runs this. It takes a few minutes for each browser, and what it finds 
 
 <!-- `node scripts/measure-sign-ins.mjs --table <file>...` prints all from "### macOS" to the last "Measured on". -->
 
-Measured on GitHub's runners, each twice with the same results. Google's sign-in page was opened once by each browser, as far as it asks who signs in: nobody signed in, and whether Google refuses a browser later is not known.
+Measured on GitHub's runners, each four times with the same results but for one cell, which says both. Google's sign-in page was opened once by each browser, as far as it asks who signs in: nobody signed in, and whether Google refuses a browser later is not known.
 
 The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None` has `Secure` with it, `Insecure` is a `None` without it, and `Partitioned` is a `None` that also says so. ✓ is what a page hopes for, ✗ is not, and – cannot be judged. "No answer in 10 s" is a question that waits for the person, whom a runner does not have.
 
@@ -82,7 +82,7 @@ The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None`
 | Stored by the page | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
 | There after a reload | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
 | There after the tab was closed | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | HTTP: – not measured: no program closes a tab of it as a person has it<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
-| There after a restart | ✓ cookie, localStorage, IndexedDB, service worker | HTTP: ✓ cookie, localStorage, IndexedDB, service worker<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, localStorage, IndexedDB, service worker |
+| There after a restart | HTTP: ✓ cookie, localStorage, IndexedDB, service worker<br>HTTPS: ✓ cookie, localStorage, IndexedDB, service worker, in another run ✗ localStorage, IndexedDB, service worker | HTTP: ✓ cookie, localStorage, IndexedDB, service worker<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, localStorage, IndexedDB, service worker |
 | **Questions** | | | |
 | Location | ✗ refused | – no answer in 10 s | – not refused, but no position came |
 | Camera | ✗ not there | – this computer has no camera | – no answer in 10 s |
@@ -96,7 +96,7 @@ The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None`
 | User agent | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15 | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15 | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 |
 | Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
 
-Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (2 runs), Safari 27.2 (2 runs), Chrome 159.0.8154.59 (2 runs).
+Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (4 runs), Safari 27.2 (4 runs), Chrome 159.0.8154.59 (4 runs).
 
 ### Linux
 
@@ -149,7 +149,7 @@ Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (2 runs), Safar
 | User agent | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 |
 | Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
 
-Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (2 runs), GNOME Web 46.5 (2 runs), Chrome 158.0.8127.88 (2 runs).
+Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (4 runs), GNOME Web 46.5 (4 runs), Chrome 158.0.8127.88 (4 runs).
 
 ### Windows
 
@@ -202,7 +202,7 @@ Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (2 run
 | User agent | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0 | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0 | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 |
 | Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
 
-Measured on Windows 10.0.26100, 2026-12-29: tern WebView2 158.0.4370.61 (2 runs), Edge 159.0.4402.55 (2 runs), Chrome 159.0.8154.59 (2 runs).
+Measured on Windows 10.0.26100, 2026-12-29: tern WebView2 158.0.4370.61 (4 runs), Edge 159.0.4402.55 (4 runs), Chrome 159.0.8154.59 (4 runs).
 
 ## What makes the difference
 
@@ -271,7 +271,7 @@ The probe lets the test site's pages into the tab by the first two, *measured.*
 
 ### What a closed tab and a restart leave
 
-Cookies with an end, `localStorage`, IndexedDB and service workers are there after a closed tab and after a restart, on every system. Session cookies end with a restart, as in the other browsers. On Windows they also end when the last tab closes, since WebView2 ends with it. *Measured.*
+Cookies with an end, `localStorage`, IndexedDB and service workers are there after a closed tab and after a restart, on every system. But on macOS one run of four came back over HTTPS without the cookie, and with the rest. Why is not known, so a later step that keeps a sign-in should try this more than once. Session cookies end with a restart, as in the other browsers. On Windows they also end when the last tab closes, since WebView2 ends with it. *Measured.*
 
 ### How the tab names itself
 
