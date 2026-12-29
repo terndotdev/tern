@@ -522,9 +522,9 @@ pub fn settle(frame: Frame, edge: Edge, held: f32, aspect: f32, area: Area) -> O
     Some(resize(frame, edge, Point::default(), aspect, area))
 }
 
-/// The radius of the card's corners for a screen whose own are `screen`.
-pub fn corner_radius(screen: f32) -> f32 {
-    screen.max(CORNER_RADIUS)
+/// The radii of the card's corners for a screen whose own are `screen`.
+pub fn corner_radii(screen: [f32; 4]) -> [f32; 4] {
+    screen.map(|radius| radius.max(CORNER_RADIUS))
 }
 
 /// A band of a picture with round corners: its rows from `top` to `bottom`,
@@ -1011,8 +1011,7 @@ mod tests {
 
     #[test]
     fn the_card_rounds_at_least_as_much_as_its_default() {
-        assert_eq!(corner_radius(0.), CORNER_RADIUS);
-        assert_eq!(corner_radius(30.), 30.);
+        assert_eq!(corner_radii([0., 30., 30., 8.]), [12., 30., 30., 12.]);
     }
 
     #[test]

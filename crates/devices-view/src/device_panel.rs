@@ -38,6 +38,7 @@ use tern_protocol::device::{
     DeviceOrientation, DevicePlatform, DeviceTextSize, HostKind,
 };
 
+use crate::corners;
 use crate::place::{Float, OpenWindow, Place};
 use crate::prefs::{self, Prefs};
 use tern_ui::banner::{self, Banner, Tone};
@@ -652,23 +653,24 @@ impl DevicePanel {
         layout.turned(degrees).aspect()
     }
 
-    /// The radius of the screen's corners when it is drawn `width` wide,
-    /// without the device's frame.
-    pub fn screen_radius(&self, width: f32, cx: &App) -> f32 {
+    /// The radii of the screen's corners when it is drawn `width` wide,
+    /// without the device's frame, clockwise from the top left.
+    pub fn screen_radii(&self, width: f32, cx: &App) -> [f32; 4] {
         let (layout, degrees, overlay) = self.look(false, cx.theme().background);
         let shown = layout.turned(degrees).width;
         #[cfg(target_os = "macos")]
-        let radius = overlay.map_or(0., |overlay| overlay.radii.into_iter().fold(0., f32::max));
+        let mut radii = overlay.map_or([0.; 4], |overlay| overlay.radii);
         #[cfg(not(target_os = "macos"))]
-        let radius = {
+        let mut radii = {
             let _ = overlay;
-            0.
+            [0.; 4]
         };
-        if shown > 0. {
-            radius * width / shown
-        } else {
-            0.
+        if shown <= 0. {
+            return [0.; 4];
         }
+        // The device's own top left corner is elsewhere once it is turned.
+        radii.rotate_right(degrees.rem_euclid(360) as usize / 90);
+        radii.map(|radius| radius * width / shown)
     }
 
     /// The picture alone, as big as fits `place` with `margin` around it,
@@ -691,7 +693,7 @@ impl DevicePanel {
         // messages, to be read over any screen.
         let reconnecting = (self.status.is_some() || self.waiting).then(|| {
             let width = f32::from(place.area.get().width);
-            let radius = mini_player::corner_radius(self.screen_radius(width, cx));
+            let radii = mini_player::corner_radii(self.screen_radii(width, cx));
             let theme = cx.theme();
             let note = div()
                 .px_3()
@@ -708,7 +710,7 @@ impl DevicePanel {
                 .top_0()
                 .left_0()
                 .size_full()
-                .when(bare, |this| this.rounded(px(radius)))
+                .when(bare, |this| corners::round(this, radii))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -764,8 +766,13 @@ impl DevicePanel {
         };
         let screen = shown.screen.scaled(scale);
         self.shown = shown;
+        // On the card the picture itself is round, as the card is. Elsewhere
+        // the outline fills what is past the corners with what is around it.
+        #[cfg(target_os = "macos")]
+        let radii = bare.then(|| mini_player::corner_radii(self.screen_radii(width, cx)));
         #[cfg(target_os = "macos")]
         let (outlined, overlay) = {
+            let overlay = overlay.filter(|_| !bare);
             let pixels = window.scale_factor();
             let overlay = overlay.map(|overlay| Overlay {
                 width: (width * pixels).round() as u32,
@@ -790,8 +797,17 @@ impl DevicePanel {
             .w(px(screen.width))
             .h(px(screen.height))
             .when(!outlined, |this| this.rounded_md())
-            .overflow_hidden()
-            .bg(placeholder);
+            .overflow_hidden();
+        // A picture with round corners has nothing behind it, which would show
+        // around their curve.
+        #[cfg(target_os = "macos")]
+        let picture = match radii {
+            Some(_) if self.frame.is_some() => picture,
+            Some(radii) => corners::round(picture, radii).bg(placeholder),
+            None => picture.bg(placeholder),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let picture = picture.bg(placeholder);
         #[cfg(not(target_os = "macos"))]
         let picture = picture.when_some(overlay, |picture, profile| {
             picture.rounded(px(profile.screen_radius * unit))
@@ -809,12 +825,13 @@ impl DevicePanel {
             },
         );
         #[cfg(target_os = "macos")]
-        let picture = picture.when_some(self.frame.clone(), |this, picture| {
-            this.child(
+        let picture = picture.when_some(self.frame.clone(), |this, picture| match radii {
+            Some(radii) => this.child(corners::rounded_video(picture.buffer, radii)),
+            None => this.child(
                 surface(picture.buffer)
                     .size_full()
                     .object_fit(ObjectFit::Fill),
-            )
+            ),
         });
         #[cfg(not(target_os = "macos"))]
         let picture = picture.when_some(self.frame.clone(), |this, image| {

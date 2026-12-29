@@ -4,6 +4,7 @@
 //! a screen over the conversation or in a window of its own, and the rows of
 //! the device settings (`settings`).
 
+mod corners;
 #[cfg(target_os = "macos")]
 pub mod device_art;
 pub mod device_list;

@@ -17,6 +17,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::Unique;
 use tern_devices::DeviceKey;
@@ -27,6 +28,7 @@ use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::NoDragImage;
 
+use crate::corners;
 use crate::device_panel::DevicePanel;
 #[cfg(target_os = "macos")]
 use crate::mac_app_panel::MacAppPanel;
@@ -655,13 +657,13 @@ impl Screen {
         }
     }
 
-    /// The radius of the screen's corners at `width`: a device's own, a
+    /// The radii of the screen's corners at `width`: a device's own, a
     /// window's square.
-    fn radius(&self, width: f32, cx: &App) -> f32 {
+    fn radii(&self, width: f32, cx: &App) -> [f32; 4] {
         match self {
-            Screen::Device(panel) => panel.read(cx).screen_radius(width, cx),
+            Screen::Device(panel) => panel.read(cx).screen_radii(width, cx),
             #[cfg(target_os = "macos")]
-            Screen::MacApp(_) => 0.,
+            Screen::MacApp(_) => [0.; 4],
         }
     }
 
@@ -754,7 +756,7 @@ fn render_player_card<H: Host>(
         return None;
     }
     let frame = mini_player::layout(&player, aspect, area);
-    let radius = mini_player::corner_radius(screen.radius(frame.width, cx));
+    let radii = mini_player::corner_radii(screen.radii(frame.width, cx));
     let view = match &host.floating().view {
         Some(view) if view.read(cx).screen.id() == screen.id() => view.clone().into_any_element(),
         _ => {
@@ -767,7 +769,7 @@ fn render_player_card<H: Host>(
         .into_iter()
         .map(|edge| render_handle(edge, &player.source, frame, aspect, cx))
         .collect();
-    let pill = render_pill(host, &player.source, frame, aspect, radius, cx);
+    let pill = render_pill(host, &player.source, frame, aspect, radii[1], cx);
     let theme = cx.theme();
     Some(
         div()
@@ -782,23 +784,20 @@ fn render_player_card<H: Host>(
             // conversation's under it.
             .occlude()
             .child(
-                div()
+                corners::round(div(), radii)
                     .size_full()
-                    .rounded(px(radius))
                     .overflow_hidden()
                     .bg(theme.muted)
                     .shadow_lg()
                     .child(view),
             )
-            // The border lies over the screen: the screen's outline fills
-            // its corners with the page.
+            // The border lies over the screen, which fills the card.
             .child(
-                div()
+                corners::round(div(), radii)
                     .absolute()
                     .top_0()
                     .left_0()
                     .size_full()
-                    .rounded(px(radius))
                     .border_1()
                     .border_color(theme.border),
             )
@@ -1043,9 +1042,11 @@ impl ScreenView {
 
 impl Render for ScreenView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = div().size_full().bg(cx.theme().background);
+        // The card has the conversation around its corners, a window nothing.
+        let ground = cx.theme().background;
+        let view = div().size_full().when(!self.bare, |this| this.bg(ground));
         if self.released {
-            return background;
+            return view;
         }
         // A separate window takes the screen's shape as it turns.
         if !self.bare
@@ -1058,6 +1059,6 @@ impl Render for ScreenView {
             }
         }
         let screen = self.screen.render(&self.place, 0., self.bare, window, cx);
-        background.children(screen)
+        view.children(screen)
     }
 }
