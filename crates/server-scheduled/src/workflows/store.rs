@@ -14,6 +14,7 @@
 //! A person can delete a run that has ended. The key it was started under is kept, so that what
 //! started it, such as a schedule or an issue on GitHub, does not start it again.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
@@ -369,6 +370,24 @@ pub(super) fn running_attempt(
             attempt,
         }),
     }
+}
+
+fn waits(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+    step: &str,
+) -> Result<HashSet<String>, StoreError> {
+    let waits: Option<String> = transaction
+        .prepare_cached(
+            "SELECT tern_waits_json FROM workflow_steps WHERE run_id = ?1 AND name = ?2",
+        )?
+        .query_row([run_id, step], |row| row.get(0))
+        .optional()?
+        .flatten();
+    // What a newer tern may have written otherwise is as good as nothing seen.
+    Ok(waits
+        .and_then(|waits| serde_json::from_str(&waits).ok())
+        .unwrap_or_default())
 }
 
 /// `text` as a page keeps it: whole when it fits, otherwise its start and an ellipsis.
@@ -1043,6 +1062,34 @@ impl WorkflowStore {
         earlier: Option<&StepThread>,
     ) -> Result<(), StoreError> {
         self.set_step_thread(run_id, step, attempt, earlier)
+    }
+
+    /// Records that the agent of the attempt waited for its background work once its turn `turn`,
+    /// a run of its thread, had ended.
+    pub fn step_waited(
+        &self,
+        run_id: &str,
+        step: &str,
+        attempt: u32,
+        turn: &str,
+    ) -> Result<(), StoreError> {
+        self.write(|transaction| {
+            running_attempt(transaction, run_id, step, attempt)?;
+            let mut waits = waits(transaction, run_id, step)?;
+            waits.insert(turn.to_owned());
+            transaction
+                .prepare_cached(
+                    "UPDATE workflow_steps SET tern_waits_json = ?3 WHERE run_id = ?1 AND name = ?2",
+                )?
+                .execute(params![run_id, step, json!(waits).to_string()])?;
+            Ok(())
+        })
+    }
+
+    /// The turns after which the step's agent waited for its background work, whichever attempt
+    /// they were of.
+    pub fn step_waits(&self, run_id: &str, step: &str) -> Result<HashSet<String>, StoreError> {
+        self.db.read(|transaction| waits(transaction, run_id, step))
     }
 
     fn set_step_thread(

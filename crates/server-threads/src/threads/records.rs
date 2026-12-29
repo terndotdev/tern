@@ -21,8 +21,9 @@ fn exists(transaction: &Transaction<'_>, sql: &str, thread_id: &str) -> rusqlite
         .is_some())
 }
 
-pub fn read(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<Work> {
-    let runs = transaction
+/// The thread's runs by ordinal, as much of each as the commands read.
+fn runs(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<Vec<Run>> {
+    transaction
         .prepare_cached(
             "SELECT run_id, ordinal, status, json_extract(payload_json, '$.userMessageId'), \
              json_type(payload_json, '$.delegatedCompletion') IS NOT NULL \
@@ -37,7 +38,11 @@ pub fn read(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<
                 delegated_completion: row.get(4)?,
             })
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect()
+}
+
+pub fn read(transaction: &Transaction<'_>, thread_id: &str) -> rusqlite::Result<Work> {
+    let runs = runs(transaction, thread_id)?;
     let pending_requests = transaction
         .prepare_cached(
             "SELECT kind, json_extract(payload_json, '$.responseCapability.type') \
@@ -122,11 +127,8 @@ pub fn ends_background_work<'a>(
     ))
 }
 
-/// The settle check's `awaitedSessionWork`: whether the background work
-/// `derivePendingBackgroundWork` finds holds completion (`backgroundWorkHoldsCompletion`), the
-/// work a settle would end. Subagents and other background tasks hold; commands and monitors
-/// only when the agent awaits them. Delegated tasks run in their own thread and survive, so
-/// app-owned subagents do not count.
+/// The settle check's `awaitedSessionWork`: whether the thread, with no run under way, has work a
+/// settle would end that holds it ([`holding_background_work`]).
 pub fn awaited_background_work(
     transaction: &Transaction<'_>,
     thread_id: &str,
@@ -136,6 +138,33 @@ pub fn awaited_background_work(
     if !work::may_await_background_work(runs) {
         return Ok(false);
     }
+    holding_background_work(transaction, thread_id, active_provider_thread_id, runs)
+}
+
+/// Whether the agent of the thread waits for background work of a turn that ended: what holds a
+/// settle ([`awaited_background_work`]), asked also while another turn runs in the thread.
+pub fn waits_for_background_work(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+) -> rusqlite::Result<bool> {
+    let Some(Ok(thread)) = super::thread::read(transaction, thread_id)? else {
+        return Ok(false);
+    };
+    let runs = runs(transaction, thread_id)?;
+    let active = thread.text("activeProviderThreadId");
+    holding_background_work(transaction, thread_id, active, &runs)
+}
+
+/// Whether any background work `derivePendingBackgroundWork` finds holds completion
+/// (`backgroundWorkHoldsCompletion`). Subagents and other background tasks hold; commands and
+/// monitors only when the agent awaits them. Delegated tasks run in their own thread and survive,
+/// so app-owned subagents do not count, and what a run under way does is that run's own work.
+fn holding_background_work(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    active_provider_thread_id: Option<&str>,
+    runs: &[Run],
+) -> rusqlite::Result<bool> {
     let decode = |stored: String| serde_json::from_str::<Value>(&stored).ok();
     let mut awaited = work::Awaited::default();
     let provider_threads: Vec<Value> = transaction
@@ -154,6 +183,10 @@ pub fn awaited_background_work(
     if awaited.tasks_hold(&provider_threads) {
         return Ok(true);
     }
+    let of_run_under_way = |item: &Value| {
+        runs.iter()
+            .any(|run| item["runId"] == run.id.as_str() && work::under_way(run))
+    };
     let items: Vec<Value> = transaction
         .prepare_cached(
             "SELECT payload_json FROM orchestration_v2_projection_turn_items \
@@ -165,6 +198,7 @@ pub fn awaited_background_work(
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
         .filter_map(decode)
+        .filter(|item| !of_run_under_way(item))
         .collect();
     Ok(awaited.items_hold(&items, runs))
 }
