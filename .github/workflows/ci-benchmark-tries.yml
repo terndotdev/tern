@@ -38,9 +38,10 @@ jobs:
   # differs between the systems but the image, the name of Python and what Linux
   # runners lack to open a window.
   try-1:
-    # scripts/ci-benchmarks-retry.py finds a try by this name, so no two of a run
-    # have the same.
-    name: ${{ inputs.system }}${{ inputs.desktop && ' desktop' || '' }}, try 1
+    # Plain text, since GitHub shows an expression as it is written in the name of
+    # a job that is skipped, which most second and third tries are. The name of the
+    # call stands before it, and the run's name says the system.
+    name: try 1
     # Spelled out rather than -latest, so moving to a new image is a change here:
     # what ci.yml's macOS and Windows labels name today, and the Linux image
     # tern's packages are built on (release-linux.yml).
@@ -137,11 +138,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SYSTEM: ${{ inputs.system }}
-          NAME: ${{ inputs.system }}${{ inputs.desktop && ' desktop' || '' }}
+          # The job of ci-benchmarks.yml that called this, whose name GitHub puts
+          # before a try's. Nothing in here knows it.
+          CALL: ${{ inputs.desktop && 'desktop' || 'compare' }}
         run: python3 -I scripts/ci-benchmarks-retry.py
 
   try-2:
-    name: ${{ inputs.system }}${{ inputs.desktop && ' desktop' || '' }}, try 2
+    name: try 2
     needs: why-1
     if: ${{ !cancelled() && needs.why-1.outputs.again == 'true' }}
     runs-on: *image
@@ -163,7 +166,7 @@ jobs:
     steps: *why
 
   try-3:
-    name: ${{ inputs.system }}${{ inputs.desktop && ' desktop' || '' }}, try 3
+    name: try 3
     needs: why-2
     if: ${{ !cancelled() && needs.why-2.outputs.again == 'true' }}
     runs-on: *image

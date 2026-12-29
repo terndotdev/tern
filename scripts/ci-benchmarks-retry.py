@@ -8,9 +8,10 @@ cancelled and an answer of GitHub's that leaves a doubt start nothing.
 It asks for the next try with `again=true` in the step's output, and otherwise
 exits with 1. The run's summary says which, and why.
 
-NAME is what the job of the try is called before its number, such as "macOS desktop".
+CALL is the job of ci-benchmarks.yml the try belongs to.
 
-usage: NAME=<name> SYSTEM=<macOS|Linux|Windows> TRY=<1|2|3> scripts/ci-benchmarks-retry.py
+usage: CALL=<compare|desktop> SYSTEM=<macOS|Linux|Windows> TRY=<1|2|3>
+       scripts/ci-benchmarks-retry.py
 """
 
 import http.client
@@ -29,25 +30,22 @@ import missing_runner  # noqa: E402
 TRIES = 3
 
 
-def had_no_runner(get, env):
-    """Whether GitHub had no runner for this try, in this attempt of the run."""
+def had_no_runner(get, env, name):
+    """Whether GitHub had no runner for the try of this name, in this attempt of the run."""
     attempt = f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}"
-    # After the name of the job that called the workflow.
-    name = f" / {env['NAME']}, try {env['TRY']}"
-    jobs = [
-        job for job in get(f"{attempt}/jobs?per_page=100")["jobs"] if job["name"].endswith(name)
-    ]
+    jobs = [job for job in get(f"{attempt}/jobs?per_page=100")["jobs"] if job["name"] == name]
     if len(jobs) != 1:
-        raise ValueError(f"the run has {len(jobs)} jobs named{name}")
+        raise ValueError(f"the run has {len(jobs)} jobs named {name}")
     return missing_runner.gave_up(get, env["GITHUB_REPOSITORY"], jobs[0])
 
 
 def main():
     env = os.environ
     system, number = env["SYSTEM"], int(env["TRY"])
+    name = f"{env['CALL']} / try {number}"
     try:
         get = missing_runner.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
-        missed = had_no_runner(get, env)
+        missed = had_no_runner(get, env, name)
         doubt = "GitHub does not say that it had no runner for it"
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
         missed = False
@@ -74,11 +72,10 @@ def main():
             "it, such as its time limit."
         )
 
-    title = f"{env['NAME']}, try {number}"
-    print(f"::{'warning' if again else 'error'} title={title}::{said}")
+    print(f"::{'warning' if again else 'error'} title={name}::{said}")
     # A blank line, or the summary would run two of them together.
     with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-        print(f"**{title}:** {said}\n", file=summary)
+        print(f"**{name}:** {said}\n", file=summary)
     return 0 if again else 1
 
 
