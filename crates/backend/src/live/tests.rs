@@ -7,7 +7,13 @@ fn fixture() -> (
 ) {
     let (requests, requested) = mpsc::unbounded_channel();
     let (live, sessions) = watch::channel(None);
-    (Backend { requests, sessions }, live, requested)
+    let backend = Backend {
+        requests,
+        sessions,
+        #[cfg(feature = "testing")]
+        calls: None,
+    };
+    (backend, live, requested)
 }
 
 fn advertise(live: &watch::Sender<Option<Advertised>>) {

@@ -273,6 +273,24 @@ pub enum Recorded {
     ),
 }
 
+/// A call to a backend made with [`Backend::record_calls`], which its test
+/// answers as the server would.
+#[cfg(feature = "testing")]
+pub struct RecordedCall {
+    pub method: &'static str,
+    /// The input, as it goes to the server.
+    pub input: serde_json::Value,
+    answer: Box<dyn FnOnce(Result<serde_json::Value, RpcError>) + Send>,
+}
+
+#[cfg(feature = "testing")]
+impl RecordedCall {
+    /// Answers with `result`, as the server encodes it.
+    pub fn answer(self, result: Result<serde_json::Value, RpcError>) {
+        (self.answer)(result);
+    }
+}
+
 enum Request {
     /// Follow this thread instead of the one followed so far, if any.
     Open(Option<ThreadId>),
@@ -467,6 +485,9 @@ impl SetupCall {
 pub struct Backend {
     requests: mpsc::UnboundedSender<Request>,
     sessions: watch::Receiver<Option<live::Advertised>>,
+    /// Takes the calls in place of a connection.
+    #[cfg(feature = "testing")]
+    calls: Option<mpsc::UnboundedSender<RecordedCall>>,
 }
 
 impl Backend {
@@ -525,7 +546,13 @@ impl Backend {
         ready
             .send(route())
             .map_err(|_| std::io::Error::other("backend stopped during startup"))?;
-        Ok((Self { requests, sessions }, receiver))
+        let backend = Self {
+            requests,
+            sessions,
+            #[cfg(feature = "testing")]
+            calls: None,
+        };
+        Ok((backend, receiver))
     }
 
     /// A backend with no server behind it: what is sent to it goes nowhere,
@@ -536,6 +563,7 @@ impl Backend {
         Self {
             requests,
             sessions: watch::channel(None).1,
+            calls: None,
         }
     }
 
@@ -548,6 +576,7 @@ impl Backend {
         let backend = Self {
             requests,
             sessions: watch::channel(None).1,
+            calls: None,
         };
         (backend, move || {
             std::iter::from_fn(|| received.try_recv().ok())
@@ -571,6 +600,7 @@ impl Backend {
         let backend = Self {
             requests,
             sessions: watch::channel(None).1,
+            calls: None,
         };
         (backend, move || {
             std::iter::from_fn(|| received.try_recv().ok())
@@ -579,6 +609,20 @@ impl Backend {
                     _ => None,
                 })
                 .collect()
+        })
+    }
+
+    /// A backend whose calls ([`Self::call`]) wait for the test to answer
+    /// them, without opening a connection.
+    #[cfg(feature = "testing")]
+    pub fn record_calls() -> (Self, impl FnMut() -> Vec<RecordedCall>) {
+        let (calls, mut received) = mpsc::unbounded_channel();
+        let backend = Self {
+            calls: Some(calls),
+            ..Self::unconnected()
+        };
+        (backend, move || {
+            std::iter::from_fn(|| received.try_recv().ok()).collect()
         })
     }
 
@@ -773,6 +817,20 @@ impl Backend {
         O: DeserializeOwned + Send + 'static,
     {
         let (reply, answer) = oneshot::channel();
+        #[cfg(feature = "testing")]
+        if let Some(calls) = &self.calls {
+            let _ = calls.send(RecordedCall {
+                method,
+                input: serde_json::to_value(input).unwrap_or_default(),
+                answer: Box::new(move |result| {
+                    let _ = reply.send(result.and_then(|value| {
+                        serde_json::from_value(value)
+                            .map_err(|error| RpcError::Decode(error.to_string()))
+                    }));
+                }),
+            });
+            return answer;
+        }
         let call: Call = Box::new(move |connection| {
             let connection = connection.clone();
             tokio::spawn(async move {
