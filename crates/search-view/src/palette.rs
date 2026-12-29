@@ -409,12 +409,21 @@ impl<H: Host> Render for CommandPalette<H> {
             command = command.group(group);
         }
         let workspace = self.workspace.clone();
+        // Its shortcut does what its row does, and nothing while it has none.
+        let offers_files = workspace.upgrade().is_some_and(|workspace| {
+            let commands = workspace.read(cx).palette_commands(cx);
+            commands
+                .iter()
+                .any(|command| command.action.partial_eq(&ToggleFilePicker))
+        });
         close_on_escape(div())
             .on_action(|_: &ToggleCommandPalette, window, cx| window.close_dialog(cx))
-            .on_action(move |_: &ToggleFilePicker, window, cx| {
-                window.close_dialog(cx);
-                let _ =
-                    workspace.update(cx, |workspace, cx| workspace.open_file_picker(window, cx));
+            .when(offers_files, |this| {
+                this.on_action(move |_: &ToggleFilePicker, window, cx| {
+                    window.close_dialog(cx);
+                    let _ = workspace
+                        .update(cx, |workspace, cx| workspace.open_file_picker(window, cx));
+                })
             })
             .child(command)
     }
