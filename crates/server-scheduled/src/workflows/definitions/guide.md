@@ -40,13 +40,13 @@ A definition is at most 100 KiB long. It has nothing in it that an agent reads a
 
 ### `agent`
 
-One turn of an agent, in a thread of its own.
+One turn of an agent, in a thread of its own. An agent that ends its turn to wait for a command it runs in the background, as tern tells it to for a long build or test run, is not done: the step goes on until it waits for nothing more, and its answer is the last thing it said then. So a prompt need not say how to wait. What an agent leaves running without waiting for it, such as a dev server, does not keep the step open.
 
 - `role`, and `prompt`: fixed words, with nothing filled in. What the run works on goes in `quotes`, each a `tag` and where it is `from`, and is added after the prompt in that tag. So the approved prompt is all that an agent is told besides its material, and what tern says of `returns`.
 - `access`: `approval-required`, `auto-accept-edits`, `auto` or `full-access`. The last two let an agent push or post without asking, so a schedule or GitHub starts a definition with one of them only when the user lets them in tern's settings. `"publishes": true` says the same of an agent whose prompt has it publish something in another mode.
 - `worktree`: a name for a worktree the run owns, which steps share by naming it too. `base` is the input with the branch to start it from. Without `worktree` the agent works in the project's folder.
 - `continues`: an earlier step of the same role, access and worktree whose thread it goes on in.
-- `timeoutMinutes`: at most 1,440, which is also what it is without one.
+- `timeoutMinutes`: at most 1,440, which is also what it is without one. It counts from the start of the step, with the time the agent waits for its commands.
 - `returns`: what the agent returns as data (below).
 
 ### `returns`
