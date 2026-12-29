@@ -11,6 +11,7 @@ use tern_server_threads_model::threads::pull_requests as model;
 use tern_server_vcs::pull_requests::legacy_key;
 
 use crate::turns::intake::Limit;
+use crate::unwind::unfinished;
 
 use super::decide::load;
 use super::launch::commit_internal;
@@ -53,7 +54,7 @@ impl super::Threads {
             db.write(|transaction| commit(transaction, &link, limit.as_ref()))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?
     }
 }

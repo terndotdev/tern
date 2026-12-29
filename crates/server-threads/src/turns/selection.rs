@@ -79,7 +79,7 @@ impl Turns {
         let thread = thread_id.to_owned();
         let context = tokio::task::spawn_blocking(move || db.read(|tx| read(tx, &thread)))
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(crate::unwind::unfinished)?
             .map_err(|error: rusqlite::Error| error.to_string())?;
         let Some(context) = context else {
             return Ok(None);

@@ -59,6 +59,7 @@ use super::assets::claims;
 use super::db::Database;
 use super::turns::write::{self, Domain, Writer};
 use super::turns::{Turns, intake};
+use super::unwind::{caught, unfinished};
 
 pub use self::decide::plan_deletion;
 use tern_server_threads_model::threads::dispatch::{
@@ -633,12 +634,26 @@ impl Threads {
         )
     }
 
-    /// A decoded command, dispatched as `dispatch_with` dispatches one.
+    /// A decoded command, dispatched as `dispatch_with` dispatches one. One that panics answers
+    /// that it failed: a client waits for its answer.
     pub(crate) async fn dispatch_command(
         self: &Arc<Self>,
         command: Command,
         limit: Option<intake::Limit>,
     ) -> Answer {
+        let (command_id, kind) = (command.command_id.clone(), command.kind_name());
+        caught(self.carry_out(command, limit))
+            .await
+            .unwrap_or_else(|panicked| {
+                Answer::Exit(Err(dispatch::failed_error(
+                    &command_id,
+                    kind,
+                    panicked.to_string(),
+                )))
+            })
+    }
+
+    async fn carry_out(self: &Arc<Self>, command: Command, limit: Option<intake::Limit>) -> Answer {
         if let Kind::SubagentStop {
             run_id,
             subagent_id,
@@ -759,9 +774,10 @@ impl Threads {
             .await;
             match lookup {
                 Ok(Ok(is_message)) => is_message,
-                failed => {
-                    return command.failed(format!("Unable to read the question: {failed:?}"));
+                Ok(Err(error)) => {
+                    return command.failed(format!("Unable to read the question: {error}"));
                 }
+                Err(ended) => return command.failed(unfinished(ended)),
             }
         } else {
             false
@@ -821,11 +837,7 @@ impl Threads {
             this.run_checked(&blocking, &live, limit.as_ref(), account_switch.as_ref())
         })
         .await
-        .unwrap_or_else(|error| {
-            Err(rusqlite::Error::InvalidParameterName(format!(
-                "the command's task ended: {error}"
-            )))
-        });
+        .unwrap_or_else(|ended| Err(rusqlite::Error::InvalidParameterName(unfinished(ended))));
         let (id, kind) = (&command.command_id, command.kind_name());
         if !claimed_paths.is_empty() {
             match dispatch::claims(outcome.as_ref().ok()) {
@@ -1279,8 +1291,9 @@ impl Threads {
         )?;
         if continued
             && crate::turns::ids::is_delegated_task_thread(thread_id)
-            && let Err(error) =
-                tokio::runtime::Handle::current().block_on(self.sync_delegated_child(thread_id))
+            && let Err(error) = tokio::runtime::Handle::current()
+                .block_on(caught(self.sync_delegated_child(thread_id)))
+                .unwrap_or_else(|panicked| Err(panicked.to_string()))
         {
             tracing::warn!(%error, thread_id, "could not finalize a delegated task after restart");
         }

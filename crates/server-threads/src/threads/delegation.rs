@@ -33,6 +33,7 @@ use super::{
     Answer, Threads, Undefined, commit, control, effects, insert_receipt, read_receipt, records,
 };
 use crate::turns::{ids, intake};
+use crate::unwind::unfinished;
 
 mod cancel;
 pub use cancel::{Cancellation, DelegationFailure, stable_command_id};
@@ -441,7 +442,7 @@ impl Threads {
             this.commit_delegation(&blocking, &settings, caller.as_ref())
         })
         .await
-        .map_err(|error| DelegationError::Refused(format!("The delegation ended: {error}")))??;
+        .map_err(|ended| DelegationError::Refused(unfinished(ended)))??;
         if let Some((run_id, project_id)) = &committed.preparing
             && let Some(strategy) = request
                 .workspace_strategy

@@ -391,7 +391,7 @@ impl super::Turns {
         let Some(reading) =
             tokio::task::spawn_blocking(move || db.read(|tx| reading(tx, &read_thread)))
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(crate::unwind::unfinished)?
                 .map_err(|error: rusqlite::Error| error.to_string())?
         else {
             return Ok(None);

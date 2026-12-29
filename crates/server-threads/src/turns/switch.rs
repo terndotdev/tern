@@ -256,7 +256,7 @@ impl Turns {
             db.read(|tx| reading(tx, &read_thread, profiles.as_deref(), manual))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(crate::unwind::unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         let reading = match plan {
             None => return Ok((None, None)),
