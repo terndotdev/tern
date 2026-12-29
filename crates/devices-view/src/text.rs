@@ -613,7 +613,12 @@ pub struct DeviceStrings {
     pub android_devices: &'static str,
     pub physical: &'static str,
     pub running: &'static str,
+    /// Of a device the thread on screen has open. Short, as the machine and
+    /// the version stand before it in a narrow panel.
+    pub open_here: &'static str,
     pub stopped: &'static str,
+    /// Goes to the tab of a device the thread on screen has open.
+    pub show: &'static str,
     pub open: &'static str,
     pub start: &'static str,
     pub stop: &'static str,
@@ -710,7 +715,9 @@ static EN_DEVICES: DeviceStrings = DeviceStrings {
     android_devices: "Android Devices",
     physical: "Physical",
     running: "Running",
+    open_here: "Open",
     stopped: "Stopped",
+    show: "Show",
     open: "Open",
     start: "Start",
     stop: "Stop",
@@ -815,7 +822,9 @@ static KO_DEVICES: DeviceStrings = DeviceStrings {
     android_devices: "Android 기기",
     physical: "실기기",
     running: "실행 중",
+    open_here: "열려 있음",
     stopped: "꺼짐",
+    show: "보기",
     open: "열기",
     start: "시작",
     stop: "중지",

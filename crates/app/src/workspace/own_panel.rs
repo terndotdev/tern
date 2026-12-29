@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
-use tern_devices::DeviceKey;
+use tern_devices::device_tabs::DeviceTabs;
 use tern_devices::mini_player::Source;
 use tern_panel_view::placement::{PanelMode, Surface};
 
@@ -50,18 +50,14 @@ pub(super) struct ThreadPanel {
     pub(super) agent_preview: Option<u64>,
     /// The search of the thread's files, while its tab is open.
     pub(super) project_search: Option<(Entity<SearchPanel>, Subscription)>,
-    /// The server's devices, while the device tab shows them.
+    /// The server's devices to pick one from, while the tab of that list is
+    /// open.
     pub(super) devices: Option<(
         Entity<tern_devices_view::device_list::DeviceList>,
         Subscription,
     )>,
-    /// The device its tab shows, or none for the list.
-    pub(super) device_shown: Option<DeviceKey>,
-    /// The device its tab stays for while it floats, since the panel was put
-    /// away with it.
-    pub(super) device_kept: Option<DeviceKey>,
-    /// The device the user last asked to see in the tab.
-    pub(super) device_wanted: Option<DeviceKey>,
+    /// What it knows of the devices with tabs of their own.
+    pub(super) device_tabs: DeviceTabs,
     /// For a subagent's thread the shell does not list, the listed thread
     /// it was opened from, which it goes with.
     pub(super) opened_from: Option<ThreadId>,
@@ -71,7 +67,7 @@ impl Keep for ThreadPanel {
     fn holds_anything(&self) -> bool {
         !self.tabs.is_empty()
             || self.tabs.is_shown()
-            || self.device_wanted.is_some()
+            || self.device_tabs.holds_anything()
             || self.opened_from.is_some()
     }
 }

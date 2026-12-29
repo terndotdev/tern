@@ -96,3 +96,56 @@ mod tests {
         assert_eq!(state.devices.len(), 6);
     }
 }
+
+/// Small states of a server, for this crate's own tests.
+#[cfg(test)]
+pub(crate) mod fakes {
+    use tern_protocol::device::{DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary};
+    use tern_protocol::ids::ThreadId;
+
+    use crate::DeviceKey;
+
+    pub fn key(id: &str) -> DeviceKey {
+        DeviceKey {
+            host_id: "local".into(),
+            device_id: id.into(),
+        }
+    }
+
+    pub fn thread() -> ThreadId {
+        ThreadId("thread".into())
+    }
+
+    /// A server that lists `devices`, as pairs of an id and a name, and has those
+    /// of the ids in `open` open on the thread.
+    pub fn state(
+        platform: DevicePlatform,
+        devices: &[(&str, &str)],
+        open: &[&str],
+    ) -> DeviceServiceState {
+        DeviceServiceState {
+            devices: devices
+                .iter()
+                .map(|(id, name)| DeviceSummary {
+                    host_id: "local".into(),
+                    id: (*id).into(),
+                    platform,
+                    name: (*name).into(),
+                    version: String::new(),
+                    booted: open.contains(id),
+                    physical: false,
+                })
+                .collect(),
+            sessions: open
+                .iter()
+                .map(|id| DeviceSession {
+                    thread_id: thread(),
+                    host_id: "local".into(),
+                    device_id: (*id).into(),
+                    platform,
+                })
+                .collect(),
+            ..DeviceServiceState::default()
+        }
+    }
+}

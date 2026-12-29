@@ -15,13 +15,12 @@ struct Opened {
     identity: Identity,
 }
 
-/// The devices the user opened, in the order they did.
+/// The devices the user opened.
 #[derive(Debug, Default)]
 pub struct UserDevices(Vec<Opened>);
 
 impl UserDevices {
-    /// The user opened `device` on `thread`, which makes it the one picked
-    /// there.
+    /// The user opened `device` on `thread`.
     pub fn open(&mut self, thread: &ThreadId, device: &DeviceKey) {
         self.forget(thread, device);
         self.0.push(Opened {
@@ -36,15 +35,6 @@ impl UserDevices {
         self.0
             .iter()
             .any(|opened| opened.thread == *thread && opened.device == *device)
-    }
-
-    /// The device the user picked last on `thread`, if any.
-    pub fn picked(&self, thread: &ThreadId) -> Option<&DeviceKey> {
-        self.0
-            .iter()
-            .rev()
-            .find(|opened| opened.thread == *thread)
-            .map(|opened| &opened.device)
     }
 
     /// Takes in what a server says of its devices. An emulator that restarted
@@ -76,31 +66,35 @@ impl UserDevices {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use tern_protocol::device::DevicePlatform;
 
-    fn key(device: &str) -> DeviceKey {
-        DeviceKey {
-            host_id: "local".into(),
-            device_id: device.into(),
-        }
+    use super::*;
+    use crate::testing::fakes::{key, state, thread};
+
+    #[test]
+    fn a_device_is_the_users_on_the_thread_they_opened_it_on() {
+        let other = ThreadId("other".into());
+        let mut devices = UserDevices::default();
+        devices.open(&thread(), &key("phone"));
+        devices.open(&thread(), &key("tablet"));
+        assert!(devices.opened(&thread(), &key("phone")));
+        assert!(!devices.opened(&other, &key("phone")));
+        assert!(devices.forget(&thread(), &key("phone")));
+        assert!(!devices.forget(&thread(), &key("phone")));
+        assert!(!devices.opened(&thread(), &key("phone")));
+        assert!(devices.opened(&thread(), &key("tablet")));
     }
 
     #[test]
-    fn the_device_opened_last_on_a_thread_is_the_one_picked_there() {
-        let (a, b) = (ThreadId("a".into()), ThreadId("b".into()));
+    fn an_emulator_with_another_id_is_the_users_still() {
+        let running = |id| state(DevicePlatform::Android, &[(id, "Pixel")], &[id]);
         let mut devices = UserDevices::default();
-        devices.open(&a, &key("phone"));
-        devices.open(&a, &key("tablet"));
-        devices.open(&b, &key("watch"));
-        assert_eq!(devices.picked(&a), Some(&key("tablet")));
-        // Opening one again picks it again.
-        devices.open(&a, &key("phone"));
-        assert_eq!(devices.picked(&a), Some(&key("phone")));
-        assert!(devices.forget(&a, &key("phone")));
-        assert_eq!(devices.picked(&a), Some(&key("tablet")));
-        assert!(!devices.opened(&b, &key("tablet")));
-        assert!(devices.forget(&b, &key("watch")));
-        assert!(!devices.forget(&b, &key("watch")));
-        assert_eq!(devices.picked(&b), None);
+        devices.open(&thread(), &key("emulator-5554"));
+        devices.follow(&running("emulator-5554"));
+        devices.follow(&state(DevicePlatform::Android, &[("Pixel", "Pixel")], &[]));
+        assert!(devices.opened(&thread(), &key("emulator-5554")));
+        devices.follow(&running("emulator-5556"));
+        assert!(devices.opened(&thread(), &key("emulator-5556")));
+        assert!(!devices.opened(&thread(), &key("emulator-5554")));
     }
 }

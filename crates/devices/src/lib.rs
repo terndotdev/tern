@@ -17,6 +17,7 @@ pub mod device;
 pub mod device_frame;
 #[cfg(target_os = "macos")]
 pub mod device_stream;
+pub mod device_tabs;
 #[cfg(target_os = "macos")]
 pub mod device_video;
 pub mod hub;
@@ -340,18 +341,6 @@ pub fn open_on<'a>(
         .filter(move |session| &session.thread_id == thread)
 }
 
-/// Which of the devices in `open` the panel shows: the first of `wanted` that
-/// is among them, else the first one. The server moves a device to the end
-/// each time it opens again, so the order alone would change what shows.
-pub fn shown_device(open: &[DeviceKey], wanted: [Option<&DeviceKey>; 3]) -> Option<DeviceKey> {
-    wanted
-        .into_iter()
-        .flatten()
-        .find(|device| open.contains(device))
-        .or(open.first())
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use tern_protocol::device::{DeviceHostSummary, PlatformAvailability};
@@ -570,26 +559,5 @@ mod tests {
         assert_eq!(names, [vec!["c", "a", "b"], vec!["Pixel"]]);
         assert_eq!(groups[1].platform, DevicePlatform::Android);
         assert_eq!(stoppable(&listed).len(), 1);
-    }
-
-    #[test]
-    fn the_panel_stays_on_its_device_as_the_server_lists_them_in_another_order() {
-        let key = |device: &str| DeviceKey {
-            host_id: "local".into(),
-            device_id: device.into(),
-        };
-        let (shown, picked, closed) = (key("shown"), key("picked"), key("closed"));
-        let open = [picked.clone(), shown.clone()];
-        assert_eq!(shown_device(&open, [None; 3]), Some(picked.clone()));
-        assert_eq!(
-            shown_device(&open, [Some(&shown), Some(&picked), None]),
-            Some(shown)
-        );
-        // One that closed since gives way to the next.
-        assert_eq!(
-            shown_device(&open, [Some(&closed), Some(&picked), None]),
-            Some(picked)
-        );
-        assert_eq!(shown_device(&[], [Some(&closed), None, None]), None);
     }
 }

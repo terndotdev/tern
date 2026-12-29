@@ -184,7 +184,7 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, phone, cx);
     workspace.update(cx, |this, cx| this.show_devices(cx));
     draw(cx);
-    let tab = PanelTab::Tool(ToolTab::Device);
+    let tab = device("phone").tab();
     assert_eq!(tabs(&workspace, cx), [file("one.rs"), tab]);
 
     focus(&workspace, |this| &this.panel_focus, cx);
