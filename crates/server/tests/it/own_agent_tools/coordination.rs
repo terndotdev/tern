@@ -121,6 +121,13 @@ fn is(graph: &CoordinationGraph, thread: &str, status: CoordinationStatus) -> bo
     of(graph, thread).is_some_and(|thread| thread.status == status)
 }
 
+/// Whether `thread` is blocked on a question and `graph` says what it asks. The server stores the
+/// request and the question's text apart, so a graph can come between the two, without the text.
+fn asked(graph: &CoordinationGraph, thread: &str) -> bool {
+    is(graph, thread, CoordinationStatus::Blocked)
+        && of(graph, thread).is_some_and(|thread| thread.asks.iter().any(|ask| ask.text.is_some()))
+}
+
 /// A thread the agent of `fixture` launches, and its first turn.
 async fn launch(
     fixture: &Fixture,
@@ -182,9 +189,7 @@ async fn workers_come_ask_finish_and_fail_while_a_client_follows() -> TestResult
     second
         .ask("which", "Which way?", &["Left", "Right"])
         .await?;
-    let graph = follower
-        .until(PARENT, |graph| is(graph, &two, CoordinationStatus::Blocked))
-        .await?;
+    let graph = follower.until(PARENT, |graph| asked(graph, &two)).await?;
     let ask = &of(&graph, &two).ok_or("two is gone")?.asks[..];
     assert_eq!(ask.len(), 1);
     assert_eq!(ask[0].text.as_deref(), Some("Which way?"));
@@ -274,6 +279,9 @@ async fn a_server_that_starts_again_has_the_same_graph() -> TestResult {
         .ask("which", "Which way?", &["Left", "Right"])
         .await?;
     asking.finish("completed").await?;
+    // The graph says nothing of this end while the question is open, and without it in the copy
+    // the restart would run the turn again.
+    wait_run(&fixture.own, &asks, 1, "completed").await?;
     lead.finish("completed").await?;
     let mut follower = Follower::open(&fixture.address).await?;
     let before = follower
@@ -281,7 +289,7 @@ async fn a_server_that_starts_again_has_the_same_graph() -> TestResult {
             is(graph, PARENT, CoordinationStatus::Completed)
                 && is(graph, &done, CoordinationStatus::Completed)
                 && is(graph, &cut, CoordinationStatus::Running)
-                && is(graph, &asks, CoordinationStatus::Blocked)
+                && asked(graph, &asks)
         })
         .await?;
 
