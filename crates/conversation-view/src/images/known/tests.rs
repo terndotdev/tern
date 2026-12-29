@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use gpui_kit::{
     Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderImage,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, img, px, size,
 };
 use tern_conversation::image_viewer::Extent;
 
-use super::{Known, LOOKS, get, small};
-use crate::images::{ViewerItem, look_again, preload, thumbnail};
+use super::{Known, LOOKS, Place, entry, get, small};
+use crate::images::{ViewerItem, look_again, markdown_image, preload, refresh_previews, thumbnail};
 
 /// A thread that shows `item` at most `most` big, once it has room.
 struct View {
@@ -284,4 +284,66 @@ fn an_image_let_go_out_of_sight_keeps_its_place(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("image"), Some(place));
     assert!(held(&view, cx).is_some());
+}
+
+/// Markdown rendered in the file panel, with one image in it.
+struct Preview(String);
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(img(markdown_image(&self.0, None, true)).debug_selector(|| "whole".into()))
+            .flex()
+            .items_start()
+    }
+}
+
+#[gpui_kit::test]
+fn a_refresh_reads_the_images_of_a_markdown_preview_again(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = file(&folder, 300, 200);
+    cx.update(gpui_kit::component::init);
+    let shown = path.to_string_lossy().into_owned();
+    let (_, cx) = cx.add_window_view(|_, _| Preview(shown));
+    cx.run_until_parked();
+    // What the preview draws the image from, as large as it is.
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let entry = entry(Place::of(&ViewerItem::file(path.clone())).unwrap(), cx).unwrap();
+            let whole = tern_ui::pictures::get(entry.whole, cx).pixels;
+            whole
+                .filter(|_| !entry.look.gone.get())
+                .map(|pixels| dimensions(&pixels))
+        })
+    };
+    assert_eq!(drawn(cx), Some((300, 200)));
+
+    // At once, without the pause between two looks.
+    file(&folder, 200, 100);
+    cx.update(|_, cx| refresh_previews(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx), Some((200, 100)));
+
+    // One that is gone goes from the preview, and the conversation still
+    // knows what it was.
+    std::fs::remove_file(&path).unwrap();
+    cx.update(|_, cx| look_again(cx));
+    wait(cx);
+    assert_eq!(drawn(cx), Some((200, 100)));
+    cx.update(|_, cx| refresh_previews(cx));
+    cx.run_until_parked();
+    assert_eq!(drawn(cx), None);
+    assert_eq!(
+        cx.debug_bounds("whole").map(|image| image.size.width),
+        Some(px(0.))
+    );
+    let known = cx.update(|_, cx| get(&ViewerItem::file(path.clone()), cx));
+    assert!(matches!(known, Some(Known::Sized { .. })));
+
+    // There again, it is back on its own, as one that was not there yet.
+    file(&folder, 150, 100);
+    cx.update(|window, _| window.refresh());
+    wait(cx);
+    assert_eq!(drawn(cx), Some((150, 100)));
 }
