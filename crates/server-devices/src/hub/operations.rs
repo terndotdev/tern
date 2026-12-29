@@ -1,10 +1,10 @@
 //! HTTP operations the local and SSH hosts delegate to expo-device-hub.
 
 mod discovery;
+mod simulators;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -29,6 +29,9 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(40);
 const ANDROID_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(45);
 const ADB_TIMEOUT: Duration = Duration::from_secs(10);
 const SIMCTL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How much longer than the rest of a listing simctl may take. The hub asks simctl too, so
+/// on this Mac both are done together; over SSH simctl waits for a connection of its own.
+const SIMCTL_GRACE: Duration = Duration::from_secs(3);
 const SIMCTL_POLL: Duration = Duration::from_millis(500);
 /// How long a shutdown the hub did not answer has to show in simctl. serve-sim retires
 /// the device's session and then runs `simctl shutdown`, which marks it Shutting Down
@@ -132,6 +135,8 @@ pub struct HubOperations {
     discovery: Discovery,
     transport: ClientTransport,
     ios_shutdown_settle: Duration,
+    simctl_grace: Duration,
+    last_seen: tokio::sync::Mutex<discovery::LastSeen>,
 }
 
 impl HubOperations {
@@ -148,6 +153,8 @@ impl HubOperations {
             discovery,
             transport: client(),
             ios_shutdown_settle: IOS_SHUTDOWN_SETTLE,
+            simctl_grace: SIMCTL_GRACE,
+            last_seen: tokio::sync::Mutex::default(),
         }
     }
 
@@ -386,34 +393,6 @@ impl HubOperations {
             }
             tokio::time::sleep(SIMCTL_POLL).await;
         }
-    }
-
-    async fn simulator_state(&self, id: &str) -> Option<String> {
-        #[derive(Deserialize)]
-        struct Listed {
-            devices: HashMap<String, Vec<Simulator>>,
-        }
-        #[derive(Deserialize)]
-        struct Simulator {
-            udid: String,
-            state: String,
-        }
-        let output = self
-            .run(
-                "xcrun",
-                &["simctl", "list", "devices", "-j"],
-                SIMCTL_TIMEOUT,
-                MAX_JSON,
-            )
-            .await
-            .filter(|output| output.code == 0)?;
-        serde_json::from_str::<Listed>(&output.stdout)
-            .ok()?
-            .devices
-            .into_values()
-            .flatten()
-            .find(|simulator| simulator.udid.eq_ignore_ascii_case(id))
-            .map(|simulator| simulator.state)
     }
 
     pub async fn screenshot(&self, device: &Device) -> HostResult<Bytes> {

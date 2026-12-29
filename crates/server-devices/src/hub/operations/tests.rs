@@ -42,20 +42,25 @@ async fn hub(reply: Reply) -> (u16, tokio::task::JoinHandle<(String, serde_json:
             Reply::Drop => None,
         };
         if let Some((status, value)) = answer {
-            let content = value.to_string();
-            let head = format!(
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                content.len()
-            );
-            stream.write_all(head.as_bytes()).await.unwrap();
-            stream.write_all(content.as_bytes()).await.unwrap();
+            respond(&mut stream, status, &value).await;
         }
         (line, body)
     });
     (port, served)
 }
 
-async fn read_request(stream: &mut TcpStream) -> (String, serde_json::Value) {
+pub(super) async fn respond(stream: &mut TcpStream, status: u16, value: &serde_json::Value) {
+    let content = value.to_string();
+    let head = format!(
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        content.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(content.as_bytes()).await.unwrap();
+}
+
+/// The request line and the JSON body, which is null when there is none.
+pub(super) async fn read_request(stream: &mut TcpStream) -> (String, serde_json::Value) {
     let mut bytes = Vec::new();
     let mut chunk = [0; 4096];
     let end = loop {
@@ -81,10 +86,11 @@ async fn read_request(stream: &mut TcpStream) -> (String, serde_json::Value) {
         bytes.extend_from_slice(&chunk[..read]);
     }
     let line = head.lines().next().unwrap().to_owned();
-    (
-        line,
-        serde_json::from_slice(&bytes[end..end + length]).unwrap(),
-    )
+    let body = match length {
+        0 => serde_json::Value::Null,
+        _ => serde_json::from_slice(&bytes[end..end + length]).unwrap(),
+    };
+    (line, body)
 }
 
 /// `xcrun simctl list devices -j`, answering with each state in turn and then the last.
