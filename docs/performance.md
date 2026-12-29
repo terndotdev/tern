@@ -283,6 +283,8 @@ Each turn starts tern 26 times: six rounds of the three profiles, the first of w
 
 Their rows are copies of a recorded turn, and their texts, outputs and pictures are made by the script, the same each time.
 
+**On Linux `pages` has no numbers for now**, and the desktop benchmarks end as failed there. tern takes an agent's word for the height of a page up to 2,000 pixels, and lays a taller one out again once it has measured it. On Linux it can picture the page before WebKitGTK drew it at its new height, and the end then stays blank, below 2,000 pixels here. The check refuses that: so it did in all 12 turns of builds that were not broken on purpose, on a runner on 2026-12-29. It is a fault of tern's, not of the benchmark's, and the other two conversations are measured.
+
 **The scroll.** The script asks tern for it on standard input, `scroll <pixels> <frames>`. Before each frame tern hands its window two wheel events of 60 pixels each, the way GPUI hands it a person's, so all of tern's own code runs: the list, the pages that load near the top, the pictures of the agents' pages. 1,000 frames are timed in each conversation, and 1,040 of `pages`.
 
 - Every frame goes 120 pixels, however long the last one took, so both builds draw the same rows. A person's scroll goes on by the clock, and jumps further after a slow frame.
