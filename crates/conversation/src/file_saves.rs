@@ -5,6 +5,10 @@
 //! on disk since tern last saw it is not overwritten until the user chooses
 //! ([`FileSaves::overwrite`], [`FileSaves::reload`]).
 //!
+//! A refresh reads a file again while it shows. [`FileSaves::refreshed`]
+//! says whether what was read may take the place of what shows, so that no
+//! edit goes without a word.
+//!
 //! This decides only: the app sends the reads and the writes, with a writer
 //! `W` it keeps per file, runs the timers and reports back.
 
@@ -13,7 +17,7 @@ use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::time::{Duration, Instant};
 
-use tern_core::RpcError;
+use tern_core::{RpcError, Unique};
 use tern_protocol::project::ReadFileResult;
 
 use crate::file_save::{Next, SaveQueue, SaveTarget};
@@ -72,6 +76,32 @@ struct FileSave<W> {
     overwrite: bool,
 }
 
+/// A file a tab shows, as it was on disk when tern last read or wrote it.
+#[derive(Debug)]
+struct Seen {
+    mark: u64,
+    /// Another one each time tern reads or writes the file or lets edits of
+    /// it go. A read asked for before that can hold older text than shows.
+    since: Unique,
+}
+
+/// When a refresh asked for a file: see [`FileSaves::refreshed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked(Option<Unique>);
+
+/// What a refresh does with the file it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    /// Shows it: no edits wait to be saved.
+    Show,
+    /// Leaves the edits, which are not saved yet. [`FileSaves::standing`]
+    /// says whether the file changed on disk under them.
+    KeepEdits,
+    /// Reads it again: tern wrote the file or let edits of it go since it
+    /// asked, so what it read may be older than what shows.
+    ReadAgain,
+}
+
 /// What a file's save does now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -112,9 +142,8 @@ pub struct Standing<'a> {
 #[derive(Debug)]
 pub struct FileSaves<W> {
     saves: HashMap<SaveTarget, FileSave<W>>,
-    /// The mark of each file a tab shows, as it was on disk when tern last
-    /// read or wrote it.
-    disk: HashMap<SaveTarget, u64>,
+    /// The files a tab shows, as they were on disk.
+    disk: HashMap<SaveTarget, Seen>,
 }
 
 impl<W> Default for FileSaves<W> {
@@ -127,6 +156,20 @@ impl<W> Default for FileSaves<W> {
 }
 
 impl<W> FileSaves<W> {
+    /// The file at `target` was read or written, and its text has `mark` now.
+    fn saw(&mut self, target: &SaveTarget, mark: u64) {
+        let since = Unique::fresh();
+        self.disk.insert(target.clone(), Seen { mark, since });
+    }
+
+    /// The file at `target` is written, or edits of it go, so a read asked
+    /// for before may be older than what shows.
+    fn outdate_reads(&mut self, target: &SaveTarget) {
+        if let Some(seen) = self.disk.get_mut(target) {
+            seen.since = Unique::fresh();
+        }
+    }
+
     /// The server read the file at `target` as `contents`, and whether it
     /// changed on disk under the edits. Without edits waiting, that is the
     /// file as tern last saw it. With edits not saved and auto save off, a
@@ -139,14 +182,69 @@ impl<W> FileSaves<W> {
             .get_mut(target)
             .filter(|save| save.queue.pending())
         else {
-            self.disk.insert(target.clone(), read);
+            self.saw(target, read);
             return false;
         };
-        let changed = !auto_save && self.disk.get(target).is_some_and(|seen| *seen != read);
+        let changed = !auto_save && self.disk.get(target).is_some_and(|seen| seen.mark != read);
         if changed {
             save.newer = Some(Newer::Text(contents.to_owned()));
         }
         changed
+    }
+
+    /// When a refresh asks for the file at `target`, to tell
+    /// [`Self::refreshed`]. Ask while no write is on its way
+    /// ([`Self::writing`]), which the read could overtake.
+    pub fn asked(&self, target: &SaveTarget) -> Asked {
+        Asked(self.disk.get(target).map(|seen| seen.since))
+    }
+
+    /// Whether a write of the file at `target` is on its way to the server.
+    pub fn writing(&self, target: &SaveTarget) -> bool {
+        self.saves
+            .get(target)
+            .is_some_and(|save| save.queue.writing())
+    }
+
+    /// The server read the file at `target` as `read` for a refresh that
+    /// asked for it at `asked`, and what the refresh does with it. With auto
+    /// save on, edits made meanwhile are written over it, as any edit is,
+    /// unless the user still has to choose between them and the file. With
+    /// it off, a file that changed on disk under them is kept for the user
+    /// to choose.
+    pub fn refreshed(
+        &mut self,
+        target: &SaveTarget,
+        asked: Asked,
+        read: &ReadFileResult,
+        auto_save: bool,
+    ) -> Refreshed {
+        let standing = self.standing(target);
+        let (edited, choosing) = (standing.unconfirmed.is_some(), standing.changed_on_disk);
+        if edited && auto_save && !choosing {
+            return Refreshed::KeepEdits;
+        }
+        if self.asked(target) != asked {
+            return Refreshed::ReadAgain;
+        }
+        let mark = fingerprint(&read.contents);
+        let Some(save) = self.saves.get_mut(target).filter(|_| edited) else {
+            self.saw(target, mark);
+            return Refreshed::Show;
+        };
+        save.newer = if read.truncated {
+            Some(Newer::Unknown)
+        } else {
+            let seen = self.disk.get(target);
+            seen.is_some_and(|seen| seen.mark != mark)
+                .then(|| Newer::Text(read.contents.clone()))
+        };
+        if choosing && save.newer.is_none() {
+            // It is back as tern last saw it, so there is nothing to choose,
+            // and the save this stopped waits to be asked for again.
+            save.queue.forget_failure();
+        }
+        Refreshed::KeepEdits
     }
 
     /// The user changed the file at `target` to `text` at `now`, and whether
@@ -164,7 +262,8 @@ impl<W> FileSaves<W> {
             Entry::Vacant(new) => {
                 // A file shown again as it is on disk, as after a reload,
                 // has no edit to save.
-                if self.disk.get(target) == Some(&fingerprint(&text)) {
+                let seen = self.disk.get(target);
+                if seen.is_some_and(|seen| seen.mark == fingerprint(&text)) {
                     return false;
                 }
                 let Some(writer) = writer() else {
@@ -194,13 +293,13 @@ impl<W> FileSaves<W> {
     /// Lets go of the edits of the file at `target`, as the user chose not
     /// to save them, and whether it had any.
     pub fn discard(&mut self, target: &SaveTarget) -> bool {
-        self.saves
-            .get_mut(target)
-            .map(|save| {
-                save.queue.discard();
-                save.newer = None;
-            })
-            .is_some()
+        let Some(save) = self.saves.get_mut(target) else {
+            return false;
+        };
+        save.queue.discard();
+        save.newer = None;
+        self.outdate_reads(target);
+        true
     }
 
     /// The user chose to keep the edits of the file at `target`, which
@@ -213,9 +312,7 @@ impl<W> FileSaves<W> {
         match save.newer.take() {
             None => return false,
             // Saved over what the user saw, should it change once more.
-            Some(Newer::Text(newer)) => {
-                self.disk.insert(target.clone(), fingerprint(&newer));
-            }
+            Some(Newer::Text(newer)) => self.saw(target, fingerprint(&newer)),
             // Nothing to compare with: this one write goes as the user
             // chose, and any later one is checked again.
             Some(Newer::Unknown) => save.overwrite = true,
@@ -232,8 +329,9 @@ impl<W> FileSaves<W> {
         let save = self.saves.get_mut(target)?;
         let newer = save.newer.take()?;
         save.queue.discard();
-        if let Newer::Text(newer) = &newer {
-            self.disk.insert(target.clone(), fingerprint(newer));
+        match &newer {
+            Newer::Text(newer) => self.saw(target, fingerprint(newer)),
+            Newer::Unknown => self.outdate_reads(target),
         }
         Some(newer)
     }
@@ -253,7 +351,8 @@ impl<W> FileSaves<W> {
             Next::Wait(delay) => Step::Wait(delay),
             Next::Write { revision, contents } => {
                 let overwrite = std::mem::take(&mut save.overwrite);
-                let seen = self.disk.get(target).copied();
+                self.outdate_reads(target);
+                let seen = self.disk.get(target).map(|seen| seen.mark);
                 Step::Write(Write {
                     revision,
                     mark: fingerprint(&contents),
@@ -295,13 +394,14 @@ impl<W> FileSaves<W> {
         let Some(save) = self.saves.get_mut(target) else {
             return false;
         };
-        if let Ok(mark) = &result {
+        let written = result.as_ref().ok().copied();
+        save.queue.finished(revision, result.map(drop));
+        if let Some(mark) = written {
             // What is on disk now is what the user saved, whatever it was
             // before, as when auto save was turned on over a change.
-            self.disk.insert(target.clone(), *mark);
             save.newer = None;
+            self.saw(target, mark);
         }
-        save.queue.finished(revision, result.map(drop));
         true
     }
 
