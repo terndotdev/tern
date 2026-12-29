@@ -10,9 +10,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled::workflows::Command;
-use tern_scheduled::workflows::sidebar::threads_of;
+use tern_scheduled::workflows::sidebar::deletable_threads;
 use tern_scheduled::workflows::state::Workflows;
 use tern_ui::rename_dialog::{self, Words};
 
@@ -99,11 +99,10 @@ pub(super) fn confirm_delete(
 ) {
     let found = app.workflows(cx).and_then(|workflows| {
         let shell = app.shell(cx)?;
-        let threads = threads_of(workflows, &run, &shell.threads);
-        let threads = threads.iter().map(|row| row.thread.id.clone());
+        let threads = deletable_threads(workflows, &run, &shell.threads);
         let held = workflows.run(&run)?;
         let title = names(&held.workflow, cx).title(held).to_owned();
-        Some((title, threads.collect::<Vec<ThreadId>>()))
+        Some((title, threads))
     });
     let Some((title, threads)) = found else {
         return;

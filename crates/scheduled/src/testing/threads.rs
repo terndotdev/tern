@@ -1,8 +1,10 @@
 //! The threads a fake server's workflow runs work in, as its shell sends them.
 
 use jiff::{Timestamp, ToSpan as _};
-use tern_protocol::ids::WorkflowRunId;
-use tern_protocol::shell::{ShellThreadStatus, ThreadShell, WorkflowOrigin};
+use tern_protocol::ids::{ThreadId, WorkflowRunId};
+use tern_protocol::shell::{
+    RelationshipToParent, ShellThreadStatus, ThreadLineage, ThreadShell, WorkflowOrigin,
+};
 
 use super::{PROJECT, WORKFLOW};
 
@@ -19,6 +21,21 @@ pub fn step_thread(id: &str, run: &str, step: &str, minutes: i64, now: Timestamp
         workflow: WORKFLOW.into(),
         step: step.into(),
     });
+    thread
+}
+
+/// The thread `id` of a subagent that the agent in `parent` started. The server
+/// copies `parent` for it, with the run and the step, and gives it a lineage of
+/// its own.
+pub fn subagent_thread(id: &str, parent: &ThreadShell) -> ThreadShell {
+    let mut thread = parent.clone();
+    thread.id = ThreadId(id.into());
+    thread.lineage = ThreadLineage {
+        parent_thread_id: Some(parent.id.clone()),
+        relationship_to_parent: Some(RelationshipToParent::Subagent),
+        side_chat: None,
+        workflow_step: None,
+    };
     thread
 }
 

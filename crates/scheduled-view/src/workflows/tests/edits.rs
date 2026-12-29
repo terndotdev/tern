@@ -105,6 +105,14 @@ fn a_run_is_deleted_with_the_threads_of_its_steps_only_when_they_are_picked(
     cx: &mut TestAppContext,
 ) {
     let mut shown = on_runs(cx);
+    // A subagent of a step's agent has no row, and its thread goes with the step's.
+    shown.fake.update(shown.cx, |fake, _| {
+        let threads = &mut fake.shell.threads;
+        let mut steps = threads.iter();
+        let step = steps.find(|thread| thread.id.as_str() == "run-4-first-answer");
+        let subagent = testing::subagent_thread("run-4-subagent", step.unwrap());
+        threads.push(subagent);
+    });
     let ask = |shown: &mut Shown| {
         shown.menu(RUN_4);
         shown.pick("Delete…");
@@ -128,7 +136,11 @@ fn a_run_is_deleted_with_the_threads_of_its_steps_only_when_they_are_picked(
     ask(&mut shown);
     shown.click("workflow-delete-threads");
     shown.press("enter");
-    let threads = ["run-4-first-answer", "run-4-second-answer"];
+    let threads = [
+        "run-4-first-answer",
+        "run-4-subagent",
+        "run-4-second-answer",
+    ];
     assert_eq!(dropped(&mut shown), threads);
     shown.takes_edit();
     assert!(!shown.shows(RUN_4));

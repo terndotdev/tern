@@ -452,7 +452,9 @@ fn step_in_scratch(cx: &mut TestAppContext) {
     act(
         |this, window, cx| {
             let server = this.servers.active_mut().unwrap();
-            server.shell.threads[1].workflow_run = Some(WorkflowOrigin {
+            let thread = &mut server.shell.threads[1];
+            thread.lineage.workflow_step = Some(true);
+            thread.workflow_run = Some(WorkflowOrigin {
                 environment_id: "home".into(),
                 run_id: WorkflowRunId("run-1".into()),
                 workflow: "second-opinion".into(),

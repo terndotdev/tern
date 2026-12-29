@@ -5,7 +5,8 @@
 //! The thread lists leave these threads out (`ThreadLineage::is_listed`), so
 //! one is found by its run. An agent that asks for something in one of them is
 //! no question of the run's, and shows on no other list: here its run counts
-//! among those that need a person.
+//! among those that need a person. A subagent of such an agent is none of these
+//! threads ([`step_of`]). It is found in the thread it works for.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +17,7 @@ use tern_protocol::workflow::WorkflowRunStatus;
 
 use super::state::{Standing, Workflows};
 use super::steps::StepState;
-use super::{Filter, Group, Listed, State};
+use super::{Filter, Group, Listed, State, step_of};
 
 /// How many runs go on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -195,6 +196,24 @@ pub fn threads_of<'a>(
     in_order(of_run.map(|(_, thread)| thread).collect())
 }
 
+/// The threads among `threads` that can be deleted with `run`: those of its steps
+/// and of their agents' subagents, the first made first. A subagent's is in no
+/// list and is not deleted with the thread it works for, so nothing would lead
+/// to one that is left.
+pub fn deletable_threads(
+    workflows: &Workflows,
+    run: &WorkflowRunId,
+    threads: &[ThreadShell],
+) -> Vec<ThreadId> {
+    let threads = run_threads(workflows, threads);
+    let mut of_run: Vec<_> = threads
+        .filter(|(origin, _)| origin.run_id == *run)
+        .map(|(_, thread)| thread)
+        .collect();
+    of_run.sort_by(|one, other| one.created_at.cmp(&other.created_at));
+    of_run.into_iter().map(|thread| thread.id.clone()).collect()
+}
+
 /// The threads that say how the agents of the runs that go on stand, as on the
 /// row of an issue they work on. Nobody can settle one, so none is here for good:
 /// it goes once its run has ended, and a failure once the run is past it. Of a
@@ -204,13 +223,10 @@ pub fn current_threads(workflows: &Workflows, threads: &[ThreadShell]) -> HashSe
         return HashSet::new();
     }
     let mut current = HashSet::new();
-    for mut run in with_threads(workflows, threads) {
+    for run in with_threads(workflows, threads) {
         if run.listed.group() == Group::Ended {
             continue;
         }
-        // A subagent of a step's agent also names the run.
-        run.threads
-            .retain(|row| row.thread.lineage.workflow_step == Some(true));
         let rows = run.threads.iter();
         let rows = rows.filter(|row| row.state != StepState::Failed || run.waits_on_failure(row));
         current.extend(rows.map(|row| row.thread.id.clone()));
@@ -218,11 +234,29 @@ pub fn current_threads(workflows: &Workflows, threads: &[ThreadShell]) -> HashSe
     current
 }
 
-/// Those of `threads` that work for a run of this server, each with the run.
+/// Those of `threads` that a step of a run of this server works in, each with
+/// the run.
 fn step_threads<'a>(
     workflows: &Workflows,
     threads: &'a [ThreadShell],
 ) -> impl Iterator<Item = (&'a WorkflowOrigin, StepThread<'a>)> {
+    let steps = run_threads(workflows, threads).filter(|(_, thread)| step_of(thread).is_some());
+    steps.map(|(origin, thread)| {
+        let step = StepThread {
+            thread,
+            step: &origin.step,
+            state: state(thread),
+        };
+        (origin, step)
+    })
+}
+
+/// Those of `threads` that name a run of this server, each with the run: the
+/// threads of its steps and of their agents' subagents.
+fn run_threads<'a>(
+    workflows: &Workflows,
+    threads: &'a [ThreadShell],
+) -> impl Iterator<Item = (&'a WorkflowOrigin, &'a ThreadShell)> {
     let here = |origin: &WorkflowOrigin| {
         let environment = workflows.environment();
         environment.is_none_or(|here| here == origin.environment_id)
@@ -230,16 +264,7 @@ fn step_threads<'a>(
     threads.iter().filter_map(move |thread| {
         let origin = thread.workflow_run.as_ref().filter(|origin| here(origin))?;
         let gone = thread.archived_at.is_some() || thread.deleted_at.is_some();
-        let state = state(thread);
-        let step = origin.step.as_str();
-        (!gone).then_some((
-            origin,
-            StepThread {
-                thread,
-                step,
-                state,
-            },
-        ))
+        (!gone).then_some((origin, thread))
     })
 }
 
