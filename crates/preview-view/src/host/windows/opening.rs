@@ -2,8 +2,8 @@
 //! view of a window from the page's own environment, which ties the two together:
 //! they hear each other and share cookies.
 //!
-//! wry hears the same event and does not hand on who asked, so tern hears it
-//! too. wry answers that nothing opens, and what tern answers comes after.
+//! wry hears the event too, does not hand on who asked, and answers that nothing
+//! opens. What tern answers comes after.
 
 #![allow(unsafe_code)] // The events and web views are COM objects of this UI thread.
 
@@ -146,11 +146,10 @@ fn open(
     Ok(())
 }
 
-/// What on the page asks. WebView2 says nothing apart for a link with
-/// `target="_blank"` and for `window.open` with neither a name nor features, so
-/// both are taken for a link, whose tab cannot hear the page. A window that is
-/// `named` or opens empty is taken for a script's. It does not say either that
-/// the middle button was used, whose tab comes to the front.
+/// What on the page asks. WebView2 does not tell `window.open` with neither a
+/// name nor features from a link, so it is taken for one. What is `named` or
+/// opens empty is taken for a script's. The middle button is not told either, so
+/// its tab comes to the front.
 fn asked_by(uri: &str, named: bool, features: &ICoreWebView2WindowFeatures) -> By {
     let mut sized = Default::default();
     let mut placed = Default::default();

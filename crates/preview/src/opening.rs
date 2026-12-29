@@ -42,7 +42,7 @@ impl By {
     /// A click on a link, as every system reads it: with `command`, Command or
     /// Ctrl, or the `middle` button its tab opens behind, and Shift with either
     /// brings it to the front.
-    pub fn link(command: bool, middle: bool, shift: bool) -> Self {
+    pub const fn link(command: bool, middle: bool, shift: bool) -> Self {
         let apart = command || middle;
         let background = apart && !shift;
         Self::Link { apart, background }
@@ -118,10 +118,9 @@ impl Asked<'_> {
 /// follows an answer from the network.
 const PASSED_ON: Duration = Duration::from_secs(10);
 
-/// Whether what a page asks for follows a press, on an engine that takes every
-/// script of the app's for one, as WebKit does. It asks for nothing without
-/// one, so only the scripts that are no press need to be told apart: this holds
-/// when the last of them ran, unless a press came after it.
+/// Tells the scripts of tern's that are no press from the rest, since WebKit
+/// takes each for one, and asks for nothing without one. This holds when the
+/// last of them ran, unless a press came after it.
 #[derive(Debug, Default)]
 pub struct Presses(Cell<Option<Instant>>);
 
@@ -192,11 +191,10 @@ impl fmt::Debug for NewWindow {
     }
 }
 
-/// The site of `address`, and what comes after it. The bar of a window shows the
-/// site whole and first, so a person sees whom they give a password to. A name
-/// before an `@` is not the site, so it is left out. A page writes most of an
-/// address itself, so what names no site is never given as one: only a scheme
-/// is, and the site whose page made a `blob:`.
+/// The site of `address`, whom a person gives a password to, and what comes after
+/// it. A name before an `@` is not the site, so it is left out. An address with
+/// none gives only its scheme, since a page writes the rest, and a `blob:` the
+/// site whose page made it.
 pub fn site_and_rest(address: &str) -> (String, String) {
     if address == BLANK {
         return (BLANK.to_owned(), String::new());
@@ -231,9 +229,8 @@ pub fn site_and_rest(address: &str) -> (String, String) {
 /// The most of a site that a window's title has room for.
 const TITLE: usize = 36;
 
-/// What a window at `address` is called: its site, and not what its page calls
-/// itself. The system cuts the end of a long title, which says whose site it is,
-/// so a long one loses its start here instead.
+/// What a window at `address` is called: its site. The system cuts the end of a
+/// long title, which says whose site it is, so it loses its start here instead.
 pub fn window_title(address: &str) -> String {
     let (site, _) = site_and_rest(address);
     match site.char_indices().rev().nth(TITLE - 1) {
@@ -257,10 +254,7 @@ mod tests {
     use crate::navigation::decide;
 
     const SIGN_IN: &str = "https://accounts.example.com/o/oauth2/auth";
-    const LINK: By = By::Link {
-        apart: false,
-        background: false,
-    };
+    const LINK: By = By::link(false, false, false);
 
     fn asked(url: &str, by: By) -> Asked<'_> {
         Asked {

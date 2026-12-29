@@ -13,6 +13,7 @@ use webkit6::{NavigationAction, NavigationType, WebView, prelude::*};
 
 use super::super::{Host, Opened, Shows};
 use super::LinuxWebView;
+use super::display::Display;
 use super::signals::State;
 
 /// A window whose web view WebKit has, before it said how it should look.
@@ -76,7 +77,7 @@ fn window(opener: &Rc<State>, page: &WebView) -> WebView {
     let state = State::connect(&view, opener.files.clone(), events, From::Window);
     let made = view.clone();
     let attach = move |_: &mut Window, cx: &mut App| {
-        let (web_view, raster) = LinuxWebView::draw(made, state, Shows::Tab, cx)?;
+        let (web_view, raster) = LinuxWebView::draw(made, state, Shows::Tab, Display::open()?, cx)?;
         Some(Host {
             raster: Some(raster),
             ..Host::over(Box::new(web_view))

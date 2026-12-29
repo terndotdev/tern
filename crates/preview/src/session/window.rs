@@ -11,9 +11,8 @@ impl Session {
         self.sync_visible();
     }
 
-    /// The address of what shows, for the bar of a window. A load on its way
-    /// counts only while a spinner covers the page: a page could otherwise show
-    /// under the address of a site it asked for and that never answers.
+    /// The address of what shows. A load on its way counts only while a spinner
+    /// covers the page, or it would show under a site that never answers.
     pub fn shown_address(&self) -> &str {
         let shown = match &self.failure {
             Some((url, _)) => Some(url),

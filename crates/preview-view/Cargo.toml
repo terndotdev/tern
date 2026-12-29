@@ -72,7 +72,7 @@ uuid.workspace = true
 gpui-webview = { git = "https://github.com/terndotdev/gpui-kit", rev = "9600f2eeeb09534a5a2b30cdede2bfde14b2befc" }
 raw-window-handle = "0.6"
 webview2-com = "0.39.1"
-windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 wry = "0.57.3"
 
 [lints]

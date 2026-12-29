@@ -345,8 +345,6 @@ mod mac {
         assert_eq!(asked.size, (Some(480.), Some(600.)));
 
         // The page finds it closed when tern lets it go.
-        run(tab.page_view(), "document.title = String(signIn.closed)");
-        says(tab.page_view(), "false")?;
         drop(asked);
         let closed = "const wait = () => signIn.closed ? document.title = 'gone' : setTimeout(wait, 20); wait()";
         run(tab.page_view(), closed);

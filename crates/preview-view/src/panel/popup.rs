@@ -7,10 +7,10 @@
 //! tern draws its bar itself, out of the page's reach, with the address that
 //! shows ([`Session::shown_address`]), and its title is the site.
 
-#[cfg(target_os = "macos")]
-mod mac;
-#[cfg(windows)]
-mod windows;
+#[cfg(any(target_os = "macos", windows))]
+#[cfg_attr(target_os = "macos", path = "popup/mac.rs")]
+#[cfg_attr(windows, path = "popup/windows.rs")]
+mod system;
 
 use std::time::Duration;
 
@@ -25,12 +25,10 @@ use crate::host::Opened;
 const SIZE: (f32, f32) = (500., 640.);
 const LEAST: (f32, f32) = (360., 320.);
 
-/// How long a window that opened empty waits for a page. A sign-in asks its
-/// server where to go first, which a slow network holds up.
+/// How long an empty window waits for a page. A sign-in may ask its server first.
 const EMPTY: Duration = Duration::from_secs(30);
 
-/// The most windows a tab has at once. WebKit lets a page open any number with
-/// one press, which could cover the screen. A sign-in needs one.
+/// The most windows a tab has at once. WebKit lets one press open any number.
 const MOST: usize = 4;
 
 /// How long after it hides a window is removed. macOS watches the key window
@@ -101,8 +99,7 @@ impl PreviewPanel {
                 title: Some(BLANK.into()),
                 ..Default::default()
             }),
-            // Linux keeps such a window over the one with the keys. Elsewhere
-            // `keep_over` does: a floating one would cover other apps on macOS.
+            // On macOS a floating one would cover other apps (`keep_over`).
             kind: if cfg!(target_os = "linux") {
                 WindowKind::Floating
             } else {
@@ -115,10 +112,8 @@ impl PreviewPanel {
             ..Default::default()
         };
         let made = gpui_kit::open_window(options, cx, |window, cx| {
-            #[cfg(target_os = "macos")]
-            mac::keep_over(window, over);
-            #[cfg(windows)]
-            windows::keep_over(window, over);
+            #[cfg(any(target_os = "macos", windows))]
+            system::keep_over(window, over);
             window.on_window_should_close(cx, move |_, cx| {
                 // The page goes first: its web view is drawn in this window.
                 // This only fails once the tab closed.
@@ -128,7 +123,7 @@ impl PreviewPanel {
             let (host, events) = opened.attach(window, cx);
             cx.new(|cx| Self::in_popup(host, events, focus, window, cx))
         });
-        let Ok((window, panel)) = made else {
+        let Ok((opened, panel)) = made else {
             // The web view went with it, so the page finds its window closed.
             self.address_error = Some(t(cx).window_failed.into());
             return;
@@ -144,9 +139,14 @@ impl PreviewPanel {
         self.popups.push(Popup {
             number,
             panel,
-            window,
+            window: opened,
             _events: events,
         });
+        // A new window has the keys there, whatever `focus` says.
+        #[cfg(target_os = "linux")]
+        if !focus && window.is_window_active() {
+            window.activate_window();
+        }
         cx.emit(PreviewPanelEvent::Popups);
     }
 
@@ -179,12 +179,12 @@ impl PreviewPanel {
             }
         });
         let theme = cx.observe_global_in::<Theme>(window, |_, _window, cx| {
-            #[cfg(target_os = "macos")]
-            mac::set_dark(_window, cx.theme().is_dark());
+            #[cfg(any(target_os = "macos", windows))]
+            system::set_dark(_window, cx.theme().is_dark());
             cx.notify();
         });
-        #[cfg(target_os = "macos")]
-        mac::set_dark(window, cx.theme().is_dark());
+        #[cfg(any(target_os = "macos", windows))]
+        system::set_dark(window, cx.theme().is_dark());
         #[cfg(target_os = "linux")]
         let raster = host.raster;
         let mut panel = Self::build(
@@ -250,9 +250,8 @@ impl PreviewPanel {
         window.set_window_title(&window_title(session.shown_address()));
     }
 
-    /// The window's bar: the site whole, then as much of the rest of the
-    /// address as there is room for. A site too long for the window loses its
-    /// start, since its end says whose it is.
+    /// The window's bar: the site, then as much of the rest of the address as
+    /// there is room for. A site too long loses its start, as in the title.
     pub(super) fn render_popup_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.borrow();
         let address = session.shown_address();
@@ -309,7 +308,7 @@ impl PreviewPanel {
 impl Popup {
     fn remove(self, cx: &mut App) {
         #[cfg(target_os = "macos")]
-        let _ = self.window.update(cx, |_, window, _| mac::hide(window));
+        let _ = self.window.update(cx, |_, window, _| system::hide(window));
         cx.spawn(async move |cx| {
             #[cfg(target_os = "macos")]
             cx.background_executor().timer(RELEASE_DELAY).await;

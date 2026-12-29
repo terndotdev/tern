@@ -97,8 +97,9 @@ impl LinuxWebView {
         events: HostEvents,
         shows: Shows,
     ) -> Option<(Self, PendingPage)> {
-        // GTK starts with it, which everything after this needs.
+        // GTK starts with it. A web view made with no display crashes.
         let _pump = gtk_pump(cx)?;
+        let display = display::Display::open()?;
         let context = webkit6::WebContext::new();
         let network = storage::session(shows.storage())?;
         let files = files::Files::register(&context)?;
@@ -127,7 +128,7 @@ impl LinuxWebView {
             ));
         }
         let state = signals::State::connect(&view, files, events, From::Tab);
-        Self::draw(view, state, shows, cx)
+        Self::draw(view, state, shows, display, cx)
     }
 
     /// Draws `view` for the window, and says that it can take calls.
@@ -135,10 +136,10 @@ impl LinuxWebView {
         view: webkit6::WebView,
         state: Rc<signals::State>,
         shows: Shows,
+        display: display::Display,
         cx: &mut App,
     ) -> Option<(Self, PendingPage)> {
         let pump = gtk_pump(cx)?;
-        let display = display::Display::open()?;
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let presses = state.presses.clone();
         let surface = Rc::new(page::Surface::new(view, display, damage, shows, presses));
