@@ -51,6 +51,9 @@ pub struct Sidebar {
     pub width: Option<Pixels>,
     /// The tooltip of the button that shows and hides it.
     pub toggle: &'static str,
+    /// The buttons that go between what it lists, at the end of the bar's part
+    /// over it.
+    pub tabs: Option<AnyElement>,
 }
 
 /// What the main view shows, as upstream's breadcrumb.
@@ -229,7 +232,14 @@ pub fn top_bar<H: Host>(
                 .font_semibold()
                 .child("tern"),
         )
-        .child(div().flex_1());
+        .child(div().flex_1())
+        .children(sidebar.tabs.map(|tabs| {
+            // As with the button that hides the sidebar.
+            div()
+                .flex_none()
+                .when(cfg!(windows), |this| this.occlude())
+                .child(tabs)
+        }));
     // Upstream's breadcrumb: the project's badge and name in muted text,
     // a slash, then the thread's title, all 14px; then 28px ghost icon
     // buttons for what acts on it and for the panels. Only its text rises

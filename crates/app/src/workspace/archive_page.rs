@@ -69,6 +69,7 @@ impl Workspace {
         self.listing = None;
         self.reset_listing_panel();
         self.focus_before_listing = None;
+        self.take_workflows_list();
         if self.workflows.take().is_some() {
             self.leave_workflows();
         }

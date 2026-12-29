@@ -1,6 +1,7 @@
 //! What the app's sidebar lists of a server's runs, beside its threads: those
 //! that need a person, those under way and the last that ended, each with the
-//! threads its agent steps work in.
+//! threads its agent steps work in. The Workflows page's own list
+//! ([`crate::entries`]) is made of the same runs.
 //!
 //! The thread lists leave these threads out (`ThreadLineage::is_listed`), so
 //! one is found by its run. An agent that asks for something in one of them is
@@ -92,22 +93,28 @@ impl Folds {
     }
 }
 
-/// The runs that need a person, those under way, then the last [`RECENT`] that
-/// ended and every pinned one that did, in each the pinned ones first, then the
-/// last to change. `threads` are all of the server's.
-pub fn runs<'a>(workflows: &'a Workflows, threads: &'a [ThreadShell]) -> Vec<SidebarRun<'a>> {
+/// Every run with its threads among `threads`, which are all of the server's.
+pub fn with_threads<'a>(
+    workflows: &'a Workflows,
+    threads: &'a [ThreadShell],
+) -> impl Iterator<Item = SidebarRun<'a>> {
     let mut of_runs: HashMap<&WorkflowRunId, Vec<StepThread<'a>>> = HashMap::new();
     for (origin, thread) in step_threads(workflows, threads) {
         of_runs.entry(&origin.run_id).or_default().push(thread);
     }
     let listed = workflows.list(Filter::All).into_iter();
-    let mut runs: Vec<_> = listed
-        .map(|listed| {
-            let threads = of_runs.remove(&listed.run.run_id);
-            let threads = in_order(threads.unwrap_or_default());
-            SidebarRun { listed, threads }
-        })
-        .collect();
+    listed.map(move |listed| {
+        let threads = of_runs.remove(&listed.run.run_id);
+        let threads = in_order(threads.unwrap_or_default());
+        SidebarRun { listed, threads }
+    })
+}
+
+/// The runs that need a person, those under way, then the last [`RECENT`] that
+/// ended and every pinned one that did, in each the pinned ones first, then the
+/// last to change. `threads` are all of the server's.
+pub fn runs<'a>(workflows: &'a Workflows, threads: &'a [ThreadShell]) -> Vec<SidebarRun<'a>> {
+    let mut runs: Vec<_> = with_threads(workflows, threads).collect();
     runs.sort_by(|one, other| {
         let groups = one.group().cmp(&other.group());
         groups.then_with(|| in_group(one.listed.run, other.listed.run))

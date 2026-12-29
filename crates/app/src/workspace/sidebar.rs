@@ -1,6 +1,7 @@
 //! The sidebar's wiring: what `tern_sidebar_view::list` draws is read from
 //! the workspace's servers here, and what its rows ask is done here, as with
-//! its footer (`tern_sidebar_view::footer`). [`runs`] has its Workflows tab.
+//! its footer (`tern_sidebar_view::footer`). [`runs`] has the workflows it lists
+//! in the threads' place.
 
 use tern_protocol::shell::ProjectShell;
 use tern_providers_view::effort;
@@ -168,15 +169,14 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.sync_sidebar(cx);
-        let live = self.live_runs(cx);
         let frame = Frame {
             width: px(self.sidebar_width(window, cx)),
             focus: self.sidebar_focus.clone(),
             key_context: super::find::SIDEBAR_CONTEXT,
             connected: self.backend().is_some(),
-            workflows: live.map(|live| self.sidebar_workflows(live, cx)),
+            instead: self.sidebar_workflows(cx),
             banner: self.sidebar_notices(cx),
-            footer: footer::footer(self.sidebar_footer(live, cx), cx).into_any_element(),
+            footer: footer::footer(self.sidebar_footer(cx), cx).into_any_element(),
         };
         let sidebar = list::sidebar(self, frame, cx);
         if self.node_lock.is_some() {
@@ -225,7 +225,7 @@ impl Workspace {
 
     /// What the footer shows: news and errors, the servers, and the app's
     /// pages.
-    fn sidebar_footer(&self, live: Option<Live>, cx: &App) -> Footer<ServerKey> {
+    fn sidebar_footer(&self, cx: &App) -> Footer<ServerKey> {
         let lone = self.servers.len() < 2;
         let color = self.servers.active().map(|server| status_color(server, cx));
         // The server that cannot start is not connecting either.
@@ -235,10 +235,13 @@ impl Workspace {
         };
         let undo = self.undos.notice();
         Footer {
-            shown: self.shown(),
+            shown: match self.shown() {
+                // The buttons over the sidebar lead back from it.
+                Shown::Workflows if self.lists_workflows(cx) => Shown::Thread,
+                shown => shown,
+            },
             connected: self.backend().is_some(),
             locked: self.node_lock.is_some(),
-            workflows: live,
             servers: footer::Servers {
                 connection: lone.then_some(connection),
                 any: !self.servers.is_empty(),
@@ -274,7 +277,6 @@ impl footer::Host for Workspace {
             Page::Settings => self.open_settings(window, cx),
             Page::PullRequests => self.toggle_listing(listings::ListingKind::Pulls, window, cx),
             Page::Issues => self.toggle_listing(listings::ListingKind::Issues, window, cx),
-            Page::Workflows => self.toggle_workflows(window, cx),
             Page::Usage => self.toggle_usage(window, cx),
             Page::Archive => self.toggle_archive(window, cx),
         }
@@ -487,11 +489,6 @@ impl list::Host for Workspace {
 
     fn toggle_group(key: &str, cx: &mut App) {
         prefs::toggle_group(key, cx);
-    }
-
-    fn show_tab(&mut self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_sidebar_tab(tab);
-        cx.notify();
     }
 }
 

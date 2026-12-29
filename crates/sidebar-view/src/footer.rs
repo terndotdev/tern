@@ -13,7 +13,6 @@ use tern_sidebar::undo::Action;
 use tern_ui::look;
 
 use crate::list;
-use crate::tabs::Live;
 use crate::text::t;
 
 mod callout;
@@ -38,14 +37,13 @@ pub enum Page {
     PullRequests,
     Issues,
     Usage,
-    Workflows,
     Archive,
 }
 
 /// What the footer's bottom row holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BottomRow {
-    /// The pages as icon buttons ([`pages`]).
+    /// The pages as icon buttons ([`PAGES`]).
     Icons,
     /// One wide Back button to the view the page replaced, as upstream's
     /// footer on a utility page (`SidebarUtilityMenu`).
@@ -74,9 +72,6 @@ pub struct Footer<S> {
     /// is held to its start screen. The notes can still be put away, and tern
     /// updated.
     pub locked: bool,
-    /// How many workflow runs go on, on a server that runs workflows. It has
-    /// their page among the others.
-    pub workflows: Option<Live>,
     pub servers: Servers<S>,
     /// The last action on threads that can be undone, and how many it
     /// changed.
@@ -127,14 +122,12 @@ pub fn footer<H: Host>(footer: Footer<H::Server>, cx: &mut Context<H>) -> Div {
     let (row, callout) = match bottom_row(footer.shown) {
         Some(BottomRow::Back) => (back(cx), None),
         Some(BottomRow::Icons) => {
-            let pages = pages(footer.workflows.is_some());
-            let live = footer.workflows.unwrap_or_default();
             let connected = footer.connected && !footer.locked;
             let (button, callout) = match footer.update {
                 Some(Update { button, callout }) => (Some(button), callout),
                 None => (None, None),
             };
-            (icons(pages, live, connected, button, cx), callout)
+            (icons(connected, button, cx), callout)
         }
         None => (div(), None),
     };
@@ -236,38 +229,22 @@ fn servers_line<H: Host>(servers: Servers<H::Server>, locked: bool, cx: &mut Con
         })
 }
 
-/// The pages with a button in the footer, from the left. Upstream has
-/// Settings, then the workspace's pull requests and issues, then the archive.
-/// Before the archive tern adds Usage and, right of it as the maintainer
-/// asked, the workflows, while the server runs them. The thread's own pull
-/// request opens from the menus, the palette and the tool panel.
-fn pages(workflows: bool) -> impl Iterator<Item = Page> {
-    [
-        Page::Settings,
-        Page::PullRequests,
-        Page::Issues,
-        Page::Usage,
-        Page::Workflows,
-        Page::Archive,
-    ]
-    .into_iter()
-    .filter(move |page| workflows || *page != Page::Workflows)
-}
+/// The pages with a button in the footer, from the left. Upstream has Settings,
+/// then the workspace's pull requests and issues, then the archive. Before the
+/// archive tern adds Usage. The thread's own pull request opens from the menus,
+/// the palette and the tool panel.
+const PAGES: [Page; 5] = [
+    Page::Settings,
+    Page::PullRequests,
+    Page::Issues,
+    Page::Usage,
+    Page::Archive,
+];
 
-fn icons<H: Host>(
-    pages: impl Iterator<Item = Page>,
-    live: Live,
-    connected: bool,
-    update: Option<AnyElement>,
-    cx: &mut Context<H>,
-) -> Div {
+fn icons<H: Host>(connected: bool, update: Option<AnyElement>, cx: &mut Context<H>) -> Div {
     let t = t(cx);
-    let runs = match live.words(t) {
-        Some(words) => format!("{}. {words}", t.workflows),
-        None => t.workflows.to_owned(),
-    };
     let svg = |path: &'static str| Icon::empty().path(path);
-    let buttons = pages.map(|page| {
+    let buttons = PAGES.map(|page| {
         let (id, icon, tooltip) = match page {
             Page::Settings => ("sidebar-settings", IconName::Settings.into(), t.settings),
             Page::PullRequests => (
@@ -281,49 +258,26 @@ fn icons<H: Host>(
                 svg("icons/chart-no-axes-column.svg"),
                 t.usage,
             ),
-            Page::Workflows => ("sidebar-workflows", svg("icons/workflow.svg"), &*runs),
             Page::Archive => (
                 "sidebar-archive",
                 IconName::Inbox.into(),
                 t.archived_threads,
             ),
         };
-        let button = look::icon_button(id, icon, tooltip.to_owned())
+        look::icon_button(id, icon, tooltip)
             // Only the settings open without a server.
             .disabled(!connected && page != Page::Settings)
-            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)));
-        let mark = (page == Page::Workflows).then(|| live.color(cx)).flatten();
-        (button, mark)
+            .on_click(cx.listener(move |host, _, window, cx| host.open_page(page, window, cx)))
     });
-    let buttons: Vec<_> = buttons.collect();
     icon_row(buttons, update)
 }
 
 /// The pages' `buttons`, 32px and 4px apart from the left, whatever else
-/// shows and however wide the sidebar is, each with a dot in its corner if it
-/// has a color for one. `tern_sidebar::width::MIN` has room for them and an
-/// update's button.
-fn icon_row(
-    buttons: impl IntoIterator<Item = (Button, Option<Hsla>)>,
-    update: Option<AnyElement>,
-) -> Div {
-    let buttons = buttons.into_iter().map(|(button, mark)| {
-        let dot = mark.map(|color| {
-            div()
-                .debug_selector(|| "sidebar-page-mark".into())
-                .absolute()
-                .top(px(5.))
-                .right(px(5.))
-                .size_1p5()
-                .rounded_full()
-                .bg(color)
-        });
-        div()
-            .flex_none()
-            .relative()
-            .child(button.size(px(32.)))
-            .children(dot)
-    });
+/// shows and however wide the sidebar is. `tern_sidebar::width::MIN` has room for
+/// them and an update's button.
+fn icon_row(buttons: impl IntoIterator<Item = Button>, update: Option<AnyElement>) -> Div {
+    let buttons = buttons.into_iter();
+    let buttons = buttons.map(|button| div().flex_none().child(button.size(px(32.))));
     h_flex()
         .px_2()
         .gap_1()
@@ -345,6 +299,7 @@ fn back<H: Host>(cx: &mut Context<H>) -> Div {
     div().px_2().child(
         h_flex()
             .id("sidebar-back")
+            .debug_selector(|| "sidebar-back".into())
             .w_full()
             .h(px(32.))
             .px_2()

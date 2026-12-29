@@ -9,12 +9,10 @@
 /// The width a new install starts with, and a double-click on the edge
 /// goes back to. Upstream's 256 is less than the minimum here.
 pub const DEFAULT: f32 = MIN;
-/// The width of the footer's row of buttons, which keep their size and places:
-/// the pages' six, 32 wide and 4 apart, from 8 in, then an update's after the
-/// same gap, 4 from the sidebar's border of 1.
-///
-/// The tabs over the list need less: 235 in English and 213 in Korean on macOS,
-/// with both labels whole beside two counts of 99+ at the default text size.
+/// The width of a row of seven buttons 32 wide and 4 apart, from 8 in and to 4
+/// from the sidebar's border of 1. The footer's take less, with an update's. So
+/// does the bar over it, with the app's name and the buttons that go between the
+/// threads and the workflows.
 pub const MIN: f32 = 8. + 6. * (32. + 4.) + 32. + 4. + 1.;
 /// The room the main area keeps beside the sidebar.
 pub const MAIN_MIN: f32 = 640.;

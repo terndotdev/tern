@@ -961,10 +961,9 @@ impl Render for WorkflowsPage {
         if let Some(workflows) = app.workflows(cx) {
             let coordination = app.coordination(cx);
             let came = !list::is_on_its_way(workflows, coordination)
-                && (workflows.has_runs()
-                    || !entries::list(workflows, coordination, Filter::All).is_empty());
+                && (workflows.has_runs() || !entries::is_empty(workflows, coordination));
             if came && self.filter.is_none() {
-                self.filter = Some(entries::opening_filter(workflows, coordination));
+                self.filter = Some(entries::opening_filter(workflows, coordination, &[]));
             }
             self.keep_time(workflows.open_run(), coordination, cx);
         }

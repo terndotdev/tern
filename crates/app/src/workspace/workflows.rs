@@ -1,9 +1,8 @@
 //! The Workflows page, which `tern-scheduled-view` draws in place of the
 //! conversation, over the active server's workflow runs, the threads its agents
 //! started, the library of workflows it has to start and the schedules that
-//! start them. It opens from the sidebar's footer and its Workflows tab, the Go
-//! menu, the command palette, from the thread of a run's step, and from an alert
-//! about a run.
+//! start them. It opens from the button over the sidebar, the Go menu, the command
+//! palette, from the thread of a run's step, and from an alert about a run.
 
 use std::rc::Rc;
 
@@ -56,7 +55,7 @@ pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
 impl Workspace {
     /// Shows the active server's workflows in place of the conversation and
     /// its panel.
-    fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What covers the whole window makes way for it.
         self.close_usage(window, cx);
         if self.settings.is_some() {
@@ -93,9 +92,15 @@ impl Workspace {
         self.show_workflows_anew(cx);
     }
 
-    /// Goes back from the workflows to the view they replaced.
+    /// Goes back from the workflows to the view they replaced, with the threads in
+    /// the sidebar.
     pub(super) fn close_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stayed = self.take_workflows_list();
         if self.workflows.take().is_none() {
+            if stayed {
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+            }
             return;
         }
         self.leave_workflows();
@@ -640,11 +645,14 @@ impl Host for WorkspaceHost {
             let here = workspace.servers.active_key().cloned();
             let here = here.filter(|_| link.environment.is_none());
             let worker = here.map(|server| ServerThread::new(server, link.thread.clone()));
-            if worker.is_some_and(|worker| workspace.open_unlisted_worker(worker, cx)) {
-                workspace.focus_handle.focus(window, cx);
-            } else {
-                workspace.open_thread_link(link, window, cx);
-            }
+            let open = |workspace: &mut Workspace, cx: &mut Context<Workspace>| {
+                if worker.is_some_and(|worker| workspace.open_unlisted_worker(worker, cx)) {
+                    workspace.focus_handle.focus(window, cx);
+                } else {
+                    workspace.open_thread_link(link, window, cx);
+                }
+            };
+            workspace.open_beside_workflows(open, cx);
         });
     }
 

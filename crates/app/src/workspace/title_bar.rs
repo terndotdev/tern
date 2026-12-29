@@ -25,17 +25,24 @@ impl Workspace {
         if self.settings.is_some() {
             return top_bar::over_page::<Self>(px(SETTINGS_COLUMN), menu, cx);
         }
+        let page_shows =
+            self.archive.is_some() || self.listing.is_some() || self.workflows.is_some();
         let shown = TopBar {
             menu,
             sidebar: top_bar::Sidebar {
                 width: (!self.sidebar_hidden).then(|| px(self.sidebar_width(window, cx))),
                 toggle: sidebar_text(cx).toggle_sidebar,
+                // They are over the sidebar, and go with it.
+                tabs: match self.sidebar_hidden {
+                    true => None,
+                    false => self.render_sidebar_tabs(cx),
+                },
             },
             place: self.title_bar_place(cx),
             panel: self.title_bar_panel(tabs_width, cx),
             locked: self.node_lock.is_some(),
-            // The workflows have none of the thread's tools.
-            tools: (self.listing.is_none() && self.workflows.is_none()).then(|| Tools {
+            // They are of the thread that a page has the place of.
+            tools: (!page_shows).then(|| Tools {
                 thread_panel: self.render_thread_panel_button(cx),
                 terminal: Terminal {
                     tooltip: tern_terminal_view::text::t(cx).terminal,
@@ -49,9 +56,9 @@ impl Workspace {
     }
 
     /// The new thread or thread on screen, or the subagent opened without its
-    /// thread in the list.
+    /// thread in the list. A page has its place, and says itself what it shows.
     fn title_bar_place(&self, cx: &mut Context<Self>) -> Place {
-        if self.node_lock.is_some() {
+        if self.page_shows() {
             return Place::default();
         }
         let project = |id: &ProjectId, cx: &App| {
@@ -146,3 +153,6 @@ impl top_bar::Host for Workspace {
         Workspace::toggle_right_panel(self, window, cx);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -144,18 +144,18 @@ fn pages_in_scratch(cx: &mut TestAppContext) {
             conversation.focus(window, cx);
             let pages = [
                 (Page::Archive, Shown::Archive),
-                (Page::Workflows, Shown::Workflows),
                 (Page::Issues, Shown::Issues),
-                (Page::Workflows, Shown::Workflows),
                 (Page::Archive, Shown::Archive),
-                (Page::Workflows, Shown::Workflows),
             ];
             for (page, shown) in pages {
                 this.open_page(page, window, cx);
                 assert_eq!(this.shown(), shown);
                 assert!(!conversation.is_focused(window));
+                this.toggle_workflows(window, cx);
+                assert_eq!(this.shown(), Shown::Workflows);
+                assert!(!conversation.is_focused(window));
             }
-            this.go_back(window, cx);
+            this.toggle_workflows(window, cx);
             assert_eq!(this.shown(), Shown::Thread);
             assert!(conversation.is_focused(window));
 
@@ -163,12 +163,12 @@ fn pages_in_scratch(cx: &mut TestAppContext) {
             // come out from under them.
             this.show_scheduled_tasks(window, cx);
             assert_eq!(this.shown(), Shown::Settings);
-            this.open_page(Page::Workflows, window, cx);
+            this.toggle_workflows(window, cx);
             assert_eq!(this.shown(), Shown::Workflows);
             this.show_scheduled_tasks(window, cx);
-            this.open_page(Page::Workflows, window, cx);
+            this.toggle_workflows(window, cx);
             assert_eq!(this.shown(), Shown::Workflows);
-            this.go_back(window, cx);
+            this.close_workflows(window, cx);
             assert_eq!(this.shown(), Shown::Thread);
             assert!(conversation.is_focused(window));
         });

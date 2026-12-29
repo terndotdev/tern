@@ -13,20 +13,13 @@ pub(super) struct Rows<K> {
     pub(super) scroll: ScrollHandle,
 }
 
-/// Which child of the scrolled element a row is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which child of the scrolled element each row is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Place {
-    /// One of its own, after this many others.
-    After(usize),
+    /// The one at its index here.
+    At(Vec<usize>),
     /// None: they are the steps of a flow, which brings them into view itself.
     Flow,
-    /// Each is one of its own, in two groups: after `before` others come the
-    /// `first` rows, and after `between` more the rest.
-    Groups {
-        before: usize,
-        first: usize,
-        between: usize,
-    },
 }
 
 /// How far an arrow key scrolls.
@@ -83,7 +76,7 @@ impl<K> Default for Rows<K> {
     fn default() -> Self {
         Self {
             rows: Vec::new(),
-            place: Place::After(0),
+            place: Place::Flow,
             scroll: ScrollHandle::new(),
         }
     }
@@ -172,15 +165,11 @@ impl<K: Clone + Eq + Hash> Rows<K> {
     }
 
     fn scroll_to_index(&self, index: usize) {
-        self.scroll.scroll_to_item(match self.place {
-            Place::After(before) => before + index,
-            Place::Flow => return,
-            Place::Groups {
-                before,
-                first,
-                between,
-            } => before + index + if index < first { 0 } else { between },
-        });
+        if let Place::At(children) = &self.place
+            && let Some(child) = children.get(index)
+        {
+            self.scroll.scroll_to_item(*child);
+        }
     }
 }
 

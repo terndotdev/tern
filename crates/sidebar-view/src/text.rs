@@ -38,11 +38,11 @@ pub struct Text {
 
     // The sidebar.
     pub search_placeholder: &'static str,
-    /// The tabs over the list, as a screen reader names them, and the one of
+    /// The buttons over the sidebar, as a screen reader names them, and the one of
     /// the threads.
     pub sidebar_tabs: &'static str,
     pub threads: &'static str,
-    /// How many workflow runs go on, beside the Workflows tab.
+    /// How many workflow runs go on, after the name of the workflows' button.
     pub runs_need_review: fn(usize) -> String,
     pub runs_running: fn(usize) -> String,
     pub no_archived_threads: &'static str,

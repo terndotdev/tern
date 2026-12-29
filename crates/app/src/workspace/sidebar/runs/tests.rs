@@ -1,19 +1,24 @@
-//! The Workflows tab under the pointer, on a fake server's runs.
+//! The buttons over the sidebar and the runs it lists, under the pointer, on a
+//! fake server's runs.
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use tern_backend::{Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
+use tern_protocol::ids::ThreadId;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowRunsSnapshot};
 use tern_scheduled::testing::{step_threads, workflow_runs};
 use tern_sidebar_view::footer::Shown;
+use tern_sidebar_view::tabs::Tab;
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
 
+const THREADS: &str = "sidebar-tab-threads";
 const TAB: &str = "sidebar-tab-workflows";
+const BACK: &str = "sidebar-back";
 const RUN: &str = "sidebar-run-run-2";
 const STEP: &str = "sidebar-step-run-2-first-answer";
 
@@ -67,8 +72,65 @@ fn receive_runs(
     draw(cx);
 }
 
+/// What the sidebar lists, and what shows beside it.
+#[derive(Debug, PartialEq)]
+struct On {
+    tab: Tab,
+    shown: Shown,
+    /// Whether the sidebar lists the runs.
+    runs: bool,
+}
+
+fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
+    draw(cx);
+    let runs = shows("sidebar-runs", cx);
+    workspace.read_with(cx, |this, cx| On {
+        tab: this.sidebar_tab(cx),
+        shown: this.shown(),
+        runs,
+    })
+}
+
+const PAGE: On = On {
+    tab: Tab::Workflows,
+    shown: Shown::Workflows,
+    runs: true,
+};
+
+const CONVERSATION: On = On {
+    tab: Tab::Threads,
+    shown: Shown::Thread,
+    runs: false,
+};
+
+/// The thread of a step, which the list led to.
+const STEP_THREAD: On = On {
+    shown: Shown::Thread,
+    ..PAGE
+};
+
+/// The window on a server that runs workflows, once it said so.
+fn turned_on(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (workspace, cx) = open_on_runs(cx);
+    cx.update(|_, cx| turn_workflows(true, &workspace, cx));
+    draw(cx);
+    (workspace, cx)
+}
+
+/// The run that is open with the step picked in it, and the thread under the
+/// page.
+type Open = (Option<(String, Option<String>)>, Option<String>);
+
+fn opened(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Open {
+    workspace.read_with(cx, |this, _| {
+        let run = this.servers.active().unwrap().workflows.open_run();
+        let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
+        (run, this.selected.as_ref().map(|thread| thread.0.clone()))
+    })
+}
+
 #[test]
-fn the_tab_is_there_only_while_the_server_runs_workflows() {
+fn the_buttons_are_there_only_while_the_server_runs_workflows() {
     run("offered_in_scratch");
 }
 
@@ -77,54 +139,43 @@ fn the_tab_is_there_only_while_the_server_runs_workflows() {
 fn offered_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_runs(cx);
     assert!(!shows(TAB, cx), "the server did not say so yet");
-    assert!(shows("sidebar-thread-a", cx));
-
     cx.update(|_, cx| turn_workflows(true, &workspace, cx));
     draw(cx);
+    assert!(shows(TAB, cx) && shows(THREADS, cx));
+    // The threads are listed, without those of the steps.
+    assert!(shows("sidebar-thread-a", cx));
+    assert!(!shows("sidebar-thread-run-2-first-answer", cx));
     press(TAB, cx);
     assert!(shows(RUN, cx) && !shows("sidebar-thread-a", cx));
+    assert!(!shows(BACK, cx), "the buttons lead back");
 
+    // The page stays, with the footer's way back.
     cx.update(|_, cx| turn_workflows(false, &workspace, cx));
-    draw(cx);
-    assert!(!shows(TAB, cx) && !shows(RUN, cx));
-    assert!(shows("sidebar-thread-a", cx));
+    let shown = Shown::Workflows;
+    assert_eq!(
+        on(&workspace, cx),
+        On {
+            shown,
+            ..CONVERSATION
+        }
+    );
+    assert!(!shows(TAB, cx) && shows("sidebar-thread-a", cx));
+    press(BACK, cx);
+    assert_eq!(on(&workspace, cx), CONVERSATION);
 }
 
 #[test]
-fn the_tab_says_what_goes_on_beside_the_threads() {
+fn the_workflows_are_marked_while_some_go_on() {
     run("live_in_scratch");
 }
 
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn live_in_scratch(cx: &mut TestAppContext) {
-    const NEEDS_REVIEW: &str = "sidebar-runs-need-review";
-    const RUNNING: &str = "sidebar-runs-running";
-    const FOOTER: &str = "sidebar-page-mark";
-    let (workspace, cx) = open_on_runs(cx);
-    cx.update(|_, cx| turn_workflows(true, &workspace, cx));
-    draw(cx);
-    // The threads are listed, without those of the steps.
-    assert!(shows("sidebar-thread-a", cx));
-    assert!(!shows("sidebar-thread-run-2-first-answer", cx));
-    assert!(
-        [NEEDS_REVIEW, RUNNING, FOOTER]
-            .iter()
-            .all(|mark| shows(mark, cx))
-    );
-
+    const MARK: &str = "sidebar-runs-mark";
+    let (workspace, cx) = turned_on(cx);
+    assert!(shows(MARK, cx));
     let mut runs = workflow_runs(Timestamp::now());
-    runs.revision += 1;
-    let running = runs
-        .runs
-        .iter_mut()
-        .find(|run| run.run_id.as_str() == "run-2");
-    let running = running.unwrap();
-    running.status = WorkflowRunStatus::Completed;
-    running.ended_at = Some(running.updated_at.clone());
-    receive_runs(runs.clone(), &workspace, cx);
-    assert!(shows(NEEDS_REVIEW, cx) && !shows(RUNNING, cx));
-
     runs.revision += 1;
     runs.questions.clear();
     for run in &mut runs.runs {
@@ -132,75 +183,123 @@ fn live_in_scratch(cx: &mut TestAppContext) {
         run.ended_at = Some(run.updated_at.clone());
     }
     receive_runs(runs, &workspace, cx);
-    assert!(
-        [NEEDS_REVIEW, RUNNING, FOOTER]
-            .iter()
-            .all(|mark| !shows(mark, cx))
+    assert!(!shows(MARK, cx));
+}
+
+#[test]
+fn the_buttons_go_between_the_page_and_the_conversation() {
+    run("page_tab_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn page_tab_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = turned_on(cx);
+    press("sidebar-thread-a", cx);
+    assert_eq!(on(&workspace, cx), CONVERSATION);
+    press(TAB, cx);
+    assert_eq!(on(&workspace, cx), PAGE);
+    press(RUN, cx);
+    // The one that is on already changes nothing.
+    press(TAB, cx);
+    assert_eq!(on(&workspace, cx), PAGE);
+    let thread = Some("a".to_owned());
+    let run = Some(("run-2".to_owned(), None));
+    assert_eq!(opened(&workspace, cx), (run, thread.clone()));
+    press(THREADS, cx);
+    assert_eq!(on(&workspace, cx), CONVERSATION);
+    assert_eq!(opened(&workspace, cx), (None, thread));
+
+    // Another page takes this one's place, with the threads in the sidebar.
+    press(TAB, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.open_archive(window, cx));
+    });
+    let shown = Shown::Archive;
+    assert_eq!(
+        on(&workspace, cx),
+        On {
+            shown,
+            ..CONVERSATION
+        }
     );
 }
 
 #[test]
-fn a_run_opens_its_page_and_a_step_its_thread() {
+fn the_list_stays_beside_the_thread_of_a_step() {
     run("open_in_scratch");
 }
 
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
 fn open_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, cx) = open_on_runs(cx);
-    cx.update(|_, cx| turn_workflows(true, &workspace, cx));
-    draw(cx);
+    let (workspace, cx) = turned_on(cx);
     press(TAB, cx);
-    let open = |cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |this, _| {
-            let server = this.servers.active().unwrap();
-            let run = server.workflows.open_run();
-            let run = run.map(|run| (run.id().to_string(), run.step().map(str::to_owned)));
-            let thread = this.selected.as_ref().map(|thread| thread.0.clone());
-            (this.shown(), run, thread)
-        })
-    };
-
     press(RUN, cx);
     let run = |step: Option<&str>| Some(("run-2".to_owned(), step.map(str::to_owned)));
-    assert_eq!(open(cx), (Shown::Workflows, run(None), None));
+    assert_eq!(opened(&workspace, cx), (run(None), None));
 
     // The step's thread takes the page's place, under a bar that leads back.
     press(STEP, cx);
     let thread = Some("run-2-first-answer".to_owned());
-    assert_eq!(open(cx), (Shown::Thread, None, thread.clone()));
+    assert_eq!(on(&workspace, cx), STEP_THREAD);
+    assert_eq!(opened(&workspace, cx), (None, thread.clone()));
     press("step-bar-run", cx);
+    assert_eq!(on(&workspace, cx), PAGE);
     assert_eq!(
-        open(cx),
-        (Shown::Workflows, run(Some("first-answer")), thread.clone())
+        opened(&workspace, cx),
+        (run(Some("first-answer")), thread.clone())
     );
 
+    // Another step's thread, from the bar over the one of the first, has the list
+    // beside it as well.
+    press(STEP, cx);
+    press("step-bar-steps", cx);
+    cx.simulate_keystrokes("down down enter");
+    assert_eq!(on(&workspace, cx), STEP_THREAD);
+    let other = Some("run-2-second-answer".to_owned());
+    assert_eq!(opened(&workspace, cx), (None, other));
+
+    // A run in the list brings the page back, and so does the button.
+    press(STEP, cx);
+    press(RUN, cx);
+    assert_eq!(on(&workspace, cx), PAGE);
+    assert_eq!(opened(&workspace, cx), (run(None), thread.clone()));
     // The way to the page leaves the run that is open on it.
     press("sidebar-workflows-page", cx);
-    assert_eq!(open(cx), (Shown::Workflows, None, thread));
+    assert_eq!(on(&workspace, cx), PAGE);
+    assert_eq!(opened(&workspace, cx), (None, thread.clone()));
+    press(STEP, cx);
+    press(THREADS, cx);
+    assert_eq!(on(&workspace, cx), CONVERSATION);
+    assert_eq!(opened(&workspace, cx), (None, thread));
 
-    // A thread of no run has no bar.
-    press("sidebar-tab-threads", cx);
+    // A thread that is listed among the others has no bar.
     press("sidebar-thread-a", cx);
-    assert_eq!(open(cx), (Shown::Thread, None, Some("a".into())));
+    assert_eq!(on(&workspace, cx), CONVERSATION);
     assert!(!shows("step-bar", cx));
 }
 
 #[test]
-fn searching_the_threads_lists_them() {
-    run("search_in_scratch");
+fn another_thread_puts_the_threads_back() {
+    run("other_in_scratch");
 }
 
 #[gpui_kit::test]
 #[ignore = "runs in the subprocess with a scratch home"]
-fn search_in_scratch(cx: &mut TestAppContext) {
-    let (workspace, cx) = open_on_runs(cx);
-    cx.update(|_, cx| turn_workflows(true, &workspace, cx));
-    draw(cx);
-    press(TAB, cx);
-    cx.update(|window, cx| {
-        workspace.update(cx, |this, cx| this.focus_thread_search(window, cx));
-    });
-    draw(cx);
-    assert!(shows("sidebar-thread-a", cx) && !shows(RUN, cx));
+fn other_in_scratch(cx: &mut TestAppContext) {
+    type Leave = fn(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>);
+    let ways: [Leave; 2] = [
+        |this, _, cx| this.select(Some(ThreadId("b".into())), cx),
+        |this, window, cx| this.focus_thread_search(window, cx),
+    ];
+    let (workspace, cx) = turned_on(cx);
+    for leave in ways {
+        press(TAB, cx);
+        press(STEP, cx);
+        assert_eq!(on(&workspace, cx), STEP_THREAD);
+        cx.update(|window, cx| workspace.update(cx, |this, cx| leave(this, window, cx)));
+        assert_eq!(on(&workspace, cx), CONVERSATION);
+        assert!(shows("sidebar-thread-a", cx) && !shows(RUN, cx));
+    }
 }

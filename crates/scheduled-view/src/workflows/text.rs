@@ -412,7 +412,7 @@ static KO: Text = Text {
     sections: "보여 줄 항목",
     runs: "현황",
     library: "목록",
-    schedules: "일정",
+    schedules: "예약",
     setting_help: "여러 에이전트에게 일을 단계별로 맡기고 중요한 결정은 직접 해요. 꺼 두면 끝나지 않은 워크플로우는 다시 켤 때까지 기다려요.",
     setting_unknown: "서버에서 설정을 받으면 표시돼요.",
     setting_unsupported: "서버를 업데이트하면 이 설정을 사용할 수 있어요.",
@@ -423,9 +423,9 @@ static KO: Text = Text {
         "워크플로우 에이전트 자율 자동 게시 푸시 풀 리퀘스트 권한 workflow agent autonomy publish",
     ],
     setting_triggers_start: [
-        "일정과 GitHub 게시 허용",
-        "승인된 게시 워크플로우를 일정이나 GitHub 이슈, 풀 리퀘스트로 자동 시작해요. 자리를 비운 사이에도 푸시될 수 있어요.",
-        "워크플로우 일정 트리거 자율 자동 게시 푸시 풀 리퀘스트 workflow schedule github autonomy publish",
+        "예약과 GitHub 게시 허용",
+        "승인된 게시 워크플로우를 예약이나 GitHub 이슈, 풀 리퀘스트로 자동 시작해요. 자리를 비운 사이에도 푸시될 수 있어요.",
+        "워크플로우 예약 일정 트리거 자율 자동 게시 푸시 풀 리퀘스트 workflow schedule github autonomy publish",
     ],
     setting_confirm: [
         "풀 리퀘스트 확인",

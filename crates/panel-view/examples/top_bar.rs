@@ -103,6 +103,7 @@ impl Example {
             sidebar: Sidebar {
                 width: self.sidebar.then(|| px(SIDEBAR)),
                 toggle: "Toggle Sidebar",
+                tabs: None,
             },
             place: Place {
                 project: Some(Project {

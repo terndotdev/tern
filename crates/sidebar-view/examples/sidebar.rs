@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::Shell;
@@ -35,7 +35,7 @@ use tern_sidebar_view::menus::{
     self, Picked, PickedAction, ProjectAction, ProjectMenu, ThreadAction, ThreadMenu,
 };
 use tern_sidebar_view::prefs;
-use tern_sidebar_view::tabs::{Live, Tab};
+use tern_sidebar_view::tabs::{self, Live, Tab};
 use tern_ui::text;
 
 /// The workflow runs that go on, on a server that has none.
@@ -387,11 +387,6 @@ impl list::Host for Example {
         }
         cx.refresh_windows();
     }
-
-    fn show_tab(&mut self, tab: Tab, _: &mut Window, cx: &mut Context<Self>) {
-        self.tab = tab;
-        cx.notify();
-    }
 }
 
 impl footer::Host for Example {
@@ -400,7 +395,6 @@ impl footer::Host for Example {
             Page::Archive => Shown::Archive,
             Page::PullRequests => Shown::PullRequests,
             Page::Issues => Shown::Issues,
-            Page::Workflows => Shown::Workflows,
             Page::Settings | Page::Usage => self.shown,
         };
         self.say(format!("Open {page:?}"), cx);
@@ -438,7 +432,6 @@ impl Render for Example {
             shown: self.shown,
             connected: true,
             locked: false,
-            workflows: Some(LIVE),
             servers: footer::Servers {
                 // The list says how each of the two servers is.
                 connection: None,
@@ -461,20 +454,30 @@ impl Render for Example {
             focus: self.focus.clone(),
             key_context: "Sidebar",
             connected: true,
-            // The app draws the runs, which are another feature's.
-            workflows: Some(list::Workflows {
-                live: LIVE,
-                runs: (self.tab == Tab::Workflows).then(|| {
-                    div()
-                        .p_2()
-                        .child("The app lists the runs here.")
-                        .into_any_element()
-                }),
+            // The app lists the workflows, which are another feature's.
+            instead: (self.tab == Tab::Workflows).then(|| {
+                div()
+                    .p_2()
+                    .child("The app lists the workflows here.")
+                    .into_any_element()
             }),
             banner: None,
             footer: footer::footer(shown, cx).into_any_element(),
         };
-        list::sidebar(self, frame, cx)
+        let example = cx.weak_entity();
+        let show = move |tab, _: &mut Window, cx: &mut App| {
+            let _ = example.update(cx, |example, cx| {
+                example.tab = tab;
+                cx.notify();
+            });
+        };
+        let sidebar = list::sidebar(self, frame, cx);
+        // The app has them in the window's top bar.
+        let tabs = tabs::tabs(self.tab, LIVE, false, show, cx);
+        v_flex()
+            .size_full()
+            .child(h_flex().flex_none().p_2().child(tabs))
+            .child(div().flex_1().min_h_0().child(sidebar))
     }
 }
 

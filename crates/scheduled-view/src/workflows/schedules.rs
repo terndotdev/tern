@@ -286,7 +286,7 @@ impl SchedulesPane {
         let triggers = workflows.triggers();
         let keys = triggers.iter().map(|trigger| trigger.trigger_id.clone());
         // The button to make one is the first child.
-        let place = Place::After(1);
+        let place = Place::At((1..=triggers.len()).collect());
         let focuses = self
             .rows
             .draw(keys.collect(), place, self.open.as_ref(), window, cx);

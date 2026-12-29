@@ -109,42 +109,42 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     list: Words {
-        loading: "일정을 불러오는 중",
-        offline_hint: "다시 연결하고 있어요. 연결되면 일정이 보여요.",
-        unread: "일정을 불러오지 못했어요",
+        loading: "예약을 불러오는 중",
+        offline_hint: "다시 연결하고 있어요. 연결되면 예약이 보여요.",
+        unread: "예약을 불러오지 못했어요",
         stale: "서버와 연결이 끊겼어요. 마지막으로 받은 상태예요.",
         updating: "새로 불러오는 중…",
         stale_unread: |reason| format!("새로 불러오지 못했어요. {reason}"),
     },
-    off: "이 서버에서 워크플로우가 꺼져 있어서 일정이 되어도 시작하지 않아요.",
-    none: "아직 일정이 없어요",
+    off: "이 서버에서 워크플로우가 꺼져 있어서 예약한 시간이 되어도 시작하지 않아요.",
+    none: "아직 예약이 없어요",
     none_hint: "매일 또는 일정한 간격으로 워크플로우를 시작할 수 있어요.",
-    new: "새 일정",
+    new: "새 예약",
     state: |state| match state {
         ScheduleState::On => "켜짐",
         ScheduleState::Skipped => "지난번 건너뜀",
         ScheduleState::Off => "꺼짐",
         ScheduleState::Retired => "시작할 수 없음",
     },
-    pick: "일정을 고르면 다음 실행 시간과 건너뛴 기록이 보여요",
-    back: "일정 목록",
+    pick: "예약을 고르면 다음 실행 시간과 건너뛴 기록이 보여요",
+    back: "예약 목록",
     edit: "편집…",
     delete: "삭제",
-    delete_title: |name| format!("'{name}' 일정을 삭제할까요?"),
+    delete_title: |name| format!("'{name}' 예약을 삭제할까요?"),
     delete_about: "더는 저절로 시작하지 않아요. 이미 시작한 워크플로우는 그대로 남아요. 되돌릴 수 없어요.",
     keep: "취소",
     retired: |version| {
         format!(
-            "이 일정의 버전({version})이 서버에 더 이상 없어서 시작하지 않아요. 일정을 편집해서 저장하면 지금 버전으로 시작해요."
+            "이 예약의 버전({version})이 서버에 더 이상 없어서 시작하지 않아요. 예약을 편집해서 저장하면 지금 버전으로 시작해요."
         )
     },
-    gone: "서버에 이 워크플로우가 더 이상 없어서 시작하지 않아요. 일정을 삭제하거나 워크플로우를 다시 추가하고 승인하세요.",
+    gone: "서버에 이 워크플로우가 더 이상 없어서 시작하지 않아요. 예약을 삭제하거나 워크플로우를 다시 추가하고 승인하세요.",
     newer: |now, newer| {
         format!(
-            "이전 버전({now})으로 시작해요. 그 뒤에 승인한 버전({newer})으로 바꾸려면 일정을 편집해서 저장하세요."
+            "이전 버전({now})으로 시작해요. 그 뒤에 승인한 버전({newer})으로 바꾸려면 예약을 편집해서 저장하세요."
         )
     },
-    schedule: "일정",
+    schedule: "시작 시간",
     next: "다음 실행",
     due: "곧 시작",
     no_next: "없음",
