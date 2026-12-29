@@ -2,6 +2,9 @@
 // `startup` benchmark as the server does. scripts/test_benchmark_server.py runs it, so what the
 // driver does when a server fails is tested without building one.
 //
+// `counts` also says what its database does when it is asked to, `busy` does something of its own
+// at its start and beside each answer, and `answers` is a server from before that.
+//
 // usage: node stand-in.mjs <mode> <log> --own <base folder> [what else tern-server takes]
 // Each start adds a line to <log>: its process, its environment and what its PATH starts with.
 import { createHash } from "node:crypto";
@@ -18,7 +21,14 @@ const [mode, log, ...given] = process.argv.slice(2);
 const programs = fs.readdirSync(process.env.PATH.split(path.delimiter)[0]);
 fs.appendFileSync(log, `${JSON.stringify({ pid: process.pid, env: process.env, programs })}\n`);
 
-process.stdin.resume();
+// What it says its database did: a client's statements, their steps, and its own statements.
+const work = [60, 2_000, mode === "busy" ? 1 : 0];
+const counting = process.env.TERN_DATABASE_WORK === "1" && ["counts", "busy"].includes(mode);
+function tell() {
+  if (counting) console.log(`tern-server database work ${work.join(" ")}`);
+}
+
+process.stdin.on("data", (asked) => String(asked).split("\n").slice(1).forEach(tell));
 // `deaf` goes on after its input closed, as a server that hangs does.
 process.stdin.on("end", () => mode === "deaf" || process.exit(0));
 
@@ -42,6 +52,7 @@ function serve() {
   server.on("upgrade", (request, socket) => upgrade(request, socket, database));
   server.listen(0, "127.0.0.1", () => {
     console.log("tern-server session token");
+    tell();
     console.log(`tern-server listening on http://127.0.0.1:${server.address().port}`);
   });
 }
@@ -98,6 +109,9 @@ function answer(socket, { _tag: kind, id, requestId, tag }, database) {
   if (tag === "server.probe") return exit({ _tag: "Success", value: {} });
   if (mode === "dies") process.exit(9);
   if (mode === "refuses") return exit({ _tag: "Failure", cause: "the shell could not be read" });
+  work[0] += 7;
+  work[1] += 500;
+  if (mode === "busy") work[2] += 1;
   const read = (what, table) => database.prepare(`SELECT ${what} AS id FROM ${table}`).all();
   const threads = read("thread_id", "orchestration_v2_projection_threads");
   return chunk({

@@ -165,7 +165,8 @@ class Assessments(Report):
 
 
 class Counts(Report):
-    """What a workload allocates, which is the same every time unless the work differs."""
+    """What a workload allocates, has a database do or is answered, which is the same every time
+    unless the work differs."""
 
     def compared(self, reference, candidate, **kind):
         """The cells from the reference's number on, for these counts of each side's runs."""
@@ -195,6 +196,16 @@ class Counts(Report):
             ["4.10 kB", "4.10 kB", "+8 B", "+0.2%", "none", "6 + 6", "**more**"],
         )
         self.assertEqual(self.compared(after, before, **kind)[-1], "**less**")
+
+    def test_more_or_less_work_of_a_database_shows(self):
+        for unit in ("statements", "steps"):
+            before, after = [[430] * 3] * 2, [[431] * 3] * 2
+            with self.subTest(unit=unit):
+                self.assertEqual(
+                    self.compared(before, after, unit=unit),
+                    ["430", "431", "+1", "+0.2%", "none", "6 + 6", "**more**"],
+                )
+                self.assertEqual(self.compared(after, before, unit=unit)[-1], "**fewer**")
 
     def test_a_build_compared_with_itself_is_the_same(self):
         self.assertEqual(self.compared([[7] * 3] * 2, [[7] * 3] * 2)[-1], "the same")

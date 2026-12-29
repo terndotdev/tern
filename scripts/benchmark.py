@@ -66,11 +66,13 @@ Problem = seed_target.Problem
 
 # The shape of what a target prints and of what this script keeps.
 FORMAT = 1
-# Times in nanoseconds, how often memory was asked for, amounts of memory, whose
-# workloads say which measure of it, and a share of what a pass went through, from 0 to 1.
-UNITS = ("ns", "allocations", "bytes", "share")
-# The measure of the memory a workload asked for, which the benchmarks count.
-ALLOCATED = "allocated bytes"
+# Times in nanoseconds, how often memory was asked for, the SQL statements a database ran,
+# the steps SQLite's virtual machine took for them, bytes, whose workloads say what they are
+# of, and a share of what a pass went through, from 0 to 1.
+UNITS = ("ns", "allocations", "statements", "steps", "bytes", "share")
+# What bytes that are counted are of: the memory a workload asked for, and an answer. Any
+# other measure is of the memory a process holds.
+ALLOCATED, ANSWER = "allocated bytes", "answer bytes"
 # The counts the tables divide a pass by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
 
@@ -319,9 +321,15 @@ class Checkout:
         }
         for name, built_as in self.programs.items():
             try:
-                report["benchmarks"].append(self.run_one(name, built_as, variables))
+                result = self.run_one(name, built_as, variables)
             except (Invalid, Problem) as problem:
                 report["invalid"].append({"benchmark": name, "reason": str(problem)})
+                continue
+            report["invalid"] += [
+                {"benchmark": name, "workload": failed["workload"], "reason": failed["reason"]}
+                for failed in result.pop("invalid", [])
+            ]
+            report["benchmarks"].append(result)
         return report
 
     def run_one(self, name, built_as, variables):
@@ -391,7 +399,21 @@ def validated(result, name):
             check(workload)
         except Invalid as problem:
             raise Invalid(f"{identity}: {problem}") from None
+    check_missing(result.get("invalid", []), seen)
     return result
+
+
+def check_missing(missing, measured):
+    """Refuses a list of the workloads without a number that does not say which and why."""
+    if not isinstance(missing, list):
+        raise Invalid(f"invalid is {missing!r}, not a list")
+    for failed in missing:
+        fields = failed if isinstance(failed, dict) else {}
+        about, reason = fields.get("workload"), fields.get("reason")
+        if not all(isinstance(text, str) and text for text in (about, reason)):
+            raise Invalid(f"{failed!r} names no workload without a number, or not the reason")
+        if about in measured:
+            raise Invalid(f"{about} has a number and is invalid")
 
 
 def check(workload):
@@ -430,7 +452,9 @@ def check(workload):
 def counted(workload):
     """Whether its samples count what the work did, which may be nothing. They differ
     only when the work does, whatever else the machine is doing."""
-    return workload["unit"] == "allocations" or workload.get("measure") == ALLOCATED
+    if workload["unit"] == "bytes":
+        return workload.get("measure") in (ALLOCATED, ANSWER)
+    return workload["unit"] in ("allocations", "statements", "steps")
 
 
 def check_whole(holder, field, least):
@@ -466,10 +490,12 @@ def amount(value, unit):
 
 def title(workload):
     """What the table of a workload's measure is called."""
-    if workload.get("measure") == ALLOCATED:
-        return "Allocated bytes"
-    titles = {"ns": "Time", "allocations": "Allocations", "bytes": "Memory", "share": "Share"}
-    return titles[workload["unit"]]
+    measure = workload.get("measure")
+    if measure in (ALLOCATED, ANSWER):
+        return measure.capitalize()
+    if workload["unit"] == "bytes":
+        return "Memory"
+    return "Time" if workload["unit"] == "ns" else workload["unit"].capitalize()
 
 
 def varies(samples):
@@ -543,7 +569,7 @@ def measured(workloads):
     were drawn on, or none without either."""
     workloads = list(workloads)
     lines = []
-    measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED})
+    measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED, ANSWER})
     if measures:
         lines += ["", f"Memory is the {' and the '.join(measures)} of each process."]
     views = [work["view"] for work in workloads if work.get("view")]
