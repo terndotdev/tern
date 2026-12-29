@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use markdown::mdast::{Node, ReferenceKind};
 use markdown::{ParseOptions, to_mdast};
@@ -13,6 +14,18 @@ mod excerpt;
 
 pub use excerpt::excerpt;
 
+/// `source` read as Markdown. `None` where it does not parse, and for the few
+/// texts the parser panics on (wooorm/markdown-rs#299), which tern shows as they
+/// are written, as the kit's text view does. The server's crates use none of the
+/// app's, so `composer_context` in `tern-server-projection-model` has a `parse`
+/// of its own that does the same.
+pub(crate) fn parse(source: &str, options: &ParseOptions) -> Option<Node> {
+    // Nothing outlives the call that a panic could leave half done.
+    catch_unwind(AssertUnwindSafe(|| to_mdast(source, options)))
+        .ok()?
+        .ok()
+}
+
 /// Inline thread links in a user message. The rest of that message stays
 /// literal text, including URLs in code and links to other schemes.
 pub(crate) fn thread_links(source: &str) -> Vec<ThreadReference> {
@@ -22,7 +35,7 @@ pub(crate) fn thread_links(source: &str) -> Vec<ThreadReference> {
     }) {
         return Vec::new();
     }
-    let Ok(root) = to_mdast(source, &ParseOptions::gfm()) else {
+    let Some(root) = parse(source, &ParseOptions::gfm()) else {
         return Vec::new();
     };
     let mut ranges = Vec::new();
@@ -70,7 +83,7 @@ pub fn composed_link_labels(source: &str) -> Cow<'_, str> {
     // taken for one.
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let Ok(root) = to_mdast(source, &options) else {
+    let Some(root) = parse(source, &options) else {
         return Cow::Borrowed(source);
     };
     let mut labels = Vec::new();
@@ -113,13 +126,13 @@ fn collect_link_labels(source: &str, node: &Node, in_label: bool, labels: &mut V
 /// items one a line under their marker, a table's cells a tab apart, and
 /// links as their text. Source that does not parse is given back as it is.
 pub fn plain_text(source: &str) -> String {
-    match to_mdast(source, &ParseOptions::gfm()) {
-        Ok(root) => {
+    match parse(source, &ParseOptions::gfm()) {
+        Some(root) => {
             let mut out = String::new();
             blocks(root.children().map_or(&[][..], Vec::as_slice), "", &mut out);
             out
         }
-        Err(_) => source.to_owned(),
+        None => source.to_owned(),
     }
 }
 
@@ -285,7 +298,7 @@ pub fn answer_images(source: &str) -> Vec<MarkdownImage> {
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
     let mut images = Vec::new();
-    if let Ok(root) = to_mdast(source, &options) {
+    if let Some(root) = parse(source, &options) {
         collect_images(&root, &mut images);
     }
     images
@@ -307,9 +320,35 @@ fn collect_images(node: &Node, images: &mut Vec<MarkdownImage>) {
     }
 }
 
+/// Texts the parser panics on, the last with math as the text view reads it.
+#[cfg(test)]
+pub(crate) const UNREADABLE: [&str; 4] = [
+    "1. ```\n- one",
+    "- ```\n1. one",
+    "1. Run:\n   ```sh\n   cargo test\n- next",
+    "1. $$\n- one",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_the_parser_panics_on_stays_as_it_is_written() {
+        // 한글, decomposed.
+        let name = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.pdf";
+        for text in UNREADABLE {
+            assert!(answer_images(&format!("![one](a.png)\n\n{text}")).is_empty());
+            let linked = format!("[{name}](/w/{name})\n\n{text}");
+            assert_eq!(composed_link_labels(&linked), linked);
+        }
+        // These two read no math.
+        for text in &UNREADABLE[..3] {
+            assert_eq!(plain_text(text), *text);
+            let linked = format!("[one](tern-thread://v1/one)\n\n{text}");
+            assert!(thread_links(&linked).is_empty());
+        }
+    }
 
     #[test]
     fn inline_markup_is_dropped() {

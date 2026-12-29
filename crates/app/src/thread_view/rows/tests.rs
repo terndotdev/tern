@@ -574,6 +574,34 @@ fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
+// Reading either for its links once ended tern as the thread opened.
+#[gpui_kit::test]
+fn a_thread_opens_with_texts_the_markdown_parser_panics_on(cx: &mut TestAppContext) {
+    let steps = "1. Run:\n   ```sh\n   cargo test\n- Write down what it says";
+    // 한글, decomposed.
+    let name = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.pdf";
+    let rows = vec![
+        item(
+            0,
+            "u1",
+            json!({
+                "type": "user_message", "messageId": "u1", "inputIntent": "turn_start",
+                "text": format!("Go on with [the notes](tern-thread://v1/notes).\n\n{steps}")
+            }),
+        ),
+        item(
+            1,
+            "a1",
+            json!({
+                "type": "assistant_message", "messageId": "a1",
+                "text": format!("See [{name}](/w/{name}).\n\n{steps}")
+            }),
+        ),
+    ];
+    let (view, _asked, _subscription, cx) = thread(cx, rows, None);
+    assert_eq!(shown(&view, cx), ["u1", "a1"]);
+}
+
 #[gpui_kit::test]
 fn what_shows_does_not_fold_away_when_older_rows_land(cx: &mut TestAppContext) {
     // The newest page begins partway through a finished turn, after its

@@ -15,10 +15,11 @@
 
 use std::ops::Range;
 
+use markdown::ParseOptions;
 use markdown::mdast::Node;
-use markdown::{ParseOptions, to_mdast};
 use tern_protocol::ids::TurnItemId;
 
+use crate::markdown::parse;
 use crate::timeline::Entry;
 
 pub use tern_core::text_find::occurrences;
@@ -171,7 +172,7 @@ pub fn markdown_segments(source: &str, code_blocks: bool) -> Vec<Segment> {
     // As the text view parses it, so the positions agree.
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let Ok(root) = to_mdast(source, &options) else {
+    let Some(root) = parse(source, &options) else {
         return plain_segments(source);
     };
     let mut walk = Walk {
@@ -429,6 +430,7 @@ pub fn query_for_snippet(snippet: &str, query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::UNREADABLE;
 
     fn texts(segments: &[Segment]) -> Vec<&str> {
         segments.iter().map(Segment::text).collect()
@@ -497,6 +499,19 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(found.len(), 3);
+    }
+
+    #[test]
+    fn a_text_the_parser_panics_on_is_searched_as_it_is_written() {
+        for source in UNREADABLE {
+            let segments = markdown_segments(source, true);
+            assert_eq!(texts(&segments), source.lines().collect::<Vec<_>>());
+            let last = source.lines().next_back().unwrap();
+            let found = find_in(&segments, last);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].place, Place::Text);
+            assert_eq!(&source[found[0].range.clone()], last);
+        }
     }
 
     #[test]

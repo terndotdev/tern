@@ -7,8 +7,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use base64::Engine as _;
+use markdown::ParseOptions;
 use markdown::mdast::Node;
-use markdown::{ParseOptions, to_mdast};
+
+use crate::markdown::parse;
 
 /// `source` with each `<picture>` in its HTML replaced by the `<img>` the
 /// theme, dark or not, picks from it, and each `<a href>` around images
@@ -24,7 +26,7 @@ pub fn prepare(source: &str, dark: bool) -> Cow<'_, str> {
     // As the text view parses it.
     options.constructs.math_text = true;
     options.constructs.math_flow = true;
-    let Ok(root) = to_mdast(source, &options) else {
+    let Some(root) = parse(source, &options) else {
         return Cow::Borrowed(source);
     };
     let mut html = Vec::new();
@@ -431,6 +433,7 @@ pub fn data_url(src: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::markdown::UNREADABLE;
 
     const PICTURE: &str = "<picture>\n  <source media=\"(prefers-color-scheme: dark)\" srcset=\"./dark.svg\" width=\"60\">\n  <source media=\"(prefers-color-scheme: light)\" srcset=\"./light.svg\" width=\"60\">\n  <img src=\"./fallback.svg\" alt=\"Logo\" height=\"40\">\n</picture>";
 
@@ -445,6 +448,14 @@ mod tests {
             prepare(&text, false),
             "# App\n\n<img src=\"./light.svg\" alt=\"Logo\" width=\"60\" height=\"40\">\n\nAfter.\n"
         );
+    }
+
+    #[test]
+    fn a_file_the_parser_panics_on_stays_as_it_is_written() {
+        for unreadable in UNREADABLE {
+            let text = format!("{PICTURE}\n\n{unreadable}");
+            assert_eq!(prepare(&text, true), text);
+        }
     }
 
     #[test]
