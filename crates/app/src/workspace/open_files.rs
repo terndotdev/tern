@@ -209,7 +209,8 @@ impl Workspace {
                 match read {
                     Ok(read) => {
                         let panel =
-                            FilePanel::new(path.clone(), line, read.contents, read.truncated);
+                            FilePanel::new(path.clone(), line, read.contents, read.truncated)
+                                .read_from(file_panel::Origin::ThisComputer);
                         this.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
                     }
                     Err(ReadError::Binary) => {

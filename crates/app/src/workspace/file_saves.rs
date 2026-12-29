@@ -271,10 +271,10 @@ impl Workspace {
         let changed_on_disk = save.changed_on_disk;
         let file = FilePanel::new(path.clone(), line, contents, read.truncated)
             .show_rendered(prefs::get(cx).render_markdown)
-            .read_from(file_panel::FileSource {
+            .read_from(file_panel::Origin::Server(file_panel::FileSource {
                 server: from.origin().to_owned(),
                 cwd: cwd.to_owned(),
-            });
+            }));
         match target {
             Some(target) => {
                 let mut file = file.editable(target.clone(), self.file_saver(cx));
@@ -386,31 +386,31 @@ impl Workspace {
 
     /// Shows the file in the tab that shows as it is on disk now, which
     /// changed since: the user chose to let the edits go.
-    pub(super) fn reload_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() else {
             return;
         };
         let Some(newer) = self.file_saves.reload(&target) else {
             return;
         };
-        let path = self
-            .active_file()
-            .map(|file| file.path().to_string())
-            .unwrap_or_default();
         let Newer::Text(newer) = newer else {
             // Read again, it opens cut short and read-only in place of the
             // edits, or says why it cannot be read.
+            let path = self
+                .active_file()
+                .map(|file| file.path().to_string())
+                .unwrap_or_default();
             self.mark_files(&target);
             self.pump_save(target.clone(), cx);
             self.read_for_panel(target.cwd, path, None);
             return;
         };
-        let fresh = FilePanel::new(path, None, newer, false);
+        let save = Some((target.clone(), self.file_saver(cx)));
         for open in self
             .all_open_files_mut()
             .filter(|open| open.save_target() == Some(&target))
         {
-            open.take_editor(&fresh);
+            open.show_text(newer.clone(), false, save.clone(), window, cx);
         }
         self.mark_files(&target);
         self.pump_save(target, cx);
