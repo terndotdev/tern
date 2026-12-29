@@ -122,6 +122,7 @@ impl tabs::Host for Example {
             PanelTab::Preview(id) => (format!("localhost:{}", 3000 + id), false, None),
             PanelTab::Tool(ToolTab::Changes) => ("Changes".to_owned(), false, None),
             PanelTab::Tool(ToolTab::Device) => ("iPhone 17".to_owned(), false, None),
+            PanelTab::Device { id, .. } => (id.clone(), false, None),
             PanelTab::Tool(tool) => (label(Surface::Tool(*tool), cx).to_owned(), false, None),
             PanelTab::MacApp => (label(Surface::MacApp, cx).to_owned(), false, None),
             PanelTab::SideChat(_) => ("Side chat".to_owned(), false, None),

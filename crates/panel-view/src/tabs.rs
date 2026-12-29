@@ -309,7 +309,9 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
         PanelTab::Tool(ToolTab::SourceControl) => Icon::empty().path("icons/git-branch.svg"),
         PanelTab::Files(_) if shows_file => IconName::File.into(),
         PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => Icon::new(Lucide::Files),
-        PanelTab::Tool(ToolTab::Device) => gpui_kit::assets::IconName::Smartphone.into(),
+        PanelTab::Tool(ToolTab::Device) | PanelTab::Device { .. } => {
+            gpui_kit::assets::IconName::Smartphone.into()
+        }
     }
 }
 

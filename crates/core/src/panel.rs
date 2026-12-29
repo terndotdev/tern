@@ -69,6 +69,12 @@ pub enum PanelTab {
     Files(u64),
     /// A file, by the path the server read it at.
     File(String),
+    /// A device the thread has open, by the host it runs on and its id there,
+    /// as upstream's `device:<host>:<id>`.
+    Device {
+        host: String,
+        id: String,
+    },
     /// A window of another Mac app, mirrored and driven from the panel.
     MacApp,
     /// A browser tab, by the number the window gave it as it opened. The
@@ -96,6 +102,7 @@ impl PanelTab {
         match self {
             PanelTab::Tool(tool) => Some(*tool),
             PanelTab::Files(_) => Some(ToolTab::Explorer),
+            PanelTab::Device { .. } => Some(ToolTab::Device),
             _ => None,
         }
     }
@@ -559,8 +566,12 @@ mod tests {
         assert!(two.is_shown());
         two.close(&tool(ToolTab::Device));
         assert!(!two.is_shown());
-        // Hiding a tool the panel showed alone hides it too.
-        let mut alone = tabs(&[tool(ToolTab::Device)]);
+        // Hiding a tool the panel showed alone hides it too, with its items.
+        let phone = PanelTab::Device {
+            host: "local".into(),
+            id: "phone".into(),
+        };
+        let mut alone = tabs(&[tool(ToolTab::Device), phone]);
         let mut layout = ToolLayout::default();
         layout.hide(ToolTab::Device);
         alone.arrange(&layout);

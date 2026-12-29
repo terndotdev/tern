@@ -23,6 +23,7 @@ impl Workspace {
             PanelTab::File(path) => self.panel.files.get(path),
             PanelTab::Files(id) => self.files_tab(*id)?.preview.as_ref(),
             PanelTab::Tool(_)
+            | PanelTab::Device { .. }
             | PanelTab::MacApp
             | PanelTab::Preview(_)
             | PanelTab::Terminal(_)
@@ -204,6 +205,8 @@ impl Workspace {
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(),
+            // No device opens in a tab of its own yet (#1725).
+            PanelTab::Device { .. } => {}
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => {
                 // One window is mirrored for every thread, so its tab
@@ -404,6 +407,7 @@ impl Workspace {
                     .child(file)
                     .into_any_element()
             }
+            PanelTab::Device { .. } => return None,
             // The device draws itself, so its frames redraw it alone.
             PanelTab::Tool(ToolTab::Device) => match &self.device {
                 Some((_, panel, _)) => panel.clone().into_any_element(),
@@ -666,6 +670,7 @@ impl tabs::Host for Workspace {
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => {
                 tern_explorer_view::text::t(cx).files.into()
             }
+            PanelTab::Device { .. } => tern_devices_view::text::t(cx).device.into(),
             PanelTab::Tool(ToolTab::Device) => self.device.as_ref().map_or_else(
                 || tern_devices_view::text::t(cx).devices.menu.into(),
                 |(_, panel, _)| panel.read(cx).name(),
