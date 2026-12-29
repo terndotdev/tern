@@ -1,11 +1,14 @@
-//! Device inventory and the Android fallbacks when the hub misses a platform.
+//! Device inventory, and what fills it in when the hub misses devices: `adb` and `emulator` for
+//! Android, simctl for iOS.
 
 use super::{
     ADB_TIMEOUT, Device, DevicePlatform, HostResult, HubOperations, HubQuery, HubWarning,
     LIST_TIMEOUT, LazyLock, MAX_JSON, Method, Regex, TransferError, bound, invalid_body, lines,
 };
 use crate::Inventory;
+use futures_util::future::{Either, select};
 use serde::Deserialize;
+use std::pin::pin;
 
 const AVDS_FAILED: &str = "[android-utils] Failed to run `avdmanager list avd`";
 
@@ -48,8 +51,40 @@ struct HubList {
     errors: Vec<HubWarning>,
 }
 
+/// What the hub and the Android tools found.
+struct HubInventory {
+    inventory: Inventory,
+    /// Whether the hub answered. One that did not cannot start a simulator either.
+    answered: bool,
+}
+
 impl HubOperations {
+    /// The devices of this host. The hub leaves out every simulator that was never used, such as
+    /// all of a newly installed runtime's, so simctl is asked too, at the same time as the hub.
     pub async fn list(&self) -> HostResult<Inventory> {
+        if !self.discovery.ios {
+            return Ok(self.hub_inventory().await?.inventory);
+        }
+        let hub = pin!(self.hub_inventory());
+        let simctl = pin!(self.ios_simulators());
+        let (listed, simulators) = match select(hub, simctl).await {
+            Either::Left((listed, simctl)) => {
+                let listed = listed?;
+                let simulators = tokio::time::timeout(self.simctl_grace, simctl)
+                    .await
+                    .unwrap_or_else(|_| Err("timed out".into()));
+                (listed, simulators)
+            }
+            Either::Right((simulators, hub)) => (hub.await?, simulators),
+        };
+        let mut inventory = listed.inventory;
+        if listed.answered {
+            add_simulators(&mut inventory, simulators);
+        }
+        Ok(inventory)
+    }
+
+    async fn hub_inventory(&self) -> HostResult<HubInventory> {
         let response = self
             .fetch(
                 Method::GET,
@@ -63,19 +98,22 @@ impl HubOperations {
         let listed: HubList = match response {
             Ok(body) => serde_json::from_slice(&body).map_err(|_| invalid_body("list"))?,
             Err(TransferError::TimedOut) => {
-                return Ok(Inventory {
-                    detail: Some(format!(
-                        "The device hub did not answer within {} seconds.",
-                        LIST_TIMEOUT.as_secs()
-                    )),
-                    incomplete_platforms: [
-                        (DevicePlatform::Ios, self.discovery.ios),
-                        (DevicePlatform::Android, self.discovery.android),
-                    ]
-                    .into_iter()
-                    .filter_map(|(platform, available)| available.then_some(platform))
-                    .collect(),
-                    ..Inventory::default()
+                return Ok(HubInventory {
+                    inventory: Inventory {
+                        detail: Some(format!(
+                            "The device hub did not answer within {} seconds.",
+                            LIST_TIMEOUT.as_secs()
+                        )),
+                        incomplete_platforms: [
+                            (DevicePlatform::Ios, self.discovery.ios),
+                            (DevicePlatform::Android, self.discovery.android),
+                        ]
+                        .into_iter()
+                        .filter_map(|(platform, available)| available.then_some(platform))
+                        .collect(),
+                        ..Inventory::default()
+                    },
+                    answered: false,
                 });
             }
             Err(error) => return Err(error.as_device("list")),
@@ -157,16 +195,19 @@ impl HubOperations {
                 }
             }
         }
-        Ok(Inventory {
-            devices,
-            detail: (!details.is_empty()).then(|| details.join("\n")),
-            android_discovery_incomplete: incomplete,
-            incomplete_platforms: if unlisted_ios {
-                vec![DevicePlatform::Ios]
-            } else {
-                Vec::new()
+        Ok(HubInventory {
+            inventory: Inventory {
+                devices,
+                detail: (!details.is_empty()).then(|| details.join("\n")),
+                android_discovery_incomplete: incomplete,
+                incomplete_platforms: if unlisted_ios {
+                    vec![DevicePlatform::Ios]
+                } else {
+                    Vec::new()
+                },
+                ends_devices: false,
             },
-            ends_devices: false,
+            answered: true,
         })
     }
 
@@ -262,6 +303,41 @@ impl HubOperations {
     }
 }
 
+/// Adds the simulators the hub left out. What the hub said of a simulator stays, and its own
+/// devices stay first.
+fn add_simulators(inventory: &mut Inventory, simulators: Result<Vec<Device>, String>) {
+    let simulators = match simulators {
+        Ok(simulators) => simulators,
+        Err(reason) => {
+            // When the hub could not list them either, its own warning is already there.
+            if !inventory
+                .incomplete_platforms
+                .contains(&DevicePlatform::Ios)
+            {
+                let warning = format!(
+                    "Could not check for iOS Simulators that were never used (xcrun simctl list devices, {reason}). Discovered devices remain available."
+                );
+                inventory.detail = Some(match inventory.detail.take() {
+                    Some(detail) => format!("{detail}\n{warning}"),
+                    None => warning,
+                });
+            }
+            return;
+        }
+    };
+    // This is every simulator, also when the hub's own call to simctl failed.
+    inventory
+        .incomplete_platforms
+        .retain(|platform| *platform != DevicePlatform::Ios);
+    for simulator in simulators {
+        if !inventory.devices.iter().any(|known| {
+            known.platform == simulator.platform && known.id.eq_ignore_ascii_case(&simulator.id)
+        }) {
+            inventory.devices.push(simulator);
+        }
+    }
+}
+
 fn error_head(text: &str) -> String {
     text.lines()
         .take_while(|line| {
@@ -303,3 +379,6 @@ fn ios_listing_failed(message: &str) -> bool {
         .as_ref()
         .is_ok_and(|pattern| pattern.is_match(message))
 }
+
+#[cfg(test)]
+mod tests;
