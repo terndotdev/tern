@@ -487,7 +487,7 @@ fn fenced_code(text: &str) -> Vec<Range<usize>> {
     } else {
         0
     };
-    let Ok(tree) = markdown::to_mdast(&text[shift..], &markdown::ParseOptions::default()) else {
+    let Some(tree) = parse(&text[shift..]) else {
         return ranges;
     };
     let mut stack = vec![&tree];
@@ -508,6 +508,15 @@ fn fenced_code(text: &str) -> Vec<Range<usize>> {
     }
     ranges.sort_by_key(|range| range.start);
     ranges
+}
+
+/// `text` read as Markdown. `None` where it does not parse, and for the few texts the parser
+/// panics on (wooorm/markdown-rs#299). The server uses none of the app's crates, so `markdown` in
+/// `tern-conversation` has a `parse` of its own that does the same.
+fn parse(text: &str) -> Option<markdown::mdast::Node> {
+    std::panic::catch_unwind(|| markdown::to_mdast(text, &markdown::ParseOptions::default()))
+        .ok()?
+        .ok()
 }
 
 /// `FENCE_OPENER` and `FENCE_CLOSER`: a code block that opens and closes with a fence of the
@@ -781,6 +790,23 @@ mod link_tests {
                  <context kind=\"file\" id=\"b\" unavailable=\"true\"/>\n</tern_context>"
             )
         );
+    }
+
+    #[test]
+    fn a_text_the_parser_panics_on_keeps_its_links() {
+        for text in [
+            "1. ```\n- one",
+            "- ```\n1. one",
+            "1. Run:\n   ```sh\n   cargo test\n- next",
+        ] {
+            assert_eq!(
+                for_provider(&format!("[a.md](tern-context://v1/file/a)\n\n{text}"), &[]),
+                format!(
+                    "[File: a.md; ref=a]\n\n{text}\n\n<tern_context version=\"1\">\n\
+                     <context kind=\"file\" id=\"a\" unavailable=\"true\"/>\n</tern_context>"
+                )
+            );
+        }
     }
 
     #[test]
