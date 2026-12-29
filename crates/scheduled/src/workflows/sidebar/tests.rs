@@ -1,7 +1,9 @@
 use jiff::Timestamp;
 use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
+use tern_core::RpcError;
 use tern_protocol::server::ServerConfig;
+use tern_protocol::shell::RelationshipToParent;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowRunsSnapshot};
 
 use super::*;
@@ -119,6 +121,115 @@ fn nothing_goes_on_once_every_run_ended_or_the_server_is_gone() {
     }
     let workflows = server(runs);
     assert_eq!(live(&workflows, &threads), Live::default());
+}
+
+/// The ids of [`current_threads`], sorted.
+fn current(workflows: &Workflows, threads: &[ThreadShell]) -> Vec<String> {
+    let current = current_threads(workflows, threads).into_iter();
+    let mut current: Vec<_> = current.map(|id| id.to_string()).collect();
+    current.sort();
+    current
+}
+
+/// The thread `id` of `step` in `run-2`, made `made` minutes ago, whose agent
+/// failed `failed` minutes ago.
+fn failed_thread(id: &str, step: &str, made: i64, failed: i64) -> ThreadShell {
+    let at = now() - jiff::Span::new().minutes(failed);
+    ThreadShell {
+        status: ShellThreadStatus::Failed,
+        latest_run_completed_at: Some(at.to_string()),
+        ..step_thread(id, "run-2", step, made, now())
+    }
+}
+
+/// `run-2` as `status` and at `steps`, on its server.
+fn run_2(status: WorkflowRunStatus, steps: &[&str]) -> Workflows {
+    let mut runs = workflow_runs(now());
+    let mut held = runs.runs.iter_mut();
+    let run = held.find(|run| run.run_id == id("run-2")).unwrap();
+    run.status = status;
+    run.current_steps = steps.iter().map(|step| (*step).to_owned()).collect();
+    if status.has_ended() {
+        run.ended_at = Some(run.updated_at.clone());
+    }
+    server(runs)
+}
+
+#[test]
+fn the_threads_of_a_run_are_current_until_it_ends() {
+    let threads = [
+        step_thread("works", "run-2", "first-answer", 6, now()),
+        failed_thread("failed", "second-answer", 5, 1),
+    ];
+    let steps = ["first-answer", "second-answer"];
+    let paused = run_2(WorkflowRunStatus::Paused, &steps);
+    assert_eq!(current(&paused, &threads), ["failed", "works"]);
+    for ended in [
+        WorkflowRunStatus::Completed,
+        WorkflowRunStatus::Stopped,
+        WorkflowRunStatus::Skipped,
+        WorkflowRunStatus::Cancelled,
+    ] {
+        assert!(
+            current(&run_2(ended, &[]), &threads).is_empty(),
+            "{ended:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failure_is_current_until_the_step_is_tried_again() {
+    let failed = failed_thread("failed", "first-answer", 6, 3);
+    let made = |id: &str, step: &str, minutes: i64| step_thread(id, "run-2", step, minutes, now());
+    let at = |steps: &[&str], threads: &[ThreadShell]| {
+        current(&run_2(WorkflowRunStatus::Paused, steps), threads)
+    };
+    // Resumed, the run is past it, also while the step waits for its turn.
+    let resumed = run_2(WorkflowRunStatus::Waiting, &["first-answer"]);
+    assert!(current(&resumed, std::slice::from_ref(&failed)).is_empty());
+
+    // Another agent tried the step again, and the run paused on that one.
+    let again = failed_thread("again", "first-answer", 2, 1);
+    let threads = [failed.clone(), again];
+    assert_eq!(at(&["first-answer"], &threads), ["again"]);
+
+    // The thread of a step beside it was only slow to be made.
+    let beside = [failed.clone(), made("beside", "second-answer", 2)];
+    let steps = ["first-answer", "second-answer"];
+    assert_eq!(at(&steps, &beside), ["beside", "failed"]);
+
+    // A later step went on in the thread of one that was done, and failed there
+    // after others had been made. Then another agent tried it again.
+    let mut threads = vec![failed, made("review", "review", 4)];
+    assert_eq!(at(&["fix"], &threads), ["failed", "review"]);
+    threads.push(made("fix", "fix", 2));
+    assert_eq!(at(&["fix"], &threads), ["fix", "review"]);
+}
+
+#[test]
+fn only_the_steps_of_runs_the_server_told_of_are_current() {
+    let threads = [failed_thread("failed", "first-answer", 6, 3)];
+    let paused = || run_2(WorkflowRunStatus::Paused, &["first-answer"]);
+    let mut workflows = paused();
+    // The threads from before the connection was lost stay too.
+    workflows.status(&ConnectionStatus::Disconnected("the network went".into()));
+    assert_eq!(current(&workflows, &threads), ["failed"]);
+
+    let failure = RpcError::Closed("the stream ended".into());
+    let mut workflows = paused();
+    workflows.receive(WorkflowEvent::RunsFailed(failure));
+    assert!(current(&workflows, &threads).is_empty());
+    assert!(current(&Workflows::default(), &threads).is_empty());
+
+    let mut elsewhere = threads.clone();
+    elsewhere[0].workflow_run.as_mut().unwrap().environment_id = "away".into();
+    assert!(current(&paused(), &elsewhere).is_empty());
+
+    // It names the run as the thread it works for does.
+    let mut subagent = threads.clone();
+    subagent[0].lineage.workflow_step = None;
+    subagent[0].lineage.relationship_to_parent = Some(RelationshipToParent::Subagent);
+    assert!(current(&paused(), &subagent).is_empty());
 }
 
 #[test]

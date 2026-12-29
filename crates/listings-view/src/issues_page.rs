@@ -584,6 +584,7 @@ impl IssuesPage {
             ));
         }
         let threads = host::threads(cx);
+        let steps = host::step_threads(cx);
         for (title, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(title) = title {
@@ -594,7 +595,8 @@ impl IssuesPage {
                     .closing
                     .get(&issues::key(&row))
                     .map_or(&[][..], Vec::as_slice);
-                let agent = agent::pressing(links::issue_threads(&row, closing, &threads));
+                let linked = links::issue_threads(&row, closing, &threads);
+                let agent = agent::pressing(linked, &steps);
                 section = section.child(self.render_row(&row, agent, cx));
             }
             list = list.child(section);

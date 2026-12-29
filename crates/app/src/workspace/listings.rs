@@ -2,12 +2,15 @@
 //! the conversation as the archive does, from the sidebar's footer, the Go
 //! menu and the command palette.
 
+use std::collections::HashSet;
+
 use tern_listings::opening;
 use tern_listings_view::host::{Host, LinkClick, ListProject, open_link_in_system};
 use tern_listings_view::issues_page::IssuesPage;
 use tern_listings_view::link_menu::{self, OpenIn};
 use tern_listings_view::pulls_page::PullRequestsPage;
 use tern_preview::links::OpenLinksWith;
+use tern_scheduled::workflows::sidebar::current_threads;
 
 use super::*;
 
@@ -260,6 +263,13 @@ pub fn install_listings(cx: &mut App) {
                 thread.title = workflows::shown_title(thread, cx).into();
             }
             threads
+        },
+        step_threads: |cx| {
+            let workspace = workspace(cx);
+            let server = workspace.as_ref().and_then(|w| w.read(cx).servers.active());
+            server.map_or_else(HashSet::new, |server| {
+                current_threads(&server.workflows, &server.shell.threads)
+            })
         },
         open_thread: |thread, window, cx| {
             if let Some(workspace) = workspace(cx) {

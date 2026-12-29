@@ -1,10 +1,13 @@
-use gpui_kit::{Pixels, TestAppContext, VisualTestContext, px};
+use std::collections::HashSet;
+
+use gpui_kit::{Global, Pixels, TestAppContext, VisualTestContext, px};
 use tern_listings::read::{Problem, Reads};
 use tern_listings::{pulls, testing};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::pull_request_list::{
     ListProjectError, PullRequestListResult, PullRequestListState,
 };
+use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
 use super::{Detail, PullRequestsPage};
 use crate::host;
@@ -34,6 +37,7 @@ fn empty_and_failed_pull_request_lists_keep_hints_without_a_retry_button(cx: &mu
                 }]
             },
             threads: |_| Vec::new(),
+            step_threads: |_| HashSet::new(),
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
@@ -178,6 +182,7 @@ fn offline_host(cx: &mut TestAppContext) {
                 }]
             },
             threads: |_| Vec::new(),
+            step_threads: |_| HashSet::new(),
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
@@ -266,6 +271,7 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
             backend: |_| None,
             projects: |_| Vec::new(),
             threads: |_| Vec::new(),
+            step_threads: |_| HashSet::new(),
             open_thread: |_, _, _| {},
             start_thread: |_, _, _, _| {},
             back: |_, _| {},
@@ -308,4 +314,53 @@ fn a_page_the_setting_opened_on_a_project_no_host_reads_shows_every_project(
         assert!(!page.widen(0, cx));
         assert_eq!(page.query.project, Some(other));
     });
+}
+
+/// The one thread there is, and whether the run it is a step of goes on.
+struct Step(ThreadShell, bool);
+
+impl Global for Step {}
+
+#[gpui_kit::test]
+fn a_row_says_how_the_step_that_works_on_it_stands_while_its_run_goes_on(cx: &mut TestAppContext) {
+    offline_host(cx);
+    let mut threads = testing::threads().into_iter();
+    let step = threads.find(|thread| thread.id.as_str() == "t-linked");
+    let mut step = step.unwrap();
+    step.lineage.workflow_step = Some(true);
+    step.status = ShellThreadStatus::Running;
+    cx.update(|cx| {
+        cx.set_global(Step(step, true));
+        let host = cx.global_mut::<host::Host>();
+        host.threads = |cx| vec![cx.global::<Step>().0.clone()];
+        host.step_threads = |cx| {
+            let Step(step, goes_on) = cx.global();
+            goes_on.then(|| step.id.clone()).into_iter().collect()
+        };
+    });
+    let (page, cx) = cx.add_window_view(|window, cx| PullRequestsPage::new(None, window, cx));
+    cx.run_until_parked();
+    page.update(cx, |page, cx| {
+        page.problem = None;
+        page.pulls.take(testing::pull_requests(), false);
+        cx.notify();
+    });
+    let shown = |status, goes_on, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let Step(step, run) = cx.global_mut();
+            (step.status, *run) = (status, goes_on);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let working = cx.debug_bounds("listing-agent-Working").is_some();
+        (working, cx.debug_bounds("listing-agent-Failed").is_some())
+    };
+    assert_eq!(shown(ShellThreadStatus::Running, true, cx), (true, false));
+    // It is done, and the run goes on to its next step.
+    assert_eq!(
+        shown(ShellThreadStatus::Completed, true, cx),
+        (false, false)
+    );
+    assert_eq!(shown(ShellThreadStatus::Failed, true, cx), (false, true));
+    assert_eq!(shown(ShellThreadStatus::Failed, false, cx), (false, false));
 }

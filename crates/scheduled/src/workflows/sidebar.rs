@@ -7,11 +7,12 @@
 //! no question of the run's, and shows on no other list: here its run counts
 //! among those that need a person.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use tern_core::waits_on_background_work;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell, WorkflowOrigin};
+use tern_protocol::workflow::WorkflowRunStatus;
 
 use super::state::{Standing, Workflows};
 use super::steps::StepState;
@@ -65,6 +66,26 @@ impl SidebarRun<'_> {
             true => State::NeedsYou,
             false => self.listed.state(),
         }
+    }
+
+    /// Whether the run is held back by the failure of the thread in `failed`. It
+    /// pauses on one and starts nothing more until it is resumed, which has the
+    /// step tried again: in the same thread, or by another agent in a new one.
+    fn waits_on_failure(&self, failed: &StepThread) -> bool {
+        let run = self.listed.run;
+        if run.status != WorkflowRunStatus::Paused {
+            return false;
+        }
+        let Some(failed_at) = &failed.thread.latest_run_completed_at else {
+            return true;
+        };
+        // What failed in the thread of a step that is done is a later step, which
+        // went on in it. Another agent's thread for that one has its own name.
+        let done = !run.current_steps.iter().any(|step| step == failed.step);
+        // The thread of a step beside this one can be made after it failed, too.
+        !self.threads.iter().any(|other| {
+            other.thread.created_at > *failed_at && (done || other.step == failed.step)
+        })
     }
 
     /// Whether its threads show: as the user left it, else while it goes on or
@@ -172,6 +193,29 @@ pub fn threads_of<'a>(
     let threads = step_threads(workflows, threads);
     let of_run = threads.filter(|(origin, _)| origin.run_id == *run);
     in_order(of_run.map(|(_, thread)| thread).collect())
+}
+
+/// The threads that say how the agents of the runs that go on stand, as on the
+/// row of an issue they work on. Nobody can settle one, so none is here for good:
+/// it goes once its run has ended, and a failure once the run is past it. Of a
+/// run the server has not told of, or failed to, there are none.
+pub fn current_threads(workflows: &Workflows, threads: &[ThreadShell]) -> HashSet<ThreadId> {
+    if matches!(workflows.standing(), Standing::Failed(_)) {
+        return HashSet::new();
+    }
+    let mut current = HashSet::new();
+    for mut run in with_threads(workflows, threads) {
+        if run.listed.group() == Group::Ended {
+            continue;
+        }
+        // A subagent of a step's agent also names the run.
+        run.threads
+            .retain(|row| row.thread.lineage.workflow_step == Some(true));
+        let rows = run.threads.iter();
+        let rows = rows.filter(|row| row.state != StepState::Failed || run.waits_on_failure(row));
+        current.extend(rows.map(|row| row.thread.id.clone()));
+    }
+    current
 }
 
 /// Those of `threads` that work for a run of this server, each with the run.

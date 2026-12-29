@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, Bounds, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext};
@@ -126,6 +128,53 @@ fn named_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(thread_title(&id, cx).as_deref(), Some(title));
             assert_eq!(linked(cx)[0].title, title);
         }
+    });
+}
+
+#[test]
+fn a_run_puts_its_steps_threads_on_the_pages_rows_until_it_ends() {
+    run("on_the_rows_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn on_the_rows_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (home, other) = (ServerKey(SERVER.into()), ServerKey(OTHER.into()));
+    workspace.update(cx, |this, cx| {
+        let server = this.servers.active_mut().unwrap();
+        let thread = &mut server.shell.threads[0];
+        thread.lineage.workflow_step = Some(true);
+        thread.workflow_run = Some(step());
+        let (backend, _) = Backend::record_requests();
+        let server = fake_server(backend, Shell::default(), cx);
+        this.servers.insert(other.clone(), server);
+    });
+    cx.update(|_, cx| {
+        cx.set_global(Links(workspace.downgrade()));
+        install_listings(cx);
+        let steps = cx.global::<tern_listings_view::host::Host>().step_threads;
+        let step = HashSet::from([ThreadId("a".into())]);
+        assert_eq!(steps(cx), HashSet::new(), "the runs are on their way");
+
+        workspace.update(cx, |this, cx| receive_workflows(this, &home, cx));
+        assert_eq!(steps(cx), step);
+        // The pages show the threads of the active server.
+        workspace.update(cx, |this, cx| this.switch_to(&other, cx));
+        assert_eq!(steps(cx), HashSet::new());
+        workspace.update(cx, |this, cx| this.switch_to(&home, cx));
+        assert_eq!(steps(cx), step);
+
+        let mut runs = workflow_runs(Timestamp::now());
+        runs.revision += 1;
+        for run in &mut runs.runs {
+            run.ended_at = Some(run.updated_at.clone());
+        }
+        workspace.update(cx, |this, cx| {
+            let runs = WorkflowEvent::Runs(Box::new(runs));
+            this.receive(&home, Event::Workflows(runs), cx);
+        });
+        assert_eq!(steps(cx), HashSet::new());
     });
 }
 

@@ -2,6 +2,8 @@
 //! projects and threads, and leaving a page for a thread. The app puts its
 //! functions in [`Host`].
 
+use std::collections::HashSet;
+
 use gpui_kit::{App, ClickEvent, Global, ImageSource, MouseButton, Pixels, Point, Window};
 use tern_backend::Backend;
 use tern_protocol::ids::{ProjectId, ThreadId};
@@ -30,6 +32,9 @@ pub struct Host {
     pub projects: fn(&App) -> Vec<ListProject>,
     /// The active server's threads, which the detail panels link.
     pub threads: fn(&App) -> Vec<ThreadShell>,
+    /// Which of `threads` say how the agents of workflow runs that go on
+    /// stand. They are on no thread list, and mark the rows all the same.
+    pub step_threads: fn(&App) -> HashSet<ThreadId>,
     /// Leaves the page for a thread.
     pub open_thread: fn(ThreadId, &mut Window, &mut App),
     /// Leaves the page for a new thread in a project, its composer holding
@@ -68,6 +73,10 @@ pub(crate) fn threads(cx: &App) -> Vec<ThreadShell> {
         return tern_listings::testing::threads();
     }
     host(cx).map_or_else(Vec::new, |host| (host.threads)(cx))
+}
+
+pub(crate) fn step_threads(cx: &App) -> HashSet<ThreadId> {
+    host(cx).map_or_else(HashSet::new, |host| (host.step_threads)(cx))
 }
 
 pub(crate) fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
