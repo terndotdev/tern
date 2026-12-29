@@ -508,6 +508,9 @@ class Displays(unittest.TestCase):
         card = {"sppci_model": "Apple M1", "spdisplays_ndrvs": [shown]}
         printed = json.dumps({"SPDisplaysDataType": [card]})
         self.assertEqual(display.macos_graphics(printed), ("1 x 2", "Apple M1"))
+        # A virtual machine may leave names out.
+        printed = json.dumps({"SPDisplaysDataType": [{"_name": "A card", "spdisplays_ndrvs": [{}]}]})
+        self.assertEqual(display.macos_graphics(printed), ("", "A card"))
         card = {"Name": "Hyper-V", "CurrentHorizontalResolution": 1024}
         card["CurrentVerticalResolution"] = 768
         self.assertEqual(display.windows_graphics(json.dumps(card)), ("1024x768", "Hyper-V"))

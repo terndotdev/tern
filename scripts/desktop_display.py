@@ -178,11 +178,12 @@ def graphics():
 def macos_graphics(printed):
     cards = json.loads(printed)["SPDisplaysDataType"]
     found = [
-        display.get("_spdisplays_resolution") or display["_name"]
+        display.get("_spdisplays_resolution") or display.get("_name", "")
         for card in cards
         for display in card.get("spdisplays_ndrvs", [])
     ]
-    return ", ".join(found), ", ".join(card.get("sppci_model", "") for card in cards)
+    models = [card.get("sppci_model") or card.get("_name", "") for card in cards]
+    return ", ".join(filter(None, found)), ", ".join(filter(None, models))
 
 
 def windows_graphics(printed):

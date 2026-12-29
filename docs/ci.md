@@ -260,9 +260,19 @@ A loop added to `decode_frame` for a test was compared four times as well. The t
 
 Each system has a second job, `<system> desktop`, which measures how soon tern can be used and how much memory it holds ([Desktop benchmarks](performance.md#desktop-benchmarks)). It goes as the first one does, with `scripts/benchmark-desktop.py --ab` in place of `scripts/benchmark.py --ab`: a table in the run's summary, and the results as the artifact `benchmarks-desktop-<system>`.
 
-- **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which took 15 to 22 minutes on Linux and 26 to 35 on Windows in three runs on 2026-12-29. The two share nothing that cargo builds: from one folder the candidate would run the reference's crates, and every change would be within noise. So both take the whole time. Measuring takes about 14 minutes, a job ended after 44 to 85, and it may run for three hours.
-- **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
+- **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which took 16 to 21 minutes on macOS, 15 to 22 on Linux and 26 to 35 on Windows on 2026-12-29. The two share nothing that cargo builds: from one folder the candidate would run the reference's crates, and every change would be within noise. So both take the whole time. Measuring takes about a quarter of an hour, a job ended after 44 to 85 minutes, and it may run for three hours.
+- **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had, as far as the system says it. macOS named neither. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
 - **What it shows.** Compared are two builds on one runner, whose screen nobody sees, so the numbers say whether a change made tern slower, not how fast it is on a person's computer.
+
+A build compared with itself on one runner of each on 2026-12-29 was within noise in all of its 8 startup and 12 memory workloads:
+
+| System | Startup, noise, median (range) | Largest change shown | Memory, noise, median (range) | Largest change shown |
+| --- | --- | --- | --- | --- |
+| macOS | 31% (27% to 36%) | 12.7% | 4.2% (0.6% to 20%) | 2.9% |
+| Linux | 9.7% (4.3% to 11%) | 3.4% | 1.2% (0.2% to 7.0%) | 1.2% |
+| Windows | 6.7% (5.1% to 13%) | 4.5% | 3.4% (0.4% to 54%) | 3.7% |
+
+A build made to start 300 ms later was called slower in all 8 startup workloads on each of them, and its memory within noise. The idle memory of `tern-server` varies most. As with the other benchmarks, "within noise" does not say that nothing changed, least of all on macOS.
 
 A reference from before [#1213](https://github.com/terndotdev/tern/issues/1213) opens no thread when asked, so the workloads that need one are named as not compared, and the job fails with the rest of the table in place. On Windows such a build is not started at all ([Desktop benchmarks](performance.md#desktop-benchmarks)). A branch that left `main` before it has to be brought up to date first.
 
