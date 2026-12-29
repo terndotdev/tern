@@ -21,7 +21,7 @@ use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure, names, server};
+use tern_scheduled::workflows::{Command, Done, Failure, names, server, step_of};
 use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, failure_note};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_sidebar_view::footer::Shown;
@@ -482,11 +482,11 @@ impl Workspace {
         }
     }
 
-    /// The step that the thread on screen works for, with the thread and the
-    /// server of both. One of a run on another machine has no run here.
+    /// The step that the thread on screen is the thread of, with the thread and
+    /// the server of both. One of a run on another machine has no run here.
     fn shown_step(&self) -> Option<(&Server, &ThreadShell, &WorkflowOrigin)> {
         let thread = self.selected_thread().filter(|_| self.draft.is_none())?;
-        let step = thread.workflow_run.as_ref()?;
+        let step = step_of(thread)?;
         let is_here = self.environment() == Some(&step.environment_id);
         is_here.then_some((self.servers.active()?, thread, step))
     }
@@ -502,12 +502,8 @@ impl Workspace {
         Some(section)
     }
 
-    /// The bar over the conversation of a run's step, unless a subagent of its
-    /// thread is on screen.
+    /// The bar over the conversation of a run's step.
     pub(super) fn render_step_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.opened_subagent_title.is_some() {
-            return None;
-        }
         let (server, thread, step) = self.shown_step()?;
         let threads = &server.shell.threads;
         let app = Self::workflows_host(cx);

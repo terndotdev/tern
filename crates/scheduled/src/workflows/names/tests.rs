@@ -340,6 +340,7 @@ fn a_steps_thread_says_which_step_it_is_in_words() {
     let title = |title: &str, step: &str, locale| {
         let started = "2026-12-24T00:00:00Z";
         let mut thread = tern_core::testing::thread("t", testing::PROJECT, title, started);
+        thread.lineage.workflow_step = Some(true);
         thread.workflow_run = Some(WorkflowOrigin {
             environment_id: "here".into(),
             run_id: WorkflowRunId("run-1".into()),
@@ -368,6 +369,13 @@ fn a_steps_thread_says_which_step_it_is_in_words() {
         title("Is it slow?: measure", "measure", KO),
         "Is it slow?: measure"
     );
+
+    // The title of a subagent is what it was asked, however that ends.
+    let started = "2026-12-24T00:00:00Z".parse().unwrap();
+    let step = testing::step_thread("t", "run-1", "compare", 1, started);
+    let mut subagent = testing::subagent_thread("s", &step);
+    subagent.title = "Read both: compare".into();
+    assert_eq!(thread_title(&subagent, KO), "Read both: compare");
 }
 
 #[test]

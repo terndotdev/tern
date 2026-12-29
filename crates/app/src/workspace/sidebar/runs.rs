@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use tern_scheduled::workflows::sidebar::{self as runs, Fold, Folds};
+use tern_scheduled::workflows::step_of;
 use tern_scheduled_view::workflows::{Project, WorkflowsPage};
 use tern_sidebar::groups;
 use tern_sidebar_view::card::{Badge, project_badge};
@@ -50,7 +51,7 @@ impl Workspace {
         let page = page.filter(|_| self.lists_workflows(cx));
         open(self, cx);
         let opened = self.selected_thread().filter(|_| !self.page_shows());
-        if opened.is_some_and(|thread| thread.workflow_run.is_some()) {
+        if opened.is_some_and(|thread| step_of(thread).is_some()) {
             self.sidebar_tabs.behind = page;
         }
     }

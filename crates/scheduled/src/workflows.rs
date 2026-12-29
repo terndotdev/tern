@@ -26,6 +26,7 @@ use std::cmp::Ordering;
 
 use tern_core::RpcError;
 use tern_protocol::ids::{WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_protocol::workflow::{
     WorkflowAnswerInput, WorkflowApproveInput, WorkflowCancelInput, WorkflowDecision,
     WorkflowDefinitionDetail, WorkflowDefinitionRef, WorkflowErrorReason, WorkflowPinInput,
@@ -45,6 +46,14 @@ pub mod sidebar;
 pub mod state;
 pub mod steps;
 pub mod viewport;
+
+/// The step that `thread` is the thread of, or `None` for any other thread. A
+/// subagent of a step's agent is none, though its thread names the run and the
+/// step as well: the server makes it as a copy of the step's.
+pub fn step_of(thread: &ThreadShell) -> Option<&WorkflowOrigin> {
+    let is_step = thread.lineage.workflow_step == Some(true);
+    thread.workflow_run.as_ref().filter(|_| is_step)
+}
 
 /// Which runs a list shows, as upstream's tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

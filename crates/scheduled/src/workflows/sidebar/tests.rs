@@ -3,7 +3,6 @@ use serde_json::json;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
 use tern_core::RpcError;
 use tern_protocol::server::ServerConfig;
-use tern_protocol::shell::RelationshipToParent;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowRunsSnapshot};
 
 use super::*;
@@ -121,6 +120,39 @@ fn nothing_goes_on_once_every_run_ended_or_the_server_is_gone() {
     }
     let workflows = server(runs);
     assert_eq!(live(&workflows, &threads), Live::default());
+}
+
+/// A subagent of a step's agent was a row beside the step's own, under the step's
+/// name, and its run needed a person for what it asked.
+#[test]
+fn a_subagent_of_a_steps_agent_is_none_of_the_runs_threads() {
+    let (workflows, steps) = (server(workflow_runs(now())), step_threads(now()));
+    let changes: [fn(&mut ThreadShell); 3] = [
+        |_| {},
+        |subagent| {
+            let id = subagent.id.to_string();
+            ask(std::slice::from_mut(subagent), &id);
+        },
+        |subagent| subagent.status = ShellThreadStatus::Failed,
+    ];
+    for change in changes {
+        let mut threads = steps.clone();
+        threads.extend(steps.iter().map(|step| {
+            let mut subagent = subagent_thread(&format!("{}-subagent", step.id), step);
+            change(&mut subagent);
+            subagent
+        }));
+        let runs = |threads| with_threads(&workflows, threads).collect::<Vec<_>>();
+        assert_eq!(runs(&threads), runs(&steps));
+        for listed in runs(&steps) {
+            let found = run(&workflows, listed.id(), &threads);
+            assert_eq!(found.as_ref(), Some(&listed));
+            let of_run = threads_of(&workflows, listed.id(), &threads);
+            assert_eq!(of_run, listed.threads);
+        }
+        assert_eq!(live(&workflows, &threads), live(&workflows, &steps));
+        assert_eq!(current(&workflows, &threads), current(&workflows, &steps));
+    }
 }
 
 #[test]
@@ -242,12 +274,6 @@ fn only_the_steps_of_runs_the_server_told_of_are_current() {
     let mut elsewhere = threads.clone();
     elsewhere[0].workflow_run.as_mut().unwrap().environment_id = "away".into();
     assert!(current(&paused(), &elsewhere).is_empty());
-
-    // It names the run as the thread it works for does.
-    let mut subagent = threads.clone();
-    subagent[0].lineage.workflow_step = None;
-    subagent[0].lineage.relationship_to_parent = Some(RelationshipToParent::Subagent);
-    assert!(current(&paused(), &subagent).is_empty());
 }
 
 #[test]

@@ -11,7 +11,7 @@ use tern_l10n::Locale;
 use tern_protocol::command::Command;
 use tern_protocol::ids::{ThreadId, WorkflowQuestionId, WorkflowRunId};
 use tern_protocol::shell::WorkflowOrigin;
-use tern_scheduled::testing::{workflow_run, workflow_runs};
+use tern_scheduled::testing::{subagent_thread, workflow_run, workflow_runs};
 use tern_scheduled::workflows::Failure;
 use tern_scheduled_view::thread_panel::{Host as _, WorkflowsHost as _};
 use tern_scheduled_view::workflows::Host as _;
@@ -49,7 +49,9 @@ fn open_on_step(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestC
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
             let server = this.servers.active_mut().unwrap();
-            server.shell.threads[0].workflow_run = Some(step());
+            let thread = &mut server.shell.threads[0];
+            thread.lineage.workflow_step = Some(true);
+            thread.workflow_run = Some(step());
             receive_workflows(this, &ServerKey(SERVER.into()), cx);
             let (backend, _) = Backend::record_requests();
             let other = fake_server(backend, Shell::default(), cx);
@@ -93,12 +95,36 @@ fn step_in_scratch(cx: &mut TestAppContext) {
             // The same id on another machine is another run.
             let server = this.servers.active_mut().unwrap();
             let thread = &mut server.shell.threads[1];
+            thread.lineage.workflow_step = Some(true);
             thread.workflow_run = Some(WorkflowOrigin {
                 environment_id: "away".into(),
                 ..step()
             });
             assert!(this.render_workflows_section(cx).is_none());
         });
+    });
+}
+
+#[test]
+fn only_the_thread_of_a_step_leads_to_its_run_and_not_its_subagents() {
+    run("subagent_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn subagent_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_on_step(cx);
+    workspace.update(cx, |this, cx| {
+        let threads = &mut this.servers.active_mut().unwrap().shell.threads;
+        let subagent = subagent_thread("subagent", &threads[0]);
+        threads.push(subagent);
+        let mut leads = |thread: &str| {
+            this.select(Some(ThreadId(thread.into())), cx);
+            let section = this.render_workflows_section(cx).is_some();
+            (section, this.render_step_bar(cx).is_some())
+        };
+        assert_eq!(leads("a"), (true, true));
+        assert_eq!(leads("subagent"), (false, false));
     });
 }
 

@@ -48,7 +48,7 @@ use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure};
+use tern_scheduled::workflows::{Command, Done, Failure, step_of};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
 use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, planned_agent};
 use tern_scheduled_view::{step_bar, thread_panel};
@@ -345,7 +345,7 @@ impl Example {
         let mut listed = threads.iter();
         let thread = listed.find(|thread| Some(&thread.id) == self.thread.as_ref());
         let bar = thread.and_then(|thread| {
-            let origin = thread.workflow_run.as_ref()?;
+            let origin = step_of(thread)?;
             let bar = step_bar::step_bar(&app, workflows, origin, &thread.id, threads, cx);
             Some(v_flex().size_full().child(bar).into_any_element())
         });

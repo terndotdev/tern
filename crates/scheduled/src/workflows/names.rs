@@ -10,6 +10,7 @@ use tern_protocol::shell::ThreadShell;
 use tern_protocol::workflow::{WorkflowChoice, WorkflowRun};
 use tern_providers_interface::ModelChoice;
 
+use super::step_of;
 use texts::{
     CONFIRM_CHOICES, CONFIRM_ENDINGS, CONFIRM_QUESTIONS, Choice, HELD, NUMBERED, ONE_WORD, OWN,
     Own, PARTS, Sentence, TEXTS, Texts, Words,
@@ -27,7 +28,7 @@ const LINE_BREAK: &str = "  ";
 /// The title of `thread` as tern shows it: one that works on a workflow's step
 /// says which by the step's name.
 pub fn thread_title(thread: &ThreadShell, locale: Locale) -> Cow<'_, str> {
-    match &thread.workflow_run {
+    match step_of(thread) {
         Some(origin) => {
             Names::of(&origin.workflow, locale).thread_title(&thread.title, &origin.step)
         }
