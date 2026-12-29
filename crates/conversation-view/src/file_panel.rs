@@ -824,7 +824,11 @@ fn changed_on_disk_line(name: &str, focus: &FocusHandle, cx: &App) -> AnyElement
                 .text_color(cx.theme().warning)
                 .child((t.changed_on_disk)(name)),
         )
-        .child(choice("file-reload", t.reload_file).on_click(dispatch_from(focus, ReloadFile)))
+        .child(
+            choice("file-reload", t.reload_file)
+                .tooltip(t.reload_file_help)
+                .on_click(dispatch_from(focus, ReloadFile)),
+        )
         .child(
             choice("file-overwrite", t.overwrite_file)
                 .on_click(dispatch_from(focus, OverwriteFile)),

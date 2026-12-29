@@ -93,6 +93,9 @@ pub struct Text {
     pub changed_on_disk: fn(&str) -> String,
     pub overwrite_file: &'static str,
     pub reload_file: &'static str,
+    /// The tooltip of Reload, since the line does not say that it costs the
+    /// edits.
+    pub reload_file_help: &'static str,
     /// The button that reads the file again, and while it does.
     pub refresh_file: &'static str,
     pub refreshing_file: &'static str,
@@ -395,13 +398,10 @@ pub static EN: Text = Text {
     unsaved_body: "If you don't save them, your changes are lost.",
     save: "Save",
     dont_save: "Don't Save",
-    changed_on_disk: |name| {
-        format!(
-            "{name} changed on disk after you edited it. Overwrite it with your edits, or reload it and discard them."
-        )
-    },
+    changed_on_disk: |name| format!("{name} changed on disk after you edited it."),
     overwrite_file: "Overwrite",
     reload_file: "Reload",
+    reload_file_help: "Discard your edits and show the file on disk",
     refresh_file: "Refresh",
     refreshing_file: "Refreshing…",
     menu_refresh_file: "Refresh File",
@@ -671,13 +671,10 @@ pub static KO: Text = Text {
     unsaved_body: "저장하지 않으면 변경 사항이 사라져요.",
     save: "저장",
     dont_save: "저장 안 함",
-    changed_on_disk: |name| {
-        format!(
-            "편집한 뒤에 디스크의 {name} 파일이 바뀌었어요. 내 편집 내용으로 덮어쓰거나 다시 불러와서 편집 내용을 버리세요."
-        )
-    },
+    changed_on_disk: |name| format!("편집한 뒤에 디스크의 {name} 파일이 바뀌었어요."),
     overwrite_file: "덮어쓰기",
     reload_file: "다시 불러오기",
+    reload_file_help: "내 편집을 버리고 디스크의 내용을 표시해요",
     refresh_file: "새로고침",
     refreshing_file: "새로고침 중…",
     menu_refresh_file: "파일 새로고침",
