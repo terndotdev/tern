@@ -198,6 +198,7 @@ pub(crate) fn agent(state: AgentState, text: &'static Text, cx: &App) -> AnyElem
             .into_any_element(),
     };
     h_flex()
+        .debug_selector(|| format!("listing-agent-{state:?}"))
         .flex_none()
         // Set apart from the review's word after it, which can share its
         // color.

@@ -5,6 +5,8 @@
 //! shows its menu. Leaving the page, opening a thread or a link and starting
 //! a thread print what they would do.
 
+use std::collections::HashSet;
+
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_listings_view::host::{Host, LinkClick, ListProject};
@@ -37,6 +39,7 @@ fn main() {
                     ]
                 },
                 threads: |_| Vec::new(),
+                step_threads: |_| HashSet::new(),
                 open_thread: |id, _, _| println!("open thread {id}"),
                 start_thread: |project, prompt, _, _| {
                     println!("start a thread in {project}:\n{prompt}")

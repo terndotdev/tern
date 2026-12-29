@@ -612,13 +612,15 @@ impl PullRequestsPage {
             ));
         }
         let threads = host::threads(cx);
+        let steps = host::step_threads(cx);
         for (group, rows) in groups {
             let mut section = v_flex().gap_0p5();
             if let Some(name) = text.group(group) {
                 section = section.child(common::group_heading(name, rows.len(), cx));
             }
             for row in rows {
-                let agent = agent::pressing(links::pull_request_threads(&row, &threads));
+                let linked = links::pull_request_threads(&row, &threads);
+                let agent = agent::pressing(linked, &steps);
                 section = section.child(self.render_row(&row, group, agent, cx));
             }
             list = list.child(section);

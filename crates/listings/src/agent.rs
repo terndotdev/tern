@@ -4,7 +4,10 @@
 //! merge) and when it is done, so a row names only what GitHub cannot know.
 //! The rules are in `docs/ui.md` ("Pull Requests and Issues pages").
 
+use std::collections::HashSet;
+
 use tern_core::is_settled;
+use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
 
 /// Where a linked thread's agent stands, in the order a row picks among
@@ -47,14 +50,20 @@ impl AgentState {
 
 /// The state a row shows for `threads`, the threads linked to it: the one
 /// that most needs the user (needs input, then failed, then a usage limit,
-/// then working). A thread settled, deleted or kept out of the sidebar (a
-/// subagent's, a side chat) has nothing to ask of the user here and is
-/// passed over. `None` when no thread is in an agent state.
-pub fn pressing<'a>(threads: impl IntoIterator<Item = &'a ThreadShell>) -> Option<AgentState> {
+/// then working). A thread settled or deleted has nothing to ask of the user
+/// here and is passed over, and so is one kept out of the sidebar (a
+/// subagent's, a side chat), which works for a thread that marks the row
+/// itself. No thread stands for that of a workflow's step, so it counts while
+/// it is among `steps`, those of the runs that go on. `None` when no thread is
+/// in an agent state.
+pub fn pressing<'a>(
+    threads: impl IntoIterator<Item = &'a ThreadShell>,
+    steps: &HashSet<ThreadId>,
+) -> Option<AgentState> {
     threads
         .into_iter()
         .filter(|thread| {
-            thread.lineage.is_listed()
+            (thread.lineage.is_listed() || steps.contains(&thread.id))
                 && thread.archived_at.is_none()
                 && thread.deleted_at.is_none()
                 && !is_settled(thread)
@@ -86,6 +95,11 @@ mod tests {
             base.extend(extra);
         }
         serde_json::from_value(base).expect("a thread as the server sends it")
+    }
+
+    /// The steps of no run.
+    fn none() -> HashSet<ThreadId> {
+        HashSet::new()
     }
 
     fn request(kind: &str) -> Value {
@@ -180,11 +194,23 @@ mod tests {
                     (Some(x), Some(y)) => Some(*x.min(y)),
                     (x, y) => x.or(*y),
                 };
-                assert_eq!(pressing([a, b]), expected, "{} and {}", a.id.0, b.id.0);
-                assert_eq!(pressing([b, a]), expected, "{} and {}", b.id.0, a.id.0);
+                assert_eq!(
+                    pressing([a, b], &none()),
+                    expected,
+                    "{} and {}",
+                    a.id.0,
+                    b.id.0
+                );
+                assert_eq!(
+                    pressing([b, a], &none()),
+                    expected,
+                    "{} and {}",
+                    b.id.0,
+                    a.id.0
+                );
             }
         }
-        assert_eq!(pressing([]), None);
+        assert_eq!(pressing([], &none()), None);
         let pick = |ids: &[&str]| {
             let threads: Vec<&ThreadShell> = ids
                 .iter()
@@ -195,7 +221,7 @@ mod tests {
                         .0
                 })
                 .collect();
-            pressing(threads)
+            pressing(threads, &none())
         };
         assert_eq!(
             pick(&["running", "limit", "failed", "asks"]),
@@ -218,6 +244,7 @@ mod tests {
             json!({"archivedAt": AT}),
             json!({"deletedAt": AT}),
             json!({"lineage": {"relationshipToParent": "subagent"}}),
+            json!({"lineage": {"relationshipToParent": "fork", "sideChat": true}}),
         ] {
             let mut extra = json!({"status": "running", "pendingRuntimeRequest": asks});
             if let (Value::Object(extra), Value::Object(put_away)) = (&mut extra, put_away.clone())
@@ -225,13 +252,37 @@ mod tests {
                 extra.extend(put_away);
             }
             let away = thread("away", extra);
-            assert_eq!(pressing([&away]), None, "{put_away}");
+            assert_eq!(pressing([&away], &none()), None, "{put_away}");
             let working = thread("working", json!({"status": "running"}));
             assert_eq!(
-                pressing([&away, &working]),
+                pressing([&away, &working], &none()),
                 Some(AgentState::Working),
                 "{put_away}"
             );
+        }
+    }
+
+    #[test]
+    fn invariant_a_steps_thread_marks_a_row_as_another_does_while_its_run_goes_on() {
+        let lineage = json!({"relationshipToParent": null, "workflowStep": true});
+        for (thread, expected) in every_thread() {
+            let mut step = thread.clone();
+            step.lineage = serde_json::from_value(lineage.clone()).unwrap();
+            let steps = HashSet::from([step.id.clone()]);
+            assert_eq!(pressing([&step], &steps), expected, "{}", step.id.0);
+            // Nobody can settle it once its run has ended.
+            assert_eq!(pressing([&step], &none()), None, "{}", step.id.0);
+
+            // What works for the step leaves the row to it.
+            for lineage in [
+                json!({"parentThreadId": step.id, "relationshipToParent": "subagent"}),
+                json!({"parentThreadId": step.id, "relationshipToParent": "fork", "sideChat": true}),
+            ] {
+                let mut helper = thread.clone();
+                helper.id = ThreadId("helper".into());
+                helper.lineage = serde_json::from_value(lineage).unwrap();
+                assert_eq!(pressing([&helper], &steps), None, "{}", step.id.0);
+            }
         }
     }
 
@@ -247,7 +298,7 @@ mod tests {
                 .iter()
                 .find(|entry| entry.number == number)
                 .expect("a fake pull request");
-            pressing(pull_request_threads(entry, &threads))
+            pressing(pull_request_threads(entry, &threads), &none())
         };
         // 640 has a running thread linked and one on its branch waiting on
         // an approval; the archived one's approval does not count.
@@ -262,7 +313,7 @@ mod tests {
                 .iter()
                 .find(|entry| entry.key == key)
                 .expect("a fake issue");
-            pressing(issue_threads(entry, closing, &threads))
+            pressing(issue_threads(entry, closing, &threads), &none())
         };
         assert_eq!(issue("636", &[]), Some(AgentState::UsageLimit));
         assert_eq!(issue("620", &[]), Some(AgentState::Failed));
