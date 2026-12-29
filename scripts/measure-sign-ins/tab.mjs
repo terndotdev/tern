@@ -114,6 +114,8 @@ export class Tab {
     });
     const { engine } = await this.answered(ready, 60_000);
     this.version = engine ?? undefined;
+    // WebKit puts a page to sleep whose window never shows, and then nothing it waits for comes.
+    if (!this.keep) this.waking = setInterval(() => this.evaluate("0").catch(() => {}), 1000);
   }
 
   async answered(answer, limit) {
@@ -144,8 +146,8 @@ export class Tab {
     return this.ask({ do: "open", url });
   }
 
-  /// Presses as an agent does, which WebKit takes for a person's press. WebView2 does not, so
-  /// there its DevTools press as a person: what a person gets is what is measured.
+  /// Presses as an agent does, which WebKit takes for a person's press. WebView2 takes it as tern
+  /// says, so there its DevTools press as a person: what a person gets is what is measured.
   async press(selector) {
     await this.ask({ do: "focus" });
     if (this.devTools) return pressInDevTools(this.devTools, selector);
@@ -175,10 +177,13 @@ export class Tab {
     return (await this.ask({ do: "state" })).url ?? "nowhere";
   }
 
-  /// tern opens no window of its own, so there is none to close.
-  async tidy() {}
+  /// Closes what the page opened, so the next case starts with the tab alone.
+  tidy() {
+    return this.ask({ do: "tidy" });
+  }
 
   async quit() {
+    clearInterval(this.waking);
     // The end of its input ends it as quitting tern does.
     this.input?.end();
     await finish(this.child);

@@ -29,8 +29,8 @@ import { OUTSIDE, table } from "./measure-sign-ins/table.mjs";
 import { CASES, triedOn, withNeeds } from "./sign-in-site/page/cases.mjs";
 import { startSite } from "./sign-in-site/site.mjs";
 
-/// How long one case may take: the longest waits 11 s for a question, and a page may load twice.
-const LIMIT = 20_000;
+/// How long one case may take: the longest lets a press pass and then waits for a window, 16 s.
+const LIMIT = 30_000;
 // What Google's OAuth playground opens, so Google sees an app it knows and answers as it would.
 const GOOGLE = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
   client_id: "407408718192.apps.googleusercontent.com",
