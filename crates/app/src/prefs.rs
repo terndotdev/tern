@@ -73,8 +73,8 @@ pub struct Prefs {
     pub text_size: TextSize,
     /// How the tool panel and terminal drawer are laid out.
     pub panels: PanelLayouts,
-    /// The sizes the tool panel has beside single threads and pages, in
-    /// place of the one in `panels`.
+    /// The sizes the user gave the tool panel beside single threads and
+    /// pages. It has its default size beside the others.
     pub panel_sizes: PanelSizes,
     /// Which of the panel's tools the user hid.
     pub panel_tools: ToolLayout,
@@ -577,7 +577,7 @@ fn written(prefs: &Prefs) -> String {
         object.insert(name.to_owned(), value);
     }
     prefs.panels.write(&mut object);
-    // Left out while every thread and page has the panel at one size.
+    // Left out until the user resizes the panel somewhere.
     if !prefs.panel_sizes.is_empty() {
         object.insert("panelSizes".to_owned(), prefs.panel_sizes.write());
     }
@@ -864,7 +864,7 @@ pub fn panels_beside(beside: &Beside, cx: &App) -> PanelLayouts {
 }
 
 /// Keeps the panel and drawer layout for the next launch. What it changes
-/// holds beside every thread and page, so a new size goes to
+/// holds beside every thread and page, so a new size of the panel goes to
 /// [`update_panels_beside`].
 pub fn update_panels(change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
     update_panels_beside(&Beside::Nothing, change, cx);
@@ -1219,7 +1219,7 @@ mod tests {
         let prefs = parse(
             r#"{"openFilesWith": "vim", "openHtmlFilesWith": "finder", "openLinksWith": "safari", "appearance": "sepia", "language": "fr",
                 "notifications": "yes", "chatWidth": "huge", "textSize": 40,
-                "panelWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1,
+                "terminalDrawerWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1,
                 "xcodePath": ""}"#,
         );
         assert_eq!(prefs, Prefs::default());
@@ -1376,7 +1376,7 @@ mod tests {
         let text = written(&automatic);
         assert!(!text.contains("xcodePath"));
         assert_eq!(parse(&text), automatic);
-        // Every default shortcut and one size of the panel leave none behind.
+        // Every default shortcut and a panel never resized leave none behind.
         let defaults = Prefs {
             keybindings: Overrides::default(),
             panel_sizes: PanelSizes::default(),
@@ -1385,6 +1385,18 @@ mod tests {
         let text = written(&defaults);
         assert!(!text.contains("keybindings") && !text.contains("panelSizes"));
         assert_eq!(parse(&text), defaults);
+    }
+
+    #[test]
+    fn the_one_panel_size_of_earlier_versions_loads_and_goes_at_the_next_save() {
+        let old = r#"{"appearance": "dark", "panelWidth": 1200, "panelHeight": 1000, "panelSizes": [{"page": "issues", "width": 720}]}"#;
+        let prefs = parse(old);
+        assert_eq!(prefs.appearance, Appearance::Dark);
+        assert_eq!(prefs.panels, PanelLayouts::default());
+        assert!(!prefs.panel_sizes.is_empty());
+        let text = written(&prefs);
+        assert!(!text.contains("panelWidth") && !text.contains("panelHeight"));
+        assert_eq!(parse(&text), prefs);
     }
 
     #[test]

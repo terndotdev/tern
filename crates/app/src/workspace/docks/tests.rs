@@ -210,14 +210,15 @@ fn a_double_click_resets_only_the_thread_on_screen() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn reset_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_wide(cx);
-    // The width that an earlier version kept for every thread.
-    let all = |panels: &mut PanelLayouts| panels.resize(Surface::Tools, Dock::Right, 700.);
-    cx.update(|_, cx| prefs::update_panels(all, cx));
+    // The width with no thread on screen, which no thread starts from.
+    let wide = |panels: &mut PanelLayouts| panels.resize(Surface::Tools, Dock::Right, 700.);
+    cx.update(|_, cx| prefs::update_panels_beside(&Beside::Nothing, wide, cx));
     show(&workspace, "a", cx);
-    assert_eq!(width(&workspace, cx), px(700.));
-    widen(&workspace, px(200.), cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    widen(&workspace, px(540.), cx);
     show(&workspace, "b", cx);
-    assert_eq!(width(&workspace, cx), px(700.));
+    widen(&workspace, px(200.), cx);
+    assert_eq!(width(&workspace, cx), px(560.));
     double_click_edge(&workspace, cx);
     assert_eq!(width(&workspace, cx), px(360.));
 
@@ -226,7 +227,7 @@ fn reset_in_scratch(cx: &mut TestAppContext) {
     double_click_edge(&workspace, cx);
     assert_eq!(width(&workspace, cx), px(360.));
     show_new_thread(&workspace, cx);
-    assert_eq!(width(&workspace, cx), px(700.));
+    assert_eq!(width(&workspace, cx), px(360.));
 }
 
 #[test]

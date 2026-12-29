@@ -171,7 +171,7 @@ impl PanelLayouts {
     }
 
     /// The layout kept in the settings file, with the default for what is
-    /// missing or not allowed.
+    /// missing or not allowed, and for the tool panel's size.
     pub fn read(value: &Value) -> Self {
         let key = |key: &str| value.get(key).and_then(Value::as_str);
         let extent = |key: &str, surface: Surface, dock: Dock| {
@@ -185,10 +185,12 @@ impl PanelLayouts {
                 mode: key("panelMode")
                     .and_then(PanelMode::from_key)
                     .unwrap_or_default(),
-                // The size where the user did not give it one of its own
-                // ([`sizes`]), under the keys of earlier versions.
-                width: extent("panelWidth", Surface::Tools, Dock::Right),
-                height: extent("panelHeight", Surface::Tools, Dock::Bottom),
+                // The sizes the user gives it are in [`sizes`]. The one that
+                // earlier versions kept for all, `panelWidth` and
+                // `panelHeight`, is not read: every thread never resized would
+                // open at it, and resizing one there would not change it.
+                width: Surface::Tools.default_extent(Dock::Right),
+                height: Surface::Tools.default_extent(Dock::Bottom),
             },
             terminal: PanelLayout {
                 dock: key("terminalDrawerPosition")
@@ -207,14 +209,13 @@ impl PanelLayouts {
         layouts
     }
 
-    /// Puts the layout in the settings file's object.
+    /// Puts the layout in the settings file's object, without the tool panel's
+    /// size, which [`sizes::PanelSizes::write`] writes.
     pub fn write(self, object: &mut Map<String, Value>) {
         object.extend(
             [
                 ("panelPosition", json!(self.tools.dock.key())),
                 ("panelMode", json!(self.tools.mode.key())),
-                ("panelWidth", json!(self.tools.width)),
-                ("panelHeight", json!(self.tools.height)),
                 ("terminalDrawerPosition", json!(self.terminal.dock.key())),
                 ("terminalDrawerMode", json!(self.terminal.mode.key())),
                 ("terminalDrawerWidth", json!(self.terminal.width)),
@@ -250,50 +251,49 @@ mod tests {
         PanelLayouts::read(&Value::Object(object))
     }
 
+    /// A panel dragged wide in an earlier version opened that wide in every
+    /// new thread, and resizing it there did not help the next one.
     #[test]
-    fn old_prefs_keep_the_right_panel_width_and_default_drawer_layout() {
-        let layouts = parse(r#"{"panelWidth":700}"#);
-        assert_eq!(layouts.tools.dock, Dock::Right);
-        assert_eq!(layouts.tools.mode, PanelMode::Collapsed);
-        assert_eq!(layouts.tools.extent(Dock::Right), 700.);
-        assert_eq!(layouts.terminal, PanelLayouts::default().terminal);
-        assert_eq!(saved(parse(r#"{"panelWidth":700}"#)), layouts);
+    fn the_panel_size_of_an_earlier_version_is_not_used_and_goes_at_the_next_save() {
+        let layouts = parse(r#"{"panelPosition":"bottom","panelWidth":1200,"panelHeight":1000}"#);
+        assert_eq!(layouts.tools.dock, Dock::Bottom);
+        assert_eq!(layouts.tools.extent(Dock::Right), 360.);
+        assert_eq!(layouts.tools.extent(Dock::Bottom), 360.);
+        let mut object = Map::new();
+        layouts.write(&mut object);
+        assert!(!object.contains_key("panelWidth") && !object.contains_key("panelHeight"));
+        assert_eq!(saved(layouts), layouts);
     }
 
     #[test]
     fn invalid_panel_prefs_default_individually() {
         let layouts = parse(
-            r#"{"panelWidth":2000,"panelPosition":"left","panelMode":"maximized",
-                "panelHeight":540,"terminalDrawerMode":"maximized","terminalDrawerWidth":-1,
-                "terminalDrawerHeight":null,"terminalDrawerPosition":"right"}"#,
+            r#"{"panelPosition":"left","panelMode":"maximized",
+                "terminalDrawerMode":"maximized","terminalDrawerWidth":-1,
+                "terminalDrawerHeight":540,"terminalDrawerPosition":"right"}"#,
         );
         assert_eq!(layouts.tools.dock, Dock::Right);
-        assert_eq!(layouts.tools.extent(Dock::Right), 360.);
-        assert_eq!(layouts.tools.extent(Dock::Bottom), 540.);
         assert_eq!(layouts.tools.mode, PanelMode::Maximized);
         assert_eq!(layouts.terminal.dock, Dock::Right);
         assert_eq!(layouts.terminal.mode, PanelMode::Expanded);
         assert_eq!(layouts.terminal.extent(Dock::Right), 420.);
-        assert_eq!(layouts.terminal.extent(Dock::Bottom), 300.);
+        assert_eq!(layouts.terminal.extent(Dock::Bottom), 540.);
+        let too_wide = parse(r#"{"terminalDrawerWidth":2000,"terminalDrawerHeight":null}"#);
+        assert_eq!(too_wide, PanelLayouts::default());
     }
 
     #[test]
-    fn both_panel_positions_modes_and_sizes_round_trip() {
+    fn both_panel_positions_and_modes_and_the_drawers_size_round_trip() {
         let mut layouts = PanelLayouts::default();
         layouts.move_to(Surface::Tools, Dock::Bottom);
         layouts.move_to(Surface::Terminal, Dock::Right);
-        for (surface, width, height) in [
-            (Surface::Tools, 640.4, 480.),
-            (Surface::Terminal, 560., 220.),
-        ] {
-            layouts.resize(surface, Dock::Right, width);
-            layouts.resize(surface, Dock::Bottom, height);
-        }
+        layouts.resize(Surface::Terminal, Dock::Right, 560.4);
+        layouts.resize(Surface::Terminal, Dock::Bottom, 220.);
         layouts.set_mode(Surface::Tools, PanelMode::Maximized);
         layouts.set_mode(Surface::Terminal, PanelMode::Maximized);
         assert_eq!(layouts.tools.mode, PanelMode::Expanded);
-        assert_eq!(layouts.tools.extent(Dock::Right), 640.);
-        assert_eq!(layouts.tools.extent(Dock::Bottom), 480.);
+        assert_eq!(layouts.terminal.extent(Dock::Right), 560.);
+        assert_eq!(layouts.terminal.extent(Dock::Bottom), 220.);
         assert_eq!(saved(layouts), layouts);
         layouts.set_mode(Surface::Terminal, PanelMode::Collapsed);
         assert_eq!(saved(layouts), layouts);

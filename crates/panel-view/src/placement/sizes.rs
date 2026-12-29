@@ -1,6 +1,6 @@
 //! The size of the tool panel beside each thread, each project's new thread
-//! and each page. Beside one where the user never resized it, the panel has
-//! the size in [`PanelLayouts::tools`], the only one earlier versions kept.
+//! and each page, and with no thread on screen. Where the user never resized
+//! it, the panel has its default size ([`Surface::default_extent`]).
 
 use std::sync::Arc;
 
@@ -16,6 +16,10 @@ mod tests;
 /// longest ago go first, so what a server that tern no longer follows had does
 /// not stay for good.
 const MAX_THREADS: usize = 200;
+
+/// The key that marks the entry for [`Beside::Nothing`], which has no thread
+/// or page to name.
+const NO_THREAD: &str = "noThread";
 
 /// A page that shows in place of the conversation and has a panel beside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +48,8 @@ impl Page {
 /// What the tool panel shows beside, which it has a size of its own for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Beside {
-    /// No thread is on screen. The panel has the size that the others start
-    /// from, and resizing it changes that one.
+    /// No thread is on screen. The size the panel has then is no other's
+    /// either.
     #[default]
     Nothing,
     Page(Page),
@@ -84,6 +88,9 @@ impl Beside {
     /// `entry`'s, as [`Self::write`] wrote it.
     fn read(entry: &Value) -> Option<Self> {
         let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        if entry.get(NO_THREAD).and_then(Value::as_bool) == Some(true) {
+            return Some(Self::Nothing);
+        }
         if let Some(page) = text("page") {
             return Page::from_key(&page).map(Self::Page);
         }
@@ -102,8 +109,9 @@ impl Beside {
     fn write(&self, entry: &mut Map<String, Value>) {
         let mut put = |key: &str, value: &str| entry.insert(key.to_owned(), json!(value));
         match self {
-            // Its size is the layout's own.
-            Self::Nothing => {}
+            Self::Nothing => {
+                entry.insert(NO_THREAD.to_owned(), json!(true));
+            }
             Self::Page(page) => {
                 put("page", page.key());
             }
@@ -153,8 +161,8 @@ impl PanelSizes {
             .map_or_else(Size::default, |at| self.0[at].1)
     }
 
-    /// The layouts beside `beside`: `shared`, with the size the panel has
-    /// there.
+    /// The layouts beside `beside`: `shared`, whose panel always has the
+    /// default size, with the size the user gave it there.
     pub fn layouts(&self, shared: PanelLayouts, beside: &Beside) -> PanelLayouts {
         let size = self.get(beside);
         let mut layouts = shared;
@@ -174,21 +182,19 @@ impl PanelSizes {
         let before = self.layouts(*shared, beside);
         let mut after = before;
         change(&mut after);
-        if *beside != Beside::Nothing {
-            let (old, new) = (before.tools, after.tools);
-            let mut size = self.get(beside);
-            if new.width != old.width {
-                size.width = Some(new.width);
-            }
-            if new.height != old.height {
-                size.height = Some(new.height);
-            }
-            if size != self.get(beside) {
-                self.keep(beside.clone(), size);
-            }
-            after.tools.width = shared.tools.width;
-            after.tools.height = shared.tools.height;
+        let (old, new) = (before.tools, after.tools);
+        let mut size = self.get(beside);
+        if new.width != old.width {
+            size.width = Some(new.width);
         }
+        if new.height != old.height {
+            size.height = Some(new.height);
+        }
+        if size != self.get(beside) {
+            self.keep(beside.clone(), size);
+        }
+        after.tools.width = shared.tools.width;
+        after.tools.height = shared.tools.height;
         *shared = after;
     }
 
@@ -220,14 +226,15 @@ impl PanelSizes {
     }
 
     /// Keeps `size` as the one given last, and lets go of those there is no
-    /// room for. There are only a few pages, so they stay.
+    /// room for. There are only a few pages, so they stay, as does the one
+    /// with no thread.
     fn keep(&mut self, beside: Beside, size: Size) {
         let sizes = Arc::make_mut(&mut self.0);
         sizes.retain(|(kept, _)| !kept.is_same(&beside));
         sizes.insert(0, (beside, size));
         let mut threads = 0;
         sizes.retain(|(kept, _)| {
-            let is_thread = !matches!(kept, Beside::Page(_));
+            let is_thread = !matches!(kept, Beside::Page(_) | Beside::Nothing);
             threads += usize::from(is_thread);
             !is_thread || threads <= MAX_THREADS
         });
