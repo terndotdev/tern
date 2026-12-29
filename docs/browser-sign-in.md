@@ -1,6 +1,6 @@
 # CORS, cookies and sign-ins in the browser tab
 
-What tern's browser tab does with CORS, cookies, sign-ins, storage and questions, beside the browsers a person has. The tab uses each system's own web view, WebKit on macOS (`WKWebView`) and Linux (WebKitGTK) and Chromium on Windows (WebView2), so the same page can behave differently. The plan to close the gaps is #1695, and this is its first step (#1696). It changes nothing in the app.
+What tern's browser tab does with CORS, cookies, sign-ins, storage and questions, beside the browsers a person has. The tab uses each system's own web view, WebKit on macOS (`WKWebView`) and Linux (WebKitGTK) and Chromium on Windows (WebView2), so the same page can behave differently. The plan to close the gaps is #1695. Its first step (#1696) measured them, and its third (#1698) is about the [cookies of another site](#cookies-of-another-site).
 
 ## The test site
 
@@ -118,8 +118,8 @@ Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (4 runs), Safar
 | Set and read by another site, open as the page | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
 | That site's, sent with a request to it | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None |
 | That site's, sent with an `<iframe>` of it | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None |
-| Set by another site's answer to a request | ✗ none | ✗ none | ✓ None, Partitioned |
-| Set by another site in an `<iframe>` | ✗ none | ✗ none | ✓ None, Partitioned |
+| Set by another site's answer to a request | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None, Partitioned |
+| Set by another site in an `<iframe>` | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None, Partitioned |
 | **Sign-ins** | | | |
 | By redirect | HTTP: ✓ signed in, with the app's unmarked, Lax back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | HTTP: ✓ signed in, with the app's unmarked, Lax back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back |
 | By redirect, with form POSTs | HTTP: ✗ signed in, but with none of the app's own cookies back<br>HTTPS: ✓ signed in, with the app's None, Partitioned back | HTTP: ✗ signed in, but with none of the app's own cookies back<br>HTTPS: ✓ signed in, with the app's None, Partitioned back | ✓ signed in, with the app's unmarked, None, Partitioned back |
@@ -149,7 +149,7 @@ Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (4 runs), Safar
 | User agent | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 |
 | Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
 
-Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (4 runs), GNOME Web 46.5 (4 runs), Chrome 158.0.8127.88 (4 runs).
+Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (4 runs), GNOME Web 46.5 (4 runs), Chrome 158.0.8127.88 (4 runs). What another site sets in tern is from after #1698 (6 runs). Before it none was kept.
 
 ### Windows
 
@@ -226,15 +226,23 @@ Each difference is the engine's own, or something tern can change with the API n
 | | tern | The system's browser | Chrome |
 | --- | --- | --- | --- |
 | macOS | None is sent, over HTTP or HTTPS | Safari: the same | Sent |
-| Linux | Over HTTPS, sent when the site set them while it was open itself. None that it sets from inside another site's page is kept | GNOME Web: none is sent | Sent, and kept |
+| Linux | Over HTTPS, sent when the site set them while it was open itself. Those it sets from inside another site's page are kept, and sent, while a page that is being developed is open | GNOME Web: none is sent | Sent, and kept |
 | Windows | Sent, and kept | Edge: the same | Sent, and kept |
 
 *Measured.* Chromium sends and keeps those with `SameSite=None; Secure` alone, and Edge also sent `unmarked` ones over HTTPS.
 
 - **macOS:** WebKit's tracking prevention holds them all back, on `localhost` as anywhere ([WebKit](https://webkit.org/tracking-prevention/)). There is no public API for one web view. *Read* in the macOS 27.3 SDK, whose only setting, `WKHTTPCookieStore.setCookiePolicy`, takes all cookies or none and starts with all. The `Info.plist` key `NSCrossWebsiteTrackingUsageDescription` is for a switch in the system's settings, which a Mac [did not show](https://bugs.webkit.org/show_bug.cgi?id=220190) in 2020. Whether one does now is not known.
-- **Linux:** tern leaves both of WebKitGTK's settings as they are: `webkit_cookie_manager_set_accept_policy`, which starts with `NO_THIRD_PARTY`, and `webkit_network_session_set_itp_enabled`, which is off. *Read.* GNOME Web is *supposed* to turn the second on, and `ALWAYS` for the first is *supposed* to keep what another site's page sets.
+	- **In the console:** tern writes one line in a page's own console when WebKit held back the cookies of a frame in it, at most once in a page (`crates/preview-view/src/host/mac/cookies.rs`). It does so only where that is certain: WebKit has a `Secure` cookie for the frame's address that is neither `Lax`, `Strict` nor `Partitioned`, the frame is over HTTPS and of another site, and it has no access to its cookies. The page can read neither the line nor how it came, and nothing in it counts as pressed for that. *Measured* in a trial. WebKit takes a cookie without `SameSite` for `None` and tells an app the same, so the line comes for such a one as well, which Chromium would hold back too.
+	- **What the console does not say:** a cookie that another site sets from inside the page is dropped without a word, since WebKit takes `Set-Cookie` out of the answers it shows an app. So is one held back from a request of a script: whether the request asked for cookies is seen only by changing the page's own `fetch` and `XMLHttpRequest`, which the page could tell. *Measured* in a trial for the first, *read* for the second.
+	- **What works instead:** cookies the server sets as `Partitioned` (below), or an app and an API on one site, such as two ports of `localhost`, or a development server that passes requests on to the API.
+- **Linux:** `webkit_cookie_manager_set_accept_policy` starts with `NO_THIRD_PARTY`, which keeps nothing another site sets from inside a page. `ALWAYS` keeps those with `SameSite=None; Secure` over HTTPS, also from an API over HTTPS in a page of `http://localhost`. *Measured.*
+	- **When tern allows them:** while a tab shows a page of `localhost`, loopback or the private network (`tern_preview::servers::is_local_url`), and not otherwise (`crates/preview-view/src/host/linux/storage.rs`).
+	- **Why not always:** it would let a site that a person never opened follow them through all the others, which GNOME Web and the tab as it was do not. Most of what a tab opens besides a page being developed is the web at large, where nobody looks for a missing cookie.
+	- **What that leaves open:** WebKitGTK has one policy for the whole session, not one for each page. So while a page being developed is open, the pages of other tabs keep such cookies as well. What was kept stays when the policy goes back, and is sent from any page until tern quits. *Measured.*
+	- **After a restart** WebKitGTK sends another site none of the cookies it kept, with either policy, until the site sets them again. Opened itself, the site gets them. *Measured,* and why is not known. Neither policy removes a cookie or a sign-in that is there, *measured* over a restart with each.
+	- **Tracking prevention** (`webkit_network_session_set_itp_enabled`) is off, and tern leaves it so. GNOME Web is *supposed* to turn it on.
 - **Windows:** nothing to change. `PreferredTrackingPreventionLevel` of the profile is at its default, which let them all through here.
-- **`Partitioned` cookies** are the one kind of another site's that comes back in WebKit on macOS, over HTTPS and inside the same page's site alone. A server can set its cookies so. WebKitGTK 2.52 with tern's settings keeps none that is set there. *Measured.*
+- **`Partitioned` cookies** are the one kind of another site's that comes back in WebKit on macOS, over HTTPS and inside the same page's site alone. A server can set its cookies so (`Set-Cookie: session=...; Path=/; Secure; SameSite=None; Partitioned`), and Chromium takes them too. WebKitGTK 2.52 treats them as any other of another site's. *Measured.*
 
 ### `http://localhost`
 
