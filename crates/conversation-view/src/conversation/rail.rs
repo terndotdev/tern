@@ -3,18 +3,19 @@
 //! can follow its visible rows in the same frame, including during a resize,
 //! without moving the list or asking for another layout.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, StyledExt as _, v_flex};
 use gpui_kit::*;
-use tern_conversation::Author;
 use tern_conversation::message_context::{answer_text, display_text};
-use tern_conversation::user_message;
+use tern_conversation::{Author, markdown, user_message};
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
+use tern_protocol::context_links::without_cut_link;
 use tern_protocol::thread::ThreadQuestion;
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
@@ -24,6 +25,9 @@ use crate::rows::GUTTER;
 use crate::text::{t, text};
 
 use super::{Conversation, Host, Row};
+use gesture::Gesture;
+
+pub(super) mod gesture;
 
 const STRIP: Pixels = px(28.);
 const MARK_INSET: Pixels = px(2.);
@@ -42,6 +46,15 @@ const BUTTON: Pixels = px(24.);
 const ARROW_WIDTH: Rems = rems(1.25);
 const CARD_WIDTH: Pixels = px(320.);
 const GROUP: &str = "message-rail";
+/// How near to the first loaded question a gesture asks for the page before
+/// it, in questions, so that it lands by the time the gesture is there.
+const AHEAD: usize = 10;
+/// How long the pointer is on the marks before the card shows. One on its way
+/// from the sidebar to the conversation is over them for less.
+pub(super) const REST: Duration = Duration::from_millis(300);
+/// How long the card stays once the pointer has left it and the marks, which
+/// one on its way from one to the other can do.
+pub(super) const GRACE: Duration = Duration::from_millis(150);
 
 #[derive(Default)]
 pub(super) struct Rail {
@@ -53,11 +66,23 @@ pub(super) struct Rail {
     /// The rows of those loaded, the last of `ids`.
     rows: Vec<usize>,
     hover: Option<Hover>,
+    /// Whether the card shows for `hover`: the pointer has been on the marks
+    /// for [`REST`], or a step came before that. It lasts until the pointer
+    /// has left both the marks and the card.
+    rested: bool,
+    resting: Option<Task<()>>,
+    /// Where the pointer was when it was last on the marks or the card. While
+    /// it has not moved since, a card that got lower under it is not left.
+    over: Option<Point<Pixels>>,
+    leaving: Option<Leaving>,
+    /// Where the card was drawn last, in the window.
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
     selection: Option<Selection>,
     /// The question to go to once the pages up to it are loaded, and
     /// [`ScrollerState::scrolls`] when it was picked: a scroll since then
     /// calls it off.
     wanted: Option<(SharedString, usize)>,
+    gesture: Gesture,
     motion: Motion,
 }
 
@@ -66,6 +91,14 @@ pub(super) struct Rail {
 struct Selection {
     id: SharedString,
     top: Option<ListOffset>,
+}
+
+/// The pointer on neither the marks nor the card, which still shows.
+struct Leaving {
+    since: Instant,
+    /// How far from the card it was then.
+    away: f32,
+    _look_again: Task<()>,
 }
 
 struct Hover {
@@ -77,9 +110,56 @@ struct Hover {
 
 impl Rail {
     pub(super) fn dismiss(&mut self) {
-        self.hover = None;
+        self.leave();
         self.selection = None;
         self.motion = Motion::default();
+    }
+
+    /// Forgets the pointer, which is on neither the marks nor the card.
+    fn leave(&mut self) {
+        self.hover = None;
+        self.rested = false;
+        self.resting = None;
+        self.over = None;
+        self.leaving = None;
+    }
+
+    /// Follows the pointer as the rail is drawn. Once it has left the marks
+    /// and the card, the card goes after [`GRACE`], unless it is back by then
+    /// or has come nearer to the card.
+    fn follow<V: Host>(&mut self, pointer: Point<Pixels>, on_marks: bool, cx: &Context<V>) {
+        let card = self.card.take();
+        let shows = self.hover.is_some() && self.rested;
+        let on_card = shows
+            && (card.is_some_and(|card| card.contains(&pointer)) || self.over == Some(pointer));
+        if on_marks || on_card {
+            self.over = Some(pointer);
+            self.leaving = None;
+            return;
+        }
+        let Some(card) = card.filter(|_| shows) else {
+            self.leave();
+            return;
+        };
+        let now = cx.background_executor().now();
+        let away = distance(card, pointer);
+        if let Some(leaving) = &self.leaving {
+            if now.duration_since(leaving.since) < GRACE {
+                return;
+            }
+            if away >= leaving.away {
+                self.leave();
+                return;
+            }
+        }
+        self.leaving = Some(Leaving {
+            since: now,
+            away,
+            _look_again: cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(GRACE).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            }),
+        });
     }
 
     /// Calls off going to a question that is not loaded.
@@ -204,7 +284,31 @@ impl Rail {
         self.up_to(first).saturating_sub(1)..self.up_to(last)
     }
 
-    fn step(&mut self, lines: f32, state: &ScrollerState) -> Option<(usize, usize)> {
+    /// How many questions a turn of the wheel goes on by, back when negative.
+    fn notch(&mut self, lines: f32) -> isize {
+        let Some(h) = &mut self.hover else {
+            return 0;
+        };
+        // One notch can report several lines. Accumulate fractional lines
+        // in units of one question.
+        h.remainder = if lines.abs() >= 1. {
+            -lines.signum()
+        } else {
+            h.remainder - lines
+        };
+        let steps = h.remainder as isize;
+        h.remainder -= steps as f32;
+        steps
+    }
+
+    /// Moves the preview `steps` questions on from the reader's, back to
+    /// `first` at most. Returns the reader's and the one it came to.
+    fn step(
+        &mut self,
+        steps: isize,
+        first: usize,
+        state: &ScrollerState,
+    ) -> Option<(usize, usize)> {
         // Ignore the sliver of the preceding row left by a prepend. At
         // the bottom reading_row reports the last row, but we want the
         // question at the top even when several fit on the last screen.
@@ -216,22 +320,12 @@ impl Rail {
             top.item_ix
         };
         let current = self.current(self.up_to(reading).saturating_sub(1));
-        let h = self.hover.as_mut()?;
-        // One notch can report several lines. Accumulate fractional lines
-        // in units of one question.
-        h.remainder = if lines.abs() >= 1. {
-            -lines.signum()
-        } else {
-            h.remainder - lines
-        };
-        let steps = h.remainder as isize;
-        if steps == 0 {
-            return None;
-        }
-        h.remainder -= steps as f32;
+        let h = self.hover.as_mut().filter(|_| steps != 0)?;
         let next = current.saturating_add_signed(steps).min(self.ids.len() - 1);
+        let next = next.max(first.min(current));
         h.id = self.ids[next].clone();
         h.stepped = true;
+        self.rested = true;
         Some((current, next))
     }
 }
@@ -318,6 +412,13 @@ impl Layout {
         let top = (y - h / 2.).clamp(px(3.), height - h - px(3.));
         Bounds::new(point(self.left + self.width, top), size(CARD_WIDTH, h))
     }
+}
+
+/// How far a point is from the nearest side of `bounds` around it.
+fn distance(bounds: Bounds<Pixels>, point: Point<Pixels>) -> f32 {
+    let x = (bounds.left() - point.x).max(point.x - bounds.right());
+    let y = (bounds.top() - point.y).max(point.y - bounds.bottom());
+    f32::from(x.max(px(0.))).hypot(f32::from(y.max(px(0.))))
 }
 
 /// Interpolate from the lengths on screen, even if the pointer crosses
@@ -425,13 +526,11 @@ pub fn overlay<V: Host>(
             let lit = rail.visible(top.item_ix..state.item_count(), viewport, |i| {
                 state.item_bounds(i)
             });
-            let pointer = window.mouse_position() - area.origin;
-            if let Some(h) = &rail.hover
-                && !layout.strip().contains(&pointer)
-                && !layout.card(h.y, area.size.height).contains(&pointer)
-            {
-                rail.hover = None;
-            }
+            let pointer = window.mouse_position();
+            let on_marks = layout.strip().contains(&(pointer - area.origin));
+            rail.follow(pointer, on_marks, cx);
+            let card = rail.hover.as_ref().filter(|_| rail.rested);
+            let card = card.map(|h| layout.card(h.y, area.size.height));
             // The card stays under the pointer. The mark follows its question,
             // even after a prepend changes the groups under that pointer.
             let center = rail
@@ -447,9 +546,8 @@ pub fn overlay<V: Host>(
                 rail.motion.follow(center, layout.marks, Instant::now());
             }
             let buttons = controls(&conversation.rail, area, layout, lit, rem, cx);
-            let mut body = div().size_full().child(buttons);
-            if let Some(h) = &conversation.rail.hover {
-                let card = layout.card(h.y, area.size.height);
+            let mut body = div().size_full().child(hear_gestures(cx)).child(buttons);
+            if let Some((h, card)) = conversation.rail.hover.as_ref().zip(card) {
                 body = body.child(preview(conversation, h, card, cx));
             }
             body
@@ -515,6 +613,7 @@ fn controls<V: Host>(
                 && rail.ids.len() == count
                 && rail.point_at(layout, event.position.y - area.top())
             {
+                rest(view, cx);
                 cx.notify();
             }
         }))
@@ -566,21 +665,66 @@ fn controls<V: Host>(
         ))
 }
 
+/// Has the card show once the pointer has been on the marks for [`REST`].
+fn rest<V: Host>(view: &mut V, cx: &mut Context<V>) {
+    let rail = &mut view.conversation_mut().rail;
+    if rail.rested || rail.resting.is_some() {
+        return;
+    }
+    rail.resting = Some(cx.spawn(async move |view, cx| {
+        cx.background_executor().timer(REST).await;
+        let _ = view.update(cx, |view, cx| {
+            view.conversation_mut().rail.rested = true;
+            cx.notify();
+        });
+    }));
+}
+
+/// Has the rail follow the trackpad wherever the pointer is. A gesture can go
+/// on over the rail that began elsewhere, and the other way around.
+fn hear_gestures<V: Host>(cx: &Context<V>) -> impl IntoElement + use<V> {
+    let view = cx.weak_entity();
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                let Some(distance) = gesture::distance(event).filter(|_| phase.capture()) else {
+                    return;
+                };
+                let now = cx.background_executor().now();
+                let over = view.update(cx, |view, _| {
+                    let gesture = &mut view.conversation_mut().rail.gesture;
+                    gesture.hear(distance, event.touch_phase, now)
+                });
+                if over.unwrap_or(false) {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut Context<V>) {
     cx.stop_propagation();
     let c = view.conversation_mut();
-    let lines = match event.delta {
-        // A trackpad scrolls as it does over the text, whatever scrolls in
-        // the rows behind the card.
-        ScrollDelta::Pixels(delta) => {
+    let now = cx.background_executor().now();
+    let gesture = gesture::distance(event)
+        .and_then(|distance| c.rail.gesture.step(distance, event.touch_phase, now));
+    let steps = match (gesture, event.delta) {
+        (Some(steps), _) => return glide(view, steps, cx),
+        (None, ScrollDelta::Lines(lines)) => c.rail.notch(lines.y),
+        // It scrolls as it does over the text, whatever scrolls in the rows
+        // behind the card.
+        (None, ScrollDelta::Pixels(delta)) => {
             c.scroller
                 .update(cx, |state, cx| state.scroll_by(-delta.y, cx));
             cx.notify();
             return;
         }
-        ScrollDelta::Lines(lines) => lines.y,
     };
-    let Some((current, index)) = c.rail.step(lines, c.scroller.read(cx)) else {
+    let Some((current, index)) = c.rail.step(steps, 0, c.scroller.read(cx)) else {
         return;
     };
     // At either boundary leave the reader's place in a long answer intact.
@@ -590,6 +734,29 @@ fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut C
     // The rail consumes the wheel before it reaches the list. Fetch at
     // the boundary, keeping the same question until the next wheel step.
     if index == 0 && view.conversation().older_to_come() {
+        super::load_older(view, cx);
+    }
+    cx.notify();
+}
+
+/// Goes `steps` questions on with a gesture. The card never goes without the
+/// conversation: where no more are loaded, both wait for the next page, as a
+/// scroll of the text does.
+fn glide<V: Host>(view: &mut V, steps: isize, cx: &mut Context<V>) {
+    if steps == 0 {
+        return;
+    }
+    let c = view.conversation_mut();
+    // It goes from where the reader is, not on to a question picked before.
+    c.stay_here(cx);
+    let first = c.rail.not_loaded();
+    let Some((current, index)) = c.rail.step(steps, first, c.scroller.read(cx)) else {
+        return;
+    };
+    if current != index {
+        go(view, index, cx);
+    }
+    if steps < 0 && index < first + AHEAD && view.conversation().older_to_come() {
         super::load_older(view, cx);
     }
     cx.notify();
@@ -644,6 +811,24 @@ pub(super) fn go_on<V: Host>(view: &mut V, cx: &mut Context<V>) {
     }
 }
 
+/// How much of an answer its card reads, in characters: what the server sends
+/// of one that is not loaded (`reads/questions.rs` in `tern-server-projection`),
+/// so the card says the same once it is.
+const ANSWER_CHARS: usize = 200;
+
+/// The start of an answer or a plan as it reads. `None` while it shows no
+/// text.
+fn answer_excerpt(text: &str) -> Option<SharedString> {
+    let text = text.trim_start();
+    let last = text.char_indices().nth(ANSWER_CHARS - 1);
+    let start = match last {
+        Some((at, last)) => without_cut_link(&text[..at + last.len_utf8()]),
+        None => text,
+    };
+    let reads = markdown::excerpt(&answer_text(start), last.is_some());
+    (!reads.is_empty()).then(|| excerpt(&reads))
+}
+
 /// Shape only a short prefix, including when an answer spans many screens.
 fn excerpt(text: &str) -> SharedString {
     text.trim_start()
@@ -665,12 +850,9 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
         let loaded = (question + 1 == c.rail.not_loaded()).then(|| answer(&c.rows[..next]));
         return (
             older_question(asked, question, c.locale),
-            loaded.flatten().or_else(|| {
-                asked
-                    .answer
-                    .as_deref()
-                    .map(|text| excerpt(&answer_text(text)))
-            }),
+            loaded
+                .flatten()
+                .or_else(|| asked.answer.as_deref().and_then(answer_excerpt)),
         );
     };
     let Row::Message {
@@ -697,11 +879,12 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
 /// reveal earlier assistant notes. Keep showing the start of the final answer
 /// in either state.
 fn answer(rows: &[Row]) -> Option<SharedString> {
-    rows.iter().rev().find_map(|row| match row {
-        Row::Message { text, .. } if !text.trim().is_empty() => Some(excerpt(text)),
-        Row::Plan { markdown, .. } => Some(excerpt(markdown)),
+    let text = rows.iter().rev().find_map(|row| match row {
+        Row::Message { text, .. } if !text.trim().is_empty() => Some(text),
+        Row::Plan { markdown, .. } => Some(markdown),
         _ => None,
-    })
+    })?;
+    answer_excerpt(text)
 }
 
 /// The start of a question that is not loaded, as its row will show it.
@@ -742,6 +925,7 @@ fn preview<V: Host>(
     let theme = cx.theme();
     let id = hover.id.clone();
     let (question, answer) = texts(c, c.rail.by_id[&id]);
+    let drawn = c.rail.card.clone();
     v_flex()
         .id("preview-space")
         .absolute()
@@ -753,14 +937,26 @@ fn preview<V: Host>(
         // Only the card itself takes clicks. The transparent room above
         // and below a short answer still belongs to the conversation.
         .on_mouse_move(cx.listener(|view, _: &MouseMoveEvent, _, cx| {
-            if view.conversation_mut().rail.hover.take().is_some() {
+            if view.conversation().rail.leaving.is_none() {
                 cx.notify();
             }
         }))
+        // The card can get lower under the pointer from one question to the
+        // next. What goes on there without a move is still the rail's.
+        .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
+            if view.conversation().rail.over == Some(event.position) {
+                scroll(view, event, window, cx);
+            }
+        }))
         .child(
+            // What hides its overflow has its border left out of where it
+            // takes the pointer. The card is one element further in, so that
+            // its border is part of it.
             v_flex()
                 .id("question-preview")
                 .debug_selector(|| format!("preview-{id}"))
+                .relative()
+                .min_h_0()
                 .cursor_pointer()
                 .occlude()
                 .on_hover(cx.listener(|_, over: &bool, _, cx| {
@@ -770,26 +966,38 @@ fn preview<V: Host>(
                 }))
                 .on_scroll(cx.listener(scroll))
                 .on_click(cx.listener(move |view, _, _, cx| jump(view, &id, cx)))
-                .overflow_hidden()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
-                .text_sm()
-                .line_height(px(20.))
-                .text_color(theme.popover_foreground)
-                .px_3()
-                .py_2()
-                .gap_1()
-                .child(div().truncate().font_medium().child(question))
-                .children(answer.map(|a| {
-                    div()
-                        .line_clamp(3)
-                        .text_ellipsis()
-                        .text_color(theme.muted_foreground)
-                        .child(a)
-                })),
+                .child(
+                    canvas(
+                        move |bounds, _, _| drawn.set(Some(bounds)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    v_flex()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.popover)
+                        .shadow_md()
+                        .text_sm()
+                        .line_height(px(20.))
+                        .text_color(theme.popover_foreground)
+                        .px_3()
+                        .py_2()
+                        .gap_1()
+                        .child(div().truncate().font_medium().child(question))
+                        .children(answer.map(|a| {
+                            div()
+                                .line_clamp(3)
+                                .text_ellipsis()
+                                .text_color(theme.muted_foreground)
+                                .child(a)
+                        })),
+                ),
         )
 }
 

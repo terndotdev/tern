@@ -13,12 +13,16 @@ use tern_protocol::ids::{MessageId, ScheduledTaskId, ThreadId, TurnItemId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
 use tern_ui::scroller::Scroller;
 
+use super::rail::{GRACE, REST};
 use super::{Conversation, Given, Host, finding, older_page, toggle_step};
 use crate::find::Find;
 use crate::images::{ImageHost, Items, SentImages};
 use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::{chip_text, user_messages};
+
+mod gestures;
+mod pointing;
 
 /// A view that holds a conversation, draws just its rail, and keeps what it
 /// asked of the server.
@@ -390,8 +394,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
     view.update(cx, super::load_older);
     cx.run_until_parked();
     let middle = point(px(76.), px(200.));
-    cx.simulate_mouse_move(middle, None, Default::default());
-    cx.run_until_parked();
+    rest_on(middle, cx);
     assert!(cx.debug_bounds("preview-q7").is_some());
     older(
         &view,
@@ -408,6 +411,59 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
         assert_eq!(top, 3);
         assert_eq!(c.rows[top].id().as_ref(), "q7");
     });
+}
+
+#[gpui_kit::test]
+fn a_pointer_that_only_passes_over_the_marks_brings_up_no_card(cx: &mut TestAppContext) {
+    let (view, cx) = rail_and_rows(12, cx);
+    let to = |position, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.executor().advance_clock(REST / 3);
+        cx.run_until_parked();
+    };
+    let marks = marks(cx);
+    let (mark, other) = (marks[5].center(), marks[7].center());
+    let text = point(px(200.), mark.y);
+    // From the sidebar to the conversation, and a click where the card would be.
+    for _ in 0..2 {
+        to(mark, cx);
+        to(point(mark.x + px(8.), mark.y), cx);
+        to(text, cx);
+        cx.executor().advance_clock(REST);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("preview-q5").is_none());
+    }
+    cx.simulate_click(text, Default::default());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.clicked.len()), 1);
+
+    // The time counts from the first mark, and then each one shows at once.
+    for (position, shows) in [(mark, false), (other, false), (mark, true)] {
+        to(position, cx);
+        assert_eq!(cx.debug_bounds("preview-q5").is_some(), shows);
+    }
+    cx.simulate_mouse_move(other, None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    // Onto the card and off it, it starts over.
+    to(point(px(200.), other.y), cx);
+    assert!(cx.debug_bounds("preview-q7").is_some());
+    to(point(px(600.), other.y), cx);
+    cx.executor().advance_clock(GRACE);
+    cx.run_until_parked();
+    to(other, cx);
+    assert!(cx.debug_bounds("preview-q7").is_none());
+    // A click needs no card, and a notch brings it up at once.
+    cx.simulate_click(other, Default::default());
+    cx.run_until_parked();
+    assert_eq!(reading(&view, cx), ("q7".into(), px(0.)));
+    cx.simulate_event(ScrollEvent {
+        position: other,
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("preview-q6").is_some());
 }
 
 #[gpui_kit::test]
@@ -461,8 +517,7 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     });
     cx.run_until_parked();
     let position = point(px(76.), px(29.));
-    cx.simulate_mouse_move(position, None, Default::default());
-    cx.run_until_parked();
+    rest_on(position, cx);
     assert!(cx.debug_bounds("preview-q0").is_some());
     let top = |cx: &mut VisualTestContext| {
         view.read_with(cx, |v, cx| {
@@ -671,6 +726,13 @@ fn reading(view: &Entity<View>, cx: &mut VisualTestContext) -> (String, Pixels) 
     })
 }
 
+/// Points at the marks until the card shows.
+fn rest_on(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.executor().advance_clock(REST);
+    cx.run_until_parked();
+}
+
 fn click_mark(mark: usize, cx: &mut VisualTestContext) {
     let position = marks(cx)[mark].center();
     cx.simulate_mouse_move(position, None, Default::default());
@@ -693,40 +755,6 @@ fn marks(cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
         marks.dedup();
         marks
     })
-}
-
-#[gpui_kit::test]
-fn a_trackpad_over_the_rail_and_its_card_moves_the_body_by_the_gesture(cx: &mut TestAppContext) {
-    let (view, cx) = rail_and_rows(40, cx);
-    let reading = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |v, cx| {
-            let top = v.conversation.scroller.read(cx).logical_scroll_top();
-            px(900.) * top.item_ix as f32 + top.offset_in_item
-        })
-    };
-    let (rail, card) = (point(px(76.), px(250.)), point(px(200.), px(250.)));
-    for position in [rail, card] {
-        view.update(cx, |v, cx| {
-            let scroller = &v.conversation.scroller;
-            scroller.update(cx, |s, cx| s.scroll_to_item(20, cx));
-            cx.notify();
-        });
-        for position in [rail, position] {
-            cx.simulate_mouse_move(position, None, Default::default());
-            cx.run_until_parked();
-        }
-        let before = reading(cx);
-        // A flick up with its momentum, and part of the way back down.
-        for delta in [2., 24., 180., 420., 310., 90., 11.5, -700., -37.5] {
-            cx.simulate_event(ScrollEvent {
-                position,
-                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-        }
-        assert_eq!(before - reading(cx), px(300.), "from {position:?}");
-    }
 }
 
 #[gpui_kit::test]
@@ -783,8 +811,7 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
         assert_eq!(view.read_with(cx, |v, _| v.clicked.len()), 4);
 
         let mark = resting[5].center();
-        cx.simulate_mouse_move(mark, None, Default::default());
-        cx.run_until_parked();
+        rest_on(mark, cx);
         assert!(cx.debug_bounds("preview-q5").is_some());
     }
     // A pane beside the conversation has the rail only beside a wide margin.
@@ -855,7 +882,7 @@ fn work_whose_question_is_not_loaded_lights_the_mark_of_that_question(cx: &mut T
 fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppContext) {
     let (view, cx) = whole_rail(6, 6, cx);
     let long = "A long question. ".repeat(40);
-    let automation = "[Triggered by schedule task: Daily]\n\nCheck the build";
+    let automation = "[Triggered by schedule task: Daily]\n\nCheck the **build**";
     let scheduled = "scheduled-task-message:task:1:scheduled";
     let link = "See [notes](tern-context://v1/file/f1) first";
     let file = |id: &str, kind: &str, name: &str| json!({ "id": id, "type": kind, "name": name });
@@ -867,25 +894,46 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     let images = json!([file("1", "image", "a.png"), file("2", "image", "b.png")]);
     let asks = [
         (long.as_str(), "q0", json!([]), long.trim_end()),
-        (automation, scheduled, json!([]), "Check the build"),
+        (automation, scheduled, json!([]), "Check the **build**"),
         (link, "q2", json!([]), "See notes first"),
         (" ", "q3", files, "Attached b.txt, c.txt"),
         ("", "q4", images, "a.png"),
     ];
+    // The server cuts them inside the bold text and the address.
+    let claim = "A bold claim. ".repeat(20);
+    let address = "a/".repeat(100);
+    let answers = [
+        (
+            "**Look** at [notes](tern-context://v1/file/f1)".to_owned(),
+            "Look at notes",
+        ),
+        (format!("**{claim}** It ends."), claim.trim_end()),
+        (
+            format!("[The docs](https://example.com/{address}) say so."),
+            "The docs",
+        ),
+        ("## Plan\n\n- **One**\n- `two`".to_owned(), "Plan One two"),
+        ("Run `cargo test`.".to_owned(), "Run cargo test."),
+    ];
     let mut list = Vec::new();
     let mut rows = Vec::new();
     for (n, (text, message, attachments, _)) in asks.iter().enumerate() {
+        let answer = &answers[n].0;
         let mut question = listed(n);
         question["text"] = json!(text);
         question["messageId"] = json!(message);
         question["attachments"] = attachments.clone();
-        question["answer"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        question["answer"] = json!(answer.chars().take(200).collect::<String>());
         list.push(question);
         let mut turn = turn(n);
         turn[0]["item"]["text"] = json!(text);
         turn[0]["item"]["messageId"] = json!(message);
         turn[0]["item"]["attachments"] = attachments.clone();
-        turn[1]["item"]["text"] = json!("**Look** at [notes](tern-context://v1/file/f1)");
+        turn[1]["item"]["text"] = json!(answer);
+        if answer.starts_with("## Plan") {
+            turn[1]["item"]["type"] = json!("proposed_plan");
+            turn[1]["item"]["markdown"] = json!(answer);
+        }
         rows.extend(turn);
     }
     // The server had no room for the text of the last.
@@ -900,17 +948,17 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     };
     receive_with(&view, turns(6..8), Some(list), Some("c1"), cx);
     let before = cards(cx);
-    for ((_, _, _, shown), (question, answer)) in asks.iter().zip(&before) {
-        assert_eq!(
-            question.as_ref(),
-            shown.chars().take(160).collect::<String>()
-        );
-        assert_eq!(answer.as_deref(), Some("**Look** at notes"));
+    let start = |text: &str| text.chars().take(160).collect::<String>();
+    for (n, (question, answer)) in before[..5].iter().enumerate() {
+        assert_eq!(question.as_ref(), start(asks[n].3));
+        assert_eq!(answer.as_deref(), Some(&*start(answers[n].1)));
     }
     assert_eq!(before[5], ("Earlier question 6".into(), None));
 
     view.update(cx, super::load_older);
     older(&view, "c1", Ok((rows, None)), cx);
+    // A finished turn folds its plan away.
+    view.update(cx, |view, cx| super::toggle_turn(view, "run-3", cx));
     let after = cards(cx);
     assert_eq!(after[..5], before[..5]);
     assert_eq!(after[5].0.as_ref(), "Question 5");

@@ -9,6 +9,10 @@ use markdown::{ParseOptions, to_mdast};
 use tern_core::label_text::composed;
 use tern_protocol::thread_links;
 
+mod excerpt;
+
+pub use excerpt::excerpt;
+
 /// Inline thread links in a user message. The rest of that message stays
 /// literal text, including URLs in code and links to other schemes.
 pub(crate) fn thread_links(source: &str) -> Vec<ThreadReference> {
