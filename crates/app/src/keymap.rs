@@ -177,6 +177,17 @@ pub static SHORTCUTS: &[Shortcut] = &[
         file_panel::SaveFile,
         |locale l| tern_conversation_view::text::text(l).menu_save_changes
     ),
+    // Beside a browser tab's own key for the same (`tern_preview_view`), and
+    // only in the file too: elsewhere the key stays free, and in a terminal
+    // it is the shell's.
+    shortcut!(
+        General,
+        "file.refresh",
+        Some(primary_key!("r")),
+        Some(file_panel::CONTEXT),
+        file_panel::RefreshFile,
+        |locale l| tern_conversation_view::text::text(l).menu_refresh_file
+    ),
     shortcut!(
         General,
         "notifications.toggle",
@@ -980,6 +991,37 @@ mod tests {
                 assert!(in_terminal.is_none());
             } else {
                 assert!(in_terminal.unwrap().as_any().is::<CloseTerminal>());
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn refresh_is_bound_only_in_a_file(cx: &mut TestAppContext) {
+        use gpui_kit::KeyContext;
+        use tern_conversation_view::file_panel::{self, RefreshFile};
+
+        cx.update(|cx| {
+            apply(cx);
+            let key = Keystroke::parse(primary_key!("r")).unwrap();
+            let bound = |context: &str| {
+                let stack = [crate::workspace::CONTEXT, context]
+                    .map(|context| KeyContext::parse(context).unwrap());
+                let (bindings, _) = cx
+                    .key_bindings()
+                    .borrow()
+                    .bindings_for_input(std::slice::from_ref(&key), &stack);
+                bindings.first().map(|binding| binding.action().name())
+            };
+            let refresh = Some(gpui_kit::Action::name(&RefreshFile));
+            assert_eq!(bound(file_panel::CONTEXT), refresh);
+            // A terminal's shell searches its history with Ctrl-R, and a
+            // browser tab reloads its page with the key itself.
+            for other in [
+                tern_terminal_view::CONTEXT,
+                tern_preview_view::panel::CONTEXT,
+                tern_panel_view::tabs::CONTEXT,
+            ] {
+                assert_eq!(bound(other), None, "{other}");
             }
         });
     }

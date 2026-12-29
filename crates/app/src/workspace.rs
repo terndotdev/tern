@@ -107,6 +107,7 @@ mod docker;
 mod docks;
 mod events;
 mod failures;
+mod file_refresh;
 mod file_saves;
 mod files;
 mod find;
@@ -1957,6 +1958,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &file_panel::ReloadFile, window, cx| {
                 this.reload_file(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &file_panel::RefreshFile, window, cx| {
+                    this.refresh_file(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.open_palette(window, cx)

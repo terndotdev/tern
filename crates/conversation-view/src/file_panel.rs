@@ -15,9 +15,9 @@ use tern_conversation::file_preview::{self, Preview, Unavailable};
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation::html_images;
 use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
-use tern_core::RpcError;
 use tern_core::label_text::composed;
 use tern_core::paths;
+use tern_core::{RpcError, Unique};
 use tern_l10n::by_platform;
 use tern_ui::code_block;
 use tern_ui::copy_feedback::CopyButton;
@@ -57,6 +57,9 @@ gpui_kit::actions!(
         OverwriteFile,
         /// Shows the file as it is on disk now, letting the edits go.
         ReloadFile,
+        /// Reads the file again, as a browser tab's refresh loads its page
+        /// again, and keeps the edits not saved.
+        RefreshFile,
     ]
 );
 
@@ -114,6 +117,16 @@ pub enum Origin {
     ThisComputer,
 }
 
+/// A refresh of a file, from the press until what it read shows.
+#[derive(Debug, Clone, Copy)]
+struct Refresh {
+    /// The one all the panels of the file share.
+    id: Unique,
+    /// It was asked for again meanwhile. The read on its way may be from
+    /// before the change the user is after, so another one follows it.
+    again: bool,
+}
+
 /// What a file panel shows: the file as the server read it, and the line the
 /// link pointed at.
 pub struct FilePanel {
@@ -150,6 +163,10 @@ pub struct FilePanel {
     /// Where the file was read, or none for one that a message carries,
     /// which never changes.
     origin: Option<Origin>,
+    /// The refresh under way.
+    refresh: Option<Refresh>,
+    /// Why the last refresh could not read the file, until one does.
+    refresh_failure: Option<String>,
     /// The markdown last shown rendered, as it was and as the text view
     /// reads it in the dark theme or not, so it is not prepared again for
     /// every frame.
@@ -181,6 +198,8 @@ impl FilePanel {
             save_failure: None,
             changed_on_disk: false,
             origin: None,
+            refresh: None,
+            refresh_failure: None,
             prepared: None,
             _changes: None,
         }
@@ -248,6 +267,7 @@ impl FilePanel {
         self.shared = newer.shared.clone();
         self.preview = newer.preview;
         self.picture.clone_from(&newer.picture);
+        self.refresh_failure = None;
         self.leave_editor();
     }
 
@@ -256,6 +276,42 @@ impl FilePanel {
     fn leave_editor(&mut self) {
         self.editor = None;
         self._changes = None;
+    }
+
+    /// Starts the refresh `id`, which reads the file again.
+    pub fn start_refresh(&mut self, id: Unique) {
+        self.refresh = Some(Refresh { id, again: false });
+    }
+
+    /// The refresh under way.
+    pub fn refreshing(&self) -> Option<Unique> {
+        self.refresh.map(|refresh| refresh.id)
+    }
+
+    /// Has the file read once more after the read under way.
+    pub fn refresh_again(&mut self) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.again = true;
+        }
+    }
+
+    /// Whether the file is to be read once more, and no more after that.
+    pub fn take_refresh_again(&mut self) -> bool {
+        self.refresh
+            .as_mut()
+            .is_some_and(|refresh| std::mem::take(&mut refresh.again))
+    }
+
+    /// Ends the refresh, with why it could not read the file when it could
+    /// not.
+    pub fn end_refresh(&mut self, failure: Option<String>) {
+        self.refresh = None;
+        self.refresh_failure = failure;
+    }
+
+    /// Says no more why the last refresh could not read the file.
+    pub fn forget_refresh_failure(&mut self) {
+        self.refresh_failure = None;
     }
 
     /// Shows `text`, the file as it is now, where the panel is: scrolled to
@@ -271,6 +327,7 @@ impl FilePanel {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.refresh_failure = None;
         self.truncated = truncated;
         self.preview = file_preview::preview(&self.path, text.len(), truncated);
         let picture = (self.preview == Preview::Picture).then(|| SvgSource::new(&text));
@@ -509,10 +566,9 @@ impl FilePanel {
     }
 
     /// The file's pieces, for a surface that lays them out itself: what
-    /// goes at the end of its header, the line on why a picture cannot
-    /// show, and the file. The actions go through `focus`, which the caller
-    /// tracks on an element it draws with them, below the one that handles
-    /// them.
+    /// goes at the end of its header, the lines under it on what went wrong,
+    /// and the file. The actions go through `focus`, which the caller tracks
+    /// on an element it draws with them, below the one that handles them.
     pub fn render_parts(
         &mut self,
         mut file_menu: FileMenu,
@@ -547,6 +603,18 @@ impl FilePanel {
         };
         let picture = self.showing_picture && self.picture.is_some() && unavailable.is_none();
         let editor = self.editor(window, cx);
+        let refresh = self.origin.is_some().then(|| {
+            let reading = self.refresh.is_some();
+            let tooltip = if reading {
+                t.refreshing_file
+            } else {
+                t.refresh_file
+            };
+            let icon = Icon::new(IconName::RotateCw);
+            file_action("file-refresh", icon, tooltip, RefreshFile, focus)
+                .loading(reading)
+                .into_any_element()
+        });
         let toggle = if self.markdown {
             let (icon, tooltip) = if self.showing_markdown {
                 ("icons/code-xml.svg", t.show_markdown_source)
@@ -666,6 +734,16 @@ impl FilePanel {
             )),
             (None, None) => None,
         };
+        let not_refreshed = self.refresh_failure.as_ref().map(|why| {
+            let line = (t.could_not_refresh_file)(&self.name(), why);
+            div()
+                .debug_selector(|| "file-refresh-failure".into())
+                .child(notice_line(line, cx.theme().danger))
+                .into_any_element()
+        });
+        let lines: Vec<AnyElement> = notice.into_iter().chain(not_refreshed).collect();
+        let notice =
+            (!lines.is_empty()).then(|| v_flex().flex_none().children(lines).into_any_element());
         let body = if picture {
             match drawn {
                 Some(Ok(drawn)) => picture_view(drawn),
@@ -708,6 +786,7 @@ impl FilePanel {
         FileParts {
             actions: size
                 .into_iter()
+                .chain(refresh)
                 .chain(open_in)
                 .chain(browser_tab)
                 .chain(toggle)
@@ -919,8 +998,9 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
 
 /// A file panel's pieces: see [`FilePanel::render_parts`].
 pub struct FileParts {
-    /// The picture's size and the switch between it and its code.
+    /// The picture's size, then the buttons for the file.
     pub actions: Vec<AnyElement>,
+    /// The lines on what went wrong.
     pub notice: Option<AnyElement>,
     pub body: AnyElement,
 }

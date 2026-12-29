@@ -93,6 +93,14 @@ pub struct Text {
     pub changed_on_disk: fn(&str) -> String,
     pub overwrite_file: &'static str,
     pub reload_file: &'static str,
+    /// The button that reads the file again, and while it does.
+    pub refresh_file: &'static str,
+    pub refreshing_file: &'static str,
+    /// The shortcut that does the same.
+    pub menu_refresh_file: &'static str,
+    /// The file could not be read again, with its name and why.
+    pub could_not_refresh_file: fn(&str, &str) -> String,
+    pub refresh_server_away: &'static str,
     /// Opening the file in an editor on the server's machine, as upstream's
     /// `OpenInPicker`, with the editor's name.
     pub open_in_editor: fn(&str) -> String,
@@ -394,6 +402,13 @@ pub static EN: Text = Text {
     },
     overwrite_file: "Overwrite",
     reload_file: "Reload",
+    refresh_file: "Refresh",
+    refreshing_file: "Refreshing…",
+    menu_refresh_file: "Refresh File",
+    could_not_refresh_file: |name, reason| {
+        format!("{name} couldn't be refreshed and shows its earlier contents. {reason}")
+    },
+    refresh_server_away: "The server isn't responding. Check the connection and try again.",
     open_in_editor: |editor| format!("Open in {editor}"),
     choose_editor: "Choose editor",
     file_explorer: "File Explorer",
@@ -663,6 +678,13 @@ pub static KO: Text = Text {
     },
     overwrite_file: "덮어쓰기",
     reload_file: "다시 불러오기",
+    refresh_file: "새로고침",
+    refreshing_file: "새로고침 중…",
+    menu_refresh_file: "파일 새로고침",
+    could_not_refresh_file: |name, reason| {
+        format!("{name} 파일을 새로고침하지 못해 이전 내용이 보여요. {reason}")
+    },
+    refresh_server_away: "서버가 응답하지 않아요. 연결을 확인하고 다시 시도하세요.",
     open_in_editor: |editor| format!("{editor}에서 열기"),
     choose_editor: "편집기 선택",
     file_explorer: "파일 탐색기",

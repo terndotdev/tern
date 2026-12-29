@@ -17,12 +17,12 @@ use crate::panel::FilesPanel;
 pub struct FilesPaneResize;
 
 /// The file a Files tab shows beside its tree, drawn in its pieces by the
-/// host: what goes at the end of the tab's header, the line on why it cannot
-/// show, and the file itself.
+/// host: what goes at the end of the tab's header, the lines under it on what
+/// went wrong, and the file itself.
 pub struct ShownFile {
     /// The controls at the end of the crumbs.
     pub actions: Vec<AnyElement>,
-    /// The line over the file on why it cannot show.
+    /// The lines over the file on what went wrong.
     pub notice: Option<AnyElement>,
     /// The file.
     pub body: AnyElement,

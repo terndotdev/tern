@@ -305,7 +305,7 @@ impl Workspace {
         }
     }
 
-    fn files_event(
+    pub(super) fn files_event(
         &mut self,
         id: u64,
         event: &FilesEvent,
