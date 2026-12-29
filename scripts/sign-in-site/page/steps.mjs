@@ -8,6 +8,8 @@ export const app = location.origin;
 
 /// How long a page waits for an answer: longer than anything on this computer takes.
 const LIMIT = 5000;
+/// How long a page that asked for a window waits to be gone, when the window took its place.
+const LEAVING = LIMIT * 2;
 /// How long a question may wait for the person, who is not there when a program does this.
 const QUESTION = 10000;
 
@@ -134,7 +136,7 @@ async function inWindow(flow, step, post) {
   await started.catch(() => {});
   if (!opened) {
     // Then the next page says where the window went.
-    await pause(LIMIT);
+    await pause(LEAVING);
     return no("no window opened");
   }
   if (flow === "message") {
@@ -258,8 +260,9 @@ async function media(kind, constraints) {
     for (const track of stream.getTracks()) track.stop();
     return yes("allowed");
   } catch (error) {
-    // Without one, some engines say so before they ask or refuse.
-    if (error.name === "NotFoundError") return unknown(`this computer has no ${kind}`, why(error));
+    // Without one, some engines say so before they ask or refuse. For WebKit then no device meets
+    // the constraints, of which there are none.
+    if (["NotFoundError", "OverconstrainedError"].includes(error.name)) return unknown(`this computer has no ${kind}`, why(error));
     throw error;
   }
 }
@@ -350,7 +353,7 @@ export const STEPS = {
     document.body.append(link);
     link.click();
     link.remove();
-    await pause(LIMIT);
+    await pause(LEAVING);
     return no("nothing opened");
   },
   unasked: async ({ key, back }) => {
@@ -359,7 +362,7 @@ export const STEPS = {
     if (navigator.userActivation?.isActive) await pause(LIMIT + 1000);
     // With where to go on, since nobody is there to come back.
     const opened = open(openedPage({ key, back, unasked: 1 }));
-    await pause(LIMIT);
+    await pause(LEAVING);
     return opened ? no("a window opened") : yes("no window opened");
   },
 

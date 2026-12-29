@@ -19,6 +19,7 @@ const KINDS = {
   Lax: `${DAY}; SameSite=Lax`,
   Strict: `${DAY}; SameSite=Strict`,
   None: `${DAY}; SameSite=None; Secure`,
+  Insecure: `${DAY}; SameSite=None`,
   Partitioned: `${DAY}; SameSite=None; Secure; Partitioned`,
 };
 

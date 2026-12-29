@@ -109,7 +109,7 @@ class Site(unittest.TestCase):
             first.close();
             second.close();
         """)
-        self.assertEqual(own, ["unmarked", "Lax", "Strict", "None", "Partitioned"])
+        self.assertEqual(own, ["unmarked", "Lax", "Strict", "None", "Insecure", "Partitioned"])
         self.assertEqual(earlier, [])
 
     def test_a_failure_after_a_press_no_one_counted_is_not_judged(self):
@@ -200,9 +200,9 @@ class Site(unittest.TestCase):
             self.assertIn(f"| {title} | – not measured: it takes a computer to throw away |", done.stdout)
 
     def test_the_table_says_where_runs_and_schemes_differ(self):
-        def measured(name, **said):
+        def measured(name, system="Linux (Test 1)", **said):
             results = {key.replace("_", ":", 1).replace("_", "-"): value for key, value in said.items()}
-            return {"name": name, "system": "Linux (Test 1)", "version": "1", "date": "2026-12-29", "results": results}
+            return {"name": name, "system": system, "version": "1", "date": "2026-12-29", "results": results}
 
         read, refused = {"ok": True, "said": "read"}, {"ok": False, "said": "refused"}
         folder = tempfile.TemporaryDirectory()
@@ -211,19 +211,21 @@ class Site(unittest.TestCase):
         for number, runs in enumerate((
             [measured("tern", http_cors_port=read, https_cors_port=read, http_cors_loopback=read, https_cors_loopback=refused)],
             [measured("tern", http_cors_port=read, https_cors_port=read, http_cors_loopback=refused, https_cors_loopback=refused),
-             measured("Chrome", http_cors_port=refused, https_cors_port=refused)],
+             measured("Chrome", http_cors_port=refused, https_cors_port=refused),
+             measured("Chrome", "Windows 11", http_cors_port=read, https_cors_port=read)],
         )):
             files.append(Path(folder.name) / f"{number}.json")
             files[-1].write_text(json.dumps(runs), encoding="utf-8")
         printed = run(MEASURE, "--table", *files)
         self.assertEqual(printed.returncode, 0, printed.stderr)
-        self.assertIn("| | tern, Linux | Chrome, Linux |", printed.stdout)
+        self.assertIn("### Linux\n\n| | tern | Chrome |", printed.stdout)
+        self.assertIn("### Windows\n\n| | Chrome |", printed.stdout)
         self.assertIn("| An API on another port of `localhost` | ✓ read | ✗ refused |", printed.stdout)
         self.assertIn(
             "| An API on `127.0.0.1` | HTTP: ✓ read, in another run ✗ refused<br>HTTPS: ✗ refused | – not measured |",
             printed.stdout,
         )
-        self.assertIn("| tern | Linux (Test 1) | 1 | 2, 2026-12-29 |", printed.stdout)
+        self.assertIn("Measured on Linux (Test 1), 2026-12-29: tern 1 (2 runs), Chrome 1 (1 run).", printed.stdout)
         self.assertNotIn("Camera", printed.stdout)
 
 

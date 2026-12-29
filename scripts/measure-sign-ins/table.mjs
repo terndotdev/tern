@@ -1,4 +1,4 @@
-// The results as Markdown: a row for each case and a column for each browser.
+// The results as Markdown: for each system a row for each case and a column for each browser.
 import { CASES, triedOn } from "../sign-in-site/page/cases.mjs";
 
 /// What the browser does before there is a page, so the site cannot list it.
@@ -11,10 +11,16 @@ const LISTED = [OUTSIDE[0], ...CASES, OUTSIDE[1]];
 const MARKS = new Map([[true, "✓"], [false, "✗"], [null, "–"]]);
 const cell = (text) => text.replaceAll("|", "\\|").replaceAll("\n", " ");
 
-/// `measured` is what `measure-sign-ins.mjs` wrote, from any number of runs. Runs of one browser on
-/// one system share a column, and a cell where they differ says each.
+/// `measured` is what `measure-sign-ins.mjs` wrote, from any number of runs. Each system has a table,
+/// with a column for each browser. Runs of one browser on one system share it, and a cell where they
+/// differ says each.
 export function table(measured) {
-  const columns = Map.groupBy(measured, ({ name, system }) => `${name}, ${system.split(" ")[0]}`);
+  const systems = Map.groupBy(measured, ({ system }) => system.split(" ")[0]);
+  return [...systems].map(([system, runs]) => `### ${system}\n\n${tableOf(runs)}`).join("\n");
+}
+
+function tableOf(measured) {
+  const columns = Map.groupBy(measured, ({ name }) => name);
   const lines = [
     `| | ${[...columns.keys()].map(cell).join(" | ")} |`,
     `| --- |${" --- |".repeat(columns.size)}`,
@@ -29,11 +35,9 @@ export function table(measured) {
     const cells = [...columns.values()].map((runs) => cell(result(it, runs)));
     lines.push(`| ${cell(it.title)} | ${cells.join(" | ")} |`);
   }
-  lines.push("", "| Measured | System | Version | Runs |", "| --- | --- | --- | --- |");
-  for (const runs of columns.values()) {
-    const all = (value) => [...new Set(runs.map(value).filter(Boolean))].map(cell).join(", ");
-    lines.push(`| ${cell(runs[0].name)} | ${all((run) => run.system)} | ${all((run) => run.version)} | ${runs.length}, ${all((run) => run.date)} |`);
-  }
+  const all = (runs, value) => [...new Set(runs.map(value).filter(Boolean))].map(cell).join(", ");
+  const versions = [...columns].map(([name, runs]) => `${name} ${all(runs, ({ version }) => version?.replace(`${name} `, ""))} (${runs.length} ${runs.length === 1 ? "run" : "runs"})`);
+  lines.push("", `Measured on ${all(measured, ({ system }) => system)}, ${all(measured, ({ date }) => date)}: ${versions.join(", ")}.`);
   return `${lines.join("\n")}\n`;
 }
 

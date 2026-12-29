@@ -26,6 +26,7 @@ use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tern_preview::address::Target;
+use tern_preview::reopen::Reopen;
 use tern_preview_view::host::{self, Shows};
 use tern_preview_view::panel::{AgentUse, PreviewPanel};
 use tern_protocol::preview_automation::{Action, Button, Readiness, Target as Place};
@@ -77,6 +78,9 @@ struct Request {
 enum Asked {
     /// Loads `url`, and answers once it did.
     Open { url: String },
+    /// Gives the page the keys, as a person's press does and an agent's does
+    /// not. A page without them is refused some things, such as a passkey.
+    Focus,
     /// Presses what `locator` finds, as an agent does.
     Press { locator: String },
     /// Answers the value of `script`.
@@ -141,6 +145,11 @@ impl Probe {
                 let target = Some(Target::Web(url));
                 let loaded = panel.agent_navigate(target, Readiness::Load, deadline, window, cx);
                 cx.background_spawn(async move { loaded.await.map(|()| Value::Null) })
+            }),
+            Asked::Focus => self.on_tab(cx, |panel, cx| {
+                // What it shows stays, so the address is not looked at.
+                panel.show(Target::Web(String::new()), Reopen::Show, window, cx);
+                Task::ready(Ok(Value::Null))
             }),
             Asked::Press { locator } => self.on_tab(cx, |panel, cx| {
                 let press = Action::Click {

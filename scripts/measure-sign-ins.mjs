@@ -109,7 +109,7 @@ async function measure(subject, { site, disposable, only, google }) {
     if (await site.result(name, key(scheme, id), LIMIT)) return true;
     const at = readable(await driver.where());
     // A page that did not open or was not pressed did nothing, whatever the browser would allow.
-    if (error && at === "the app") note(scheme, id, null, "not measured: the page did not start", error);
+    if (error && at === "the app") note(scheme, id, null, "not measured: the page did not open, or nothing pressed its button", error);
     else note(scheme, id, false, `nothing came back, with the tab at ${at}`, error);
     return false;
   }
@@ -161,29 +161,34 @@ async function measure(subject, { site, disposable, only, google }) {
       // In the browser as a person starts it: WebDriver answers for the camera and the microphone.
       // Each on a page of its own, since one that still waits would hold up the next.
       for (const id of wanted(scheme, (it) => it.asks && !it.press)) await alone(driver, scheme, [id]);
+      if (!trusted) await untrusted(driver);
     } finally {
       await driver.quit();
     }
   }
 
-  /// A page the browser cannot trust, and Google's, neither of which is the site's to judge.
-  async function outside(driver) {
-    if (wants("certificate")) {
-      const error = await driver.open(site.page("https", name)).then(() => undefined, (failure) => failure.message);
-      // A browser can show its warning as a page like any other, so look which one is there.
-      const title = error ? undefined : await driver.evaluate("document.title").catch(() => undefined);
-      if (title === "Sign-in test site") note("https", "certificate", true, "opened");
-      else if (/certificate/i.test(error)) note("https", "certificate", false, "refused", error);
-      else note("https", "certificate", null, "something else came", error ?? `a page named "${title}"`);
-    }
-    if (google && wants("google")) {
-      const error = await driver.open(GOOGLE).then(() => undefined, (failure) => failure.message);
-      const text = String(await driver.evaluate("document.body.innerText.slice(0, 2000)").catch((failure) => failure.message));
-      const field = await driver.evaluate("Boolean(document.querySelector('input[type=email]'))").catch(() => false);
-      const refused = /disallowed_useragent|may not be secure|access blocked/i.exec(text);
-      note("http", "google", refused ? false : field ? true : null, refused ? "refused" : field ? "opened, and asks for an address" : "opened something else",
-        [error, text.replaceAll(/\s+/g, " ").slice(0, 300)].filter(Boolean).join("; "));
-    }
+  /// A page the browser cannot trust, in the browser as a person starts it: Safari's WebDriver lets
+  /// any certificate through.
+  async function untrusted(driver) {
+    if (!wants("certificate")) return;
+    // In a run of its own, whose page says that it came by the one thing it does.
+    const apart = `${name}, untrusted`;
+    const error = await driver.open(site.page("https", apart, ["cors-port"])).then(() => undefined, (failure) => failure.message);
+    if (/certificate/i.test(error)) return note("https", "certificate", false, "refused", error);
+    if (await site.result(apart, "https:cors-port", LIMIT)) return note("https", "certificate", true, "opened");
+    const title = driver.presses ? await driver.evaluate("document.title").catch(() => undefined) : undefined;
+    note("https", "certificate", false, title ? `"${title}" came in its place` : "did not open by itself", error);
+  }
+
+  /// Google's sign-in page, as far as it opens.
+  async function googles(driver) {
+    if (!google || !wants("google")) return;
+    const error = await driver.open(GOOGLE).then(() => undefined, (failure) => failure.message);
+    const text = String(await driver.evaluate("document.body.innerText.slice(0, 2000)").catch((failure) => failure.message)).replaceAll(/\s+/g, " ");
+    const detail = [error, text.slice(0, 300)].filter(Boolean).join("; ");
+    if (/disallowed_useragent|may not be secure|access blocked/i.test(text)) return note("http", "google", false, "refused", detail);
+    if (/email or phone/i.test(text)) return note("http", "google", true, "opened, and asks who signs in", detail);
+    note("http", "google", null, "opened something else", detail);
   }
 
   const failures = { http: [], https: [] };
@@ -201,7 +206,7 @@ async function measure(subject, { site, disposable, only, google }) {
     try {
       await worked.start({ trusted: false });
       if (!same) await pressed(worked, "http", wanted("http", (it) => it.press));
-      await outside(worked);
+      await googles(worked);
     } finally {
       await worked.quit();
     }
@@ -210,9 +215,9 @@ async function measure(subject, { site, disposable, only, google }) {
 
   function reason(it, scheme) {
     if (!disposable && (it.asks || it.by)) return "it takes a computer to throw away";
-    if (failures[scheme].length > 0) return "the browser did not start, or stopped before it";
-    if (it.by && scheme === "https") return "under WebDriver it starts with nothing kept";
-    return "no program closes a tab of it as a person has it";
+    if (it.by && !same && scheme === "https") return "under WebDriver it starts with nothing kept";
+    if (it.id === "kept-tab" && !same) return "no program closes a tab of it as a person has it";
+    return "the browser did not start, or stopped before it";
   }
   for (const scheme of ["http", "https"]) {
     for (const it of [...CASES, ...OUTSIDE]) {

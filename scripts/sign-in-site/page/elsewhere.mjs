@@ -13,9 +13,11 @@ const record = (outcome) => fetch(`/record?${query}`, { method: "POST", body: JS
 
 /// Whether the app's page that asked for this window is gone, which it says as it goes.
 async function askerLeft() {
-  // That can take a moment to arrive.
-  await pause(SEEN);
-  return (await (await fetch(`/left?${query}`, { cache: "no-store" })).json()).left;
+  // That can take a moment to arrive, longer over HTTPS.
+  for (const end = performance.now() + 2000; performance.now() < end; await pause(100)) {
+    if ((await (await fetch(`/left?${query}`, { cache: "no-store" })).json()).left) return true;
+  }
+  return false;
 }
 
 /// Says why this window cannot answer the page that asked for it.

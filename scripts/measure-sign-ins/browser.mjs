@@ -4,6 +4,7 @@
 // person starts it (`Launched`), where the site's page works by itself.
 import { execFileSync, spawnSync } from "node:child_process";
 import * as path from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { finish, freePort, start, strangerTo, until } from "./program.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
@@ -18,6 +19,8 @@ const chromium = (options, extra = {}) => ({ profile, certificate, trusted }) =>
       ...(trusted ? [`--ignore-certificate-errors-spki-list=${certificate.spki}`] : []),
     ],
     excludeSwitches: ["disable-popup-blocking"],
+    // ChromeDriver also says yes for the person when a page asks for the location. 3 is to ask.
+    prefs: { "profile.default_content_setting_values.geolocation": 3 },
   },
   ...extra,
 });
@@ -74,14 +77,31 @@ class Driven {
     this.url = "";
   }
 
-  async start({ trusted }) {
+  /// What a person started of the browser can still be on its way out, and then GNOME Web ends as
+  /// soon as it starts. So a session that was not made is tried again.
+  async start(how) {
+    for (let left = 2; ; left -= 1) {
+      try {
+        return await this.startOnce(how);
+      } catch (error) {
+        if (left === 0 || !error.message.startsWith("session not created")) throw error;
+        console.error(`${this.about.label} did not start, so it is tried again: ${error.message}`);
+        await this.quit();
+        await pause(5_000);
+      }
+    }
+  }
+
+  async startOnce({ trusted }) {
+    this.url = "";
     const { driver, folder, browserName, capabilities } = this.about;
     const port = await freePort();
     const program = folder && process.env[folder] ? path.join(process.env[folder], driver) : driver;
     this.child = start(program, driver === "safaridriver" ? ["-p", String(port)] : [`--port=${port}`], {
       stdio: ["ignore", "ignore", "inherit"],
-      // Safari is the system's, and finds nothing of itself in another home.
-      env: browserName === "Safari" ? process.env : strangerTo(this.scratch),
+      // Safari finds nothing of itself in another home, and Chrome and Edge do not start in one on
+      // Windows. All but Safari have a profile of their own either way.
+      env: browserName === "Safari" || process.platform === "win32" ? process.env : strangerTo(this.scratch),
     });
     this.url = `http://127.0.0.1:${port}`;
     let ended;
@@ -109,7 +129,8 @@ class Driven {
       method,
       headers: { "content-type": "application/json" },
       body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-      signal: AbortSignal.timeout(60_000),
+      // The first start of a browser on a runner takes a while.
+      signal: AbortSignal.timeout(120_000),
     });
     const { value } = await answer.json();
     if (!answer.ok) throw new Error(`${value?.error}: ${value?.message?.split("\n")[0]}`);
@@ -122,7 +143,13 @@ class Driven {
 
   async press(selector) {
     const found = await this.ask("POST", "/element", { using: "css selector", value: selector });
-    await this.ask("POST", `/element/${found[ELEMENT]}/click`);
+    try {
+      await this.ask("POST", `/element/${found[ELEMENT]}/click`);
+    } catch (error) {
+      if (!error.message.startsWith("unsupported operation")) throw error;
+      // WebKitWebDriver cannot move a pointer in every GNOME Web, but it can run a script there.
+      await this.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    }
   }
 
   /// The new tab comes first, since a browser ends with its last one.
@@ -160,6 +187,9 @@ class Driven {
     try {
       // Without a session there is no browser to end.
       if (this.url.includes("/session/")) await this.ask("DELETE", "");
+    } catch (error) {
+      // GNOME Web goes without an answer. What was measured is not worse for it.
+      console.error(`${this.about.label} did not end its session: ${error.message}`);
     } finally {
       this.child.kill();
       await finish(this.child);

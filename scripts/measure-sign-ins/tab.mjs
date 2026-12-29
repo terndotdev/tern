@@ -1,6 +1,6 @@
 // tern's browser tab, worked through the probe (`crates/preview-view/examples/browser_probe`), which reads a
 // request a line and answers each.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
@@ -31,6 +31,35 @@ function bundled(program, scratch) {
   return own;
 }
 
+/// Starts the bundle as the Finder starts tern. A program that another one starts may do what that one
+/// was allowed, and a runner's shell was allowed the microphone, for one. `open` ends when it does.
+/// It hands on no pipe of its own, so the two it is given have a name.
+function opened(scratch, args, env) {
+  const [input, output] = ["input", "output"].map((name) => path.join(scratch, `${name}-${Date.now()}`));
+  execFileSync("mkfifo", [input, output]);
+  // Nor does it hand on this program's environment, so it gets what a stranger's differs by.
+  const own = Object.entries(env).filter(([name, value]) => name.startsWith("TERN_") || process.env[name] !== value);
+  const child = start("open", [
+    "-n", "-W", "-a", path.join(scratch, "browser_probe.app"), "--stdin", input, "--stdout", output,
+    ...own.flatMap(([name, value]) => ["--env", `${name}=${value}`]), "--args", ...args,
+  ], { stdio: ["ignore", "ignore", "inherit"] });
+  return { child, input: fs.createWriteStream(input), output: fs.createReadStream(output) };
+}
+
+/// Where Windows keeps the switches of an app's WebView2 for everyone on the computer.
+const POLICY = String.raw`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`;
+
+/// Tells WebView2 its `switches`, or none. It reads them from its environment, but not in a program an
+/// administrator runs, as everything on a runner is. There it reads the machine's policy alone, which
+/// only an administrator can write, so for anyone else this does nothing and the environment counts.
+/// https://learn.microsoft.com/microsoft-edge/webview2/concepts/webview-features-flags
+function tellWebView2(switches) {
+  if (process.platform !== "win32") return;
+  const value = [POLICY, "/v", "browser_probe.exe"];
+  spawnSync("reg", switches ? ["add", ...value, "/d", switches.join(" "), "/f"] : ["delete", ...value, "/f"]);
+}
+process.on("exit", () => tellWebView2());
+
 export class Tab {
   presses = true;
 
@@ -60,11 +89,20 @@ export class Tab {
     }
     this.waiting = new Map();
     this.asked = 0;
-    this.child = start(this.program, args, {
-      env: strangerTo(this.scratch, { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: switches.join(" ") }),
-    });
+    tellWebView2(switches);
+    const env = strangerTo(this.scratch, { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: switches.join(" ") });
+    // On a person's Mac it is started plainly, so it shows in the Dock not even for a moment.
+    if (process.platform === "darwin" && this.keep) {
+      const { child, input, output } = opened(this.scratch, args, env);
+      Object.assign(this, { child, input, output });
+    } else {
+      const child = start(this.program, args, { env });
+      Object.assign(this, { child, input: child.stdin, output: child.stdout });
+    }
+    // Its own end says why, and a write to it then only fails.
+    this.input.on("error", () => {});
     const ready = new Promise((resolve) => this.waiting.set("ready", resolve));
-    readline.createInterface({ input: this.child.stdout }).on("line", (line) => {
+    readline.createInterface({ input: this.output }).on("line", (line) => {
       // A library of the system's can say something of its own there.
       if (!line.startsWith("{")) return console.error(line);
       const said = JSON.parse(line);
@@ -94,7 +132,7 @@ export class Tab {
   async ask(request) {
     const id = ++this.asked;
     const answer = new Promise((resolve) => this.waiting.set(id, resolve));
-    this.child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
+    this.input.write(`${JSON.stringify({ id, ...request })}\n`);
     const { ok, error } = await this.answered(answer, 30_000);
     if (error) throw new Error(error);
     return ok;
@@ -106,7 +144,8 @@ export class Tab {
 
   /// Presses as an agent does, which WebKit takes for a person's press. WebView2 does not, so
   /// there its DevTools press as a person: what a person gets is what is measured.
-  press(selector) {
+  async press(selector) {
+    await this.ask({ do: "focus" });
     if (this.devTools) return pressInDevTools(this.devTools, selector);
     return this.ask({ do: "press", locator: selector });
   }
@@ -139,7 +178,7 @@ export class Tab {
 
   async quit() {
     // The end of its input ends it as quitting tern does.
-    this.child.stdin.end();
+    this.input.end();
     await finish(this.child);
     // WebView2's own processes stay a little longer, and another start with other switches fails
     // until they are gone.

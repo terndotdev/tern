@@ -41,8 +41,6 @@ export function start(program, args, options = {}) {
     child.once("error", (error) => resolve(`it did not start: ${error.message}`));
     child.once("exit", (code, signal) => resolve(`it ended with ${code ?? signal}`));
   }).finally(() => running.delete(child));
-  // Its own end says why, and a write to it then only fails.
-  child.stdin?.on("error", () => {});
   return child;
 }
 
