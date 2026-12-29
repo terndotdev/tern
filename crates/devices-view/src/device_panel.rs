@@ -686,12 +686,23 @@ impl DevicePanel {
         let entity = cx.entity_id();
         let picture = self.picture(place, margin, 0., bare, false, window, cx);
         // The stream answered with an error and is trying again, or the device
-        // closed and may restart; the picture shown last stays, dimmed enough
-        // to read the note over any screen.
+        // closed and may restart; the picture shown last stays, dimmed. The
+        // note has a ground of its own, as the conversation's note on earlier
+        // messages, to be read over any screen.
         let reconnecting = (self.status.is_some() || self.waiting).then(|| {
             let width = f32::from(place.area.get().width);
             let radius = mini_player::corner_radius(self.screen_radius(width, cx));
             let theme = cx.theme();
+            let note = div()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(crate::text::t(cx).reconnecting);
             div()
                 .absolute()
                 .top_0()
@@ -701,10 +712,8 @@ impl DevicePanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme.background.opacity(0.7))
-                .text_xs()
-                .text_color(theme.foreground)
-                .child(crate::text::t(cx).reconnecting)
+                .bg(theme.background.opacity(0.5))
+                .child(note)
         });
         div()
             .relative()
