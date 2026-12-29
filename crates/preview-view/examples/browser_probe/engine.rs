@@ -1,7 +1,8 @@
 //! What the probe changes of a platform's web view, all of it in this process
 //! and none of it in tern: it lets the test site's own certificate through, and
 //! gives a page a camera and a microphone that are made up, since a CI runner
-//! has none to ask about.
+//! has none to ask about. On macOS it makes up neither: with a made-up one
+//! WebKit no longer looks whether the app may use a real one.
 
 #[cfg(target_os = "linux")]
 pub use linux::{prepare, prepare_tab, version};
@@ -20,7 +21,12 @@ mod other {
 
     pub fn prepare_tab(_: Option<&Path>) {}
 
-    /// None: a page is told WebView2's own.
+    #[cfg(windows)]
+    pub fn version() -> Option<String> {
+        Some(format!("WebView2 {}", wry::webview_version().ok()?))
+    }
+
+    #[cfg(not(windows))]
     pub fn version() -> Option<String> {
         None
     }
@@ -89,12 +95,10 @@ mod mac {
     use block2::DynBlock;
     use objc2::encode::{Encoding, RefEncode};
     use objc2::ffi::{class_addMethod, objc_msgSend};
-    use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_foundation::{
-        NSBundle, NSDictionary, NSNumber, NSString, NSURLCredential,
-        NSURLSessionAuthChallengeDisposition, NSUserDefaults,
+        NSBundle, NSString, NSURLCredential, NSURLSessionAuthChallengeDisposition,
     };
     use tern_preview_view::host::page_delegate;
 
@@ -111,24 +115,11 @@ mod mac {
 
     type Answer = DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>;
 
-    pub fn prepare(trust: bool) {
-        // WebKit takes its own settings from the defaults, by names that start
-        // so. These last as long as the process.
-        let name = NSString::from_str("WebKitDebugMockCaptureDevicesEnabled");
-        let on: Retained<AnyObject> = NSNumber::new_bool(true).into();
-        let defaults = NSDictionary::from_retained_objects(&[&*name], &[on]);
-        // SAFETY: a defaults method that takes names and property lists.
-        unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
-        if trust {
-            trust_loopback();
-        }
-    }
-
     /// Gives the class of tern's delegate the method that lets a certificate
     /// through, which it does not have. The first web view must come after,
     /// since WebKit looks once at which methods its delegate has.
-    fn trust_loopback() {
-        let Some(mtm) = MainThreadMarker::new() else {
+    pub fn prepare(trust: bool) {
+        let Some(mtm) = MainThreadMarker::new().filter(|_| trust) else {
             return;
         };
         // Making one registers the class.

@@ -83,18 +83,20 @@ enum Asked {
     Evaluate { script: String },
     /// Answers where the tab is, and why its page did not load.
     State,
-    /// Closes the tab and opens an empty one.
+    /// Closes the tab, which leaves the window with none.
+    Close,
+    /// Opens an empty tab where the last was closed.
     NewTab,
 }
 
-struct Probe {
+struct Tab {
     panel: Entity<PreviewPanel>,
     /// Else a tab that does not show gives up its page after a minute.
     _in_use: AgentUse,
 }
 
-impl Probe {
-    fn new(options: &Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl Tab {
+    fn open(options: &Options, window: &mut Window, cx: &mut Context<Probe>) -> Self {
         let keep = options.keep;
         let panel = cx.new(|cx| {
             let mut panel = if keep {
@@ -114,6 +116,18 @@ impl Probe {
             _in_use: in_use,
         }
     }
+}
+
+struct Probe {
+    options: Options,
+    tab: Option<Tab>,
+}
+
+impl Probe {
+    fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tab = Some(Tab::open(&options, window, cx));
+        Self { options, tab }
+    }
 
     fn start(
         &mut self,
@@ -122,13 +136,13 @@ impl Probe {
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
         let deadline = Instant::now() + LIMIT;
-        self.panel.update(cx, |panel, cx| match asked {
-            Asked::Open { url } => {
+        match asked {
+            Asked::Open { url } => self.on_tab(cx, |panel, cx| {
                 let target = Some(Target::Web(url));
                 let loaded = panel.agent_navigate(target, Readiness::Load, deadline, window, cx);
                 cx.background_spawn(async move { loaded.await.map(|()| Value::Null) })
-            }
-            Asked::Press { locator } => {
+            }),
+            Asked::Press { locator } => self.on_tab(cx, |panel, cx| {
                 let press = Action::Click {
                     target: Place::Locator { locator },
                     button: Button::Left,
@@ -136,24 +150,47 @@ impl Probe {
                 };
                 let pressed = panel.agent_act(press, deadline, cx);
                 cx.background_spawn(async move { pressed.await.map(|_| Value::Null) })
-            }
-            Asked::Evaluate { script } => panel.agent_evaluate(script, true, deadline, cx),
-            Asked::State => {
+            }),
+            Asked::Evaluate { script } => self.on_tab(cx, |panel, cx| {
+                panel.agent_evaluate(script, true, deadline, cx)
+            }),
+            Asked::State => self.on_tab(cx, |panel, _| {
                 let state = panel.state();
                 Task::ready(Ok(json!({
                     "url": state.url,
                     "title": state.title,
                     "failed": state.load_error.map(|error| error.description),
                 })))
+            }),
+            Asked::Close => {
+                self.tab = None;
+                cx.notify();
+                Task::ready(Ok(Value::Null))
             }
-            Asked::NewTab => Task::ready(Err("The window opens a tab.".to_owned())),
-        })
+            Asked::NewTab => {
+                self.tab = Some(Tab::open(&self.options, window, cx));
+                cx.notify();
+                Task::ready(Ok(Value::Null))
+            }
+        }
+    }
+
+    fn on_tab(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&mut PreviewPanel, &mut Context<PreviewPanel>) -> Task<Result<Value, String>>,
+    ) -> Task<Result<Value, String>> {
+        match &self.tab {
+            Some(tab) => tab.panel.update(cx, work),
+            None => Task::ready(Err("There is no tab. Open one first.".to_owned())),
+        }
     }
 }
 
 impl Render for Probe {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.panel.clone())
+        let tab = self.tab.as_ref().map(|tab| tab.panel.clone());
+        div().size_full().children(tab)
     }
 }
 
@@ -212,7 +249,7 @@ fn main() {
         let opened = gpui_kit::open_window(window_options, cx, |window, cx| {
             tern_ui::theme::install(cx);
             Theme::sync_system_appearance(Some(window), cx);
-            cx.new(|cx| Probe::new(&options, window, cx))
+            cx.new(|cx| Probe::new(options, window, cx))
         });
         let (window, probe) = opened.unwrap_or_else(|error| {
             eprintln!("Could not open the window. Check your display and try again. {error}");
@@ -225,14 +262,7 @@ fn main() {
             say(&json!({ "ready": true, "engine": engine::version() }));
             while let Some(Request { id, asked }) = requests.recv().await {
                 let started = window.update(cx, |_, window, cx| {
-                    probe.update(cx, |probe, cx| {
-                        if matches!(asked, Asked::NewTab) {
-                            *probe = Probe::new(&options, window, cx);
-                            cx.notify();
-                            return Task::ready(Ok(Value::Null));
-                        }
-                        probe.start(asked, window, cx)
-                    })
+                    probe.update(cx, |probe, cx| probe.start(asked, window, cx))
                 });
                 let answer = match started {
                     Ok(answer) => answer.await,
