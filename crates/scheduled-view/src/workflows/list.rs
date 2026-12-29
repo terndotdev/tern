@@ -3,30 +3,38 @@
 //! and what ended, each on a shelf that folds. What stands in its place while
 //! there is nothing to show is here too.
 //!
-//! It is on the page, beside what is open of it.
+//! It is in the app's sidebar in place of the threads, whether the page is open
+//! or a conversation that it led to, and on the page while the sidebar is hidden.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_protocol::ids::{ProjectId, WorkflowTriggerId};
+use tern_core::matches_query;
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowTriggerId};
 use tern_protocol::workflow::WorkflowTrigger;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::{self, Entry, EntryId, Listing};
 use tern_scheduled::workflows::older::Older;
-use tern_scheduled::workflows::sidebar::{Fold, Folds};
+use tern_scheduled::workflows::sidebar::{Fold, Folds, StepThread};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Failure, Filter};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
+use tern_ui::room::in_room;
 
 use super::menus::{self, Press};
 use super::rows::Place;
 use super::text::t;
-use super::{Go, Host, LIST_WIDTH, Section, WorkflowsPage, coordination, schedules};
+use super::{
+    CONTEXT, CloseWorkflows, Go, Host, LIST_WIDTH, Section, WorkflowsPage, coordination, names,
+    schedules, workflow_title,
+};
 use line::{Heading, Spot};
 
 pub(super) mod line;
@@ -301,7 +309,17 @@ pub(super) enum LineId {
     /// Over what is in it, which it shows or hides.
     Heading(Fold),
     Entry(EntryId),
+    /// A thread that a step of the run over it works in.
+    Thread(ThreadId),
     Schedule(WorkflowTriggerId),
+}
+
+/// What of the list hides something that is to come into view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Cover {
+    Fold(Fold),
+    /// It is not what the user searches for.
+    Search,
 }
 
 /// Where Left and Right lead from a line.
@@ -315,7 +333,9 @@ pub(super) struct Branch {
 
 enum Line<'a> {
     Heading(Heading),
-    Entry(&'a Entry<'a>, Spot),
+    /// With whether the threads under it show, if it has some.
+    Entry(&'a Entry<'a>, Option<bool>, Spot),
+    Thread(&'a StepThread<'a>, bool),
     Schedule(&'a WorkflowTrigger),
 }
 
@@ -329,6 +349,10 @@ enum Child<'a> {
 /// The list as it comes together.
 struct Lines<'a> {
     folds: &'a Folds,
+    /// Whether the user searches, which shows what is folded.
+    searching: bool,
+    /// The thread on screen, or under the page.
+    thread: Option<&'a ThreadId>,
     children: Vec<Child<'a>>,
     branches: HashMap<LineId, Branch>,
 }
@@ -352,17 +376,19 @@ impl<'a> Lines<'a> {
         count: Option<String>,
         action: Option<AnyElement>,
     ) -> bool {
-        let open = self.folds.is_open(fold);
+        let held = self.searching;
+        let open = held || self.folds.is_open(fold);
         let heading = Heading {
             fold: fold.clone(),
             open,
+            held,
             name,
             badge,
             count,
             action,
         };
         let branch = Branch {
-            fold: Some((fold.clone(), open)),
+            fold: (!held).then(|| (fold.clone(), open)),
             under: None,
         };
         let id = LineId::Heading(fold.clone());
@@ -370,22 +396,48 @@ impl<'a> Lines<'a> {
         open
     }
 
-    /// Adds what is in `fold`, each where `spot` says.
+    /// Adds what is in `fold`, each where `spot` says and each run with the
+    /// threads of its steps while they show.
     fn entries(
         &mut self,
         entries: &'a [Entry<'a>],
         fold: &Fold,
         spot: impl Fn(&Entry<'_>) -> Spot,
     ) {
+        let in_project = *fold != Fold::Ended;
         for entry in entries {
+            let id = LineId::Entry(entry.id());
+            let (threads, folds) = match entry {
+                Entry::Run(run) if !run.threads.is_empty() => {
+                    let open = run.is_open(self.folds, self.thread);
+                    let folds = Some((Fold::Run(run.id().clone()), open));
+                    (if open { &run.threads[..] } else { &[] }, folds)
+                }
+                _ => (&[][..], None),
+            };
+            let unfolded = folds.as_ref().map(|(_, open)| *open);
             let branch = Branch {
-                fold: None,
+                fold: folds,
                 under: Some(LineId::Heading(fold.clone())),
             };
-            let line = Line::Entry(entry, spot(entry));
-            self.line(LineId::Entry(entry.id()), line, branch);
+            let line = Line::Entry(entry, unfolded, spot(entry));
+            self.line(id.clone(), line, branch);
+            for row in threads {
+                let branch = Branch {
+                    fold: None,
+                    under: Some(id.clone()),
+                };
+                let thread = LineId::Thread(row.thread.id.clone());
+                self.line(thread, Line::Thread(row, in_project), branch);
+            }
         }
     }
+}
+
+/// Whether every word of `query` is in the `title` of something or in the name of
+/// its `workflow`.
+fn found(title: &str, workflow: &str, query: &str) -> bool {
+    matches_query(&format!("{title} {workflow}"), query)
 }
 
 /// What a list says in a line of its own.
@@ -399,24 +451,98 @@ pub(super) fn quiet(words: &'static str, cx: &App) -> Div {
 }
 
 impl WorkflowsPage {
+    /// The list of `page`, for the app's sidebar. It is made once the page was
+    /// drawn, so that both go by the same.
+    pub fn aside(page: &Entity<Self>) -> AnyElement {
+        let page = page.clone();
+        let list = move |_, window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| page.render_aside(window, cx))
+        };
+        in_room(list).into_any_element()
+    }
+
+    fn render_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let app = self.app.clone();
+        self.name_search(window, cx);
+        let workflows = app.workflows(cx);
+        let list = workflows.map(|workflows| self.render_list(workflows, window, cx));
+        self.lists = list.is_some();
+        self.show_hidden(window, cx);
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.aside)
+            .on_action(cx.listener(|page, _: &CloseWorkflows, window, cx| page.go_back(window, cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .size_full()
+            .children(list)
+    }
+
+    /// The field over the list, and what follows what is typed there.
+    pub(super) fn search_field(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).search));
+        let typed = cx.subscribe(&search, |page, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.searched(cx);
+            }
+        });
+        (search, typed)
+    }
+
+    /// Lists what the field says now, from its first.
+    fn searched(&mut self, cx: &mut Context<Self>) {
+        self.entries.scroll.set_offset(Point::default());
+        cx.notify();
+    }
+
+    /// Has the field say what it is for in the language the window shows.
+    pub(super) fn name_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = t(cx).search;
+        if self.search_name != name {
+            self.search_name = name;
+            self.search
+                .update(cx, |search, cx| search.set_placeholder(name, window, cx));
+        }
+    }
+
+    /// Lists everything again.
+    pub(super) fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.searched(cx);
+    }
+
+    pub(super) fn is_searching(&self, cx: &App) -> bool {
+        !self.search.read(cx).value().trim().is_empty()
+    }
+
     /// Where the keys come to the list: the line of what is open, else the first
     /// that opens something.
     pub(super) fn start(&self, current: Option<LineId>) -> Option<LineId> {
         let mut lines = self.entries.keys();
-        current.or_else(|| {
+        current.filter(|line| self.entries.has(line)).or_else(|| {
             let first = lines.find(|line| !matches!(line, LineId::Heading(_)));
             first.cloned()
         })
     }
 
     /// Has what was opened from elsewhere show in the list, once the list found it
-    /// in what the user folded.
+    /// in what the user folded or not among what they search for.
     pub(super) fn show_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(fold) = self.hidden.take() {
-            // The app reaches the page, which is being drawn.
-            let app = self.app.clone();
-            window.defer(cx, move |_, cx| app.fold(fold, true, cx));
-        }
+        let Some(cover) = self.hidden.take() else {
+            return;
+        };
+        // The app reaches the page, which is being drawn.
+        let (app, page) = (self.app.clone(), cx.weak_entity());
+        window.defer(cx, move |window, cx| match cover {
+            Cover::Fold(fold) => app.fold(fold, true, cx),
+            Cover::Search => {
+                // The page can have gone.
+                let _ = page.update(cx, |page, cx| page.clear_search(window, cx));
+            }
+        });
     }
 
     /// The line of what is open.
@@ -448,18 +574,38 @@ impl WorkflowsPage {
         let threads = app.shell(cx).map_or(&[][..], |shell| &shell.threads);
         let projects = app.projects(cx);
         let place = |id: &ProjectId| projects.iter().position(|project| project.ids.contains(id));
-        let listing = entries::listing(workflows, graphs, threads, place);
+        let query = self.search.read(cx).value();
+        let searching = self.is_searching(cx);
+        let matches = |entry: &Entry| match entry {
+            Entry::Run(run) => {
+                let run = run.listed.run;
+                let names = names(&run.workflow, cx);
+                found(
+                    names.title(run),
+                    workflow_title(workflows, &run.workflow, cx),
+                    &query,
+                )
+            }
+            Entry::Graph(graph) => matches_query(&graph.coordinator.title, &query),
+        };
+        let listing = entries::listing(workflows, graphs, threads, matches, place);
         let untouched = Folds::default();
         let folds = app.folds(cx).unwrap_or(&untouched);
         let mut lines = Lines {
             folds,
+            searching,
+            thread: app.shown_thread(cx),
             children: Vec::new(),
             branches: HashMap::new(),
         };
         let mut kept = Vec::new();
-        match state(workflows, &app, cx) {
+        let state = state(workflows, &app, cx);
+        let has_list = state.is_none();
+        match state {
             Some(state) => lines.note(div().w_full().py_4().child(state)),
-            None if listing.projects.is_empty() => lines.note(quiet(text.nothing, cx)),
+            None if listing.projects.is_empty() && !searching => {
+                lines.note(quiet(text.nothing, cx));
+            }
             None => {}
         }
         let on_its_way = is_on_its_way(workflows, graphs);
@@ -472,15 +618,17 @@ impl WorkflowsPage {
                 None => Fold::NoProject,
             };
             kept.push((fold.clone(), &project.entries));
-            let (name, badge) = match group {
-                Some(group) => {
-                    let badge = group.badge.as_ref().map(|badge| badge(cx));
-                    (group.name.clone(), badge)
-                }
-                None => (text.elsewhere.into(), None),
+            let (name, badge, first) = match group {
+                Some(group) => (
+                    group.name.clone(),
+                    group.badge.as_ref().map(|badge| badge(cx)),
+                    group.ids.first().cloned(),
+                ),
+                None => (text.elsewhere.into(), None, None),
             };
+            let action = first.and_then(|project| self.start_in(workflows, project, cx));
             let count = Some(project.entries.len().to_string());
-            if lines.heading(&fold, name, badge, count, None) {
+            if lines.heading(&fold, name, badge, count, action) {
                 lines.entries(&project.entries, &fold, |_| match fold {
                     Fold::NoProject => Spot::Elsewhere,
                     _ => Spot::Project,
@@ -488,7 +636,7 @@ impl WorkflowsPage {
             }
         }
         if !on_its_way {
-            self.list_schedules(&mut lines, workflows, cx);
+            self.list_schedules(&mut lines, workflows, &query, cx);
             let spot = |entry: &Entry| {
                 let project = entry.project().and_then(|project| place(&project));
                 Spot::Shelf(project.and_then(|place| {
@@ -525,7 +673,7 @@ impl WorkflowsPage {
         }));
         if self.bring && !on_its_way {
             let shows = current.as_ref().is_none_or(|it| self.entries.scroll_to(it));
-            let hides = |id: &LineId| match id {
+            let folded = |id: &LineId| match id {
                 LineId::Schedule(_) => Some(Fold::Schedules),
                 LineId::Entry(id) => {
                     let mut kept = kept.iter();
@@ -534,11 +682,17 @@ impl WorkflowsPage {
                 }
                 _ => None,
             };
+            let hides = |id: &LineId| match searching {
+                true => Some(Cover::Search),
+                false => folded(id).map(Cover::Fold),
+            };
             let hidden = current.as_ref().filter(|_| !shows).and_then(hides);
             // It is there once what it is in shows.
             self.bring = hidden.is_some();
             self.hidden = hidden;
         }
+        let nothing_open = current.is_none() && self.section(Some(workflows)) == Section::Runs;
+        let shown_thread = lines.thread.filter(|_| nothing_open);
         let children = lines.children.into_iter().map(|child| match child {
             Child::Note(note) => note,
             Child::Line(id, line) => {
@@ -547,8 +701,13 @@ impl WorkflowsPage {
                 let picked = current.as_ref() == Some(&id);
                 match line {
                     Line::Heading(heading) => heading.render(&app, &focus, cx),
-                    Line::Entry(entry, spot) => {
-                        self.render_entry(workflows, entry, spot, (picked, &focus), cx)
+                    Line::Entry(entry, threads, spot) => {
+                        self.render_entry(workflows, entry, threads, spot, (picked, &focus), cx)
+                    }
+                    Line::Thread(row, in_project) => {
+                        // The run that is open covers it, and is picked in its place.
+                        let picked = shown_thread == Some(&row.thread.id);
+                        self.render_step_thread(row, in_project, (picked, &focus), cx)
                     }
                     Line::Schedule(trigger) => {
                         let open = self.opens(Go::Schedule(trigger.trigger_id.clone()), cx);
@@ -559,9 +718,10 @@ impl WorkflowsPage {
             }
         });
         let children: Vec<AnyElement> = children.collect();
+        let none_match = searching && has_list && self.entries.keys().next().is_none();
         v_flex()
             .size_full()
-            .children(self.render_top(workflows, cx))
+            .child(self.render_top(workflows, none_match, cx))
             .children(notice(workflows, &app, cx))
             .child(
                 div()
@@ -580,12 +740,25 @@ impl WorkflowsPage {
             .into_any_element()
     }
 
-    /// The schedules, on a server that keeps some.
-    fn list_schedules<'a>(&self, lines: &mut Lines<'a>, workflows: &'a Workflows, cx: &App) {
+    /// The schedules that match the `query`, on a server that keeps some.
+    fn list_schedules<'a>(
+        &self,
+        lines: &mut Lines<'a>,
+        workflows: &'a Workflows,
+        query: &str,
+        cx: &App,
+    ) {
         let Some(kept) = workflows.schedules() else {
             return;
         };
-        let triggers = workflows.triggers();
+        let matches = |trigger: &&WorkflowTrigger| {
+            let workflow = workflow_title(workflows, &trigger.workflow, cx);
+            found(&trigger.title, workflow, query)
+        };
+        let triggers: Vec<_> = workflows.triggers().iter().filter(matches).collect();
+        if lines.searching && triggers.is_empty() {
+            return;
+        }
         let count = kept.held().map(|_| triggers.len().to_string());
         let pane = self.schedules.downgrade();
         let add = schedules::add_button(&self.app, workflows, pane, cx);
@@ -624,13 +797,19 @@ impl WorkflowsPage {
             (count, true) => format!("{count}+"),
             (count, false) => count.to_string(),
         };
-        let name = t(cx).past.into();
-        if !lines.heading(&Fold::Ended, name, None, Some(count), None) {
-            return;
+        // A search without a match among them has only what else there may be.
+        if !listing.ended.is_empty() || !lines.searching {
+            let name = t(cx).past.into();
+            if !lines.heading(&Fold::Ended, name, None, Some(count), None) {
+                return;
+            }
         }
         lines.entries(&listing.ended, &Fold::Ended, spot);
+        // Under the heading, or else under what says that nothing matches.
+        let left = if lines.branches.is_empty() { 0. } else { 8. };
+        let left = lines.searching.then_some(px(left));
         if *workflows.standing() == Standing::Loaded
-            && let Some(older) = self.render_older(older, cx)
+            && let Some(older) = self.render_older(older, left, cx)
         {
             lines.note(older);
         }
@@ -643,7 +822,7 @@ impl WorkflowsPage {
         Rc::new(move |_, window, cx| {
             // The page can have gone.
             let _ = page.update(cx, |page, cx| {
-                if page.is_narrow() {
+                if page.is_narrow(cx) {
                     // What is opened takes the list's place.
                     page.focus.focus(window, cx);
                 }
@@ -673,9 +852,10 @@ impl WorkflowsPage {
         true
     }
 
-    /// Which server this is, where tern follows several, and the button that starts
-    /// a workflow, on a server that has a library of them.
-    fn render_top(&self, workflows: &Workflows, cx: &App) -> Option<Div> {
+    /// The search with the button that starts a workflow, on a server that has a
+    /// library of them, as the thread list has its own. Under it is which server
+    /// this is, where tern follows several, and whether a search has no match.
+    fn render_top(&self, workflows: &Workflows, none_match: bool, cx: &App) -> Div {
         let text = t(cx);
         let servers = self.app.servers(cx);
         let active = servers.iter().find(|server| server.active);
@@ -712,26 +892,53 @@ impl WorkflowsPage {
                 .tooltip(text.launch)
                 .accessibility_label(text.launch)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                    menus::to_start(menu, &app, &pane, cx)
+                    menus::to_start(menu, &app, None, &pane, cx)
                 })
         });
-        (server.is_some() || start.is_some()).then(|| {
-            let server = h_flex().flex_1().min_w_0().children(server);
-            h_flex()
-                .flex_none()
-                .w_full()
-                .gap_1()
-                .px_2()
-                .pt_2()
-                .pb_1()
-                .child(server)
-                .children(start)
-        })
+        let search = div()
+            .debug_selector(|| "workflow-search".into())
+            .flex_1()
+            .min_w_0()
+            .child(look::search_input(&self.search, cx));
+        v_flex()
+            .flex_none()
+            .w_full()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .child(h_flex().gap_1().child(search).children(start))
+            .children(server.map(|server| h_flex().min_w_0().child(server)))
+            .when(none_match, |top| {
+                top.child(
+                    div()
+                        .debug_selector(|| "workflows-no-match".into())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text.no_match),
+                )
+            })
+    }
+
+    /// The button at the end of a project that starts a workflow in it.
+    fn start_in(&self, workflows: &Workflows, project: ProjectId, cx: &App) -> Option<AnyElement> {
+        workflows.library()?;
+        let (app, pane) = (self.app.clone(), self.library.downgrade());
+        let id = SharedString::from(format!("workflow-launch-{}", project.0));
+        let selector = id.to_string();
+        let button = look::row_icon_button(id, IconName::Plus, t(cx).start_here)
+            .debug_selector(move || selector)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                menus::to_start(menu, &app, Some(&project), &pane, cx)
+            });
+        Some(button.into_any_element())
     }
 
     /// The end of the whole list while the server has older runs: a button,
-    /// the spinner in its place, or why they did not come.
-    fn render_older(&self, older: &Older, cx: &App) -> Option<AnyElement> {
+    /// the spinner in its place, or why they did not come. The server finds none,
+    /// so during a search it says which were searched, and starts at `left` as
+    /// the rest does.
+    fn render_older(&self, older: &Older, left: Option<Pixels>, cx: &App) -> Option<AnyElement> {
         if !older.has_more() {
             return None;
         }
@@ -749,7 +956,11 @@ impl WorkflowsPage {
                 .child(look::Spinner::new().small()),
             false => footer.child(
                 Button::new("workflows-load-older")
-                    .ghost()
+                    // Its edge is to stand under the words over it.
+                    .map(|button| match left {
+                        Some(_) => button.outline(),
+                        None => button.ghost(),
+                    })
                     .small()
                     .label(match failure {
                         Some(_) => text.try_again,
@@ -764,9 +975,16 @@ impl WorkflowsPage {
                 .w_full()
                 .py_3()
                 .gap_2()
-                .items_center()
-                .px_2()
-                .text_center()
+                .map(|end| match left {
+                    Some(left) => end.items_start().pl(left).child(
+                        div()
+                            .debug_selector(|| "workflows-searched".into())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text.searched),
+                    ),
+                    None => end.items_center().px_2().text_center(),
+                })
                 .children(
                     failure.map(|failure| {
                         div().text_xs().text_color(cx.theme().danger).child(failure)

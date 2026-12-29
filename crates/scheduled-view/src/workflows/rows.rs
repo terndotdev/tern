@@ -125,6 +125,10 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         self.rows.iter().map(|(key, _)| key)
     }
 
+    pub(super) fn has(&self, key: &K) -> bool {
+        self.position(key).is_some()
+    }
+
     fn position(&self, key: &K) -> Option<usize> {
         self.rows.iter().position(|(row, _)| row == key)
     }

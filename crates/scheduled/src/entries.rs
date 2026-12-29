@@ -93,8 +93,8 @@ pub fn is_empty(workflows: &Workflows, coordination: Option<&Coordination>) -> b
 }
 
 /// The runs, with the threads of their steps among `threads`, all of the
-/// server's, and the coordinators. `place` says where the thread list has a
-/// project.
+/// server's, and the coordinators, of all these the ones that `matches`.
+/// `place` says where the thread list has a project.
 ///
 /// A run counts as one that needs a person also while an agent in one of its
 /// threads asks for something.
@@ -102,11 +102,13 @@ pub fn listing<'a>(
     workflows: &'a Workflows,
     coordination: Option<&'a Coordination>,
     threads: &'a [ThreadShell],
+    matches: impl Fn(&Entry<'a>) -> bool,
     place: impl Fn(&ProjectId) -> Option<usize>,
 ) -> Listing<'a> {
     let graphs = coordination.into_iter().flat_map(Coordination::graphs);
     let runs = sidebar::with_threads(workflows, threads).map(Entry::Run);
-    let mut entries: Vec<Entry<'a>> = runs.chain(graphs.map(Entry::Graph)).collect();
+    let entries = runs.chain(graphs.map(Entry::Graph));
+    let mut entries: Vec<Entry<'a>> = entries.filter(matches).collect();
     // The server writes every time the same way, so they sort as text.
     entries.sort_by(|one, other| {
         let groups = one.group().cmp(&other.group());

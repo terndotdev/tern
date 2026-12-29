@@ -1,17 +1,19 @@
-//! The Workflows page between the sidebar's list of runs and the thread panel's
+//! The Workflows page between its list in the sidebar and the thread panel's
 //! sections, on a fake server's runs and scheduled tasks, without a server:
 //! `cargo run -p tern-scheduled-view --example workflows`.
 //!
 //! The server has a run of each shape and in each state, and coordinators whose
 //! workers are at everything a thread can be at. The buttons along the top put
 //! it in each state the page has words for, have a worker come and go, and
-//! change the theme and the language. Those below them say how the server answers what the user
-//! decides, which takes it a moment. Its library has a definition at every
-//! point of its way to an approval, and what was approved can start, by itself
-//! too: it has a schedule for each way that one stands. The thread panel's
-//! section opens the run at the step its thread works for. A step's thread in
-//! the sidebar takes the page's place, with nothing but the bar over it. What
-//! else would leave the page says so along the top instead.
+//! change the theme and the language. Those below them say how the server
+//! answers what the user decides, which takes it a moment. Its library has a
+//! definition at every point of its way to an approval, and what was approved
+//! can start, by itself too: it has a schedule for each way that one stands.
+//! The thread panel's section opens the run at the step its thread works for. A
+//! step's thread in the sidebar takes the page's place, with nothing but the bar
+//! over it, and the sidebar keeps the page's list beside it. Without the sidebar
+//! the page has the list itself. What else would leave the page says so along
+//! the top instead.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -48,9 +50,7 @@ use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
-use tern_scheduled_view::workflows::{
-    Host, Project, ServerChoice, WorkflowsPage, planned_agent, sidebar,
-};
+use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, planned_agent};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_ui::text::{self, ChosenLocale};
 
@@ -274,6 +274,7 @@ struct Example {
     shell: Shell,
     thread: Option<ThreadId>,
     folds: Folds,
+    sidebar_hidden: bool,
     muted: HashSet<WorkflowRunId>,
     said: SharedString,
 }
@@ -301,6 +302,7 @@ impl Example {
             },
             thread: None,
             folds: Folds::default(),
+            sidebar_hidden: false,
             muted: HashSet::new(),
             said: "".into(),
         }
@@ -331,21 +333,15 @@ impl Example {
         };
         let app: Rc<dyn Host> = Rc::new(ExampleHost(cx.weak_entity()));
         let threads = &self.shell.threads;
-        let shown = sidebar::Shown {
-            app: &app,
-            workflows,
-            threads,
-            folds: &self.folds,
-            open_run: workflows.open_run().map(|open| open.id()),
-            open_thread: self.thread.as_ref(),
-            server: None,
-        };
+        let theme = cx.theme();
         let list = div()
             .flex_none()
             .w(px(280.))
+            .bg(theme.sidebar)
             .border_r_1()
-            .border_color(cx.theme().border)
-            .child(sidebar::runs(&shown, cx));
+            .border_color(theme.sidebar_border)
+            .child(WorkflowsPage::aside(&self.page));
+        let list = (!self.sidebar_hidden).then(|| list.into_any_element());
         let mut listed = threads.iter();
         let thread = listed.find(|thread| Some(&thread.id) == self.thread.as_ref());
         let bar = thread.and_then(|thread| {
@@ -354,7 +350,7 @@ impl Example {
             Some(v_flex().size_full().child(bar).into_any_element())
         });
         let page = bar.unwrap_or_else(|| self.page.clone().into_any_element());
-        [Some(list.into_any_element()), Some(page)]
+        [list, Some(page)]
     }
 
     /// Has the first coordinator start `change` more workers, or so many of
@@ -455,27 +451,6 @@ impl thread_panel::WorkflowsHost for Example {
     }
 }
 
-impl sidebar::Host for Example {
-    fn show_run(&mut self, run: WorkflowRunId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open(Some(run), cx);
-        self.page.focus_handle(cx).focus(window, cx);
-        self.page.update(cx, WorkflowsPage::arrive);
-    }
-
-    fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.folds.set(Fold::Run(run), open);
-        self.drawn(cx);
-    }
-
-    fn show_workflows(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.open(None, cx);
-    }
-
-    fn reload_runs(&mut self, cx: &mut Context<Self>) {
-        self.connect(Server::Connected, cx);
-    }
-}
-
 /// The page's way to the example.
 struct ExampleHost(WeakEntity<Example>);
 
@@ -535,6 +510,15 @@ impl Host for ExampleHost {
         self.update(cx, |example, cx| example.connect(server, cx));
     }
 
+    fn is_aside(&self, cx: &App) -> bool {
+        let example = self.0.upgrade();
+        example.is_some_and(|example| {
+            let example = example.read(cx);
+            // Without a server there is no list for it.
+            !example.sidebar_hidden && example.workflows.is_some()
+        })
+    }
+
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
         self.0.upgrade().map(|example| &example.read(cx).folds)
     }
@@ -553,6 +537,18 @@ impl Host for ExampleHost {
             badge: None,
             ids: vec![ProjectId(testing::PROJECT.into())],
         }]
+    }
+
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
+        self.0.upgrade()?.read(cx).thread.as_ref()
+    }
+
+    fn show_page(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.thread = None;
+            example.page.focus_handle(cx).focus(window, cx);
+            example.drawn(cx);
+        });
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
@@ -592,7 +588,14 @@ impl Host for ExampleHost {
 
     fn open_thread(&self, thread: WorkflowThread, _: &mut Window, cx: &mut App) {
         self.update(cx, |example, cx| {
-            example.say(format!("The app opens {}.", thread.thread_id), cx)
+            let mut steps = example.shell.threads.iter();
+            // The threads of coordinators and their workers are not here.
+            if steps.any(|step| step.id == thread.thread_id) {
+                example.open(None, cx);
+                example.thread = Some(thread.thread_id);
+            } else {
+                example.say(format!("The app opens {}.", thread.thread_id), cx)
+            }
         });
     }
 
@@ -874,6 +877,16 @@ impl Render for Example {
                     .label("Panel")
                     .disabled(!has_inspector)
                     .on_click(move |_, _, cx| page.update(cx, WorkflowsPage::toggle_inspector)),
+            )
+            .child(
+                Button::new("sidebar")
+                    .outline()
+                    .xsmall()
+                    .label("Sidebar")
+                    .on_click(cx.listener(|example, _, _, cx| {
+                        example.sidebar_hidden = !example.sidebar_hidden;
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("theme")

@@ -2,9 +2,11 @@
 //! threads and its shelves.
 
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::prelude::FluentBuilder as _;
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::sidebar::SidebarRun;
 use tern_ui::live_tooltip::LiveTooltip as _;
+use tern_ui::one_line::one_line;
 
 use super::super::{edits, marks, names, workflow_title};
 use super::*;
@@ -22,6 +24,8 @@ const LINE: f32 = 20.;
 pub(in super::super) struct Heading {
     pub fold: Fold,
     pub open: bool,
+    /// Whether it stays open, as while the user searches.
+    pub held: bool,
     pub name: SharedString,
     /// The mark of a project.
     pub badge: Option<AnyElement>,
@@ -49,7 +53,7 @@ impl Heading {
             Some(count) => format!("{}. {count}", self.name),
             None => self.name.to_string(),
         };
-        let (app, fold, open) = (app.clone(), self.fold, self.open);
+        let (app, fold, open, held) = (app.clone(), self.fold, self.open, self.held);
         let chevron = Icon::new(match open {
             true => IconName::ChevronDown,
             false => IconName::ChevronRight,
@@ -71,9 +75,11 @@ impl Heading {
             .border_1()
             .border_color(transparent_black())
             .rounded(px(look::RADIUS_MD))
-            .cursor_pointer()
             .focus_visible(move |style| style.border_color(ring))
-            .on_click(move |_, _, cx| app.fold(fold.clone(), !open, cx));
+            .when(!held, |row| {
+                row.cursor_pointer()
+                    .on_click(move |_, _, cx| app.fold(fold.clone(), !open, cx))
+            });
         let row = match is_project {
             true => row
                 .h_8()
@@ -145,8 +151,15 @@ pub(in super::super) struct Row {
 }
 
 impl Row {
-    /// The title with the state, then what it is and when it last changed.
-    fn render(self, spot: Spot, (picked, focus): (bool, &FocusHandle), cx: &App) -> Stateful<Div> {
+    /// The title with the state, then what it is and when it last changed, with
+    /// the button that `folds` what is under it.
+    fn render(
+        self,
+        spot: Spot,
+        (picked, focus): (bool, &FocusHandle),
+        folds: Option<Stateful<Div>>,
+        cx: &App,
+    ) -> Stateful<Div> {
         let theme = cx.theme();
         let (ring, muted) = (theme.ring, theme.muted_foreground);
         let (word, color) = self.state;
@@ -234,7 +247,8 @@ impl Row {
                     .child(named(icon, kind))
                     .child(div().flex_1())
                     .when(self.pinned, |line| line.child(edits::pin(cx)))
-                    .children(self.ago.map(|ago| div().flex_none().child(ago))),
+                    .children(self.ago.map(|ago| div().flex_none().child(ago)))
+                    .children(folds),
             )
     }
 }
@@ -278,11 +292,44 @@ fn run_row(workflows: &Workflows, of: &SidebarRun, cx: &App) -> Row {
     }
 }
 
+/// The button at the end of a run's row that shows the threads under it or, while
+/// these are `open`, hides them, as `fold` does. The run is not pressed with it.
+fn fold_button(
+    run: &WorkflowRunId,
+    open: bool,
+    tab_stop: bool,
+    fold: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let text = t(cx);
+    let (icon, tip) = match open {
+        true => (IconName::ChevronDown, text.hide_threads),
+        false => (IconName::ChevronRight, text.show_threads),
+    };
+    let selector = format!("sidebar-run-threads-{run}");
+    let icon = Icon::new(icon).text_color(cx.theme().muted_foreground);
+    let button = look::row_icon_button(SharedString::from(selector.clone()), icon, tip)
+        .debug_selector(move || selector)
+        .aria_expanded(open)
+        .tab_stop(tab_stop)
+        .on_click(fold);
+    div()
+        .id("threads")
+        .flex_none()
+        // Its icon ends where the state over it does.
+        .mr(px(-4.))
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(button)
+}
+
 impl WorkflowsPage {
+    /// The row of `entry`, with the button that hides the threads under it while
+    /// they are `unfolded`, or shows them.
     pub(super) fn render_entry(
         &self,
         workflows: &Workflows,
         entry: &Entry<'_>,
+        unfolded: Option<bool>,
         spot: Spot,
         (picked, focus): (bool, &FocusHandle),
         cx: &Context<Self>,
@@ -292,13 +339,25 @@ impl WorkflowsPage {
             Entry::Graph(graph) => coordination::row(graph, cx),
         };
         let entry = entry.id();
+        let folds = match (&entry, unfolded) {
+            (EntryId::Run(run), Some(unfolded)) => {
+                let (app, id) = (self.app.clone(), run.clone());
+                let fold = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    app.fold(Fold::Run(id.clone()), !unfolded, cx);
+                };
+                // Tab comes to that of one row, as it does to the row.
+                let stop = focus.tab_stop;
+                Some(fold_button(run, unfolded, stop, fold, cx))
+            }
+            _ => None,
+        };
         let title = row.title.clone();
         let to = match &entry {
             EntryId::Run(run) => Go::Run(run.clone()),
             EntryId::Graph(coordinator) => Go::Graph(coordinator.clone()),
         };
         let (app, open) = (self.app.clone(), self.opens(to, cx));
-        row.render(spot, (picked, focus), cx)
+        row.render(spot, (picked, focus), folds, cx)
             .on_click(menus::press(&open))
             .context_menu(move |menu, window, cx| match &entry {
                 EntryId::Run(run) => menus::of_run(menu, &app, run, &open, window, cx),
@@ -307,6 +366,86 @@ impl WorkflowsPage {
                     menus::of_coordinator(menu, &app, of, &open, window, cx)
                 }
             })
+            .into_any_element()
+    }
+
+    /// The thread of `row`, on a line down from the run whose step works in it:
+    /// the step's name and how far the thread is.
+    pub(super) fn render_step_thread(
+        &self,
+        row: &StepThread<'_>,
+        in_project: bool,
+        (picked, focus): (bool, &FocusHandle),
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let id = &row.thread.id;
+        let workflow = row.thread.workflow_run.as_ref();
+        let workflow = workflow.map_or("", |origin| origin.workflow.as_str());
+        let step = names(workflow, cx).step(row.step).into_owned();
+        let word = (t(cx).step_state)(row.state);
+        let thread = WorkflowThread {
+            thread_id: id.clone(),
+            environment_id: None,
+        };
+        let page = cx.weak_entity();
+        let (app, opened, left) = (self.app.clone(), thread.clone(), page.clone());
+        let open: Press = Rc::new(move |_, window, cx| {
+            // The page can have gone. It is on nothing else once it is back.
+            let _ = left.update(cx, |page, _| page.section = Section::Runs);
+            app.open_thread(opened.clone(), window, cx);
+        });
+        let origin = row.thread.workflow_run.clone();
+        let show: Press = Rc::new(move |_, window, cx| {
+            // A thread is in the list only for the step it says.
+            let Some(origin) = origin.clone() else { return };
+            // The page can have gone.
+            let _ = page.update(cx, |page, cx| page.open_step(origin, window, cx));
+        });
+        let presses = [open, show];
+        let (app, name) = (self.app.clone(), step.clone());
+        let theme = cx.theme();
+        let ring = theme.ring;
+        let selector = format!("sidebar-step-{id}");
+        let element = h_flex()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .track_focus(focus)
+            .role(Role::ListItem)
+            .aria_label(format!("{step}. {word}"))
+            .aria_selected(picked)
+            .w_full()
+            .h(px(28.))
+            .pl(px(7.))
+            .pr(px(INSET - 1.))
+            .gap_2()
+            .cursor_pointer();
+        let element = look::picked(element, picked, cx)
+            .focus_visible(move |style| style.border_color(ring))
+            .child(marks::step_icon(row.state, cx))
+            .child(
+                one_line(SharedString::from(format!("sidebar-step-name-{id}")), step)
+                    .flex_1()
+                    .text_sm(),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(marks::step_color(row.state, cx))
+                    .child(word),
+            )
+            .on_click(menus::press(&presses[0]))
+            .context_menu(move |menu, window, cx| {
+                menus::of_thread(menu, &app, &thread, &name, &presses, window, cx)
+            });
+        let left = if in_project { IN_PROJECT } else { INSET };
+        div()
+            .flex_none()
+            .ml(px(left - 1.))
+            .pl(px(5.))
+            .border_l_1()
+            .border_color(theme.sidebar_border)
+            .child(element)
             .into_any_element()
     }
 }

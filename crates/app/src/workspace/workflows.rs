@@ -2,7 +2,8 @@
 //! conversation, over the active server's workflow runs, the threads its agents
 //! started, the library of workflows it has to start and the schedules that
 //! start them. It opens from the button over the sidebar, the Go menu, the command
-//! palette, from the thread of a run's step, and from an alert about a run.
+//! palette, from the thread of a run's step, and from an alert about a run. Its
+//! list is in the sidebar while that shows ([`Workspace::lists_workflows`]).
 
 use std::rc::Rc;
 
@@ -55,7 +56,7 @@ pub(super) fn shown_title(thread: &ThreadShell, cx: &App) -> SharedString {
 
 impl Workspace {
     /// Shows the active server's workflows in place of the conversation and
-    /// its panel.
+    /// its panel. The page that a thread has the place of comes back as it was.
     pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What covers the whole window makes way for it.
         self.close_usage(window, cx);
@@ -66,11 +67,14 @@ impl Workspace {
             return;
         }
         self.error = None;
+        let behind = self.take_workflows_list();
         self.focus_before_workflows = self.replace_page(window, cx);
         // The last page can have gone with it open.
         self.set_step_agent_picker_open(false, window, cx);
-        let host = Self::workflows_host(cx);
-        let page = cx.new(|cx| WorkflowsPage::new(host, window, cx));
+        let page = behind.unwrap_or_else(|| {
+            let host = Self::workflows_host(cx);
+            cx.new(|cx| WorkflowsPage::new(host, window, cx))
+        });
         page.focus_handle(cx).focus(window, cx);
         self.workflows = Some(page);
         cx.notify();
@@ -86,19 +90,12 @@ impl Workspace {
         }
     }
 
-    /// Shows the workflows with none of them open.
-    pub(super) fn open_all_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_workflows(window, cx);
-        self.follow_workflow_run(None);
-        self.show_workflows_anew(cx);
-    }
-
     /// Goes back from the workflows to the view they replaced, with the threads in
     /// the sidebar.
     pub(super) fn close_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let stayed = self.take_workflows_list();
+        let was_behind = self.take_workflows_list().is_some();
         if self.workflows.take().is_none() {
-            if stayed {
+            if was_behind {
                 self.focus_handle.focus(window, cx);
                 cx.notify();
             }
@@ -451,7 +448,7 @@ impl Workspace {
 
     /// Draws the page again, whose content the workspace holds.
     pub(super) fn draw_workflows(&self, cx: &mut Context<Self>) {
-        if let Some(page) = &self.workflows {
+        if let Some(page) = self.workflows_page() {
             App::notify(cx, page.entity_id());
         }
     }
@@ -596,6 +593,11 @@ impl Host for WorkspaceHost {
         });
     }
 
+    fn is_aside(&self, cx: &App) -> bool {
+        let workspace = self.0.upgrade();
+        workspace.is_some_and(|workspace| workspace.read(cx).lists_workflows(cx))
+    }
+
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
         Some(self.0.upgrade()?.read(cx).workflow_folds())
     }
@@ -607,6 +609,14 @@ impl Host for WorkspaceHost {
     fn projects(&self, cx: &App) -> Vec<Project> {
         let workspace = self.0.upgrade();
         workspace.map_or_else(Vec::new, |workspace| workspace.read(cx).listed_projects(cx))
+    }
+
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
+        self.0.upgrade()?.read(cx).selected.as_ref()
+    }
+
+    fn show_page(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.open_workflows(window, cx));
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
