@@ -15,10 +15,10 @@ mod excerpt;
 pub use excerpt::excerpt;
 
 /// `source` read as Markdown. `None` where it does not parse, and for the few
-/// texts the parser panics on (wooorm/markdown-rs#299), which tern shows as they
-/// are written, as the kit's text view does. The server's crates use none of the
-/// app's, so `composer_context` in `tern-server-projection-model` has a `parse`
-/// of its own that does the same.
+/// texts the parser panics on, such as the one of wooorm/markdown-rs#301. tern
+/// shows those as they are written, as the kit's text view does. The server's
+/// crates use none of the app's, so `composer_context` in
+/// `tern-server-projection-model` has a `parse` of its own that does the same.
 pub(crate) fn parse(source: &str, options: &ParseOptions) -> Option<Node> {
     // Nothing outlives the call that a panic could leave half done.
     catch_unwind(AssertUnwindSafe(|| to_mdast(source, options)))
@@ -320,13 +320,11 @@ fn collect_images(node: &Node, images: &mut Vec<MarkdownImage>) {
     }
 }
 
-/// Texts the parser panics on, the last with math as the text view reads it.
+/// Texts the parser panics on, the first only where it reads tables.
 #[cfg(test)]
-pub(crate) const UNREADABLE: [&str; 4] = [
-    "1. ```\n- one",
-    "- ```\n1. one",
-    "1. Run:\n   ```sh\n   cargo test\n- next",
-    "1. $$\n- one",
+pub(crate) const UNREADABLE: [&str; 2] = [
+    "- | a |\n  | --- |\n- <",
+    "[docs]: https://x.dev\n===\nNotes\n---",
 ];
 
 #[cfg(test)]
@@ -341,12 +339,24 @@ mod tests {
             assert!(answer_images(&format!("![one](a.png)\n\n{text}")).is_empty());
             let linked = format!("[{name}](/w/{name})\n\n{text}");
             assert_eq!(composed_link_labels(&linked), linked);
-        }
-        // These two read no math.
-        for text in &UNREADABLE[..3] {
-            assert_eq!(plain_text(text), *text);
+            assert_eq!(plain_text(text), text);
             let linked = format!("[one](tern-thread://v1/one)\n\n{text}");
             assert!(thread_links(&linked).is_empty());
+        }
+    }
+
+    // Such an answer showed whole with its marks, not as Markdown, while the
+    // parser panicked on it (wooorm/markdown-rs#267).
+    #[test]
+    fn a_list_after_an_item_whose_code_never_closes_is_its_own() {
+        for (source, reads) in [
+            (
+                "1. Run:\n   ```sh\n   cargo test\n- next",
+                "1. Run:\n   cargo test\n\n- next",
+            ),
+            ("- ~~~\n  one\n1. two", "- one\n\n1. two"),
+        ] {
+            assert_eq!(plain_text(source), reads);
         }
     }
 

@@ -175,9 +175,10 @@ codegen-units = 1
 # https://github.com/terndotdev; each fork's TERN.md says what changed.
 [patch.crates-io]
 # markdown-rs 1.0.0 with CJK-friendly emphasis, as upstream renders chat
-# Markdown: branch tern/1.0.0 of terndotdev/markdown-rs. It replaces the crate
-# for gpui-kit's text view too.
-markdown = { git = "https://github.com/terndotdev/markdown-rs", rev = "718f14a64dfcdce8802a8ee76dd3416d7e11fc4f" }
+# Markdown, and wooorm/markdown-rs#267, which reads a list after an item whose
+# code never closes: branch tern/1.0.0 of terndotdev/markdown-rs. It replaces
+# the crate for gpui-kit's text view too.
+markdown = { git = "https://github.com/terndotdev/markdown-rs", rev = "3e119c198ba8a32252498b7ffa5b8aaa94a630b3" }
 # GPUI Kit at 2a6a1ba3 with upstream's option to turn off the tooltip move
 # transition (longbridge/gpui-kit d99c5b2, after v0.12.0) backported, and nine
 # changes of tern's own, the title bar's leading and trailing regions, a fix to

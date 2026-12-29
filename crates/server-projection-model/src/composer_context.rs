@@ -511,8 +511,8 @@ fn fenced_code(text: &str) -> Vec<Range<usize>> {
 }
 
 /// `text` read as Markdown. `None` where it does not parse, and for the few texts the parser
-/// panics on (wooorm/markdown-rs#299). The server uses none of the app's crates, so `markdown` in
-/// `tern-conversation` has a `parse` of its own that does the same.
+/// panics on, such as a line of `===` under a link's address. The server uses none of the app's
+/// crates, so `markdown` in `tern-conversation` has a `parse` of its own that does the same.
 fn parse(text: &str) -> Option<markdown::mdast::Node> {
     std::panic::catch_unwind(|| markdown::to_mdast(text, &markdown::ParseOptions::default()))
         .ok()?
@@ -794,19 +794,15 @@ mod link_tests {
 
     #[test]
     fn a_text_the_parser_panics_on_keeps_its_links() {
-        for text in [
-            "1. ```\n- one",
-            "- ```\n1. one",
-            "1. Run:\n   ```sh\n   cargo test\n- next",
-        ] {
-            assert_eq!(
-                for_provider(&format!("[a.md](tern-context://v1/file/a)\n\n{text}"), &[]),
-                format!(
-                    "[File: a.md; ref=a]\n\n{text}\n\n<tern_context version=\"1\">\n\
-                     <context kind=\"file\" id=\"a\" unavailable=\"true\"/>\n</tern_context>"
-                )
-            );
-        }
+        // Only a text with a fence is parsed.
+        let text = "~~~\none\n~~~\n\n[docs]: https://x.dev\n===\nNotes\n---";
+        assert_eq!(
+            for_provider(&format!("[a.md](tern-context://v1/file/a)\n\n{text}"), &[]),
+            format!(
+                "[File: a.md; ref=a]\n\n{text}\n\n<tern_context version=\"1\">\n\
+                 <context kind=\"file\" id=\"a\" unavailable=\"true\"/>\n</tern_context>"
+            )
+        );
     }
 
     #[test]
