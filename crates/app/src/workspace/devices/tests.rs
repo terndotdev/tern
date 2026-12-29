@@ -1,9 +1,13 @@
 //! Where a thread's devices show, and that only the user moves them.
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, px, size,
+};
+use tern_connections::servers::ServerThread;
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::{Frame, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
+use tern_devices_view::device_panel::ShowDevices;
 use tern_devices_view::mini_player::{Apart, Host as _};
 use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
@@ -208,6 +212,18 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
                     && this.device_panel(&device("phone")).is_some()
             })
         };
+        let bounds = |places: &Places, cx: &mut VisualTestContext| {
+            let window = places.window.as_ref().map(|(_, window)| *window);
+            window.map(|window| {
+                cx.update_window(window, |_, window, _| window.bounds())
+                    .unwrap()
+            })
+        };
+        // The user makes the window bigger than it opens.
+        if let Some((_, window)) = before.window {
+            cx.simulate_window_resize(window, size(px(400.), px(700.)));
+        }
+        let before_bounds = bounds(&before, cx);
         // It closes, and starts again before the wait is over.
         tell_devices(&workspace, devices(&[], &["phone"]), cx);
         assert!(waits(&workspace, cx), "{case:?}");
@@ -236,6 +252,7 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(later.card, before.card, "{case:?}");
         let window = |places: &Places| places.window.as_ref().map(|(device, _)| device.clone());
         assert_eq!(window(&later), window(&before), "{case:?}");
+        assert_eq!(bounds(&later, cx), before_bounds, "{case:?}");
         assert_eq!(later.active, None, "{case:?}: the panel stays away");
     }
 }
@@ -425,6 +442,168 @@ fn put_away_in_scratch(cx: &mut TestAppContext) {
     );
     tell_devices(&workspace, state(), cx);
     assert_eq!(places(&workspace, cx), back);
+}
+
+/// The panel's ✕ on the tab of a device that is in the window too, while an
+/// agent restarts it, hung tern. So did the list in the ⋯ menu.
+#[test]
+fn a_device_in_its_window_can_be_closed_in_the_panel_while_it_restarts() {
+    run("closed_beside_window_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn closed_beside_window_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    for list in [false, true] {
+        for (n, case) in cases().filter(|(_, case)| case.apart == Apart::Window) {
+            let id = format!("{n}-{list}");
+            put(&workspace, &id, case, cx);
+            // The panel comes back with the device's tab, beside the window.
+            workspace.update(cx, |this, cx| this.show_devices(cx));
+            assert_eq!(
+                places(&workspace, cx).in_tab,
+                Some(device("phone")),
+                "{case:?}"
+            );
+            for state in [devices(&[], &["phone"]), starting(&id, "phone")] {
+                tell_devices(&workspace, state, cx);
+            }
+            workspace.update(cx, |this, cx| {
+                if list {
+                    let panel = this.tab_device_panel().unwrap().clone();
+                    panel.update(cx, |_, cx| cx.emit(ShowDevices));
+                } else {
+                    this.close_panel_tab(&DEVICE_TAB, cx);
+                }
+            });
+            let closed = places(&workspace, cx);
+            assert_eq!(closed.in_tab, None, "{case:?} {list}");
+            // Closing one the user opened closes it, with its window. The
+            // list and closing an agent's put only the tab away.
+            let stays = list || !case.by_user;
+            assert_eq!(closed.window.is_some(), stays, "{case:?} {list}");
+            tell_devices(&workspace, devices(&[(&id, "phone")], &[]), cx);
+            let back = places(&workspace, cx);
+            assert_eq!(back.window, closed.window, "{case:?} {list}");
+            assert_eq!((back.card, back.in_tab), (None, None), "{case:?} {list}");
+        }
+    }
+}
+
+/// The window of a device stayed as the user went to a thread that does not
+/// have it, and said that it was reconnecting.
+#[test]
+fn a_window_closes_on_a_thread_that_does_not_have_its_device() {
+    run("window_leaves_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn window_leaves_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    for (id, case) in cases().filter(|(_, case)| case.apart == Apart::Window) {
+        let window = put(&workspace, &id, case, cx).window;
+        // The next thread has the same device open.
+        let both = [(&*id, "phone"), ("a", "phone")];
+        tell_devices(&workspace, devices(&both, &[]), cx);
+        select(&workspace, "a", cx);
+        assert_eq!(places(&workspace, cx).window, window, "{case:?}");
+        select(&workspace, "b", cx);
+        assert_eq!(places(&workspace, cx).window, None, "{case:?}");
+        tell_devices(&workspace, devices(&both, &[]), cx);
+        assert_eq!(places(&workspace, cx).window, None, "{case:?}");
+        workspace.read_with(cx, |this, _| assert!(this.device.is_empty(), "{case:?}"));
+    }
+}
+
+/// Turning a device off closed the one beside it, as the server's word that it
+/// was gone came before its answer.
+#[test]
+fn turning_a_device_off_leaves_the_one_that_shows_next() {
+    run("power_off_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn power_off_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    set_auto_float(false, cx);
+    let a = ThreadId("a".into());
+    let thread = ServerThread::new(ServerKey(SERVER.into()), a.clone());
+    let both = devices(&[("a", "phone"), ("a", "tablet")], &[]);
+    let tablet_alone = devices(&[("a", "tablet")], &["phone"]);
+    let phone = |this: &Workspace| {
+        let players = &this.floating.players;
+        players.is_put_away(&thread, &device("phone"))
+    };
+    for (off_screen, state_first) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("off screen {off_screen}, the state first {state_first}");
+        select(&workspace, "a", cx);
+        tell_devices(&workspace, both.clone(), cx);
+        workspace.update(cx, |this, cx| {
+            this.user_devices.open(&a, &device("tablet"));
+            this.user_picked(&a, &device("phone"), cx);
+        });
+        assert_eq!(places(&workspace, cx).in_tab, Some(device("phone")));
+        if state_first {
+            tell_devices(&workspace, tablet_alone.clone(), cx);
+            assert_eq!(places(&workspace, cx).in_tab, Some(device("tablet")));
+        }
+        if off_screen {
+            select(&workspace, "b", cx);
+        }
+        workspace.update(cx, |this, cx| {
+            this.powered_off(&thread, &device("phone"), cx);
+            assert_eq!(phone(this), !state_first, "{case}");
+        });
+        select(&workspace, "a", cx);
+        if state_first {
+            assert_eq!(places(&workspace, cx).in_tab, Some(device("tablet")));
+            workspace.read_with(cx, |this, _| assert!(this.user_opened(&device("tablet"))));
+        }
+        // It goes with its tab, and one the agent opens after that shows.
+        tell_devices(&workspace, tablet_alone.clone(), cx);
+        tell_devices(&workspace, both.clone(), cx);
+        workspace.read_with(cx, |this, _| assert!(!phone(this), "{case}"));
+    }
+}
+
+/// An emulator that the user had opened came back from a restart with another
+/// id, and tern took it for the agent's.
+#[test]
+fn an_emulator_that_comes_back_with_another_id_is_still_the_users() {
+    run("other_id_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn other_id_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let a = ThreadId("a".into());
+    select(&workspace, "a", cx);
+    let running = |id: &str| {
+        let mut state = devices(&[("a", id)], &[]);
+        state.devices[0].name = "Pixel".into();
+        state
+    };
+    tell_devices(&workspace, running("emulator-5554"), cx);
+    workspace.update(cx, |this, cx| {
+        this.user_devices.open(&a, &device("emulator-5554"));
+        this.user_picked(&a, &device("emulator-5554"), cx);
+    });
+    tell_devices(&workspace, running("emulator-5554"), cx);
+    let mut off = devices(&[], &["Pixel"]);
+    off.devices[0].name = "Pixel".into();
+    tell_devices(&workspace, off, cx);
+    tell_devices(&workspace, running("emulator-5556"), cx);
+    // The setting would float an agent's.
+    let back = places(&workspace, cx);
+    assert_eq!(back.card, None);
+    assert_eq!(back.in_tab, Some(device("emulator-5556")));
+    workspace.read_with(cx, |this, _| {
+        assert!(this.user_opened(&device("emulator-5556")));
+    });
 }
 
 #[test]

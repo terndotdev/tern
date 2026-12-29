@@ -162,7 +162,7 @@ fn a_device_that_closes_as_the_user_asked_is_free_to_open_again() {
     for closing in [true, false] {
         let mut players = Players::default();
         players.open(thread(), Source::Device(key("phone")));
-        players.put_away(thread(), key("phone"), closing);
+        players.put_away(thread(), key("phone"), None, closing);
         assert!(players.get(&thread()).is_none());
         assert!(follow(&mut players, &["phone"]));
         assert_eq!(follow(&mut players, &[]), !closing);

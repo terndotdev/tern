@@ -126,7 +126,7 @@ pub trait Host: Sized + 'static {
         let display = self.floating().display;
         if let Some(screen) = self.screen_of(&source) {
             let bounds = Bounds::centered(display, screen.window_size(cx), cx);
-            self.open_window_at(source, screen, (bounds, display), cx);
+            self.open_window_at(source, screen, WindowPlace { bounds, display }, cx);
         }
     }
 
@@ -136,7 +136,7 @@ pub trait Host: Sized + 'static {
         &mut self,
         source: Source,
         screen: Screen,
-        (bounds, display): (Bounds<Pixels>, Option<DisplayId>),
+        place: WindowPlace,
         cx: &mut Context<Self>,
     ) {
         self.close_window(cx);
@@ -145,8 +145,8 @@ pub trait Host: Sized + 'static {
         let options = WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(Self::LINUX_APP_ID.into()),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            display_id: display,
+            window_bounds: Some(WindowBounds::Windowed(place.bounds)),
+            display_id: place.display,
             titlebar: Some(TitlebarOptions {
                 title: Some(title),
                 ..Default::default()
@@ -227,9 +227,9 @@ pub trait Host: Sized + 'static {
         let floating = self.floating_mut();
         if let Some(open) = floating.window.take_if(|open| !open.seat.shows()) {
             // Without a place to go back to, it opens as a new window does.
-            let place = open.window.update(cx, |_, window, cx| {
-                let bounds = Bounds::new(window.bounds().origin, window.viewport_size());
-                (bounds, window.display(cx).map(|display| display.id()))
+            let place = open.window.update(cx, |_, window, cx| WindowPlace {
+                bounds: Bounds::new(window.bounds().origin, window.viewport_size()),
+                display: window.display(cx).map(|display| display.id()),
             });
             self.floating_mut().aside = place.ok().map(|place| Aside {
                 source: open.source.clone(),
@@ -485,16 +485,17 @@ impl<T, S> Floating<T, S> {
         card || window
     }
 
-    /// Notes that the user closed the window that waited for `device` on
-    /// `thread`, which so comes back closed.
-    pub fn put_away_window(&mut self, thread: T, device: DeviceKey)
+    /// Notes that the user closed `device` on `thread`, the one on screen, as
+    /// [`Players::put_away`] does.
+    pub fn put_away(&mut self, thread: T, device: DeviceKey, closing: bool)
     where
         T: Eq + Hash,
     {
-        if let Some(open) = &self.window {
-            self.players
-                .put_away_with(thread, device, open.seat.clone(), false);
-        }
+        let window = self.window.as_ref();
+        let seat = window
+            .filter(|open| open.source == Source::Device(device.clone()))
+            .map(|open| open.seat.clone());
+        self.players.put_away(thread, device, seat, closing);
     }
 
     /// Takes in what the server says of the device in the separate window, on
@@ -558,8 +559,15 @@ pub enum Apart {
 struct Aside {
     source: Source,
     seat: Seat,
-    /// Its bounds, and the display they are on.
-    place: (Bounds<Pixels>, Option<DisplayId>),
+    place: WindowPlace,
+}
+
+/// Where a window is: its content's size and its top left corner, from that of
+/// the display it is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowPlace {
+    pub bounds: Bounds<Pixels>,
+    pub display: Option<DisplayId>,
 }
 
 /// A screen in a window of its own.

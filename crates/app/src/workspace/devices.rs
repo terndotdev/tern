@@ -248,7 +248,9 @@ impl Workspace {
         let wanted = panel.device_wanted.as_ref();
         let picked = self.user_devices.picked(&thread.id);
         devices::shown_device(&free, [wanted, shown, picked]).or_else(|| {
-            let waiting = |device: &DeviceKey| self.floating.is_waiting(thread, device);
+            let waiting = |device: &DeviceKey| {
+                self.floating.is_waiting(thread, device) && !players.is_put_away(thread, device)
+            };
             let kept = panel.device_kept.as_ref();
             let kept = kept.filter(|kept| open.contains(kept) || waiting(kept));
             let kept = kept.or(shown.filter(|shown| !on_card(shown) && waiting(shown)));
@@ -309,7 +311,14 @@ impl Workspace {
                 Some(Source::Device(device)) => Some(device),
                 Some(Source::MacApp) | None => None,
             };
-            for device in card.into_iter().chain(self.floating.window_device()) {
+            // The window belongs to the thread that was on screen as it opened,
+            // so on another one it counts only for a device that one has too.
+            let window = self.floating.window_device().filter(|device| {
+                self.floating.is_waiting(thread, device)
+                    || devices::open_on(self.device_state(), &thread.id)
+                        .any(|session| DeviceKey::of_session(session) == **device)
+            });
+            for device in card.into_iter().chain(window) {
                 if !shown.contains(device) {
                     shown.push(device.clone());
                 }
@@ -415,24 +424,49 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = closing.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    // The device is off; closing the tab closes nothing more.
-                    this.user_devices.forget(&thread.id, &device);
-                    this.forget_device(&thread, &device, cx);
-                    let tab = PanelTab::Tool(ToolTab::Device);
-                    if this.thread_key().as_ref() == Some(&thread) {
-                        this.let_go(&tab, cx);
-                    } else if this.servers.is_active(&thread.server) {
-                        this.on_panel_of(Owner::Thread(thread.id), cx, |this, _| {
-                            this.panel.devices = None;
-                            this.panel.tabs.close(&tab);
-                        });
-                    }
-                }
+                Ok(()) => this.powered_off(&thread, &device, cx),
                 Err(error) => panel.update(cx, |panel, cx| panel.set_error(&error, cx)),
             });
         })
         .detach();
+    }
+
+    /// Lets go of `device` on `thread`, which the user turned off there, and
+    /// closes its tab. The tab stays when the server's word that the device is
+    /// gone came first, and it shows another one by now.
+    fn powered_off(&mut self, thread: &ServerThread, device: &DeviceKey, cx: &mut Context<Self>) {
+        // The device is off; closing the tab closes nothing more.
+        self.user_devices.forget(&thread.id, device);
+        self.forget_device(thread, device, cx);
+        let tab = PanelTab::Tool(ToolTab::Device);
+        let moved_on = |this: &Self| {
+            let shown = this.tab_device_of(thread, &this.panel);
+            shown.is_some_and(|shown| shown != *device)
+        };
+        if self.thread_key().as_ref() == Some(thread) {
+            if moved_on(self) {
+                self.follow_devices(cx);
+            } else {
+                self.let_go(&tab, cx);
+            }
+        } else if self.servers.is_active(&thread.server) {
+            self.on_panel_of(Owner::Thread(thread.id.clone()), cx, |this, _| {
+                if !moved_on(this) {
+                    this.panel.devices = None;
+                    this.panel.tabs.close(&tab);
+                }
+            });
+        }
+        // It goes with the next state, unless that came first. One the agent
+        // opens after that is a new one, and shows.
+        let still_open = devices::open_on(self.device_state(), &thread.id)
+            .any(|session| DeviceKey::of_session(session) == *device);
+        let players = &mut self.floating.players;
+        if still_open {
+            players.put_away(thread.clone(), device.clone(), None, true);
+        } else {
+            players.bring_back(thread, device);
+        }
     }
 
     /// Lets go of the device tab and what it shows.
@@ -446,17 +480,27 @@ impl Workspace {
     /// keeps the thread's others from taking its place there. They stay open
     /// on the server.
     fn put_away_tab_devices(&mut self, letting_go: bool, cx: &mut Context<Self>) {
-        let mut letting_go = letting_go;
-        while let Some(device) = self.tab_device() {
-            self.put_away_device(&device, letting_go, cx);
-            letting_go = false;
+        let Some(thread) = self.thread_key() else {
+            return;
+        };
+        let shown = self.tab_device();
+        if let Some(device) = &shown {
+            self.put_away_device(device, letting_go, cx);
+        }
+        let others: Vec<_> = devices::open_on(self.device_state(), &thread.id)
+            .map(DeviceKey::of_session)
+            .filter(|device| shown.as_ref() != Some(device))
+            .filter(|device| !self.floats_now(&Source::Device(device.clone())))
+            .collect();
+        for device in others {
+            self.put_away_device(&device, false, cx);
         }
         self.panel.device_wanted = None;
     }
 
     /// Closes `device` on the thread on screen, until it opens there anew.
-    /// One the user opened closes on the server too when `letting_go`, as
-    /// closing it means. One the agent opened stays open there.
+    /// One the user opened closes on the server and in its window too when
+    /// `letting_go`, as closing it means. One the agent opened stays there.
     pub(super) fn put_away_device(
         &mut self,
         device: &DeviceKey,
@@ -466,24 +510,24 @@ impl Workspace {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let open = devices::open_on(self.device_state(), &thread.id)
-            .any(|session| DeviceKey::of_session(session) == *device);
-        let closing = letting_go && self.user_devices.forget(&thread.id, device) && open;
-        if closing {
-            if let Some(backend) = self.backend() {
-                let input = DeviceCloseInput {
-                    host_id: device.host_id.clone(),
-                    thread_id: thread.id.clone(),
-                    device_id: device.device_id.clone(),
-                    shutdown: None,
-                };
-                // The session's end arrives with the next state.
-                drop(device_server::call(backend, DeviceCall::Close(input)));
-            }
+        let users = letting_go && self.user_devices.forget(&thread.id, device);
+        let closing = users
+            && devices::open_on(self.device_state(), &thread.id)
+                .any(|session| DeviceKey::of_session(session) == *device);
+        if closing && let Some(backend) = self.backend() {
+            let input = DeviceCloseInput {
+                host_id: device.host_id.clone(),
+                thread_id: thread.id.clone(),
+                device_id: device.device_id.clone(),
+                shutdown: None,
+            };
+            // The session's end arrives with the next state.
+            drop(device_server::call(backend, DeviceCall::Close(input)));
+        }
+        self.floating.put_away(thread, device.clone(), closing);
+        if users {
             self.close_window_of(device, cx);
         }
-        let players = &mut self.floating.players;
-        players.put_away(thread, device.clone(), closing);
     }
 
     /// Has nothing wait for `device`, which the user turned off for every

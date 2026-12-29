@@ -266,24 +266,17 @@ impl<K: Eq + Hash> Players<K> {
     }
 
     /// Notes that the user closed `device` on `thread`, which puts its player
-    /// away too. `closing` says that it closes on the server as well.
-    pub fn put_away(&mut self, thread: K, device: DeviceKey, closing: bool) {
+    /// away too. `seat` is that of a window which shows it, if one does, and
+    /// `closing` says that the server closes it as well.
+    pub fn put_away(&mut self, thread: K, device: DeviceKey, seat: Option<Seat>, closing: bool) {
         self.bring_back(&thread, &device);
         let source = Source::Device(device.clone());
-        let seat = match self.by_thread.get(&thread) {
-            Some(player) if player.source == source => {
-                // One closed while it restarts comes back closed.
-                self.by_thread
-                    .remove(&thread)
-                    .map_or_else(Seat::default, |player| player.seat)
-            }
-            _ => Seat::default(),
+        let card = match self.by_thread.get(&thread) {
+            Some(player) if player.source == source => self.by_thread.remove(&thread),
+            _ => None,
         };
-        self.put_away_with(thread, device, seat, closing);
-    }
-
-    /// Notes that the user closed `device`, which `seat` knows.
-    pub fn put_away_with(&mut self, thread: K, device: DeviceKey, seat: Seat, closing: bool) {
+        // One closed while it restarts comes back closed.
+        let seat = card.map(|player| player.seat).or(seat).unwrap_or_default();
         self.put_away.push(PutAway {
             thread,
             device,

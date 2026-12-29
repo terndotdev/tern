@@ -182,7 +182,7 @@ impl Workspace {
             && self.floating.is_waiting(&thread, &device)
             && !self.floats_now(&Source::Device(device.clone()))
         {
-            self.floating.put_away_window(thread, device);
+            self.floating.put_away(thread, device, false);
         }
     }
 
