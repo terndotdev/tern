@@ -212,9 +212,9 @@ Each difference is the engine's own, or something tern can change with the API n
 
 The tables above are from before #1697, when no sign-in in a window worked in tern on any system and all of them did in Safari, Edge, Chrome and GNOME Web. *Measured.* The window's address loaded in the tab itself on macOS and Windows, with the page that asked gone, and nothing opened on Linux. A link with `target="_blank"` loaded in the tab itself everywhere, and a window nobody pressed for took the tab with it on macOS and Windows.
 
-Since #1697 all six cases work on macOS: the four sign-ins in a window, with form POSTs and without, the link, which opens in a tab of its own, and the window nobody pressed for, which does not open. *Measured.*
+Since #1697 all six cases work on macOS, Linux and Windows: the four sign-ins in a window, with form POSTs and without, the link, which opens in a tab of its own, and the window nobody pressed for, which does not open. *Measured.*
 
-Measured on macOS 27.3.1, 2026-12-30: WebKit 22626.1.17.11.7, once before and four times since, over HTTP and HTTPS with the same results. Linux and Windows are not measured since.
+Measured over HTTP and HTTPS, 2026-12-30, with the same results each time: macOS 27.3.1 (WebKit 22626.1.17.11.7, four runs), Ubuntu 24.04 (WebKitGTK 2.52.6, two runs) and Windows Server 2025 (WebView2 158.0.4370.61, three runs).
 
 What opens is one rule for every system (`crates/preview/src/opening.rs`, [ui](ui.md)). What each engine adds is in its `host/`:
 

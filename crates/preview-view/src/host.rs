@@ -79,9 +79,8 @@ impl Host {
 /// Makes a [`Host`] in a window, or none where the window gives it no place.
 type Attach = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Host>>;
 
-/// The web view of a window a page opened, in no window yet. The engine made it
-/// for the page that asked, so the two can hear each other. Its page loads
-/// already, and what it reports waits here.
+/// The web view of a window a page opened, in no window yet, made for the page
+/// that asked. Its page loads already, and what it reports waits here.
 pub struct Opened {
     attach: Attach,
     events: UnboundedReceiver<HostEvent>,
