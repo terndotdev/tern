@@ -2,7 +2,7 @@
 
 Read [CLAUDE.md](CLAUDE.md) for repository conventions, [CONTRIBUTING.md](CONTRIBUTING.md) for how pull requests and pushes are made and [SECURITY.md](SECURITY.md) when handling credentials or changing a trust boundary.
 
-## Review guidelines
+## Code Review Rules
 
 - Post only P0 and P1 findings. Do not post P2 or P3 findings, and do not raise a finding's priority to get it posted.
 - P1 means a failure a user hits in normal use, or one that cannot be undone:
