@@ -14,6 +14,7 @@ enum FindSurface {
     Sidebar,
     Settings,
     Listing(listings::ListingKind),
+    Workflows,
     File,
     Changes,
     ProjectSearch,
@@ -35,6 +36,11 @@ const FIND_CONTEXTS: &[(&str, FindSurface)] = &[
     (tern_preview_view::panel::CONTEXT, FindSurface::Panel),
     (crate::settings_page::CONTEXT, FindSurface::Settings),
     (SIDEBAR_CONTEXT, FindSurface::Sidebar),
+    // Its list has it too while that is in the sidebar.
+    (
+        tern_scheduled_view::workflows::CONTEXT,
+        FindSurface::Workflows,
+    ),
     (
         tern_conversation_view::file_panel::CONTEXT,
         FindSurface::File,
@@ -67,8 +73,9 @@ const FIND_CONTEXTS: &[(&str, FindSurface)] = &[
 enum FindCover {
     Modal,
     Settings,
-    /// The archive or the workflows, which have nothing to find in.
-    Page,
+    /// The archive, which has nothing to find in.
+    Archive,
+    Workflows,
     Listing(listings::ListingKind),
     MaximizedDock,
 }
@@ -88,10 +95,13 @@ fn find_surface(
         Some(FindCover::Modal) => FindSurface::Blocked,
         _ if focused == FindSurface::Blocked => FindSurface::Blocked,
         Some(FindCover::Settings) => FindSurface::Settings,
-        Some(FindCover::Page | FindCover::Listing(_)) if focused == FindSurface::Sidebar => {
+        Some(FindCover::Archive | FindCover::Workflows | FindCover::Listing(_))
+            if focused == FindSurface::Sidebar =>
+        {
             FindSurface::Sidebar
         }
-        Some(FindCover::Page) => FindSurface::Blocked,
+        Some(FindCover::Archive) => FindSurface::Blocked,
+        Some(FindCover::Workflows) => FindSurface::Workflows,
         Some(FindCover::Listing(kind)) => FindSurface::Listing(kind),
         Some(FindCover::MaximizedDock) if focused == FindSurface::Conversation => {
             FindSurface::Blocked
@@ -110,8 +120,10 @@ impl Workspace {
             Some(FindCover::Modal)
         } else if self.settings.is_some() {
             Some(FindCover::Settings)
-        } else if self.archive.is_some() || self.workflows.is_some() {
-            Some(FindCover::Page)
+        } else if self.archive.is_some() {
+            Some(FindCover::Archive)
+        } else if self.workflows.is_some() {
+            Some(FindCover::Workflows)
         } else if let Some(listing) = &self.listing {
             Some(FindCover::Listing(listing.kind()))
         } else if self.dock_hides_conversation(cx) {
@@ -125,7 +137,7 @@ impl Workspace {
     /// longer reaches the workspace. A panel can also move focus to a
     /// control that has yet to draw while it handles its own Find key.
     pub(crate) fn find_on_open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_some() || self.listing.is_some() {
+        if self.settings.is_some() || self.listing.is_some() || self.workflows.is_some() {
             self.find_in_thread(window, cx);
         }
     }
@@ -152,7 +164,12 @@ impl Workspace {
                     listing.focus_search(window, cx);
                 }
             }
+            // The sidebar searches what it lists.
+            FindSurface::Sidebar if self.lists_workflows(cx) => {
+                self.focus_workflow_search(window, cx);
+            }
             FindSurface::Sidebar => self.focus_thread_search(window, cx),
+            FindSurface::Workflows => self.focus_workflow_search(window, cx),
             // A surface with nothing to find in leaves the key unused rather
             // than finding in the conversation behind it.
             FindSurface::File => {
@@ -272,7 +289,8 @@ mod tests {
     #[test]
     fn the_sidebar_still_searches_threads_beside_a_page() {
         for cover in [
-            FindCover::Page,
+            FindCover::Archive,
+            FindCover::Workflows,
             FindCover::Listing(ListingKind::Pulls),
             FindCover::Listing(ListingKind::Issues),
         ] {
@@ -302,10 +320,24 @@ mod tests {
         for contexts in [
             [].as_slice(),
             &["Workspace", tern_sidebar_view::archive::CONTEXT],
-            &["Workspace", tern_scheduled_view::workflows::CONTEXT],
         ] {
-            assert_eq!(route(contexts, Some(FindCover::Page)), FindSurface::Blocked);
+            assert_eq!(
+                route(contexts, Some(FindCover::Archive)),
+                FindSurface::Blocked
+            );
         }
+    }
+
+    #[test]
+    fn the_workflows_are_searched_from_their_page_and_their_list() {
+        const LIST: &[&str] = &["Workspace", "Sidebar", "WorkflowsPage", "Input"];
+        let page: &[&str] = &["Workspace", "WorkflowsPage"];
+        for contexts in [&[] as &[&str], &["Workspace"], page, LIST] {
+            let found = route(contexts, Some(FindCover::Workflows));
+            assert_eq!(found, FindSurface::Workflows);
+        }
+        // The list stays beside the thread of a step.
+        assert_eq!(surface(LIST), FindSurface::Workflows);
     }
 
     #[test]

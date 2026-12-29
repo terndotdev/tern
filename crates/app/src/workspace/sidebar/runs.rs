@@ -1,17 +1,13 @@
-//! What the sidebar lists, its threads or the active server's workflow runs,
-//! which the buttons in the top bar go between. The runs are there while the
-//! Workflows page is open, and stay beside the thread of a step that led there,
-//! as that thread is on no other list. They are as
-//! `tern_scheduled_view::workflows::sidebar` draws them, and what its rows ask is
-//! here too.
+//! What the sidebar lists, its threads or the workflows, which the buttons in the
+//! top bar go between. The workflows are the list of the Workflows page
+//! (`tern_scheduled_view::workflows::WorkflowsPage::aside`). It is there while the
+//! page is open, and stays beside the thread of a step that it led to, as that
+//! thread is on no other list.
 
 use std::rc::Rc;
 
-use tern_protocol::ids::WorkflowRunId;
-use tern_scheduled::workflows::server;
 use tern_scheduled::workflows::sidebar::{self as runs, Fold, Folds};
-use tern_scheduled_view::workflows::Project;
-use tern_scheduled_view::workflows::sidebar::{self as runs_view, Host};
+use tern_scheduled_view::workflows::{Project, WorkflowsPage};
 use tern_sidebar::groups;
 use tern_sidebar_view::card::{Badge, project_badge};
 use tern_sidebar_view::tabs;
@@ -21,18 +17,25 @@ use super::*;
 /// What the sidebar keeps of the workflows, while the window is open.
 #[derive(Default)]
 pub(in crate::workspace) struct Tabs {
-    /// Whether their list stays beside the thread of a step, which it led to.
-    stays: bool,
+    /// The page whose place the thread of a step has, which its list led to.
+    behind: Option<Entity<WorkflowsPage>>,
     folds: Folds,
 }
 
 impl Workspace {
     /// The tab that is on. There is only one on a server that runs no workflows.
     pub(super) fn sidebar_tab(&self, cx: &App) -> Tab {
-        match self.workflows.is_some() || self.sidebar_tabs.stays {
-            true if workflows::are_on(cx) => Tab::Workflows,
+        match self.workflows_page() {
+            Some(_) if workflows::are_on(cx) => Tab::Workflows,
             _ => Tab::Threads,
         }
+    }
+
+    /// The Workflows page, whether it is open or a thread has its place.
+    pub(in crate::workspace) fn workflows_page(&self) -> Option<&Entity<WorkflowsPage>> {
+        self.workflows
+            .as_ref()
+            .or(self.sidebar_tabs.behind.as_ref())
     }
 
     /// Has `open` open a thread from the list of the workflows, from their page or
@@ -43,24 +46,45 @@ impl Workspace {
         open: impl FnOnce(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) {
-        let listed = self.lists_workflows(cx);
+        let page = self.workflows_page().cloned();
+        let page = page.filter(|_| self.lists_workflows(cx));
         open(self, cx);
         let opened = self.selected_thread().filter(|_| !self.page_shows());
         if opened.is_some_and(|thread| thread.workflow_run.is_some()) {
-            self.sidebar_tabs.stays = listed;
+            self.sidebar_tabs.behind = page;
         }
     }
 
-    /// Lets the threads be listed again once no page is open. Says whether the
-    /// workflows were, beside a thread.
-    pub(in crate::workspace) fn take_workflows_list(&mut self) -> bool {
-        std::mem::take(&mut self.sidebar_tabs.stays)
+    /// Lets go of the page that a thread has the place of, if there is one.
+    pub(in crate::workspace) fn take_workflows_list(&mut self) -> Option<Entity<WorkflowsPage>> {
+        self.sidebar_tabs.behind.take()
     }
 
-    /// Whether the sidebar lists the workflows. Hidden, or on a server that runs
-    /// none, it does not.
+    /// Whether the sidebar has the list of the Workflows page. Hidden, or on a
+    /// server that runs no workflows, it has not, and the page has it itself.
     pub(in crate::workspace) fn lists_workflows(&self, cx: &App) -> bool {
         !self.sidebar_hidden && self.sidebar_tab(cx) == Tab::Workflows
+    }
+
+    /// Moves focus to the search of the workflows. While what is open covers
+    /// their list, the sidebar shows it.
+    pub(in crate::workspace) fn focus_workflow_search(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.workflows_page().cloned() else {
+            return;
+        };
+        if !page.read(cx).has_list() {
+            // The sidebar lists them only on a server that runs some.
+            if !workflows::are_on(cx) {
+                return;
+            }
+            self.sidebar_hidden = false;
+        }
+        page.update(cx, |page, cx| page.focus_search(window, cx));
+        cx.notify();
     }
 
     pub(in crate::workspace) fn workflow_folds(&self) -> &Folds {
@@ -144,48 +168,9 @@ impl Workspace {
     }
 
     /// The list of the workflows, while it has the threads' place.
-    pub(super) fn sidebar_workflows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let server = self.servers.active().filter(|_| self.lists_workflows(cx))?;
-        let on_page = server.workflows.open_run().map(|open| open.id());
-        let several = self.servers.len() > 1;
-        let name = self
-            .servers
-            .active_key()
-            .filter(|_| several)
-            .and_then(|key| list::Host::name_of(self, key));
-        let app = Self::workflows_host(cx);
-        let shown = runs_view::Shown {
-            app: &app,
-            workflows: &server.workflows,
-            threads: &server.shell.threads,
-            folds: &self.sidebar_tabs.folds,
-            open_run: on_page.filter(|_| self.shown() == Shown::Workflows),
-            open_thread: self.selected.as_ref(),
-            server: name.map(SharedString::from),
-        };
-        Some(runs_view::runs(&shown, cx))
-    }
-}
-
-impl Host for Workspace {
-    fn show_run(&mut self, run: WorkflowRunId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_workflow_run(run, window, cx);
-    }
-
-    fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.fold_workflows(Fold::Run(run), open, cx);
-    }
-
-    fn show_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_all_workflows(window, cx);
-    }
-
-    fn reload_runs(&mut self, cx: &mut Context<Self>) {
-        if let Some(server) = self.servers.active_mut() {
-            server::reload(&mut server.workflows, &server.backend);
-        }
-        self.draw_workflows(cx);
-        cx.notify();
+    pub(super) fn sidebar_workflows(&self, cx: &App) -> Option<AnyElement> {
+        let page = self.workflows_page().filter(|_| self.lists_workflows(cx))?;
+        Some(WorkflowsPage::aside(page))
     }
 }
 

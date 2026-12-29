@@ -14,6 +14,7 @@ impl<'a> Shown<'a> {
     pub(super) fn library(width: f32, cx: &'a mut TestAppContext) -> Self {
         let workflows = testing::workflow_library(Timestamp::now());
         let mut shown = Self::new(width, Some(workflows), cx);
+        shown.fake.update(shown.cx, |fake, _| fake.aside = true);
         // Tall, so that all of a workflow is in view.
         shown.resize(width, 1600.);
         shown.manage();
@@ -62,7 +63,7 @@ fn a_server_without_definitions_has_no_library(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_panel_has_what_a_workflow_asks_and_what_else_there_is_to_know(cx: &mut TestAppContext) {
-    let mut shown = Shown::library(1440., cx);
+    let mut shown = Shown::library(1100., cx);
     shown.click(COMPARE);
     assert!(!shown.shows("workflow-inspector"), "tern's own ask nothing");
     shown.click(DRAFT);
@@ -131,7 +132,7 @@ fn a_stale_approval_leads_to_the_latest_content(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_approved_version_shows_beside_a_change_without_a_way_to_approve_it(cx: &mut TestAppContext) {
-    let mut shown = Shown::library(1440., cx);
+    let mut shown = Shown::library(1100., cx);
     shown.click(CHANGED);
     assert!(shown.shows("workflow-approve"));
     shown.click("workflow-step-review");

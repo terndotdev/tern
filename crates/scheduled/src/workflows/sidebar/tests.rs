@@ -40,46 +40,25 @@ fn ask(threads: &mut [ThreadShell], thread: &str) {
     asking.unwrap().pending_runtime_request = Some(serde_json::from_value(request).unwrap());
 }
 
-/// What the list shows: each run by its place, with its threads.
-fn shown<'a>(
-    workflows: &'a Workflows,
-    threads: &'a [ThreadShell],
-) -> Vec<(Group, &'a str, Vec<&'a str>)> {
-    let runs = runs(workflows, threads).into_iter();
-    runs.map(|run| {
-        let threads = run.threads.iter();
-        let threads = threads.map(|row| row.thread.id.as_str()).collect();
-        (run.group(), run.listed.run.run_id.as_str(), threads)
-    })
-    .collect()
-}
-
 #[test]
 fn each_run_comes_with_the_threads_of_its_steps() {
     let (workflows, threads) = (server(workflow_runs(now())), step_threads(now()));
-    let of_1 = vec![
+    let of = |run: &str| {
+        let mut runs = with_threads(&workflows, &threads);
+        let run = runs.find(|held| *held.id() == id(run)).unwrap();
+        let threads = run.threads.iter();
+        threads
+            .map(|row| row.thread.id.to_string())
+            .collect::<Vec<_>>()
+    };
+    let of_1 = [
         "thread-first-answer",
         "thread-second-answer",
         "thread-compare",
     ];
-    assert_eq!(
-        shown(&workflows, &threads),
-        [
-            (Group::NeedsYou, "run-1", of_1),
-            (Group::NeedsYou, "run-3", vec![]),
-            (
-                Group::Running,
-                "run-2",
-                vec!["run-2-first-answer", "run-2-second-answer"]
-            ),
-            (
-                Group::Ended,
-                "run-4",
-                vec!["run-4-first-answer", "run-4-second-answer"]
-            ),
-            (Group::Ended, "run-5", vec![]),
-        ]
-    );
+    assert_eq!(of("run-1"), of_1);
+    assert_eq!(of("run-4"), ["run-4-first-answer", "run-4-second-answer"]);
+    assert!(of("run-3").is_empty());
     let of_2 = threads_of(&workflows, &id("run-2"), &threads);
     let steps: Vec<_> = of_2.iter().map(|row| (row.step, row.state)).collect();
     assert_eq!(
@@ -143,56 +122,9 @@ fn nothing_goes_on_once_every_run_ended_or_the_server_is_gone() {
 }
 
 #[test]
-fn only_the_last_runs_that_ended_are_listed() {
-    let mut sent = workflow_runs(now());
-    let ended = sent.runs.iter().find(|run| run.run_id == id("run-4"));
-    let ended = ended.unwrap().clone();
-    sent.runs.extend((0..RECENT).map(|nth| {
-        let mut run = ended.clone();
-        run.run_id = id(&format!("later-{nth}"));
-        run.updated_at = format!("2026-12-23T08:{:02}:00Z", 10 + nth);
-        run
-    }));
-    let workflows = server(sent);
-    let runs = runs(&workflows, &[]);
-    let ended = runs.iter().filter(|run| run.group() == Group::Ended);
-    let ended: Vec<_> = ended.map(|run| run.id().as_str()).collect();
-    assert_eq!(ended.len(), RECENT);
-    assert_eq!((ended[0], ended[RECENT - 1]), ("later-9", "later-0"));
-}
-
-#[test]
-fn pinned_runs_are_over_the_others_of_their_group_and_stay_however_old() {
-    let mut sent = workflow_runs(now());
-    let ended = sent.runs.iter().find(|run| run.run_id == id("run-4"));
-    let ended = ended.unwrap().clone();
-    sent.runs.extend((0..RECENT).map(|nth| {
-        let mut run = ended.clone();
-        run.run_id = id(&format!("later-{nth}"));
-        run.updated_at = format!("2026-12-23T08:{:02}:00Z", 10 + nth);
-        run
-    }));
-    // The first was pinned after the last, which ended before all the others.
-    for (run, pinned) in [("run-4", "08:20"), ("run-5", "08:10"), ("run-3", "07:00")] {
-        let run = sent.runs.iter_mut().find(|held| held.run_id == id(run));
-        run.unwrap().pinned_at = Some(format!("2026-12-23T{pinned}:00Z"));
-    }
-    let workflows = server(sent);
-    let runs = runs(&workflows, &[]);
-    let of = |group| {
-        let runs = runs.iter().filter(|run| run.group() == group);
-        runs.map(|run| run.id().as_str()).collect::<Vec<_>>()
-    };
-    assert_eq!(of(Group::NeedsYou), ["run-3", "run-1"]);
-    let ended = of(Group::Ended);
-    assert_eq!(ended[..3], ["run-4", "run-5", "later-9"]);
-    assert_eq!(ended.len(), 2 + RECENT);
-}
-
-#[test]
 fn a_run_shows_its_threads_while_it_goes_on_or_as_the_user_left_it() {
     let (workflows, threads) = (server(workflow_runs(now())), step_threads(now()));
-    let runs = runs(&workflows, &threads);
+    let runs: Vec<_> = with_threads(&workflows, &threads).collect();
     let open = |run: &str, folds: &Folds, shown: Option<&str>| {
         let shown = shown.map(|shown| ThreadId(shown.into()));
         let run = runs.iter().find(|held| *held.id() == id(run)).unwrap();

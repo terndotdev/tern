@@ -10,7 +10,7 @@ use tern_protocol::workflow::{WorkflowDecision, WorkflowDecisionOutcome, Workflo
 use tern_scheduled::workflows::activity::What;
 use tern_scheduled::workflows::names::Names;
 use tern_scheduled::workflows::steps::{StepState, Workers};
-use tern_scheduled::workflows::{Failure, Filter, State};
+use tern_scheduled::workflows::{Failure, State};
 
 /// The workflows' text in the language the window shows.
 pub fn t(cx: &App) -> &'static Text {
@@ -35,6 +35,11 @@ pub struct Text {
     /// starts one in a project.
     pub(super) launch: &'static str,
     pub(super) start_here: &'static str,
+    /// The field that finds something on the list, and what the list says of it.
+    pub(super) search: &'static str,
+    pub(super) no_match: &'static str,
+    /// While the server has older runs than are here.
+    pub(super) searched: &'static str,
     /// What goes on in no project of the thread list.
     pub(super) elsewhere: &'static str,
     /// The runs that ended.
@@ -49,9 +54,6 @@ pub struct Text {
     pub(super) setting_triggers_start: [&'static str; 3],
     pub(super) setting_confirm: [&'static str; 3],
     pub(super) confirms: fn(ConfirmPublishing) -> &'static str,
-    /// The headings of the runs in the sidebar.
-    pub(super) filter: fn(Filter) -> &'static str,
-    pub(super) recent: &'static str,
     pub(super) nothing: &'static str,
     pub(crate) state: fn(State) -> &'static str,
     pub(crate) step_state: fn(StepState) -> &'static str,
@@ -225,6 +227,9 @@ static EN: Text = Text {
     palette_keywords: "workflow workflows run runs step steps agents automation needs review",
     launch: "Start and manage workflows",
     start_here: "Start in this project",
+    search: "Search",
+    no_match: "No workflow matches.",
+    searched: "Only the workflows loaded so far were searched.",
     elsewhere: "Other",
     past: "Ended",
     schedules: "Schedules",
@@ -252,12 +257,6 @@ static EN: Text = Text {
         ConfirmPublishing::ExceptDrafts => "Except drafts",
         ConfirmPublishing::Never => "Never",
     },
-    filter: |filter| match filter {
-        Filter::NeedsYou => "Needs review",
-        Filter::Running => "Running",
-        Filter::All => "All",
-    },
-    recent: "Recent",
     nothing: "Nothing is running.",
     state: |state| match state {
         State::NeedsYou => "Needs review",
@@ -411,6 +410,9 @@ static KO: Text = Text {
     palette_keywords: "워크플로우 현황 실행 단계 에이전트 확인 필요 workflow workflows runs",
     launch: "워크플로우 시작과 관리",
     start_here: "이 프로젝트에서 시작",
+    search: "검색",
+    no_match: "일치하는 워크플로우가 없어요.",
+    searched: "지금까지 불러온 워크플로우에서만 찾았어요.",
     elsewhere: "그 외",
     past: "완료됨",
     schedules: "예약",
@@ -438,12 +440,6 @@ static KO: Text = Text {
         ConfirmPublishing::ExceptDrafts => "초안은 확인 안 함",
         ConfirmPublishing::Never => "확인 안 함",
     },
-    filter: |filter| match filter {
-        Filter::NeedsYou => "확인 필요",
-        Filter::Running => "진행 중",
-        Filter::All => "전체",
-    },
-    recent: "최근",
     nothing: "진행 중인 워크플로우가 없어요.",
     state: |state| match state {
         State::NeedsYou => "확인 필요",

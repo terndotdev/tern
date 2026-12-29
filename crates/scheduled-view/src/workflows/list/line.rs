@@ -2,7 +2,6 @@
 //! threads and its shelves.
 
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::prelude::FluentBuilder as _;
 use tern_protocol::ids::WorkflowRunId;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::sidebar::SidebarRun;
@@ -25,6 +24,8 @@ const LINE: f32 = 20.;
 pub(in super::super) struct Heading {
     pub fold: Fold,
     pub open: bool,
+    /// Whether it stays open, as while the user searches.
+    pub held: bool,
     pub name: SharedString,
     /// The mark of a project.
     pub badge: Option<AnyElement>,
@@ -52,7 +53,7 @@ impl Heading {
             Some(count) => format!("{}. {count}", self.name),
             None => self.name.to_string(),
         };
-        let (app, fold, open) = (app.clone(), self.fold, self.open);
+        let (app, fold, open, held) = (app.clone(), self.fold, self.open, self.held);
         let chevron = Icon::new(match open {
             true => IconName::ChevronDown,
             false => IconName::ChevronRight,
@@ -74,9 +75,11 @@ impl Heading {
             .border_1()
             .border_color(transparent_black())
             .rounded(px(look::RADIUS_MD))
-            .cursor_pointer()
             .focus_visible(move |style| style.border_color(ring))
-            .on_click(move |_, _, cx| app.fold(fold.clone(), !open, cx));
+            .when(!held, |row| {
+                row.cursor_pointer()
+                    .on_click(move |_, _, cx| app.fold(fold.clone(), !open, cx))
+            });
         let row = match is_project {
             true => row
                 .h_8()

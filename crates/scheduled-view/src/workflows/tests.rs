@@ -33,6 +33,7 @@ use tern_scheduled::workflows::{Command, Done, Failure};
 use super::{CONTEXT, CloseWorkflows, Host, Project, ServerChoice, WorkflowsPage};
 
 mod agents;
+mod aside;
 mod coordination;
 mod edits;
 mod fan_out;
@@ -41,10 +42,11 @@ mod flow;
 mod heading;
 mod launcher;
 mod library;
-mod list;
 pub(super) mod menus;
 mod question;
 mod schedules;
+mod search;
+mod step_bar;
 
 /// How long the server takes to answer a form.
 const ANSWERS_IN: Duration = Duration::from_millis(50);
@@ -69,6 +71,8 @@ pub(super) struct Fake {
     /// The runs the user muted, and the threads that go with one they deleted.
     muted: HashSet<WorkflowRunId>,
     pub(super) dropped: Vec<ThreadId>,
+    /// Whether the app's sidebar shows, which then has the page's list.
+    aside: bool,
     folds: Folds,
     /// The thread under the page.
     thread: Option<ThreadId>,
@@ -96,6 +100,7 @@ impl Fake {
             fails: None,
             muted: HashSet::new(),
             dropped: Vec::new(),
+            aside: false,
             folds: Folds::default(),
             thread: None,
         }
@@ -157,6 +162,10 @@ impl Host for FakeHost {
 
     fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
 
+    fn is_aside(&self, cx: &App) -> bool {
+        self.0.read(cx).aside
+    }
+
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
         Some(&self.0.read(cx).folds)
     }
@@ -177,6 +186,8 @@ impl Host for FakeHost {
     fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
         self.0.read(cx).thread.as_ref()
     }
+
+    fn show_page(&self, _: &mut Window, _: &mut App) {}
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
         self.0.read(cx).coordination.as_ref()
@@ -389,8 +400,12 @@ impl Host for FakeHost {
 /// How wide the app's right panel is, beside the page.
 const PANEL: f32 = 360.;
 
+/// How wide the app's sidebar is at its narrowest, with the 1px border that is
+/// counted in it.
+const SIDEBAR: f32 = 261.;
+
 /// The page and the app's right panel, which leaves the page as wide while it is
-/// put away.
+/// put away. Left of them is the app's sidebar while that shows.
 struct Beside(Entity<WorkflowsPage>, Entity<Fake>);
 
 impl Render for Beside {
@@ -402,9 +417,14 @@ impl Render for Beside {
                 page.render_inspector(workflows, coordination, window, cx)
             })
         });
+        let aside = self.1.read(cx).aside.then(|| {
+            let aside = div().h_full().flex_none().w(px(SIDEBAR)).border_r_1();
+            aside.child(WorkflowsPage::aside(&self.0))
+        });
         let page = div().h_full().flex_1().min_w_0().child(self.0.clone());
-        let panel = div().h_full().w(px(PANEL)).children(panel);
-        div().flex().size_full().child(page).child(panel)
+        let panel = div().h_full().flex_none().w(px(PANEL)).children(panel);
+        let row = div().flex().size_full().children(aside);
+        row.child(page).child(panel)
     }
 }
 
@@ -489,7 +509,10 @@ impl<'a> Shown<'a> {
 
     /// Gives the page another size.
     fn resize(&mut self, width: f32, height: f32) {
-        self.cx.simulate_resize(size(px(width + PANEL), px(height)));
+        let aside = self.fake.read_with(self.cx, |fake, _| fake.aside);
+        let beside = PANEL + if aside { SIDEBAR } else { 0. };
+        self.cx
+            .simulate_resize(size(px(width + beside), px(height)));
         self.draw();
     }
 

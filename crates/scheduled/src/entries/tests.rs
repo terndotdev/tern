@@ -23,7 +23,7 @@ fn list<'a>(
     threads: &'a [ThreadShell],
 ) -> Listing<'a> {
     let place = |project: &ProjectId| (project.0 == testing::PROJECT).then_some(0);
-    listing(workflows, coordination, threads, place)
+    listing(workflows, coordination, threads, |_| true, place)
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn what_goes_on_is_under_its_project_in_the_thread_lists_order() {
     }
     let order = ["first", "last"];
     let place = |project: &ProjectId| order.iter().position(|id| *id == project.0);
-    let listing = listing(&workflows, None, &threads, place);
+    let listing = listing(&workflows, None, &threads, |_| true, place);
     let projects = listing.projects.iter();
     let projects: Vec<_> = projects
         .map(|project| (project.place, ids(&project.entries)))

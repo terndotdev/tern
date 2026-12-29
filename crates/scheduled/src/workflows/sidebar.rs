@@ -1,7 +1,6 @@
-//! What the app's sidebar lists of a server's runs, beside its threads: those
-//! that need a person, those under way and the last that ended, each with the
-//! threads its agent steps work in. The Workflows page's own list
-//! ([`crate::entries`]) is made of the same runs.
+//! A server's runs as the list of them has them ([`crate::entries`]), each with
+//! the threads its agent steps work in, what of the list is folded, and how many
+//! runs go on.
 //!
 //! The thread lists leave these threads out (`ThreadLineage::is_listed`), so
 //! one is found by its run. An agent that asks for something in one of them is
@@ -16,11 +15,7 @@ use tern_protocol::shell::{ShellThreadStatus, ThreadShell, WorkflowOrigin};
 
 use super::state::{Standing, Workflows};
 use super::steps::StepState;
-use super::{Filter, Group, Listed, State, in_group};
-
-/// How many of the runs that ended it lists beside the pinned ones. The
-/// Workflows page has them all.
-pub const RECENT: usize = 10;
+use super::{Filter, Group, Listed, State};
 
 /// How many runs go on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -137,22 +132,6 @@ pub fn with_threads<'a>(
     })
 }
 
-/// The runs that need a person, those under way, then the last [`RECENT`] that
-/// ended and every pinned one that did, in each the pinned ones first, then the
-/// last to change. `threads` are all of the server's.
-pub fn runs<'a>(workflows: &'a Workflows, threads: &'a [ThreadShell]) -> Vec<SidebarRun<'a>> {
-    let mut runs: Vec<_> = with_threads(workflows, threads).collect();
-    runs.sort_by(|one, other| {
-        let groups = one.group().cmp(&other.group());
-        groups.then_with(|| in_group(one.listed.run, other.listed.run))
-    });
-    let stay = runs
-        .iter()
-        .filter(|run| run.group() != Group::Ended || run.listed.run.pinned_at.is_some());
-    runs.truncate(stay.count() + RECENT);
-    runs
-}
-
 /// How many of the runs go on now. None on a server that did not say so on this
 /// connection.
 pub fn live(workflows: &Workflows, threads: &[ThreadShell]) -> Live {
@@ -160,7 +139,7 @@ pub fn live(workflows: &Workflows, threads: &[ThreadShell]) -> Live {
         return Live::default();
     }
     let mut live = Live::default();
-    for run in runs(workflows, threads) {
+    for run in with_threads(workflows, threads) {
         match run.group() {
             Group::NeedsYou => live.needs_you += 1,
             Group::Running => live.running += 1,
