@@ -957,11 +957,71 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
 
     view.update(cx, super::load_older);
     older(&view, "c1", Ok((rows, None)), cx);
-    // A finished turn folds its plan away.
-    view.update(cx, |view, cx| super::toggle_turn(view, "run-3", cx));
     let after = cards(cx);
     assert_eq!(after[..5], before[..5]);
     assert_eq!(after[5].0.as_ref(), "Question 5");
+}
+
+#[gpui_kit::test]
+fn a_card_shows_a_plan_only_where_the_agent_wrote_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = whole_rail(4, 4, cx);
+    let turns: Vec<Vec<Value>> = [
+        &["Plan"][..],
+        &["Plan", "Answer"],
+        &["Answer", "Plan"],
+        &["Plan", "Plan again"],
+    ]
+    .iter()
+    .enumerate()
+    .map(|(n, said)| {
+        let mut rows = vec![turn(n)[0].clone()];
+        for (at, text) in said.iter().enumerate() {
+            let mut row = answered(10 * n + at, &format!("{text}-{n}"), text);
+            row["item"]["runId"] = json!(format!("run-{n}"));
+            if text.starts_with("Plan") {
+                row["item"]["type"] = json!("proposed_plan");
+                row["item"]["markdown"] = json!(text);
+            }
+            rows.push(row);
+        }
+        rows
+    })
+    .collect();
+    let expected = ["Plan", "Answer", "Answer", "Plan again"];
+    let list: Vec<Value> = expected
+        .iter()
+        .enumerate()
+        .map(|(n, answer)| {
+            let mut question = listed(n);
+            question["answer"] = json!(answer);
+            question
+        })
+        .collect();
+    let answers = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            [0, 1, 2, 3].map(|n| super::rail::texts(&v.conversation, n).1.unwrap())
+        })
+    };
+    // Of the third turn only the plan is loaded, not the answer before it.
+    let mut newest = turns[2][2..].to_vec();
+    newest.extend(turns[3].clone());
+    receive_with(&view, newest, Some(list), Some("c1"), cx);
+    assert_eq!(answers(cx), expected);
+
+    let older_rows = turns[..2]
+        .concat()
+        .into_iter()
+        .chain(turns[2][..2].to_vec());
+    view.update(cx, super::load_older);
+    older(&view, "c1", Ok((older_rows.collect(), None)), cx);
+    // The turns are finished, so each folds its plan away.
+    assert_eq!(answers(cx), expected);
+    for n in 0..4 {
+        view.update(cx, |view, cx| {
+            super::toggle_turn(view, &format!("run-{n}"), cx)
+        });
+    }
+    assert_eq!(answers(cx), expected);
 }
 
 #[gpui_kit::test]

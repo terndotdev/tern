@@ -302,11 +302,16 @@ fn row<V: chip_text::Host>(
         },
         work_log::Row::Turn(turn) => {
             let id = format!("turn-{}", turn.key);
+            let old_plan = match old {
+                Some(Row::Turn { plan, .. }) => plan.as_ref(),
+                _ => None,
+            };
             Row::Turn {
                 id: share(old.map(Row::id), &id),
                 key: turn.key.into(),
                 label: turn.label.into(),
                 open: turn.open,
+                plan: turn.plan.map(|plan| share(old_plan, plan)),
             }
         }
         work_log::Row::Working { since } => Row::Working {

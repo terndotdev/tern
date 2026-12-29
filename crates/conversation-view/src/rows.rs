@@ -117,6 +117,8 @@ pub enum Row {
         key: SharedString,
         label: SharedString,
         open: bool,
+        /// The last plan it folds, for the card of its question.
+        plan: Option<SharedString>,
     },
     /// Steps the agent took between two messages.
     Work(Group),
