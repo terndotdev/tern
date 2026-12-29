@@ -1,13 +1,19 @@
-//! A link to a page that is open in a browser tab brings that tab back, and one
-//! that asks for a tab of its own gets it in the same thread. The tabs here are over fake web views, since a test window holds no real one.
+//! A link to a page that is open in a browser tab brings that tab back, one that
+//! asks for a tab of its own gets it in the same thread, and an agent reaches the
+//! windows a page opens. The tabs here are over fake web views, since a test window holds no real one.
+
+use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::Target;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
+use tern_preview::opening::NewWindow;
 use tern_preview::testing::{Calls, FakeWebView};
+use tern_preview_view::host::{Host, Opened};
 use tern_preview_view::panel::PreviewPanel;
 use tern_protocol::ids::ThreadId;
+use tern_protocol::preview_automation::{Address, Operation, Readiness, Status};
 
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, open_window};
@@ -299,4 +305,83 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(count(&workspace, cx), 0);
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
     assert_eq!(count(&workspace, cx), 6);
+}
+
+/// Does `operation` on the page `tab` names, as an agent of the thread `a`, and
+/// answers why it could not.
+fn ask_as_agent(
+    workspace: &Entity<Workspace>,
+    tab: Option<&str>,
+    operation: Operation,
+    cx: &mut VisualTestContext,
+) -> Result<(), String> {
+    let started = cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.agent_request(&ThreadId("a".into()), tab, operation, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    started
+}
+
+#[test]
+fn an_agent_reaches_the_window_its_tab_opened() {
+    run("window_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn window_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, _second, cx) = open_tabs(cx);
+    let thread = ThreadId("a".into());
+    let status = |cx: &mut VisualTestContext| -> Status {
+        workspace.read_with(cx, |this, cx| {
+            let worked = this.agents_tab(&thread, None, cx).unwrap();
+            this.preview_status(&thread, worked, cx)
+        })
+    };
+    let (view, calls) = FakeWebView::new();
+    let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+    events.send(HostEvent::Ready).unwrap();
+    let opened = Opened::new(receiver, true, |_, _| Some(Host::over(Box::new(view))));
+    let window = NewWindow::new((None, None), opened);
+    first
+        .events
+        .send(HostEvent::Opened(Rc::new(window)))
+        .unwrap();
+    cx.run_until_parked();
+
+    // The window comes after the tab whose page opened it.
+    let tabs = status(cx).tabs;
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(tabs[0].opened_by, None);
+    assert_eq!(tabs[1].opened_by.as_ref(), Some(&tabs[0].tab_id));
+    assert_eq!(tabs[2].opened_by, None);
+    let (tab, window) = (tabs[0].tab_id.as_str(), tabs[1].tab_id.as_str());
+
+    // Its page is waited for, so it goes nowhere else.
+    let navigate = Operation::Navigate {
+        address: Address::Url { url: SECOND.into() },
+        readiness: Readiness::None,
+    };
+    assert!(ask_as_agent(&workspace, Some(window), navigate, cx).is_err());
+    let look = |cx: &mut VisualTestContext| {
+        let snapshot = Operation::Snapshot {
+            picture: tern_protocol::preview_automation::Picture::None,
+        };
+        ask_as_agent(&workspace, Some(window), snapshot, cx)
+    };
+    assert_eq!(look(cx), Ok(()));
+    assert_eq!(status(cx).tab_id.as_deref(), Some(window));
+
+    // The agent goes on in the tab once the window is gone.
+    assert_eq!(
+        ask_as_agent(&workspace, Some(window), Operation::Close, cx),
+        Ok(())
+    );
+    assert_eq!(Rc::strong_count(&calls), 1, "its web view is gone");
+    let after = status(cx);
+    assert_eq!(after.tab_id.as_deref(), Some(tab));
+    assert_eq!(after.tabs.len(), 2);
+    assert!(look(cx).is_err());
 }

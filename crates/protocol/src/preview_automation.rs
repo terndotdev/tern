@@ -528,6 +528,10 @@ pub struct Tab {
     pub url: Option<String>,
     pub title: Option<String>,
     pub visible: bool,
+    /// For a window a page opened, such as a sign-in's, the tab of that page.
+    /// The window closes with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_by: Option<String>,
 }
 
 /// A page as an agent reads it.

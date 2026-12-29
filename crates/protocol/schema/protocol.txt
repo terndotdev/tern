@@ -1866,6 +1866,8 @@ type preview_automation::Tab (read and written) = {
   title?: string | null (as read)
   title: string | null (as written)
   visible: bool
+  openedBy?: string | null (as read)
+  openedBy?: string (as written)
 }
 type preview_automation::Target (read and written) = one of untagged {
   "Locator" {
