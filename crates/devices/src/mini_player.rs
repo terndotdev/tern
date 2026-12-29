@@ -9,6 +9,13 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+use tern_core::Unique;
+use tern_protocol::device::DeviceServiceState;
+use tern_protocol::ids::ThreadId;
+
+use crate::DeviceKey;
+use crate::seat::Seat;
+
 /// The space kept between the player and the edges of its area.
 pub const EDGE_GAP: f32 = 12.;
 /// The box a new player fits in.
@@ -31,8 +38,8 @@ pub const DRAG_SLOP: f32 = 6.;
 /// What a player shows. A browser preview can join these once tern has one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// A simulator, by its UDID.
-    Device(String),
+    /// A simulator, an emulator or a phone.
+    Device(DeviceKey),
     /// The debug mirror of another Mac app's window.
     MacApp,
 }
@@ -154,25 +161,53 @@ pub struct Player {
     pub source: Source,
     pub position: Option<Point>,
     pub width: Option<f32>,
+    /// Whether its device is there. The Mac app window always is.
+    seat: Seat,
 }
 
-/// The player of each thread, for the session. `K` names a thread.
+impl Player {
+    /// Whether what it shows is the last of a device that closed and may
+    /// restart.
+    pub fn is_waiting(&self) -> bool {
+        self.seat.is_waiting()
+    }
+}
+
+/// A device the user closed on a thread, which stays closed through a
+/// restart.
+#[derive(Debug, Clone)]
+struct PutAway<K> {
+    thread: K,
+    device: DeviceKey,
+    seat: Seat,
+    /// The server closes it too, as for one the user opened. One that opens
+    /// after that is a new one, not this one back from a restart.
+    closing: bool,
+}
+
+/// The player of each thread, and the devices the user closed there, for the
+/// session. `K` names a thread.
 #[derive(Debug, Clone)]
 pub struct Players<K> {
     by_thread: HashMap<K, Player>,
+    put_away: Vec<PutAway<K>>,
 }
 
 impl<K> Default for Players<K> {
     fn default() -> Self {
         Self {
             by_thread: HashMap::new(),
+            put_away: Vec::new(),
         }
     }
 }
 
 impl<K: Eq + Hash> Players<K> {
+    /// `thread`'s player, unless its device is gone.
     pub fn get(&self, thread: &K) -> Option<&Player> {
-        self.by_thread.get(thread)
+        self.by_thread
+            .get(thread)
+            .filter(|player| player.seat.shows())
     }
 
     /// Whether `thread`'s player shows `source`.
@@ -185,23 +220,120 @@ impl<K: Eq + Hash> Players<K> {
     pub fn floats_anywhere(&self, source: &Source) -> bool {
         self.by_thread
             .values()
-            .any(|player| &player.source == source)
+            .any(|player| player.seat.shows() && &player.source == source)
+    }
+
+    /// Whether `thread`'s player has something to show, or waits for a
+    /// device that starts, so nothing else floats there on its own.
+    pub fn is_taken(&self, thread: &K) -> bool {
+        self.by_thread
+            .get(thread)
+            .is_some_and(|player| player.seat.is_taken())
     }
 
     /// Floats `source` for `thread`. A player the thread has already keeps
     /// its place and size, and takes the new source.
     pub fn open(&mut self, thread: K, source: Source) {
+        if let Source::Device(device) = &source {
+            self.bring_back(&thread, device);
+        }
         let player = self.by_thread.entry(thread).or_insert(Player {
             source: source.clone(),
             position: None,
             width: None,
+            seat: Seat::default(),
         });
-        player.source = source;
+        if player.source != source {
+            player.source = source;
+            player.seat = Seat::default();
+        }
+    }
+
+    /// Floats a device that opened on `thread` with no one asking for its
+    /// place, unless something floats there already or the user closed it.
+    pub fn offer(&mut self, thread: K, device: DeviceKey) {
+        if !self.is_taken(&thread) && !self.is_put_away(&thread, &device) {
+            self.open(thread, Source::Device(device));
+        }
     }
 
     /// Puts `thread`'s player away, and says what it showed.
     pub fn close(&mut self, thread: &K) -> Option<Source> {
-        self.by_thread.remove(thread).map(|player| player.source)
+        self.by_thread
+            .remove(thread)
+            .filter(|player| player.seat.shows())
+            .map(|player| player.source)
+    }
+
+    /// Notes that the user closed `device` on `thread`, which puts its player
+    /// away too. `seat` is that of a window which shows it, if one does, and
+    /// `closing` says that the server closes it as well.
+    pub fn put_away(&mut self, thread: K, device: DeviceKey, seat: Option<Seat>, closing: bool) {
+        self.bring_back(&thread, &device);
+        let source = Source::Device(device.clone());
+        let card = match self.by_thread.get(&thread) {
+            Some(player) if player.source == source => self.by_thread.remove(&thread),
+            _ => None,
+        };
+        // One closed while it restarts comes back closed.
+        let seat = card.map(|player| player.seat).or(seat).unwrap_or_default();
+        self.put_away.push(PutAway {
+            thread,
+            device,
+            closing: closing && seat.is_open(),
+            seat,
+        });
+    }
+
+    /// Whether the user closed `device` on `thread`.
+    pub fn is_put_away(&self, thread: &K, device: &DeviceKey) -> bool {
+        self.put_away
+            .iter()
+            .any(|away| &away.thread == thread && &away.device == device)
+    }
+
+    /// Forgets that the user closed `device` on `thread`.
+    pub fn bring_back(&mut self, thread: &K, device: &DeviceKey) {
+        self.put_away
+            .retain(|away| !(&away.thread == thread && &away.device == device));
+    }
+
+    /// Takes in what a server says of its devices. `thread_of` names the
+    /// thread of a player on that server, and is `None` for another's. A
+    /// device that closed keeps its player for a while, and one that is back
+    /// has its own again. Answers the waits that began, for
+    /// [`Self::give_up`] once [`crate::seat::RESTART_WAIT`] is over.
+    pub fn follow(
+        &mut self,
+        state: &DeviceServiceState,
+        thread_of: impl Fn(&K) -> Option<&ThreadId>,
+    ) -> Vec<Unique> {
+        let mut waits = Vec::new();
+        for (thread, player) in &mut self.by_thread {
+            if let (Some(thread), Source::Device(device)) = (thread_of(thread), &mut player.source)
+            {
+                waits.extend(player.seat.follow(device, thread, state));
+            }
+        }
+        self.put_away.retain_mut(|away| {
+            let Some(thread) = thread_of(&away.thread) else {
+                return true;
+            };
+            waits.extend(away.seat.follow(&mut away.device, thread, state));
+            away.seat.is_open() || (away.seat.shows() && !away.closing)
+        });
+        waits
+    }
+
+    /// Ends `wait`, and says whether a device was still waited for.
+    pub fn give_up(&mut self, wait: Unique) -> bool {
+        let mut ended = false;
+        for player in self.by_thread.values_mut() {
+            ended |= player.seat.give_up(wait);
+        }
+        // One that opens after this is a new one, which may show.
+        self.put_away.retain_mut(|away| !away.seat.give_up(wait));
+        ended
     }
 
     /// Moves `thread`'s player, unless it shows another source by now, as
@@ -224,11 +356,17 @@ impl<K: Eq + Hash> Players<K> {
         }
     }
 
-    /// Puts away every player `ended` says has nothing to show any more,
-    /// such as a device whose session ended or a thread that is gone.
-    pub fn close_where(&mut self, mut ended: impl FnMut(&K, &Source) -> bool) {
-        self.by_thread
-            .retain(|thread, player| !ended(thread, &player.source));
+    /// Forgets the threads `gone` picks, such as the deleted ones.
+    pub fn forget_threads(&mut self, gone: impl Fn(&K) -> bool) {
+        self.by_thread.retain(|thread, _| !gone(thread));
+        self.put_away.retain(|away| !gone(&away.thread));
+    }
+
+    /// Puts away the player of `device` on each thread `on` picks.
+    pub fn unfloat(&mut self, device: &DeviceKey, on: impl Fn(&K) -> bool) {
+        self.by_thread.retain(|thread, player| {
+            !(on(thread) && matches!(&player.source, Source::Device(shown) if shown == device))
+        });
     }
 
     fn matching(&mut self, thread: &K, source: &Source) -> Option<&mut Player> {
@@ -460,8 +598,15 @@ mod tests {
     /// A phone held upright.
     const PHONE: f32 = 0.5;
 
+    fn key(id: &str) -> DeviceKey {
+        DeviceKey {
+            host_id: "local".into(),
+            device_id: id.into(),
+        }
+    }
+
     fn device(id: &str) -> Source {
-        Source::Device(id.into())
+        Source::Device(key(id))
     }
 
     fn frame(x: f32, y: f32, width: f32, height: f32) -> Frame {
@@ -478,6 +623,7 @@ mod tests {
             source: device("a"),
             position,
             width,
+            seat: Seat::default(),
         }
     }
 
@@ -809,20 +955,6 @@ mod tests {
         assert!(floats_on_close(true, true));
         assert!(!floats_on_close(false, true));
         assert!(!floats_on_close(true, false));
-    }
-
-    #[test]
-    fn players_whose_source_ended_are_put_away() {
-        let mut players = Players::default();
-        players.open(1, device("a"));
-        players.open(2, device("b"));
-        players.open(3, Source::MacApp);
-        // Thread 2's device session ended, and thread 3 is gone.
-        players.close_where(|thread, source| *thread == 3 || source == &device("b"));
-
-        assert!(players.floats(&1, &device("a")));
-        assert!(players.get(&2).is_none());
-        assert!(players.get(&3).is_none());
     }
 
     #[test]

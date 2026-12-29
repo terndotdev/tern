@@ -22,6 +22,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_backend::Backend;
+use tern_devices::DeviceKey;
 use tern_devices::controls::{Control, HomePress, HomePresses, RailInput, Rotate};
 use tern_devices::device::{
     AndroidButton, Fold, Orientation, ScreenConfig, TouchPhase, android_button_message,
@@ -29,6 +30,7 @@ use tern_devices::device::{
 };
 use tern_devices::device_frame::FrameLayout;
 use tern_devices::hub::AxElement;
+use tern_devices::mini_player;
 use tern_devices::server::{self as device_server, DeviceCallError, ScreenshotError};
 use tern_devices::tools::docked;
 use tern_protocol::device::{
@@ -62,7 +64,7 @@ const SAVED_NOTE: Duration = Duration::from_secs(4);
 #[cfg(target_os = "macos")]
 const OVERLAYS_KEPT: usize = 4;
 
-/// Asks the workspace to send a helper message to the device.
+/// Asks the workspace to send a helper message to the simulator.
 pub struct DeviceInput(pub Vec<u8>);
 
 /// Asks the workspace to show every device in place of this one, which
@@ -112,6 +114,13 @@ pub struct DevicePanel {
     tasks: Vec<Task<()>>,
     screen: Option<ScreenConfig>,
     status: Option<SharedString>,
+    /// Whether the screen is drawn anywhere. One that is not takes no video.
+    drawn: bool,
+    /// Whether the device closed and tern waits for it to restart, with its
+    /// last picture under a note.
+    waiting: bool,
+    /// The stream of a simulator, while it is drawn.
+    simulator: Option<device_server::Following>,
     android: android::Android,
     #[cfg(not(target_os = "macos"))]
     frame: Option<std::sync::Arc<RenderImage>>,
@@ -206,6 +215,9 @@ impl DevicePanel {
             tasks: Vec::new(),
             screen: None,
             status: None,
+            drawn: false,
+            waiting: false,
+            simulator: None,
             android: android::Android::new(cx),
             frame: None,
             #[cfg(target_os = "macos")]
@@ -231,8 +243,52 @@ impl DevicePanel {
         };
         panel.read_art(cx);
         panel.read_settings(cx);
-        panel.follow_android(cx);
         panel
+    }
+
+    /// Says whether the screen is drawn anywhere. Its video comes only then,
+    /// and the last picture stays meanwhile.
+    pub fn set_drawn(&mut self, drawn: bool, cx: &mut Context<Self>) {
+        if self.drawn != drawn {
+            self.drawn = drawn;
+            self.follow(cx);
+        }
+    }
+
+    /// Says whether the device closed and may restart, which a note over the
+    /// last picture tells.
+    pub fn set_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
+        if self.waiting != waiting {
+            self.waiting = waiting;
+            self.follow(cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether the screen is drawn anywhere, so its video comes.
+    pub fn is_drawn(&self) -> bool {
+        self.drawn
+    }
+
+    /// Takes the device's video while its screen is drawn and the device is
+    /// there, and lets go of it otherwise. The backend can reconnect
+    /// meanwhile, which starts an Android device's stream again.
+    pub fn follow(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.drawn && !self.waiting;
+        match (self.platform, &self.backend) {
+            (DevicePlatform::Android, _) if wanted => self.follow_android(cx),
+            (DevicePlatform::Android, _) => self.rest_android(),
+            (DevicePlatform::Ios, Some(backend)) if wanted => {
+                let device = &self.device;
+                self.simulator.get_or_insert_with(|| {
+                    device_server::follow_simulator(backend, device.clone())
+                });
+            }
+            (DevicePlatform::Ios, _) => {
+                self.touching = false;
+                self.simulator = None;
+            }
+        }
     }
 
     /// The name its tab shows.
@@ -240,9 +296,12 @@ impl DevicePanel {
         self.name.clone()
     }
 
-    /// The host the device runs on.
-    pub fn host_id(&self) -> &str {
-        &self.host_id
+    /// The device it shows.
+    pub fn device(&self) -> DeviceKey {
+        DeviceKey {
+            host_id: self.host_id.clone(),
+            device_id: self.device.clone(),
+        }
     }
 
     pub fn set_screen(&mut self, screen: ScreenConfig, cx: &mut Context<Self>) {
@@ -549,7 +608,7 @@ impl DevicePanel {
         bounds: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if self.platform == DevicePlatform::Android && !self.android.live() {
+        if self.waiting || (self.platform == DevicePlatform::Android && !self.android.live()) {
             return;
         }
         let Some(screen) = &self.screen else {
@@ -626,22 +685,35 @@ impl DevicePanel {
     ) -> AnyElement {
         let entity = cx.entity_id();
         let picture = self.picture(place, margin, 0., bare, false, window, cx);
-        // The stream answered with an error and is trying again; the
-        // picture shown last stays under the note.
-        let reconnecting = self.status.is_some().then(|| {
+        // The stream answered with an error and is trying again, or the device
+        // closed and may restart; the picture shown last stays, dimmed. The
+        // note has a ground of its own, as the conversation's note on earlier
+        // messages, to be read over any screen.
+        let reconnecting = (self.status.is_some() || self.waiting).then(|| {
+            let width = f32::from(place.area.get().width);
+            let radius = mini_player::corner_radius(self.screen_radius(width, cx));
             let theme = cx.theme();
+            let note = div()
+                .px_3()
+                .py_1()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(crate::text::t(cx).reconnecting);
             div()
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
+                .when(bare, |this| this.rounded(px(radius)))
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme.muted.opacity(0.8))
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(crate::text::t(cx).reconnecting)
+                .bg(theme.background.opacity(0.5))
+                .child(note)
         });
         div()
             .relative()
@@ -878,10 +950,11 @@ impl DevicePanel {
     /// What the controls rail reads.
     fn rail_input(&self, cx: &App) -> RailInput {
         let has_frame = self.frame.is_some();
-        let streaming = has_frame && self.status.is_none();
+        let there = self.status.is_none() && !self.waiting;
+        let streaming = has_frame && there;
         // An iOS device takes input once its helper socket reports the
         // screen; an Android one over the socket its video comes on.
-        let input_connected = self.status.is_none()
+        let input_connected = there
             && match self.platform {
                 DevicePlatform::Ios => self
                     .screen
@@ -1512,7 +1585,12 @@ impl Render for DevicePanel {
         let theme = cx.theme();
         // Why the video is not coming, over the bottom of the screen, as
         // upstream notes a lost input.
-        let status = self.status.clone().map(|status| {
+        let reconnecting = || SharedString::from(crate::text::t(cx).reconnecting);
+        let status = self
+            .status
+            .clone()
+            .or_else(|| self.waiting.then(reconnecting));
+        let status = status.map(|status| {
             div()
                 .absolute()
                 .bottom_0()

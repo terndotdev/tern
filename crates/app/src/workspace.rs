@@ -437,8 +437,8 @@ pub struct Workspace {
     text_panes: std::rc::Rc<TextPanes>,
     /// The provider instances that cannot rewind a conversation.
     no_rewind: std::collections::HashSet<String>,
-    /// The device the selected thread has open, in the panel.
-    device: Option<(String, Entity<DevicePanel>, [Subscription; 6])>,
+    /// The devices the selected thread shows, in the panel or apart from it.
+    device: Vec<devices::ShownDevice>,
     /// The setup of the server's devices, while it is open.
     device_setup: WeakEntity<tern_devices_view::device_setup::DeviceSetup>,
     /// The devices the user opened, by thread, the latest last. Closing one
@@ -764,7 +764,7 @@ impl Workspace {
             docks: Docks::default(),
             text_panes: Default::default(),
             no_rewind: Default::default(),
-            device: None,
+            device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
             user_devices: Default::default(),
             floating: Default::default(),
@@ -1397,8 +1397,8 @@ impl Workspace {
         }
         self.track_visit(cx);
         self.sync_side_chats(cx);
-        self.follow_device(cx);
-        self.sync_player(cx);
+        self.leave_thread(cx);
+        self.follow_devices(cx);
         self.sync_rewind(cx);
         self.sync_shell_thread(cx);
         self.sync_pull_request(cx);
@@ -1819,6 +1819,7 @@ impl Render for Workspace {
         // Only the thread's tools have tabs to put there.
         let title_tabs = layout.title_tabs_width().filter(|_| inspector.is_none());
         let conversation_visible = layout.fill.is_none();
+        self.rest_devices(tools.is_some(), show_workspace && conversation_visible, cx);
         let title_bar = self.render_title_bar(title_tabs, window, cx);
         let sidebar = (self.settings.is_none() && !self.sidebar_hidden)
             .then(|| without_text(self.render_sidebar(window, cx)));

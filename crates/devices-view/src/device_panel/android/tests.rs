@@ -1,5 +1,5 @@
 //! Exercise the bitmap adapter with synthetic pixels, with no hub or codec.
-use super::{DevicePanel, DevicePlatform, Problem, Update, mpsc};
+use super::{DevicePanel, Problem, Update, mpsc};
 use crate::device_panel::PanelDevice;
 use crate::prefs::Prefs;
 use gpui_kit::{
@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 use tern_devices::android::Frame;
+use tern_protocol::device::DevicePlatform;
 
 fn panel(cx: &mut TestAppContext) -> (Entity<DevicePanel>, &mut VisualTestContext) {
     cx.update(|cx| {

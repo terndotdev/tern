@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelTab, Tabs, ToolTab};
+use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
 use tern_panel_view::placement::{PanelMode, Surface};
 
@@ -54,10 +55,13 @@ pub(super) struct ThreadPanel {
         Entity<tern_devices_view::device_list::DeviceList>,
         Subscription,
     )>,
-    /// The device its tab opened on last, or none for the list.
-    pub(super) device_shown: Option<String>,
-    /// A device whose tab the user closed while the thread keeps it open.
-    pub(super) closed_device: Option<String>,
+    /// The device its tab shows, or none for the list.
+    pub(super) device_shown: Option<DeviceKey>,
+    /// The device its tab stays for while it floats, since the panel was put
+    /// away with it.
+    pub(super) device_kept: Option<DeviceKey>,
+    /// The device the user last asked to see in the tab.
+    pub(super) device_wanted: Option<DeviceKey>,
     /// For a subagent's thread the shell does not list, the listed thread
     /// it was opened from, which it goes with.
     pub(super) opened_from: Option<ThreadId>,
@@ -67,7 +71,7 @@ impl Keep for ThreadPanel {
     fn holds_anything(&self) -> bool {
         !self.tabs.is_empty()
             || self.tabs.is_shown()
-            || self.closed_device.is_some()
+            || self.device_wanted.is_some()
             || self.opened_from.is_some()
     }
 }

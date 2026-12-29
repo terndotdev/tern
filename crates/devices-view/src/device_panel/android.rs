@@ -5,7 +5,6 @@ use std::ops::Range;
 use gpui_kit::*;
 use tern_backend::Session;
 use tern_devices::android::{Problem, Update, input};
-use tern_protocol::device::DevicePlatform;
 use tokio::sync::mpsc;
 
 use super::DevicePanel;
@@ -33,12 +32,18 @@ impl Android {
 }
 
 impl DevicePanel {
+    /// Lets go of the stream, which stops the decoder and its attempts to
+    /// reconnect. The last picture stays.
+    pub(super) fn rest_android(&mut self) {
+        self.android.stream = None;
+        self.android.input = None;
+        self.touching = false;
+        self.android.marked = 0;
+    }
+
     /// Start once per backend connection. The task owns the receiver, so
     /// closing the panel also stops the decoder and reconnect attempts.
-    pub fn follow_android(&mut self, cx: &mut Context<Self>) {
-        if self.platform != DevicePlatform::Android {
-            return;
-        }
+    pub(super) fn follow_android(&mut self, cx: &mut Context<Self>) {
         let Some(backend) = self.backend.as_ref() else {
             return;
         };

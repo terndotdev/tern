@@ -18,7 +18,11 @@ use std::rc::Rc;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_core::Unique;
+use tern_devices::DeviceKey;
 use tern_devices::mini_player::{self, Edge, Players, Source};
+use tern_devices::seat::Seat;
+use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::NoDragImage;
@@ -72,8 +76,8 @@ pub trait Host: Sized + 'static {
 
     /// The thread on screen.
     fn thread_key(&self) -> Option<Self::Thread>;
-    /// The device the thread on screen has open, and its panel.
-    fn device(&self) -> Option<(&str, &Entity<DevicePanel>)>;
+    /// What draws each device the thread on screen shows.
+    fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)>;
     /// The Mac app tab, while it is open.
     #[cfg(target_os = "macos")]
     fn mac_app(&self) -> Option<&Entity<MacAppPanel>>;
@@ -97,20 +101,16 @@ pub trait Host: Sized + 'static {
     /// What draws `source`, while the thread has it.
     fn screen_of(&self, source: &Source) -> Option<Screen> {
         match source {
-            Source::Device(id) => self
-                .device()
-                .filter(|(device, _)| device == id)
-                .map(|(_, panel)| Screen::Device(panel.clone())),
+            Source::Device(wanted) => self
+                .devices()
+                .into_iter()
+                .find(|(device, _)| device == wanted)
+                .map(|(_, panel)| Screen::Device(panel)),
             #[cfg(target_os = "macos")]
             Source::MacApp => self.mac_app().cloned().map(Screen::MacApp),
             #[cfg(not(target_os = "macos"))]
             Source::MacApp => None,
         }
-    }
-
-    /// Whether the thread on screen floats `device`, so its tab stays shut.
-    fn device_elsewhere(&self, device: &str) -> bool {
-        self.floats_now(&Source::Device(device.to_owned()))
     }
 
     /// Whether `source` shows in a window of its own.
@@ -123,19 +123,30 @@ pub trait Host: Sized + 'static {
 
     /// Shows `source` in a window of its own, in place of any other.
     fn open_window(&mut self, source: Source, cx: &mut Context<Self>) {
-        let Some(screen) = self.screen_of(&source) else {
-            return;
-        };
-        self.close_window(cx);
-        let size = screen.window_size(cx);
         let display = self.floating().display;
+        if let Some(screen) = self.screen_of(&source) {
+            let bounds = Bounds::centered(display, screen.window_size(cx), cx);
+            self.open_window_at(source, screen, WindowPlace { bounds, display }, cx);
+        }
+    }
+
+    /// Shows `screen`, which draws `source`, in a window of its own at a
+    /// place on a display.
+    fn open_window_at(
+        &mut self,
+        source: Source,
+        screen: Screen,
+        place: WindowPlace,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_window(cx);
         let title = screen.window_title(cx);
         let workspace = cx.weak_entity();
         let options = WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: Some(Self::LINUX_APP_ID.into()),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size, cx))),
-            display_id: display,
+            window_bounds: Some(WindowBounds::Windowed(place.bounds)),
+            display_id: place.display,
             titlebar: Some(TitlebarOptions {
                 title: Some(title),
                 ..Default::default()
@@ -181,6 +192,7 @@ pub trait Host: Sized + 'static {
         };
         self.floating_mut().window = Some(SeparateWindow {
             source,
+            seat: Seat::default(),
             window,
             view,
         });
@@ -192,13 +204,47 @@ pub trait Host: Sized + 'static {
     /// so what shows where stays as the user asked, and the window goes a
     /// moment later ([`SeparateWindow::release`]).
     fn close_window(&mut self, cx: &mut Context<Self>) {
+        self.floating_mut().aside = None;
         if let Some(open) = self.floating_mut().window.take() {
             open.release(cx);
             self.sync_window_label(cx);
         }
     }
 
-    /// Tells the device panel and the Mac app tab whether their screen is
+    /// Closes the window of a device that is not there, and forgets where it
+    /// was and a gesture under way, as another thread comes on screen.
+    fn leave_thread(&mut self, cx: &mut Context<Self>) {
+        self.floating_mut().gesture = None;
+        self.floating_mut().aside = None;
+        if (self.floating().window.as_ref()).is_some_and(|open| !open.seat.is_open()) {
+            self.close_window(cx);
+        }
+    }
+
+    /// Closes the separate window of a device that did not come back, and
+    /// keeps its place, or opens it there again for one that did.
+    fn settle_window(&mut self, cx: &mut Context<Self>) {
+        let floating = self.floating_mut();
+        if let Some(open) = floating.window.take_if(|open| !open.seat.shows()) {
+            // Without a place to go back to, it opens as a new window does.
+            let place = open.window.update(cx, |_, window, cx| WindowPlace {
+                bounds: Bounds::new(window.bounds().origin, window.viewport_size()),
+                display: window.display(cx).map(|display| display.id()),
+            });
+            self.floating_mut().aside = place.ok().map(|place| Aside {
+                source: open.source.clone(),
+                seat: open.seat.clone(),
+                place,
+            });
+            open.release(cx);
+        } else if let Some(aside) = floating.aside.take_if(|aside| aside.seat.is_open())
+            && let Some(screen) = self.screen_of(&aside.source)
+        {
+            self.open_window_at(aside.source, screen, aside.place, cx);
+        }
+    }
+
+    /// Tells the device panels and the Mac app tab whether their screen is
     /// in a window of its own, so their menus offer to close it.
     fn sync_window_label(&mut self, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
@@ -206,11 +252,10 @@ pub trait Host: Sized + 'static {
             let open = self.in_window(&Source::MacApp);
             panel.update(cx, |panel, cx| panel.set_in_window(open, cx));
         }
-        let Some((device, panel)) = self.device() else {
-            return;
-        };
-        let open = self.in_window(&Source::Device(device.to_owned()));
-        panel.update(cx, |panel, cx| panel.set_in_window(open, cx));
+        for (device, panel) in self.devices() {
+            let open = self.in_window(&Source::Device(device));
+            panel.update(cx, |panel, cx| panel.set_in_window(open, cx));
+        }
     }
 
     /// Whether the thread on screen floats `source` already.
@@ -219,20 +264,24 @@ pub trait Host: Sized + 'static {
             .is_some_and(|thread| self.floating().players.floats(&thread, source))
     }
 
-    /// Closes the separate window when its screen is no longer followed,
-    /// as when the thread on screen has another device, and forgets a
-    /// gesture under way.
+    /// Closes the separate window when the thread on screen does not have
+    /// its screen, as when another thread shows, and forgets a gesture on a
+    /// player that is gone.
     fn sync_player(&mut self, cx: &mut Context<Self>) {
-        if self
-            .floating()
-            .window
-            .as_ref()
-            .is_some_and(|open| self.screen_of(&open.source).is_none())
-        {
-            self.close_window(cx);
+        self.settle_window(cx);
+        if let Some(open) = &self.floating().window {
+            let view = open.view.clone();
+            match self.screen_of(&open.source) {
+                // An emulator that restarted with another id has a new panel.
+                Some(screen) => view.update(cx, |view, cx| view.show(screen, cx)),
+                None => self.close_window(cx),
+            }
         }
         self.sync_window_label(cx);
-        self.floating_mut().gesture = None;
+        let gesture = self.floating().gesture.as_ref();
+        if gesture.is_some_and(|gesture| !self.floats_now(&gesture.source)) {
+            self.floating_mut().gesture = None;
+        }
     }
 
     /// Follows a drag on the player: moves it, or resizes it from an edge,
@@ -359,10 +408,12 @@ pub struct Floating<T, S> {
     gesture: Option<Gesture>,
     /// The screen shown in a window of its own.
     window: Option<SeparateWindow>,
+    /// Where that window was, once its device did not come back in time.
+    aside: Option<Aside>,
     /// Each server's device sessions as last seen, by thread and device, to
     /// tell the ones opened since. A server is missing until its first
     /// snapshot.
-    pub sessions: HashMap<S, HashSet<(ThreadId, String)>>,
+    pub sessions: HashMap<S, HashSet<(ThreadId, DeviceKey)>>,
     /// The display the main window is on, where a separate window opens.
     pub display: Option<DisplayId>,
 }
@@ -376,6 +427,7 @@ impl<T, S> Default for Floating<T, S> {
             composer: Rc::default(),
             gesture: None,
             window: None,
+            aside: None,
             sessions: HashMap::new(),
             display: None,
         }
@@ -386,6 +438,95 @@ impl<T, S> Floating<T, S> {
     /// The separate window open now.
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.window.as_ref().map(|open| open.window)
+    }
+
+    /// The device in the separate window, also while it may restart, or the
+    /// one that is back since its window closed.
+    pub fn window_device(&self) -> Option<&DeviceKey> {
+        let open = self.window.as_ref().filter(|open| open.seat.shows());
+        let open = open.map(|open| &open.source);
+        let back = || {
+            self.aside
+                .as_ref()
+                .filter(|aside| aside.seat.is_open())
+                .map(|aside| &aside.source)
+        };
+        match open.or_else(back)? {
+            Source::Device(device) => Some(device),
+            Source::MacApp => None,
+        }
+    }
+
+    /// Whether the separate window shows something, waits for a device that
+    /// starts, or opens again for one that is back.
+    pub fn window_is_taken(&self) -> bool {
+        match (&self.window, &self.aside) {
+            (Some(open), _) => open.seat.is_taken(),
+            (None, Some(aside)) => aside.seat.is_open(),
+            (None, None) => false,
+        }
+    }
+
+    /// Whether `source` floats or shows in the window as the last of a
+    /// device that closed and may restart.
+    pub fn is_waiting(&self, thread: &T, device: &DeviceKey) -> bool
+    where
+        T: Eq + Hash,
+    {
+        let source = Source::Device(device.clone());
+        let card = self
+            .players
+            .get(thread)
+            .is_some_and(|player| player.source == source && player.is_waiting());
+        let window = self
+            .window
+            .as_ref()
+            .is_some_and(|open| open.source == source && open.seat.is_waiting());
+        card || window
+    }
+
+    /// Notes that the user closed `device` on `thread`, the one on screen, as
+    /// [`Players::put_away`] does.
+    pub fn put_away(&mut self, thread: T, device: DeviceKey, closing: bool)
+    where
+        T: Eq + Hash,
+    {
+        let window = self.window.as_ref();
+        let seat = window
+            .filter(|open| open.source == Source::Device(device.clone()))
+            .map(|open| open.seat.clone());
+        self.players.put_away(thread, device, seat, closing);
+    }
+
+    /// Takes in what the server says of the device in the separate window, on
+    /// `thread`, as [`Players::follow`] does for the cards.
+    pub fn follow_window(
+        &mut self,
+        thread: &ThreadId,
+        state: &DeviceServiceState,
+    ) -> Option<Unique> {
+        let (source, seat) = match (&mut self.window, &mut self.aside) {
+            (Some(open), _) => (&mut open.source, &mut open.seat),
+            (None, Some(aside)) => (&mut aside.source, &mut aside.seat),
+            (None, None) => return None,
+        };
+        match source {
+            Source::Device(device) => seat.follow(device, thread, state),
+            Source::MacApp => None,
+        }
+    }
+
+    /// Ends `wait`, and says whether the card or the window of a device
+    /// waited for it.
+    pub fn give_up(&mut self, wait: Unique) -> bool
+    where
+        T: Eq + Hash,
+    {
+        let window = self
+            .window
+            .as_mut()
+            .is_some_and(|open| open.seat.give_up(wait));
+        self.players.give_up(wait) || window
     }
 
     /// Forgets the separate window the user closed, unless tern let go of
@@ -404,9 +545,36 @@ impl<T, S> Floating<T, S> {
     }
 }
 
+/// Where a screen shows apart from the panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apart {
+    /// Over the conversation.
+    Card,
+    /// In a window of its own.
+    Window,
+}
+
+/// The place of a separate window whose device did not come back, for when
+/// it does.
+struct Aside {
+    source: Source,
+    seat: Seat,
+    place: WindowPlace,
+}
+
+/// Where a window is: its content's size and its top left corner, from that of
+/// the display it is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowPlace {
+    pub bounds: Bounds<Pixels>,
+    pub display: Option<DisplayId>,
+}
+
 /// A screen in a window of its own.
 struct SeparateWindow {
     source: Source,
+    /// Whether its device is there.
+    seat: Seat,
     window: AnyWindowHandle,
     /// What the window draws.
     view: Entity<ScreenView>,
@@ -838,11 +1006,7 @@ struct ScreenView {
 
 impl ScreenView {
     fn new(screen: Screen, bare: bool, cx: &mut Context<Self>) -> Self {
-        let frames = match &screen {
-            Screen::Device(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
-            #[cfg(target_os = "macos")]
-            Screen::MacApp(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
-        };
+        let frames = Self::frames(&screen, cx);
         Self {
             screen,
             place: Place::default(),
@@ -851,6 +1015,23 @@ impl ScreenView {
             _frames: frames,
             _appearance: None,
             released: false,
+        }
+    }
+
+    /// Shows `screen` in place of the one before.
+    fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.screen.id() != screen.id() {
+            self._frames = Self::frames(&screen, cx);
+            self.screen = screen;
+            cx.notify();
+        }
+    }
+
+    fn frames(screen: &Screen, cx: &mut Context<Self>) -> Subscription {
+        match screen {
+            Screen::Device(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(panel) => cx.observe(panel, |_, _, cx| cx.notify()),
         }
     }
 }

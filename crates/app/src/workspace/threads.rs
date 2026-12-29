@@ -470,26 +470,6 @@ impl Workspace {
         }
         cx.notify();
     }
-
-    /// What the player calls the device `panel` shows, while it is the
-    /// thread's.
-    pub(super) fn device_source(
-        &self,
-        panel: &Entity<DevicePanel>,
-    ) -> Option<tern_devices::mini_player::Source> {
-        self.device
-            .as_ref()
-            .filter(|(_, shown, _)| shown == panel)
-            .map(|(device, _, _)| tern_devices::mini_player::Source::Device(device.clone()))
-    }
-
-    /// The device panel, when it shows `device`.
-    pub(super) fn device_panel(&self, device: &str) -> Option<Entity<DevicePanel>> {
-        self.device
-            .as_ref()
-            .filter(|(shown, _, _)| shown == device)
-            .map(|(_, panel, _)| panel.clone())
-    }
 }
 
 /// Starts `launch` on `backend`'s server, with the files its first message

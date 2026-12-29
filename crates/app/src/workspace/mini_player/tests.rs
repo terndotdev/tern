@@ -1,13 +1,10 @@
-use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext,
-};
+use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
 use tern_devices::mini_player::Source;
-use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Host as _, RELEASE_DELAY};
-use tern_protocol::device::DevicePlatform;
+use tern_protocol::ids::ThreadId;
 
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, open_window};
+use crate::workspace::test_support::{self, device, devices, open_window, tell_devices};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -17,7 +14,7 @@ fn run(test: &str) {
 const PHONE: &str = "phone";
 
 fn phone() -> Source {
-    Source::Device(PHONE.into())
+    Source::Device(device(PHONE))
 }
 
 /// The separate window the workspace holds now.
@@ -36,26 +33,13 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Opens a device in the panel, with no server behind it, and moves its
-/// screen to a window of its own, returning that window. An emulator, as a
-/// simulator's panel reads its frame from Xcode, which a test does without.
+/// Opens a device on the thread `a`, and its screen in a window of its own,
+/// returning that window.
 fn phone_in_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> AnyWindowHandle {
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    tell_devices(workspace, devices(&[("a", PHONE)], &[]), cx);
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            let shown = PanelDevice {
-                name: "Phone".into(),
-                id: PHONE.into(),
-                platform: DevicePlatform::Android,
-                host_id: String::new(),
-                host_kind: None,
-                host_diagnostics: None,
-            };
-            let panel = cx.new(|cx| DevicePanel::new(shown, None, cx));
-            this.device = Some((
-                PHONE.into(),
-                panel,
-                std::array::from_fn(|_| Subscription::new(|| {})),
-            ));
             this.toggle_window(phone(), cx);
             separate(this).unwrap()
         })

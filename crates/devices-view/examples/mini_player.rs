@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Floating, Host, PlayerDrag};
@@ -21,7 +22,7 @@ const THREAD: &str = "example";
 /// A window that holds the player as the workspace does.
 struct Example {
     floating: Floating<&'static str, ()>,
-    device: Option<(String, Entity<DevicePanel>)>,
+    device: Option<(DeviceKey, Entity<DevicePanel>)>,
     /// Where the stand-in composer was last laid out.
     composer: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -45,10 +46,8 @@ impl Host for Example {
         Some(THREAD)
     }
 
-    fn device(&self) -> Option<(&str, &Entity<DevicePanel>)> {
-        self.device
-            .as_ref()
-            .map(|(device, panel)| (device.as_str(), panel))
+    fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)> {
+        self.device.iter().cloned().collect()
     }
 
     #[cfg(target_os = "macos")]
@@ -166,7 +165,9 @@ fn main() {
                     let device = state
                         .devices
                         .iter()
-                        .find(|device| device.id == tern_devices::testing::FLOATING_DEVICE)
+                        .find(|device| {
+                            DeviceKey::of(device) == tern_devices::testing::floating_device()
+                        })
                         .map(|device| {
                             let shown = PanelDevice {
                                 name: device.name.clone(),
@@ -177,7 +178,7 @@ fn main() {
                                 host_diagnostics: None,
                             };
                             let panel = cx.new(|cx| DevicePanel::new(shown, None, cx));
-                            (device.id.clone(), panel)
+                            (DeviceKey::of(device), panel)
                         });
                     Example {
                         floating,

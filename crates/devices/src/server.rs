@@ -3,14 +3,15 @@
 //! the device a thread shows, followed through the hub.
 
 use tern_backend::{Backend, Events};
-use tern_core::{Endpoint, RpcError};
+use tern_core::{Endpoint, RpcError, Unique};
 use tern_protocol::device::{
     DEVICE_ACTION, DEVICE_CLOSE, DEVICE_CONFIGURE, DEVICE_DETAIL, DEVICE_LIST, DEVICE_OPEN,
     DEVICE_SHUTDOWN, DeviceActionInput, DeviceCloseInput, DeviceConfigureInput, DeviceDetail,
     DeviceDetailInput, DeviceError, DeviceListInput, DeviceOpenInput, DevicePlatform,
-    DeviceServiceState, DeviceShutdownInput, SUBSCRIBE_DEVICE_STATE,
+    DeviceServiceState, DeviceSession, DeviceShutdownInput, SUBSCRIBE_DEVICE_STATE,
 };
 
+use crate::DeviceKey;
 use crate::device::ScreenConfig;
 
 /// What the devices feature hears from the backend, as its
@@ -19,29 +20,22 @@ use crate::device::ScreenConfig;
 pub enum DeviceEvent {
     /// The server's devices and which thread has which open.
     State(DeviceServiceState),
-    /// How the followed device's screen is set up now. Only the macOS
-    /// device stream sends it.
+    /// How a followed simulator's screen is set up now, by its UDID. Only
+    /// the macOS device stream sends it.
     Screen(String, ScreenConfig),
-    /// Why the followed device's video is not coming.
+    /// Why a followed simulator's video is not coming.
     Status(String, String),
-    /// A picture of the followed device, upright.
+    /// A picture of a followed simulator, upright.
     #[cfg(target_os = "macos")]
     Frame(String, crate::device_video::Frame),
 }
 
-/// A device the backend follows through the hub.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Watch {
-    pub device: String,
-    pub platform: DevicePlatform,
-}
-
 /// A device call. The state after it arrives as [`DeviceEvent::State`].
+/// [`open`] opens a device.
 #[derive(Debug)]
 pub enum DeviceCall {
     Configure(DeviceConfigureInput),
     List(DeviceListInput),
-    Open(DeviceOpenInput),
     Close(DeviceCloseInput),
     Shutdown(DeviceShutdownInput),
 }
@@ -81,8 +75,8 @@ pub fn follow_state(backend: &Backend) {
     );
 }
 
-/// Asks the server to set up, list, open, close or turn off devices. The
-/// call is sent at once; the answer says whether the server did it.
+/// Asks the server to set up, list, close or turn off devices. The call is
+/// sent at once; the answer says whether the server did it.
 pub fn call(
     backend: &Backend,
     call: DeviceCall,
@@ -92,13 +86,30 @@ pub fn call(
             backend.call::<_, serde_json::Value>(DEVICE_CONFIGURE, input)
         }
         DeviceCall::List(input) => backend.call(DEVICE_LIST, input),
-        DeviceCall::Open(input) => backend.call(DEVICE_OPEN, input),
         DeviceCall::Close(input) => backend.call(DEVICE_CLOSE, input),
         DeviceCall::Shutdown(input) => backend.call(DEVICE_SHUTDOWN, input),
     };
     async move {
         match answer.await {
             Ok(result) => result.map(drop).map_err(DeviceCallError::from),
+            Err(_) => Err(DeviceCallError::Other("the connection closed".into())),
+        }
+    }
+}
+
+/// Opens a device for a thread, starting it first when it is off. The answer
+/// names the device that is open: an emulator that was off is listed by its
+/// name, and has another id once it runs.
+pub fn open(
+    backend: &Backend,
+    input: DeviceOpenInput,
+) -> impl Future<Output = Result<DeviceKey, DeviceCallError>> + use<> {
+    let answer = backend.call::<_, DeviceSession>(DEVICE_OPEN, input);
+    async move {
+        match answer.await {
+            Ok(result) => result
+                .map(|session| DeviceKey::of_session(&session))
+                .map_err(DeviceCallError::from),
             Err(_) => Err(DeviceCallError::Other("the connection closed".into())),
         }
     }
@@ -435,73 +446,91 @@ mod hub {
     }
 }
 
-/// Follows an iOS simulator through the hub, in place of any other, or stops
-/// following. Its pictures arrive as [`DeviceEvent::Frame`] and its screen
-/// changes as [`DeviceEvent::Screen`].
-pub fn watch(backend: &Backend, device: Option<Watch>) {
+/// An iOS simulator followed through the hub, until this is dropped.
+pub struct Following {
+    backend: Backend,
+    id: Unique,
+}
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.backend.with(move |watched: &mut Watched, _, _| {
+            watched.streams.retain(|stream| stream.id != id);
+        });
+    }
+}
+
+/// Follows the simulator `device` through the hub, beside the others that are
+/// followed. Its pictures arrive as [`DeviceEvent::Frame`] and its screen
+/// changes as [`DeviceEvent::Screen`]. Away from macOS nothing comes.
+pub fn follow_simulator(backend: &Backend, device: String) -> Following {
+    let id = Unique::fresh();
     backend.with(move |watched: &mut Watched, endpoint, events| {
-        watched.watch(endpoint, device, events);
+        watched.follow(id, endpoint, device, events);
     });
+    Following {
+        backend: backend.clone(),
+        id,
+    }
 }
 
-/// Sends input, such as a touch, to the followed device.
-pub fn send_input(backend: &Backend, message: Vec<u8>) {
-    backend.with(move |watched: &mut Watched, _, _| watched.send(message));
+/// Sends input, such as a touch, to the followed simulator `device`.
+pub fn send_input(backend: &Backend, device: String, message: Vec<u8>) {
+    backend.with(move |watched: &mut Watched, _, _| watched.send(&device, message));
 }
 
-/// The device being followed, kept on the backend's thread across
+/// A followed simulator, on the backend's thread.
+struct Stream {
+    id: Unique,
+    #[cfg(target_os = "macos")]
+    device: String,
+    #[cfg(target_os = "macos")]
+    video: crate::device_stream::DeviceStream,
+}
+
+/// The simulators being followed, kept on the backend's thread across
 /// connections like the open thread.
 struct Watched {
     hub_base_path: String,
-    id: Option<Watch>,
-    #[cfg(target_os = "macos")]
-    stream: Option<crate::device_stream::DeviceStream>,
+    streams: Vec<Stream>,
 }
 
 impl Default for Watched {
     fn default() -> Self {
         Self {
             hub_base_path: "/api/device-hub".into(),
-            id: None,
-            #[cfg(target_os = "macos")]
-            stream: None,
+            streams: Vec::new(),
         }
     }
 }
 
 impl Watched {
-    fn watch(&mut self, endpoint: &Endpoint, id: Option<Watch>, events: &Events) {
-        if self.id == id {
-            return;
-        }
-        self.id = id.clone();
-        #[cfg(target_os = "macos")]
-        {
-            // Dropping the old stream stops it before the new one starts.
-            self.stream = None;
-            self.stream = id
-                .filter(|watch| watch.platform == DevicePlatform::Ios)
-                .map(|watch| {
-                    crate::device_stream::DeviceStream::start(
-                        endpoint,
-                        &self.hub_base_path,
-                        watch.device,
-                        events.clone(),
-                    )
-                });
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (endpoint, events);
+    #[cfg(target_os = "macos")]
+    fn follow(&mut self, id: Unique, endpoint: &Endpoint, device: String, events: &Events) {
+        let video = crate::device_stream::DeviceStream::start(
+            endpoint,
+            &self.hub_base_path,
+            device.clone(),
+            events.clone(),
+        );
+        self.streams.push(Stream { id, device, video });
     }
 
-    fn send(&self, message: Vec<u8>) {
-        #[cfg(target_os = "macos")]
-        if let Some(stream) = &self.stream {
-            stream.send(message);
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = message;
+    #[cfg(not(target_os = "macos"))]
+    fn follow(&mut self, id: Unique, _: &Endpoint, _: String, _: &Events) {
+        self.streams.push(Stream { id });
     }
+
+    #[cfg(target_os = "macos")]
+    fn send(&self, device: &str, message: Vec<u8>) {
+        if let Some(stream) = self.streams.iter().find(|stream| stream.device == device) {
+            stream.video.send(message);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn send(&self, _: &str, _: Vec<u8>) {}
 }
 
 /// What the Mac app tab hears from this Mac's server, as its

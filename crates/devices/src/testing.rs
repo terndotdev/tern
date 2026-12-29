@@ -5,16 +5,22 @@ use std::hash::Hash;
 
 use tern_protocol::device::DeviceServiceState;
 
+use crate::DeviceKey;
 use crate::mini_player::{Players, Source};
 
 /// The running iPhone of [`device_state`].
-pub const FLOATING_DEVICE: &str = "iphone-17-pro";
+pub fn floating_device() -> DeviceKey {
+    DeviceKey {
+        host_id: "local".into(),
+        device_id: "iphone-17-pro".into(),
+    }
+}
 
 /// The floating players of a session: `thread` floats
-/// [`FLOATING_DEVICE`] in the default place.
+/// [`floating_device`] in the default place.
 pub fn players<K: Eq + Hash>(thread: K) -> Players<K> {
     let mut players = Players::default();
-    players.open(thread, Source::Device(FLOATING_DEVICE.into()));
+    players.open(thread, Source::Device(floating_device()));
     players
 }
 

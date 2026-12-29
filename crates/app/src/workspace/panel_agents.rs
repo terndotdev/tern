@@ -187,7 +187,7 @@ impl Workspace {
             ToolTab::PullRequest => this.place_pull_request(window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
             ToolTab::Device if on_screen => this.show_devices(cx),
-            ToolTab::Device => this.place_devices(thread, cx),
+            ToolTab::Device => this.place_devices(cx),
             ToolTab::SourceControl => {
                 this.panel
                     .tabs
