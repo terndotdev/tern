@@ -51,6 +51,15 @@ struct HubList {
     errors: Vec<HubWarning>,
 }
 
+/// What the platforms' own tools last listed. A listing replaces the devices known before it, and
+/// opening one starts with a listing, so without this a tool that fails once would take away
+/// the devices only it lists, just as the person opens one.
+#[derive(Default)]
+pub(super) struct LastSeen {
+    simulators: Vec<Device>,
+    avds: Vec<String>,
+}
+
 /// What the hub and the Android tools found.
 struct HubInventory {
     inventory: Inventory,
@@ -79,7 +88,7 @@ impl HubOperations {
         };
         let mut inventory = listed.inventory;
         if listed.answered {
-            add_simulators(&mut inventory, simulators);
+            self.add_simulators(&mut inventory, simulators).await;
         }
         Ok(inventory)
     }
@@ -168,22 +177,10 @@ impl HubOperations {
             let listed_avds = self
                 .run("emulator", &["-list-avds"], ADB_TIMEOUT, MAX_JSON)
                 .await;
+            let mut last_seen = self.last_seen.lock().await;
             match listed_avds {
                 Some(output) if output.code == 0 => {
-                    for name in lines(&output.stdout) {
-                        if !devices.iter().any(|device| {
-                            device.platform == DevicePlatform::Android && device.name == name
-                        }) {
-                            devices.push(Device {
-                                id: name.into(),
-                                name: name.into(),
-                                platform: DevicePlatform::Android,
-                                version: "Android".into(),
-                                booted: false,
-                                physical: false,
-                            });
-                        }
-                    }
+                    last_seen.avds = lines(&output.stdout).map(str::to_owned).collect();
                 }
                 failed => {
                     incomplete = true;
@@ -192,6 +189,20 @@ impl HubOperations {
                         |output| format!("exit code {}", output.code),
                     );
                     details.push(format!("Could not list Android virtual devices (emulator -list-avds, {reason}). Discovered devices remain available."));
+                }
+            }
+            for name in &last_seen.avds {
+                if !devices.iter().any(|device| {
+                    device.platform == DevicePlatform::Android && device.name == *name
+                }) {
+                    devices.push(Device {
+                        id: name.clone(),
+                        name: name.clone(),
+                        platform: DevicePlatform::Android,
+                        version: "Android".into(),
+                        booted: false,
+                        physical: false,
+                    });
                 }
             }
         }
@@ -209,6 +220,60 @@ impl HubOperations {
             },
             answered: true,
         })
+    }
+
+    /// Adds the simulators the hub left out. What the hub said of a simulator stays, and its own
+    /// devices stay first.
+    async fn add_simulators(
+        &self,
+        inventory: &mut Inventory,
+        simulators: Result<Vec<Device>, String>,
+    ) {
+        let mut last_seen = self.last_seen.lock().await;
+        let simulators = match simulators {
+            Ok(simulators) => {
+                // The hub lists what runs, so a simulator that only this remembers is off.
+                last_seen.simulators = simulators
+                    .iter()
+                    .cloned()
+                    .map(|simulator| Device {
+                        booted: false,
+                        ..simulator
+                    })
+                    .collect();
+                // This is every simulator, also when the hub's own call to simctl failed.
+                inventory
+                    .incomplete_platforms
+                    .retain(|platform| *platform != DevicePlatform::Ios);
+                simulators
+            }
+            // The hub could not list them either: its own warning is there, and the simulators
+            // known before stay.
+            Err(_)
+                if inventory
+                    .incomplete_platforms
+                    .contains(&DevicePlatform::Ios) =>
+            {
+                return;
+            }
+            Err(reason) => {
+                let warning = format!(
+                    "Could not check for iOS Simulators that were never used (xcrun simctl list devices, {reason}). Discovered devices remain available."
+                );
+                inventory.detail = Some(match inventory.detail.take() {
+                    Some(detail) => format!("{detail}\n{warning}"),
+                    None => warning,
+                });
+                last_seen.simulators.clone()
+            }
+        };
+        for simulator in simulators {
+            if !inventory.devices.iter().any(|known| {
+                known.platform == simulator.platform && known.id.eq_ignore_ascii_case(&simulator.id)
+            }) {
+                inventory.devices.push(simulator);
+            }
+        }
     }
 
     async fn adb_devices(&self) -> Option<Vec<Device>> {
@@ -300,41 +365,6 @@ impl HubOperations {
             });
         }
         Some(devices)
-    }
-}
-
-/// Adds the simulators the hub left out. What the hub said of a simulator stays, and its own
-/// devices stay first.
-fn add_simulators(inventory: &mut Inventory, simulators: Result<Vec<Device>, String>) {
-    let simulators = match simulators {
-        Ok(simulators) => simulators,
-        Err(reason) => {
-            // When the hub could not list them either, its own warning is already there.
-            if !inventory
-                .incomplete_platforms
-                .contains(&DevicePlatform::Ios)
-            {
-                let warning = format!(
-                    "Could not check for iOS Simulators that were never used (xcrun simctl list devices, {reason}). Discovered devices remain available."
-                );
-                inventory.detail = Some(match inventory.detail.take() {
-                    Some(detail) => format!("{detail}\n{warning}"),
-                    None => warning,
-                });
-            }
-            return;
-        }
-    };
-    // This is every simulator, also when the hub's own call to simctl failed.
-    inventory
-        .incomplete_platforms
-        .retain(|platform| *platform != DevicePlatform::Ios);
-    for simulator in simulators {
-        if !inventory.devices.iter().any(|known| {
-            known.platform == simulator.platform && known.id.eq_ignore_ascii_case(&simulator.id)
-        }) {
-            inventory.devices.push(simulator);
-        }
     }
 }
 

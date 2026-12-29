@@ -161,8 +161,16 @@ fn macs(home: &std::path::Path) -> [(&'static str, Arc<dyn HubCommands>); 2] {
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec /bin/sh -c \"$*\"\n",
         ),
     ] {
+        // Copied by a process of its own: a process that another test starts while this one has
+        // the script open for writing would keep it open, and running it would fail.
+        let source = home.join(name);
         let path = bin.join(name);
-        fs::write(&path, script).unwrap();
+        fs::write(&source, script).unwrap();
+        let copied = std::process::Command::new("/bin/cp")
+            .args([&source, &path])
+            .status()
+            .unwrap();
+        assert!(copied.success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut processes = Processes::new(home);
@@ -196,7 +204,9 @@ async fn a_simulator_that_was_never_used_is_listed_and_starts_on_this_mac_and_ov
     let home = tempfile::tempdir().unwrap();
     for (mac, commands) in macs(home.path()) {
         let (port, mut seen) = hub(hub_list()).await;
-        let operations = operations(port, commands, true);
+        let mut operations = operations(port, commands, true);
+        // The scripts are processes, which a busy machine can start late.
+        operations.simctl_grace = Duration::from_secs(30);
 
         let inventory = operations.list().await.unwrap();
 
@@ -259,7 +269,7 @@ async fn a_runtime_without_simulators_adds_nothing_and_warns_of_nothing() {
 async fn the_hub_list_stays_whole_when_simctl_fails_or_is_slow() {
     for (simctl, reason) in [
         (Simctl::Exits(72), "exit code 72"),
-        (Simctl::Missing, "command unavailable"),
+        (Simctl::Missing, "the command did not run or finish"),
         (Simctl::Prints("xcrun: note".into()), "unreadable output"),
         (Simctl::Hangs, "timed out"),
     ] {
@@ -283,6 +293,107 @@ async fn the_hub_list_stays_whole_when_simctl_fails_or_is_slow() {
     }
 }
 
+/// Answers each command once, in turn.
+struct Script(std::sync::Mutex<std::collections::VecDeque<(&'static str, ProcessOutput)>>);
+
+impl Script {
+    fn new<const N: usize>(answers: [(&'static str, i32, String); N]) -> Arc<Self> {
+        Arc::new(Self(std::sync::Mutex::new(
+            answers
+                .into_iter()
+                .map(|(program, code, stdout)| {
+                    let output = ProcessOutput {
+                        stdout,
+                        stderr: String::new(),
+                        code,
+                    };
+                    (program, output)
+                })
+                .collect(),
+        )))
+    }
+}
+
+impl HubCommands for Script {
+    fn run<'a>(
+        &'a self,
+        program: &'a str,
+        _args: &'a [&'a str],
+        _limits: ProcessLimits,
+    ) -> BoxFuture<'a, io::Result<ProcessOutput>> {
+        let (expected, output) = self.0.lock().unwrap().pop_front().unwrap();
+        assert_eq!(program, expected);
+        Box::pin(async { Ok(output) })
+    }
+}
+
+/// Opening a device lists again first, so a simulator the list showed could not be opened when
+/// simctl failed just then.
+#[tokio::test]
+async fn a_simulator_seen_before_stays_when_simctl_fails_later() {
+    let (port, _seen) = hub(hub_list()).await;
+    let mut before = simctl_list();
+    before["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-27-3"][0]["state"] = json!("Booted");
+    let after = json!({ "devices": {} });
+    let commands = Script::new([
+        ("xcrun", 0, before.to_string()),
+        ("xcrun", 1, String::new()),
+        ("xcrun", 0, after.to_string()),
+        ("xcrun", 1, String::new()),
+    ]);
+    let operations = operations(port, commands, true);
+    assert!(operations.list().await.unwrap().devices[2].booted);
+
+    let failed = operations.list().await.unwrap();
+    assert_eq!(ids(&failed), [USED, "emulator-5554", NEVER_USED]);
+    assert!(!failed.devices[2].booted, "nothing says it still runs");
+    assert!(failed.detail.unwrap().contains("exit code 1"));
+
+    // Once simctl says it is gone, it does not come back.
+    for _ in 0..2 {
+        let inventory = operations.list().await.unwrap();
+        assert_eq!(ids(&inventory), [USED, "emulator-5554"]);
+    }
+}
+
+/// The hub leaves out the AVDs that were never started, as it does simulators.
+#[tokio::test]
+async fn an_android_virtual_device_seen_before_stays_when_the_emulator_tool_fails_later() {
+    let (port, _seen) = hub(json!({ "simulators": [], "emulators": [] })).await;
+    let commands = Script::new([
+        ("emulator", 0, "Pixel_New\n".into()),
+        ("emulator", 1, String::new()),
+        ("emulator", 0, String::new()),
+        ("emulator", 1, String::new()),
+    ]);
+    let mut operations = operations(port, commands, false);
+    operations.discovery.android = true;
+    operations.discovery.avds = true;
+
+    for (expected, incomplete) in [(true, false), (true, true), (false, false), (false, true)] {
+        let inventory = operations.list().await.unwrap();
+        let expected: &[&str] = if expected { &["Pixel_New"] } else { &[] };
+        assert_eq!(ids(&inventory), expected);
+        assert_eq!(inventory.android_discovery_incomplete, incomplete);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_names_no_device_gets_the_newest_runtime_first() {
+    let (port, _seen) = hub(json!({ "simulators": [], "emulators": [] })).await;
+    let simulator = |id: &str| json!([{ "udid": id, "name": "iPhone", "state": "Shutdown", "isAvailable": true }]);
+    let simctl = json!({ "devices": {
+        "com.apple.CoreSimulator.SimRuntime.iOS-9-3": simulator("nine"),
+        "com.apple.CoreSimulator.SimRuntime.iOS-26-5": simulator("twenty-six"),
+        "com.apple.CoreSimulator.SimRuntime.iOS-27-3": simulator("twenty-seven"),
+    }});
+    let operations = operations(port, Arc::new(Simctl::Prints(simctl.to_string())), true);
+
+    let inventory = operations.list().await.unwrap();
+
+    assert_eq!(ids(&inventory), ["twenty-seven", "twenty-six", "nine"]);
+}
+
 #[tokio::test]
 async fn simctl_stands_in_when_the_hub_cannot_list_simulators() {
     let warning = "[apple-utils] Failed to run `xcrun simctl list devices --json`:";
@@ -296,8 +407,8 @@ async fn simctl_stands_in_when_the_hub_cannot_list_simulators() {
         .list()
         .await
         .unwrap();
-    assert_eq!(ids(&inventory), [USED, NEVER_USED]);
-    assert!(inventory.devices[0].booted);
+    assert_eq!(ids(&inventory), [NEVER_USED, USED]);
+    assert!(inventory.devices[1].booted);
     assert!(inventory.incomplete_platforms.is_empty());
 
     // Neither could list them: the simulators known from before stay, with one warning.

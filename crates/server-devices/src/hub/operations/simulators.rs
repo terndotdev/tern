@@ -1,5 +1,6 @@
 //! What simctl says of a Mac's simulators, asked without the hub.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
@@ -26,7 +27,8 @@ struct Simulator {
 }
 
 impl HubOperations {
-    /// The iOS simulators this Mac can start, or why simctl could not list them.
+    /// The iOS simulators this Mac can start, newest runtime first, or why simctl could not
+    /// list them. An agent that names no device gets the first when none is on.
     pub(super) async fn ios_simulators(&self) -> Result<Vec<Device>, String> {
         let mut devices = Vec::new();
         for (runtime, simulators) in self.simctl_devices().await? {
@@ -47,6 +49,7 @@ impl HubOperations {
                     }),
             );
         }
+        devices.sort_by_key(|device| Reverse(version_numbers(&device.version)));
         Ok(devices)
     }
 
@@ -69,7 +72,7 @@ impl HubOperations {
                 MAX_JSON,
             )
             .await
-            .ok_or("command unavailable")?;
+            .ok_or("the command did not run or finish")?;
         if output.code != 0 {
             return Err(format!("exit code {}", output.code));
         }
@@ -84,4 +87,11 @@ impl HubOperations {
 fn ios_version(runtime: &str) -> Option<String> {
     let version = runtime.strip_prefix(IOS_RUNTIME)?;
     Some(format!("iOS {}", version.replace('-', ".")))
+}
+
+fn version_numbers(version: &str) -> Vec<u32> {
+    version
+        .split(['.', ' '])
+        .filter_map(|part| part.parse().ok())
+        .collect()
 }

@@ -136,6 +136,7 @@ pub struct HubOperations {
     transport: ClientTransport,
     ios_shutdown_settle: Duration,
     simctl_grace: Duration,
+    last_seen: tokio::sync::Mutex<discovery::LastSeen>,
 }
 
 impl HubOperations {
@@ -153,6 +154,7 @@ impl HubOperations {
             transport: client(),
             ios_shutdown_settle: IOS_SHUTDOWN_SETTLE,
             simctl_grace: SIMCTL_GRACE,
+            last_seen: tokio::sync::Mutex::default(),
         }
     }
 
