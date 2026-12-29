@@ -11,10 +11,11 @@ use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::{self, Source};
 use tern_devices::seat::RESTART_WAIT;
-use tern_devices_view::mini_player::Host;
 pub(super) use tern_devices_view::mini_player::PlayerDrag;
+use tern_devices_view::mini_player::{Host, WindowPlace};
 
 use super::*;
+use crate::window_state;
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +76,11 @@ impl Host for Workspace {
 
     fn composer(&self, cx: &App) -> Rc<Cell<Bounds<Pixels>>> {
         self.thread_view.read(cx).composer_cell()
+    }
+
+    fn place_again(place: WindowPlace, cx: &App) -> WindowPlace {
+        let (bounds, display) = window_state::again(place.bounds, place.display, cx);
+        WindowPlace { bounds, display }
     }
 
     fn player_to_panel(&mut self, _: &Source, cx: &mut Context<Self>) {

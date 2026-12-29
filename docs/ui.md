@@ -62,12 +62,13 @@ A screen from the panel, such as a device, can float as a card over the conversa
 - **Only the user moves a screen.** What an agent does leaves the card and the separate window where they are, at their size, also on a thread that is not on screen (#1724).
   - Another device that the agent opens takes neither. With the setting on it floats when the thread has nothing on its card or in the window, and else it goes to the panel's device tab. A panel that is put away stays so then, with the tab in it.
   - The first device of a thread is another matter: with the setting off and nothing on the card or in the window, it opens the panel, as in T3 Code, since the user would not see it otherwise.
+  - `tern_panel_open` for a screen that is on the card or in the window moves nothing, and tells the agent where the screen is and that only the user can move it.
   - Putting the panel away with the setting on floats its device, and the tab stays for when the panel comes back.
 - **A device that restarts** keeps its card and its window, with its last picture dimmed under a pill, "다시 연결하는 중…" (Reconnecting…). So does one an agent closes and opens again, and an emulator that comes back with another id.
   - tern waits 20 seconds for it, and for as long as the server says that the device is starting. An agent's next call and the listing it begins with take 5 to 15 seconds, and a longer wait would leave the picture of a device that closed for good over the conversation (`RESTART_WAIT` in `crates/devices/src/seat.rs`).
   - After that the card or the window goes, and is back in its place if the device ever is.
   - One the user closes meanwhile goes at once, and stays closed when the device is back. One they turn off goes at once too, and is a new device if the agent opens it again.
-  - A window opens where it was, at its size.
+  - A window opens where it was, at its size, or in the middle of the main display if its own is gone by then.
 - **Video:** only the devices whose screen is drawn take it: the panel's tab in front, the card and the separate window. The others rest on their last picture.
 - **Separate window:** the panel's ⋯ menu and the pill open the screen in a small window of its own, titled with the screen's name. It takes input as the panel does and follows the light or dark setting. The same item closes it.
   - On macOS the window stays above other apps on every Space. On Windows tern requests a topmost window. On X11 it asks the window manager for `_NET_WM_STATE_ABOVE`, which the manager can decline.

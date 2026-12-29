@@ -12,7 +12,7 @@ use gpui_kit::*;
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
-use tern_devices_view::mini_player::{Floating, Host, PlayerDrag};
+use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
 use tern_protocol::device::HostKind;
 use tern_ui::text;
 
@@ -61,6 +61,10 @@ impl Host for Example {
 
     fn composer(&self, _: &App) -> Rc<Cell<Bounds<Pixels>>> {
         self.composer.clone()
+    }
+
+    fn place_again(place: WindowPlace, _: &App) -> WindowPlace {
+        place
     }
 
     /// There is no panel here, so going back to it puts the card away.

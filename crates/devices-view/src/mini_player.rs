@@ -98,6 +98,10 @@ pub trait Host: Sized + 'static {
     /// The user closed the separate window `closed`.
     fn window_closed(&mut self, closed: AnyWindowHandle, cx: &mut Context<Self>);
 
+    /// Where a window that was at `place` opens again, as the display it was
+    /// on may be gone since.
+    fn place_again(place: WindowPlace, cx: &App) -> WindowPlace;
+
     /// What draws `source`, while the thread has it.
     fn screen_of(&self, source: &Source) -> Option<Screen> {
         match source {
@@ -240,7 +244,8 @@ pub trait Host: Sized + 'static {
         } else if let Some(aside) = floating.aside.take_if(|aside| aside.seat.is_open())
             && let Some(screen) = self.screen_of(&aside.source)
         {
-            self.open_window_at(aside.source, screen, aside.place, cx);
+            let place = Self::place_again(aside.place, cx);
+            self.open_window_at(aside.source, screen, place, cx);
         }
     }
 

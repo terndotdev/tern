@@ -131,6 +131,22 @@ pub fn place(
     )
 }
 
+/// Where a window that closed at `bounds` on `display` opens again: there, or
+/// as [`place`] says once that display is gone.
+pub fn again(
+    bounds: Bounds<Pixels>,
+    display: Option<DisplayId>,
+    cx: &App,
+) -> (Bounds<Pixels>, Option<DisplayId>) {
+    let was_on = display.and_then(|id| cx.find_display(id));
+    let main_visible = cx
+        .primary_display()
+        .map_or(bounds, |main| main.visible_bounds());
+    let (screen, placed) = place(bounds, was_on.map(|display| display.bounds()), main_visible);
+    let display = display.filter(|_| screen == Screen::Saved);
+    (placed, display)
+}
+
 /// The bounds and display the main window opens with: as it was left, else
 /// `fallback`.
 pub fn restore(fallback: Bounds<Pixels>, cx: &mut App) -> (WindowBounds, Option<DisplayId>) {
@@ -254,6 +270,20 @@ mod tests {
             place(saved, None, main_visible()),
             (Screen::Main, rect(256., 157.5, 1000., 700.))
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_window_opens_again_where_it_was_while_its_display_is_there(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let saved = rect(40., 60., 320., 640.);
+            let there = cx.primary_display().map(|display| display.id());
+            assert_eq!(again(saved, there, cx), (saved, there));
+            let (placed, display) = again(saved, Some(DisplayId::new(99)), cx);
+            assert_ne!(placed.origin, saved.origin);
+            assert_eq!((placed.size, display), (saved.size, None));
+        });
     }
 
     #[test]
