@@ -187,18 +187,18 @@ impl ThreadView {
 
     /// What the conversation shows, as it was laid out last: the place and
     /// size of the view, how long its display shows a frame, in milliseconds, if
-    /// it says, how many rows there are, whether the server holds older ones, and
-    /// the rows in view, from the `first` on, each with
+    /// it says, how many rows there are, whether the server holds older ones,
+    /// the `items` of the thread all of its rows hold, in view or not, with the
+    /// `end` of the text each is drawn with, and the rows in view, each with
     ///
     /// - its place and height, in the points of the window,
-    /// - the `items` of the thread it holds, with the `end` of the text each is
-    ///   drawn with,
+    /// - the ids of the items it holds,
     /// - whether it shows all it holds, and
     /// - for a page the picture that shows it ([`Self::page`]).
     pub(crate) fn shown(&self, window: &Window, cx: &App) -> Value {
         let view = self.conversation.scroller().read(cx).viewport();
-        let in_view = self.in_view(cx);
         let rows = self.conversation.rows();
+        let items = |row| self.items(row, cx).into_iter();
         let refresh = window.refresh_interval(cx);
         json!({
             "top": f32::from(view.top()),
@@ -208,13 +208,14 @@ impl ThreadView {
             "refresh": refresh.map(|refresh| refresh.as_secs_f64() * 1000.),
             "count": rows.len(),
             "older": self.conversation.thread.has_older(),
-            "first": in_view.first().map(|(at, _)| *at),
-            "rows": in_view
-                .into_iter()
+            "items": (rows.iter().flat_map(items))
+                .map(|(id, end)| json!({ "id": id.as_ref(), "end": end }))
+                .collect::<Vec<_>>(),
+            "rows": (self.in_view(cx).into_iter())
                 .map(|(at, bounds)| json!({
                     "top": f32::from(bounds.top()),
                     "height": f32::from(bounds.size.height),
-                    "items": self.items(&rows[at], cx),
+                    "items": items(&rows[at]).map(|(id, _)| id.to_string()).collect::<Vec<_>>(),
                     "whole": self.is_shown(at, bounds, cx),
                     "page": self.page(&rows[at], cx),
                 }))
@@ -222,25 +223,27 @@ impl ThreadView {
         })
     }
 
-    fn items(&self, row: &Row, cx: &App) -> Vec<Value> {
-        let item =
-            |id: &SharedString, end: Option<String>| json!({ "id": id.as_ref(), "end": end });
+    /// The items of the thread a row holds, each with the end of the text it is
+    /// drawn with: none for an answer until it is parsed, a step until it is
+    /// open and has what it shows, and a page.
+    fn items(&self, row: &Row, cx: &App) -> Vec<(SharedString, Option<String>)> {
         match row {
             Row::Message {
                 id,
                 author: Author::User,
                 text,
                 ..
-            } => vec![item(id, Some(end(text)))],
+            } => vec![(id.clone(), Some(end(text)))],
             Row::Message { id, .. } | Row::Plan { id, .. } => {
-                vec![item(id, self.drawn_text(id, cx))]
+                vec![(id.clone(), self.drawn_text(id, cx))]
             }
-            Row::Page { id, .. } => vec![item(id, None)],
+            Row::Page { id, .. } => vec![(id.clone(), None)],
             Row::Work(group) => (group.steps.iter())
                 .map(|step| {
                     let shows = group.open || group.shape == GroupShape::Single;
                     let open = shows && self.conversation.is_expanded(&step.id);
-                    item(&step.id, open.then(|| detail(step)).flatten().map(end))
+                    let detail = open.then(|| detail(step)).flatten();
+                    (step.id.clone(), detail.map(end))
                 })
                 .collect(),
             _ => Vec::new(),

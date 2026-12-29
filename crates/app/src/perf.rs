@@ -96,10 +96,12 @@ pub fn step(turned: Instant, ended: Instant, moved: Pixels, missing: usize) {
     }
 }
 
-/// Answers a request with a line of JSON: `tern-<what> <answer>`.
+/// Answers a request with a line of JSON: `tern-<what> <answer>`. It is written
+/// in one piece, so nothing else that prints there lands within a long one.
 pub fn answer(what: &str, answer: &serde_json::Value) {
     if start().is_some() {
-        eprintln!("tern-{what} {answer}");
+        let line = format!("tern-{what} {answer}\n");
+        eprint!("{line}");
     }
 }
 

@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
@@ -76,7 +77,7 @@ for line in sys.stdin:
         say("tern-frame 65.5 3.0")
         say("tern-mark 70.0 scrolled")
     if line.startswith("look"):
-        say('tern-view {{"rows": [{{"whole": false, "items": [{{"id": "a~page"}}], "page": {{"lacks": "it is late"}}}}]}}')
+        say('tern-view {{"rows": [{{"whole": false, "items": ["a~page"], "page": {{"lacks": "it is late"}}}}]}}')
 """
 
 # The reader of the memory of tern and the server it started. `sizes` has the bytes of
@@ -317,6 +318,34 @@ class Scrolling(StandIns):
             self.assertEqual(tern.scroll_to_top(-120), [25.5])
             tern.stop()
 
+    def test_a_page_asked_for_in_the_frame_of_the_last_one_does_not_shorten_it(self):
+        frame = "tern-frame 65.5 3.0"
+        with self.made({frame: f"tern-mark 65.0 older page asked for\n{frame}"}).start() as tern:
+            tern.thread_list(THREADS)
+            self.assertEqual(tern.scroll_to_top(-120), [25.5])
+
+    def test_older_messages_that_do_not_load_end_the_wait_at_once(self):
+        failed = "tern-mark 70.0 could not read the older messages: the server is gone"
+        with self.made({"tern-mark 70.0 scrolled": failed}).start() as tern:
+            tern.thread_list(THREADS)
+            start = time.monotonic()
+            with self.assertRaisesRegex(benchmark.Invalid, "older messages: the server is gone"):
+                tern.scroll_to_top(-120)
+            self.assertLess(time.monotonic() - start, app.MILESTONE_SECONDS / 2)
+
+    def test_a_launch_has_a_limit_however_much_it_is_asked_for(self):
+        with mock.patch.object(app, "LAUNCH_SECONDS", 1), self.side.start() as tern:
+            for _ in range(2):
+                with self.assertRaisesRegex(benchmark.Invalid, "did not show the end in [01] sec"):
+                    tern.wait("the end", app.SCROLLED, 0, 60)
+
+    def test_an_answer_cut_short_is_refused(self):
+        with self.side.start() as tern:
+            tern.thread_list(THREADS)
+            tern.wait = lambda *_: (0, 0, app.VIEW.match('tern-view {"rows": [{'))
+            with self.assertRaisesRegex(benchmark.Invalid, "is not JSON"):
+                tern.shown()
+
     def test_a_conversation_that_does_not_fill_is_refused_with_what_is_missing(self):
         stalled = self.made({"tern-mark 12.0 conversation filled": None})
         with mock.patch.object(app, "MILESTONE_SECONDS", 1), stalled.start() as tern:
@@ -337,6 +366,10 @@ class Scrolling(StandIns):
         self.assertEqual(works["work/frames-late"]["samples"], [0.25, 0.25])
         self.assertEqual(len(works["work/frame-median"]["frames"][1]), 100)
         self.assertEqual(works["pages/first-view"]["counts"]["pages"], 2)
+        # A build that loads other rows, or reads them in other steps, is not compared.
+        self.assertEqual(works["work/frame-median"]["counts"]["rows"], 40)
+        self.assertEqual(works["messages/older-page"]["counts"]["older_pages"], 25)
+        self.assertNotIn("older_pages", works["messages/frame-median"]["counts"])
         self.assertEqual(works["pages/first-view"]["view"], FakePass.view)
 
     def test_a_conversation_drawn_wrong_has_no_numbers_and_the_others_do(self):
@@ -349,6 +382,21 @@ class Scrolling(StandIns):
             {("pages", "a page is cut off")},
         )
         self.assertEqual(len(report["invalid"]), 6)
+
+    def test_a_conversation_that_loads_other_rows_the_second_time_has_no_numbers(self):
+        class Pass(FakePass):
+            made = 0
+
+            def __init__(self, tern, conversation):
+                super().__init__(tern, conversation)
+                Pass.made += 1
+                self.same = (self.view, 40 + (Pass.made == 2), 25)
+
+        with mock.patch.object(scroll, "Pass", Pass):
+            report = self.run_one(self.with_conversations(), "scrolling")
+        lost = {failed["workload"].partition("/")[0] for failed in report["invalid"]}
+        self.assertEqual(lost, {"messages"})
+        self.assertIn("not the same each time", report["invalid"][0]["reason"])
 
     def test_a_build_from_before_the_scrolls_has_one_reason_for_all(self):
         former = self.with_conversations({"tern-mark 1.0 takes scrolls": None}.items())
@@ -372,6 +420,7 @@ class FakePass:
             raise problem
         self.first_view, self.older_pages = 100.0, [20.0, 30.0, 90.0]
         self.frames, self.gaps = [5.0] * 98 + [20.0] * 2, [16.1, 15.9, 16.0, 32.0]
+        self.same = (self.view, 40, 25)
 
 
 class Drawn:
@@ -410,16 +459,16 @@ class Drawn:
         return [self.step(app.Step(16.7 * at, 5.0, pixels, 0)) for at in range(frames)]
 
     def shown(self):
-        first, rows = None, []
-        for at, (name, item, top, height) in enumerate(self.rows):
+        rows, items = [], []
+        for name, item, top, height in self.rows:
+            items.append({"id": f"turn-item~{name}", "end": item.end and f"…{item.end}"})
             if top + height > self.at and top < self.at + self.HEIGHT:
-                first = at if first is None else first
-                shown = {"id": f"turn-item~{name}", "end": item.end and f"…{item.end}"}
-                row = {"top": self.TOP + top - self.at, "height": height, "items": [shown]}
-                rows.append({**row, "whole": True, "page": self.page(item.page)})
+                row = {"top": self.TOP + top - self.at, "height": height}
+                row.update(items=[items[-1]["id"]], whole=True, page=self.page(item.page))
+                rows.append(row)
         view = {"width": 900.0, "height": self.HEIGHT, "scale": 1.0, "refresh": None}
-        shown = {**view, "top": self.TOP, "first": first, "count": len(self.rows), "older": False}
-        shown["rows"] = rows
+        shown = {**view, "top": self.TOP, "count": len(self.rows), "older": False}
+        shown.update(items=items, rows=rows)
         self.spoil(shown)
         return shown
 
@@ -444,7 +493,8 @@ class WhatTernShows(unittest.TestCase):
     def test_a_conversation_drawn_as_it_is_counts(self):
         for conversation in (self.messages, self.work, self.pages):
             taken = scroll.Pass(Drawn(conversation), conversation)
-            self.assertEqual((len(taken.frames), taken.first_view), (1000, 90.0))
+            self.assertGreaterEqual(len(taken.frames), 1000)
+            self.assertEqual(taken.first_view, 90.0)
             # An X11 display does not say how long it shows a frame.
             self.assertAlmostEqual(taken.view["refresh"], 1000 / 60)
             self.assertTrue(taken.view["refresh_assumed"])
@@ -474,6 +524,74 @@ class WhatTernShows(unittest.TestCase):
         self.refused(self.pages, "1502 pixels tall in a row", spoil=page(shorter))
         gone = page(lambda row: row.update(page={"lacks": "it did not load"}))
         self.refused(self.pages, "no picture of the page t-pages.4.3: it did not load", spoil=gone)
+        # It shows as any other step does, on one line.
+        line = page(lambda row: row.update(page=None))
+        self.refused(self.pages, "something else in the place of the page", spoil=line)
+
+    def test_the_scroll_shows_both_pages_from_top_to_bottom(self):
+        tern, seen = Drawn(self.pages), set()
+
+        def look(shown):
+            below = shown["top"] + shown["height"]
+            for row in shown["rows"]:
+                [name] = row["items"]
+                if row["top"] >= shown["top"]:
+                    seen.add((name[-1], "top"))
+                if row["top"] + row["height"] <= below:
+                    seen.add((name[-1], "end"))
+
+        tern.spoil = look
+        scroll.Pass(tern, self.pages)
+        self.assertLessEqual({("2", "top"), ("3", "end")}, seen)
+
+    def test_what_is_loaded_out_of_view_is_checked_too(self):
+        def lost(first, last):
+            """Without the items of these turns, which are far from every place it stops at."""
+
+            def spoil(shown):
+                shown["items"] = [
+                    item
+                    for item in shown["items"]
+                    if not first <= int(item["id"].split(".")[1]) <= last
+                ]
+
+            return spoil
+
+        self.refused(self.messages, "has t-messages.61.1 where t-messages.41.1", spoil=lost(41, 60))
+        self.refused(self.messages, "has nothing where t-messages.500.1", spoil=lost(500, 500))
+
+        def step(name, end):
+            def spoil(shown):
+                [found] = [item for item in shown["items"] if item["id"].endswith(f"~{name}")]
+                found["end"] = end
+
+            return spoil
+
+        # Not opened, or without its output.
+        closed, cut = step("t-work.8.3", None), step("t-work.8.5", "half")
+        self.refused(self.work, "step t-work.8.3 without what it holds", spoil=closed)
+        self.refused(self.work, "t-work.8.5 up to 'half'", spoil=cut)
+
+    def test_steps_are_folded_and_older_messages_missing_until_asked_for(self):
+        tern = Drawn(self.work)
+        looks = []
+
+        def fold(shown):
+            looks.append(shown)
+            if len(looks) == 1:  # Only the messages of the last turn show, and not the steps.
+                shown["items"] = shown["items"][-1:]
+
+        tern.spoil = fold
+        scroll.Pass(tern, self.work)
+        tern, looks = Drawn(self.messages), []
+
+        def newest(shown):
+            looks.append(shown)
+            if len(looks) == 1:
+                shown.update(older=True, items=shown["items"][-20:])
+
+        tern.spoil = newest
+        scroll.Pass(tern, self.messages)
 
     def test_a_row_that_lacks_something_is_refused(self):
         turn = [threads.question("What now?"), threads.answer("This.", "End of it.")]
@@ -483,7 +601,7 @@ class WhatTernShows(unittest.TestCase):
             return lambda shown: change(shown["rows"][-1])
 
         def text(end):
-            return last(lambda row: row["items"][0].update(end=end))
+            return lambda shown: shown["items"][-1].update(end=end)
 
         def taller(shown):
             shown["rows"][0]["height"] += 9
@@ -497,23 +615,13 @@ class WhatTernShows(unittest.TestCase):
             "9 pixels apart": taller,
             "no message": lambda shown: shown["rows"].clear(),
             "showed .*, not what follows": last(
-                lambda row: row["items"][0].update(id="turn-item~t-few.3.1")
+                lambda row: row.update(items=["turn-item~t-few.3.1"])
             ),
         }.items():
             with self.subTest(reason):
                 self.refused(few, reason, spoil=spoil)
         # Two lines of text in a row as tall as one: the answer grew only later.
         self.refused(few, "drew t-few.*2 20 pixels tall, not 28 at least", tall=lambda item: 20)
-
-    def test_an_end_that_is_not_the_conversations_is_refused(self):
-        class Short(Drawn):
-            """Says that nothing comes before the row it starts with."""
-
-            def shown(self):
-                return {**super().shown(), "first": 0}
-
-        with self.assertRaisesRegex(benchmark.Invalid, "with 999 items before it"):
-            scroll.Pass(Short(self.messages), self.messages)
 
     def test_a_frame_that_leaves_something_out_is_refused(self):
         def third(**change):

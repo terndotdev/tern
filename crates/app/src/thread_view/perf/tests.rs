@@ -59,7 +59,8 @@ fn a_long_answer_is_missing_until_it_is_parsed(cx: &mut TestAppContext) {
     let shown = view.update_in(cx, |view, window, cx| view.shown(window, cx));
     let rows = shown["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
-    let end = rows[1]["items"][0]["end"].as_str().unwrap();
+    assert_eq!(rows[1]["items"], json!([shown["items"][1]["id"]]));
+    let end = shown["items"][1]["end"].as_str().unwrap();
     assert!(end.ends_with("Its last words."), "{end}");
     assert_eq!(
         rows[1]["top"],
@@ -74,7 +75,7 @@ fn an_open_step_is_missing_until_its_output_came(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let items = |view: &Entity<ThreadView>, cx: &mut VisualTestContext| {
         let shown = view.update_in(cx, |view, window, cx| view.shown(window, cx));
-        shown["rows"][0]["items"].clone()
+        shown["items"].clone()
     };
     // Two steps under one line, which shows all it holds while they are folded.
     let folded = json!([{ "id": "item-0", "end": null }, { "id": "item-1", "end": null }]);

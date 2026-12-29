@@ -318,8 +318,8 @@ def pages():
     turns.append(
         [question("Show me both screens."), *shown, answer("Both are above.", "End of answer 4.")]
     )
-    # Over both pages and back, 20 times.
-    return Conversation("pages", turns, [(-120, 25), (120, 25)] * 20, files=files)
+    # Up to the top of the first page and back, 13 times.
+    return Conversation("pages", turns, [(-120, 40), (120, 40)] * 13, files=files)
 
 
 CONVERSATIONS = (messages, work, pages)

@@ -7,6 +7,7 @@ tall as it has to be, and every frame as far on as the wheel turned. So a frame 
 was fast because it left something out makes the conversation's numbers invalid.
 """
 
+import itertools
 import statistics
 
 import desktop_threads
@@ -33,9 +34,11 @@ class Pass:
 
     def __init__(self, app, conversation):
         self.first_view = app.open_filled(conversation.thread)
+        self.folded = conversation.unfold
         self.check(app, conversation, "opened")
-        if conversation.unfold:
+        if self.folded:
             app.unfold()
+            self.folded = False
             self.check(app, conversation, "unfolded")
         self.older_pages = []
         if conversation.reads:
@@ -50,7 +53,11 @@ class Pass:
             self.frames += [step.work for step in steps]
             self.gaps += [step.at - last.at for last, step in zip(steps, steps[1:])]
             self.check(app, conversation, f"scrolled by {frames} times {pixels} pixels")
-        check_back(before, app.shown())
+        after = app.shown()
+        check_back(before, after)
+        # What has to be the same each time: the window, and how much it loaded in what steps.
+        self.rows = after["count"]
+        self.same = (self.view, self.rows, len(self.older_pages))
 
     def check(self, app, conversation, when):
         shown = app.shown()
@@ -61,7 +68,8 @@ class Pass:
             raise Invalid(f"tern's window changed while it scrolled, from {self.view} to {view}")
         self.view = view
         try:
-            check_view(shown, conversation)
+            ends = check_items(shown, conversation, self.folded)
+            check_view(shown, conversation, ends)
         except Invalid as problem:
             raise Invalid(f"{problem}, once the conversation was {when}") from None
 
@@ -69,7 +77,40 @@ class Pass:
 # --- What it shows ----------------------------------------------------------
 
 
-def check_view(shown, conversation):
+def check_items(shown, conversation, folded):
+    """Holds everything tern loaded against the conversation, in view or not: every item in
+    its place, and the end of its text. Returns the ends by the name of the item, and None
+    where tern shows no text: of an answer that is not parsed yet, and of a page."""
+    order = list(conversation.items)
+    ends = [(name_of(item["id"]), item["end"]) for item in shown["items"]]
+    if not folded:  # No row has what a folded turn holds.
+        names = [name for name, _ in ends]
+        # The newest are loaded first.
+        expected = order[-len(names) :] if shown["older"] and names else order
+        for found, wanted in itertools.zip_longest(names, expected, fillvalue="nothing"):
+            if found != wanted:
+                raise Invalid(f"tern has {found} where {wanted} belongs")
+    for name, end in ends:
+        item = conversation.items.get(name)
+        if item is None:
+            raise Invalid(f"tern showed {name}, which the conversation does not have")
+        if end is not None and item.end is not None and not end.endswith(item.end):
+            raise Invalid(f"tern showed {name} up to {end!r}, not {item.end!r}")
+        if end is None and not folded and is_step(item):
+            raise Invalid(f"tern showed the step {name} without what it holds")
+    return dict(ends)
+
+
+def name_of(identity):
+    """The place of an item in its conversation, which its id ends with."""
+    return identity.rpartition("~")[2]
+
+
+def is_step(item):
+    return item.page is None and not item.kind.endswith("_message")
+
+
+def check_view(shown, conversation, ends):
     """Holds the rows in view against the conversation."""
     rows, bottom = shown["rows"], shown["top"] + shown["height"]
     if not rows:
@@ -85,37 +126,27 @@ def check_view(shown, conversation):
         raise Invalid(f"tern left {bottom - end:.0f} pixels blank at the bottom")
 
     order = list(conversation.items)
-    held = [item["id"].rpartition("~")[2] for row in rows for item in row["items"]]
+    held = [name_of(item) for row in rows for item in row["items"]]
     if not held or held[0] not in order:
         raise Invalid(f"tern showed {held[:1] or 'nothing'} of the conversation")
     first = order.index(held[0])
     if held != order[first : first + len(held)]:
         raise Invalid(f"tern showed {', '.join(held)}, not what follows {held[0]}")
-    if shown["first"] == 0 and not shown["older"] and first != 0:
-        raise Invalid(f"tern showed {held[0]} first, with {first} items before it")
-    if shown["first"] + len(rows) == shown["count"] and held[-1] != order[-1]:
-        raise Invalid(f"tern showed {held[-1]} last, not {order[-1]}")
     for row in rows:
-        check_row(row, conversation)
+        check_row(row, conversation, ends)
 
 
-def check_row(row, conversation):
+def check_row(row, conversation, ends):
     """Whether the row shows all of the items it holds."""
     least = 0
-    for shown in row["items"]:
-        name = shown["id"].rpartition("~")[2]
+    for name in map(name_of, row["items"]):
         item = conversation.items[name]
         if item.page is not None:
             check_page(row, item.page, name)
-            continue
-        # A step shows its line alone until it is opened.
-        if shown["end"] is None and item.kind.endswith("_message"):
+        elif ends.get(name) is not None:
+            least += item.least
+        elif not is_step(item):  # A step shows its line alone until it is opened.
             raise Invalid(f"tern showed {name} without its text")
-        if shown["end"] is None:
-            continue
-        if not shown["end"].endswith(item.end):
-            raise Invalid(f"tern showed {name} up to {shown['end']!r}, not {item.end!r}")
-        least += item.least
     if row["height"] < least:
         raise Invalid(f"tern drew {name} {row['height']:.0f} pixels tall, not {least} at least")
     if not row["whole"]:
@@ -125,6 +156,8 @@ def check_row(row, conversation):
 def check_page(row, page, name):
     """Whether the page's picture holds all of it, from its first color to its last."""
     picture, height = row["page"], desktop_threads.PAGE_HEIGHT
+    if picture is None:
+        raise Invalid(f"tern showed something else in the place of the page {name}")
     if "lacks" in picture:
         raise Invalid(f"tern showed no picture of the page {name}: {picture['lacks']}")
     if abs(picture["height"] - height) > NEAR or row["height"] < height - NEAR:
@@ -173,7 +206,7 @@ def check_steps(steps, pixels, frames):
 def check_back(before, after):
     """Whether the conversation is where it was: each scroll of a trace is undone by another."""
     places = [
-        [(row["top"], [item["id"] for item in row["items"]]) for row in shown["rows"]]
+        [(row["top"], row["items"]) for row in shown["rows"]]
         for shown in (before, after)
     ]
     same = len(places[0]) == len(places[1]) and all(

@@ -25,8 +25,8 @@ import desktop_profile
 
 # Each is many times what the slowest runner takes, so only a stall reaches it.
 MILESTONE_SECONDS = 120
-# A scroll of 500 frames, or up a long conversation, where each is drawn in software.
-SCROLL_SECONDS = 10 * 60
+# All that one launch does, of which the most is some 1,500 frames, each drawn in software.
+LAUNCH_SECONDS = 10 * 60
 STOP_SECONDS = 20
 OTHER_SECONDS = 30
 
@@ -44,6 +44,8 @@ ASKED = re.compile(MARK + "asked to ")
 VIEW_FILLED = re.compile(MARK + "view filled$")
 FILLED = re.compile(MARK + "conversation filled$")
 SCROLLED = re.compile(MARK + "scrolled$")
+# The end of a scroll to the first message, or why there is none.
+READ = re.compile(MARK + "(?:scrolled|could not read the older messages: (.+))$")
 OLDER_ASKED = re.compile(MARK + "older page asked for$")
 OLDER_CAME = re.compile(MARK + r"older page, \d+ rows$")
 STEP = re.compile(r"tern-step ([\d.]+) ([\d.]+) (-?[\d.]+) (\d+)$")
@@ -114,6 +116,7 @@ class App:
         self.lines = []
         self.changed = threading.Condition()
         self.closed = False
+        self.ends = time.monotonic() + LAUNCH_SECONDS
         started = time.perf_counter_ns()
         try:
             self.child = subprocess.Popen(
@@ -151,7 +154,8 @@ class App:
     def wait(self, what, pattern, after=0, seconds=None):
         """The first line from `after` on that `pattern` matches, as the index of the next
         one, the time it came and the match."""
-        seconds = seconds or MILESTONE_SECONDS
+        # No longer than the launch still has, however many scrolls it is asked for.
+        seconds = min(seconds or MILESTONE_SECONDS, max(self.ends - time.monotonic(), 0))
         deadline = time.monotonic() + seconds
         index, last_look = after, False
         with self.changed:
@@ -166,7 +170,7 @@ class App:
                     raise self.failed(f"it ended ({self.child.poll()}) before it showed {what}")
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise self.failed(f"it did not show {what} in {seconds} seconds")
+                    raise self.failed(f"it did not show {what} in {seconds:.0f} seconds")
                 # What it printed last may still be on its way when it is gone already.
                 last_look = self.child.poll() is not None
                 self.changed.wait(min(left, 1))
@@ -233,7 +237,7 @@ class App:
         """Turns the wheel over the conversation by so many pixels in each of so many frames,
         and gives what tern says of each."""
         after = self.ask(f"scroll {pixels} {frames}")
-        end = self.wait("the end of the scroll", SCROLLED, after, SCROLL_SECONDS)[0]
+        end = self.wait("the end of the scroll", SCROLLED, after, LAUNCH_SECONDS)[0]
         found = filter(None, (STEP.match(text) for _, text in self.lines[after:end]))
         return [
             Step(*(float(part) for part in step.groups()[:3]), int(step.group(4)))
@@ -244,23 +248,31 @@ class App:
         """Scrolls up to the first message of the thread, and gives how long each page of
         older ones took: from tern asking for it to the first frame with it."""
         after = self.ask(f"scroll {pixels} top")
-        end = self.wait("the first message", SCROLLED, after, SCROLL_SECONDS)[0]
-        took, asked, came = [], None, False
+        end, _, read = self.wait("the first message", READ, after, LAUNCH_SECONDS)
+        if read.group(2):
+            raise self.failed(f"it could not read the older messages: {read.group(2)}")
+        # When tern asked for the page on its way, and for the one no frame shows yet. The frame
+        # that shows a page may ask for the next one before it is done.
+        took, asked, landed = [], None, None
         for _, text in self.lines[after:end]:
             if found := OLDER_ASKED.match(text):
                 asked = float(found.group(1))
             elif OLDER_CAME.match(text):
-                came = True
-            elif came and (found := FRAME.match(text)):
-                took.append(float(found.group(1)) - asked)
-                came = False
+                asked, landed = None, asked
+            elif landed is not None and (found := FRAME.match(text)):
+                took.append(float(found.group(1)) - landed)
+                landed = None
         if not took:
             raise benchmark.Invalid("tern read no older messages on the way to the first")
         return took
 
     def shown(self):
         """What the conversation shows now (`shown` in crates/app/src/thread_view/perf.rs)."""
-        return json.loads(self.wait("what it shows", VIEW, self.ask("look"))[2].group(1))
+        said = self.wait("what it shows", VIEW, self.ask("look"))[2].group(1)
+        try:
+            return json.loads(said)
+        except ValueError as error:
+            raise benchmark.Invalid(f"what tern showed is not JSON: {error}") from None
 
     def ask(self, request, takes=TAKES_REQUESTS, lacks="opens no thread", since="#1213"):
         """Sends the request, and says from which line on its answer comes."""
@@ -354,7 +366,7 @@ class App:
 
 def lacking(row):
     """The items of a row that does not show all it holds, and why a page has no picture."""
-    names = ", ".join(item["id"].rpartition("~")[2] for item in row["items"])
+    names = ", ".join(item.rpartition("~")[2] for item in row["items"])
     why = (row.get("page") or {}).get("lacks")
     return f"{names} ({why})" if why else names
 

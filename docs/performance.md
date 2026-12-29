@@ -278,11 +278,11 @@ Each turn starts tern 26 times: six rounds of the three profiles, the first of w
 | --- | --- | --- |
 | `messages` | 1,000 messages of text and Markdown, in English and Korean. Every 25th answer is over 4 kB, the newest among them | up to the first message, which reads the 490 turns tern does not load at first, 20 at a time. Then, timed, 60,000 pixels down and back |
 | `work` | ten turns of 60 commands with 60 lines of colored output, 30 changed files, 30 files read, and answers with code in three languages. Every turn and step is opened first, as a press on each does, since tern folds them | 60,000 pixels up from its end and back |
-| `pages` | two pages in one turn, each 2,504 CSS pixels tall with eight screenshots, two side by side, as in [#1088](https://github.com/terndotdev/tern/issues/1088) and [#1136](https://github.com/terndotdev/tern/issues/1136) | 3,000 pixels up over both and back, 20 times |
+| `pages` | two pages in one turn, each 2,504 CSS pixels tall with eight screenshots, two side by side, as in [#1088](https://github.com/terndotdev/tern/issues/1088) and [#1136](https://github.com/terndotdev/tern/issues/1136) | 4,800 pixels up, to the top of the first page, and back, 13 times |
 
 Their rows are copies of a recorded turn, and their texts, outputs and pictures are made by the script, the same each time.
 
-**The scroll.** The script asks tern for it on standard input, `scroll <pixels> <frames>`. Before each frame tern hands its window two wheel events of 60 pixels each, the way GPUI hands it a person's, so all of tern's own code runs: the list, the pages that load near the top, the pictures of the agents' pages. 1,000 frames are timed in each conversation, so ten of them are slower than the p99.
+**The scroll.** The script asks tern for it on standard input, `scroll <pixels> <frames>`. Before each frame tern hands its window two wheel events of 60 pixels each, the way GPUI hands it a person's, so all of tern's own code runs: the list, the pages that load near the top, the pictures of the agents' pages. 1,000 frames are timed in each conversation, and 1,040 of `pages`.
 
 - Every frame goes 120 pixels, however long the last one took, so both builds draw the same rows. A person's scroll goes on by the clock, and jumps further after a slow frame.
 - What the system does before GPUI is not in it: how a trackpad's or a wheel's events come, how they speed up and run out.
@@ -297,13 +297,16 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 - `older-page` is the median of the 25 pages, and is in no frame's time: tern reads ahead, and when the reader still gets to the top first, the wheel stands still until the page is there.
 - `first-view` of `messages` waits for its newest answer to be parsed, and that of `pages` for the page in view to be drawn by the web view that pictures it.
 
-**What counts.** After each scroll the script asks tern what it shows, and holds it against what the conversation is made of. A conversation has no numbers in a turn, and the reason instead, when
+**What counts.** After each scroll the script asks tern what it has loaded and what it shows, and holds it against what the conversation is made of. A conversation has no numbers in a turn, and the reason instead, when
 
-- a message, a step or a page in view is missing or out of its order, or there is a gap between two rows,
-- a text does not end as it was written, or its row is less tall than its lines,
-- a page is less tall than it is, or its picture lacks a color anywhere down the page, as one that is cut off does,
+- a message, a step or a page is missing or out of its order anywhere in what is loaded, which is all of the conversation once it is timed,
+- a text does not end as it was written, or a step does not show its output or its change once it is opened,
+- there is a gap between two rows in view, or one is less tall than its lines,
+- a page in view shows as something else, is less tall than it is, or has a picture that lacks a color anywhere down the page, as one that is cut off does,
 - any frame went another distance than the wheel turned, or had a row in view that did not show all it holds, such as a page whose picture was not drawn in it, or
-- the conversation did not come back to where the scroll started.
+- the conversation did not come back to where the scroll started, or had other rows than in the pass before.
+
+How many rows there are is among the `counts`, and for `older-page` how many pages they came in, so a build that loads the conversation another way is not compared with one that does not. tern has ten minutes for all it does in one start.
 
 Only the pixels of a page's picture are looked at, as tern hands them to the GPU. For the rest it is what tern says it drew.
 

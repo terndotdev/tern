@@ -376,18 +376,24 @@ def scrolling(side):
                     app.thread_list(threads)
                     passes.append(desktop_scroll.Pass(app, conversation))
                     app.stop()
-            views = [taken.view for taken in passes]
-            if views.count(views[0]) != PASSES:
-                raise Invalid(f"tern's window was not the same each time: {views}")
+            same = [taken.same for taken in passes]
+            if same.count(same[0]) != PASSES:
+                raise Invalid(
+                    "tern's window, its rows or the pages of older messages were not the same "
+                    f"each time: {same}"
+                )
         except desktop_app.Unsupported as problem:
             raise Invalid(str(problem)) from None  # So are the others.
         except Invalid as problem:
             side.show_log()
             missing.update(dict.fromkeys(desktop_scroll.workloads(conversation), str(problem)))
             continue
+        view, rows, older_pages = same[0]
         for identity, taken in desktop_scroll.measured(conversation, passes).items():
-            counts = {"threads": threads, **conversation.counts()}
-            workloads.append(workload(identity, counts, view=views[0], **taken))
+            counts = {"threads": threads, **conversation.counts(), "rows": rows}
+            if identity.endswith("/older-page"):
+                counts["older_pages"] = older_pages
+            workloads.append(workload(identity, counts, view=view, **taken))
     if not workloads:
         raise Invalid(next(iter(missing.values())))
     return workloads, missing
