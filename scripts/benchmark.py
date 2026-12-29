@@ -17,7 +17,8 @@ valid result, is named under the tables, and the exit code is 1.
 
 With --ab it runs the benchmarks of two checkouts of tern, the reference (A) and
 the candidate (B), and prints no tables. Both are built first, each in a target
-folder of its own, and then run by turns, A B B A twice, so a machine that slows
+folder of its own where tern's own crates are always compiled anew (`forget`), and
+then run by turns, A B B A twice, so a machine that slows
 down or speeds up meanwhile does so for both. Each turn's result is a file of its
 own in the folder --output names, which scripts/benchmark_report.py compares.
 
@@ -223,6 +224,29 @@ def built(messages, target):
     raise Invalid("cargo named no program for it")
 
 
+def forget(root, env):
+    """Removes what cargo built of tern's own crates in the target folder `env` names, so the
+    checkout at `root` compiles all of them there.
+
+    Cargo names a crate by its place in the workspace, whichever checkout that is, and takes a
+    source file older than its last build for unchanged. So where another checkout, or this one
+    with other files, was built before, its program can be the old one's. What cargo built of the
+    dependencies stays: it tells those apart by their version.
+    """
+    if not os.path.isdir(env["CARGO_TARGET_DIR"]):
+        return
+    command = [os.environ.get("CARGO") or "cargo", "clean", "--release", "--workspace"]
+    # What cargo says goes with its other messages, and not to the tables.
+    code, _, _ = seed_target.finish(
+        [*command, "--locked"], BUILD_SECONDS, cwd=root, env=env, stdout=sys.stderr
+    )
+    if code != 0:
+        raise Invalid(
+            "cargo did not remove what is left of an earlier build, which could be measured in "
+            "its place; cargo's errors are in the output of the run"
+        )
+
+
 def build(target, env, root):
     # Both optimize as a release does.
     asked = ["build", "--release", "--bin"] if target.script else ["bench", "--no-run", "--bench"]
@@ -288,8 +312,8 @@ class Checkout:
         self.target_folder = metadata["target_directory"]
         self.variables = {}
         if side is not None:
-            # Cargo names what it builds by the crate, not by the checkout, so two
-            # that share a target folder would take each other's programs away.
+            # Not one folder for both, where each build would take the other's programs
+            # away (`forget`).
             self.target_folder = os.path.join(self.target_folder, "benchmark-ab", side)
             self.variables["CARGO_TARGET_DIR"] = self.target_folder
         self.metadata = describe(root)
@@ -297,12 +321,17 @@ class Checkout:
 
     def build(self, names, variables):
         """Builds the benchmarks in `names` this checkout has."""
+        # With --ab the folder is there from the last comparison, of whichever checkouts.
+        anew = bool(self.variables)
         for name in filter(self.targets.__contains__, names):
             print(f"Building {name} in {self.root}", file=sys.stderr, flush=True)
             start = time.monotonic()
             try:
                 with measure_loop.scratch("tern-benchmark-") as scratch:
                     env = {**isolated(scratch), **variables, **self.variables}
+                    if anew:
+                        forget(self.root, env)
+                        anew = False
                     program, profile = build(self.targets[name], env, self.root)
             except (Invalid, Problem) as problem:
                 self.programs[name] = problem
