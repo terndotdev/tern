@@ -527,6 +527,80 @@ pub fn corner_radius(screen: f32) -> f32 {
     screen.max(CORNER_RADIUS)
 }
 
+/// A band of a picture with round corners: its rows from `top` to `bottom`,
+/// between `left` and `right`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Band {
+    pub left: u32,
+    pub right: u32,
+    pub top: u32,
+    pub bottom: u32,
+}
+
+/// Cuts a picture into bands, top to bottom, that leave out what is past its
+/// corners of `radii`, clockwise from the top left. It is for a picture that is
+/// drawn as a rectangle only, as a video surface is. All is in device pixels,
+/// and the bands in whole ones, so they meet with no gap and no overlap. The
+/// rows between the corners are one band.
+///
+/// Every band costs a draw, so one goes on over the next rows of a corner while
+/// what it leaves out there stays within `slack` of the curve.
+pub fn rounded_bands(width: u32, height: u32, radii: [f32; 4], slack: f32) -> Vec<Band> {
+    let limit = width.min(height) as f32 / 2.;
+    let [top_left, top_right, bottom_right, bottom_left] =
+        radii.map(|radius| radius.clamp(0., limit));
+    // Each half from its own edge, where its corners are, to the middle.
+    let half = height / 2;
+    let mut bands = half_bands(width, half, top_left, top_right, slack);
+    let below = half_bands(width, height - half, bottom_left, bottom_right, slack);
+    for band in below.into_iter().rev() {
+        let band = Band {
+            top: height - band.bottom,
+            bottom: height - band.top,
+            ..band
+        };
+        match bands.last_mut() {
+            Some(last) if (last.left, last.right) == (band.left, band.right) => {
+                last.bottom = band.bottom;
+            }
+            _ => bands.push(band),
+        }
+    }
+    bands.retain(|band| band.left < band.right);
+    bands
+}
+
+/// The bands of the half of a picture that has corners of `left` and `right`,
+/// with its `rows` counted from the edge that has them.
+fn half_bands(width: u32, rows: u32, left: f32, right: f32, slack: f32) -> Vec<Band> {
+    // How far in the corner reaches on a row. A pixel that is only partly
+    // inside is left out.
+    let reach = |radius: f32, row: u32| {
+        let up = (radius - row as f32).max(0.);
+        (radius - (radius * radius - up * up).sqrt()).ceil() as u32
+    };
+    // Whether a band that starts `from` across can cover `row` as well.
+    let holds = |radius: f32, from: u32, row: u32| {
+        let (across, up) = (radius - from as f32, radius - (row + 1) as f32);
+        from == reach(radius, row) || (up >= 0. && radius - across.hypot(up) <= slack)
+    };
+    let mut bands: Vec<Band> = Vec::new();
+    for row in 0..rows {
+        match bands.last_mut() {
+            Some(band) if holds(left, band.left, row) && holds(right, width - band.right, row) => {
+                band.bottom = row + 1;
+            }
+            _ => bands.push(Band {
+                left: reach(left, row),
+                right: width.saturating_sub(reach(right, row)),
+                top: row,
+                bottom: row + 1,
+            }),
+        }
+    }
+    bands
+}
+
 /// The device sessions in `now` that `before` did not have: those opened
 /// since, which may float on their own. The first snapshot, with nothing
 /// before it, is where things stand, and opens nothing.
@@ -955,6 +1029,73 @@ mod tests {
         assert!(floats_on_close(true, true));
         assert!(!floats_on_close(false, true));
         assert!(!floats_on_close(true, false));
+    }
+
+    #[test]
+    fn bands_fill_a_rounded_picture_without_a_gap() {
+        // A phone, one that folds, which is round on one side only, and corners
+        // that meet, at sizes a resize goes through.
+        let shapes = [
+            (540, 1174, [103.7; 4]),
+            (541, 1176, [104.2; 4]),
+            (480, 698, [12., 60.4, 60.4, 12.]),
+            (61, 61, [40.; 4]),
+            (300, 200, [1.5; 4]),
+        ];
+        for ((width, height, radii), slack) in shapes
+            .into_iter()
+            .flat_map(|shape| [0., 1., 2.].map(|slack| (shape, slack)))
+        {
+            let bands = rounded_bands(width, height, radii, slack);
+            assert!(bands.windows(2).all(|pair| pair[0].bottom == pair[1].top));
+            // How far a point is from the picture's edge, which a corner bends in.
+            let inside = |x: f32, y: f32| {
+                let [tl, tr, br, bl] = radii.map(|radius| radius.min(width as f32 / 2.));
+                let (right, below) = (width as f32 - x, height as f32 - y);
+                [
+                    (tl, x, y),
+                    (tr, right, y),
+                    (br, right, below),
+                    (bl, x, below),
+                ]
+                .into_iter()
+                .filter(|(radius, x, y)| x.max(*y) <= *radius)
+                .map(|(radius, x, y)| radius - (radius - x).hypot(radius - y))
+                .fold(x.min(y).min(right).min(below), f32::min)
+            };
+            for y in 0..height {
+                let band = bands
+                    .iter()
+                    .find(|band| (band.top..band.bottom).contains(&y));
+                for x in 0..width {
+                    let depths = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]
+                        .map(|(dx, dy)| inside(x as f32 + dx, y as f32 + dy));
+                    let drawn = band.is_some_and(|band| (band.left..band.right).contains(&x));
+                    // A pixel is in when all of it is within the corners.
+                    let whole = depths.iter().all(|depth| *depth >= -0.00005);
+                    assert!(
+                        whole || !drawn,
+                        "{x} {y} is past the corner, of {width}x{height}, slack {slack}"
+                    );
+                    // One that is left out all the same is close to the curve.
+                    let close = depths.iter().all(|depth| *depth <= slack + 0.01);
+                    assert!(
+                        drawn || !whole || close,
+                        "{x} {y} is left out, of {width}x{height}, slack {slack}"
+                    );
+                }
+            }
+        }
+        // Without corners it is drawn whole, and so is what lies between them.
+        assert_eq!(rounded_bands(300, 200, [0.; 4], 1.).len(), 1);
+        let bands = rounded_bands(540, 1174, [104.; 4], 2.);
+        assert!(
+            bands
+                .iter()
+                .any(|band| band.bottom - band.top >= 1174 - 2 * 104)
+        );
+        assert!(bands.len() < 100, "{} bands", bands.len());
+        assert!(rounded_bands(0, 0, [12.; 4], 1.).is_empty());
     }
 
     #[test]
