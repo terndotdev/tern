@@ -17,7 +17,7 @@ It prints an address for HTTP and one for HTTPS. Open either in any browser, or 
 
 ## Measuring
 
-`scripts/measure-sign-ins.mjs` does every case in the tab and in other browsers, and prints the table below. It works the tab through the example `browser_probe` of `tern-preview-view`, which opens the tab of the app, not a bare web view, since what tern sets on it changes what happens.
+`scripts/measure-sign-ins.mjs` does every case in the tab and in other browsers, and prints the tables below. It works the tab through the example `browser_probe` of `tern-preview-view`, which opens the tab of the app, not a bare web view, since what tern sets on it changes what happens.
 
 ```sh
 scripts/cargo-slot cargo build -p tern-preview-view --example browser_probe --locked
@@ -26,92 +26,253 @@ node scripts/measure-sign-ins.mjs --probe target/debug/examples/browser_probe
 
 - **On a person's computer** it measures the tab alone, and only on macOS: its window never shows, its pages store nothing, and it asks for nothing. WebKit and AppKit leave a list of rules and a settings file of their own in `~/Library` under the name `io.github.terndotdev.browser-probe`, as for any program, with nothing of the pages in them. The rest is not measured: what is there after a restart, the questions, and other browsers.
 - **On a computer to throw away,** such as a CI runner, where `CI` or `GITHUB_ACTIONS` is `true`, or with `--disposable`, it measures all of it. WebKit on macOS keeps what pages store in the real `~/Library` whatever `HOME` says, the questions show on the screen, and Safari has one profile, the person's.
-- **What a runner needs:** on Linux the libraries of `scripts/ci-gpui-packages.sh`, a desktop such as Xvfb with a window manager and a D-Bus session, Vulkan (`mesa-vulkan-drivers`), TLS for WebKitGTK (`glib-networking`), and user namespaces for WebKitGTK's sandbox, which Ubuntu 24.04 holds back (`kernel.apparmor_restrict_unprivileged_userns=0`). For GNOME Web, `epiphany-browser` and `webkit2gtk-driver`. On macOS `sudo safaridriver --enable`. GitHub's images have Chrome and Edge with their drivers.
+- **What a runner needs:** on Linux the libraries of `scripts/ci-gpui-packages.sh`, a desktop such as Xvfb with a window manager and a D-Bus session, Vulkan (`mesa-vulkan-drivers`), TLS for WebKitGTK (`glib-networking`), and user namespaces for WebKitGTK's sandbox, which Ubuntu 24.04 holds back (`kernel.apparmor_restrict_unprivileged_userns=0`). For GNOME Web, `epiphany-browser` and `webkit2gtk-driver`. On macOS `sudo safaridriver --enable`. GitHub's images have Chrome and Edge with their drivers. Give a second run on one computer other ports (`--port`), so nothing a browser kept of the first is there.
 - **Other browsers:** `--browsers chrome,edge,safari,gnome-web`, each through its WebDriver, which has to be installed. Safari and GNOME Web run apart from their usual selves under WebDriver, which also says yes to a camera and a microphone for the person. So what needs no press is measured in the browser as a person starts it, over HTTP. What needs one is measured under WebDriver, and so is HTTPS, where nothing else lets the certificate through.
-- **HTTPS in the tab:** tern has no way past a certificate it does not trust, so the probe lets the site's own through by itself, once it saw that tern refuses it.
-- **Camera and microphone:** a runner has neither. Chromium and the tab on Linux get made-up ones, and ask or refuse as with real ones. Safari and GNOME Web, as a person starts them, have none to ask about. On macOS the tab gets none either: with a made-up one WebKit no longer looks whether the app may use a real one. There the probe runs from a bundle with tern's own `Info.plist` and hardened runtime, which say what tern may ask for.
-- **`--only`** takes the cases to try, by their ids, as a later step does before and after its change. What a case needs, such as a cookie an earlier one sets, is tried with it. `--json` keeps the results, and `--table` makes one table of several such files. A cell where runs differ says each.
-- **A press** in the tab is made as an agent makes it (`preview_act`), which WebKit counts as a person's. WebView2 is not told that it is one (`crates/preview-view/src/host/windows/scripts.rs`), so on Windows the press goes through WebView2's DevTools as a person's. Where a browser does not count a press, the cell says so, and a failure after it is not judged.
+- **GNOME Web 46's WebDriver cannot press,** so a script presses there, which GNOME Web does not count as a person's press.
+- **HTTPS in the tab:** tern has no way past a certificate it does not trust, so the probe lets the site's own through by itself, once it saw that tern refuses it. On Windows a switch of WebView2 does, which goes in the machine's policy for as long as this runs: WebView2 takes no switch from its environment where an administrator runs it, as on a runner.
+- **Camera and microphone:** a runner has neither. Chromium and the tab on Linux get made-up ones, and ask or refuse as with real ones. Safari and GNOME Web, as a person starts them, have none to ask about. On macOS the tab gets none either: with a made-up one WebKit no longer looks whether the app may use a real one. There the probe runs from a bundle with tern's own `Info.plist` and hardened runtime, which say what tern may ask for, and on a runner `open` starts it as the Finder starts tern. Started by a shell it could use the camera and the microphone, since macOS lets a program do what the one that started it may.
+- **`--only`** takes the cases to try, by their ids, as a later step does before and after its change. What a case needs, such as a cookie an earlier one sets, is tried with it. `--json` keeps the results, and `--table` makes the tables of several such files. A cell where runs differ says each.
+- **A press** in the tab is made as an agent makes it (`preview_act`), which WebKit counts as a person's, after the page got the keys as a person's press gives them. WebView2 is not told that it is one (`crates/preview-view/src/host/windows/scripts.rs`), so on Windows the press goes through WebView2's DevTools as a person's. Where a browser does not count a press, the cell says so, and a failure after it is not judged.
 - **A closed tab:** tern's is closed before the next one opens, as when a person closes the last tab. Another browser ends with its last tab, so there the next one opens first.
 
 No CI job runs this. It takes a few minutes for each browser, and what it finds changes with the engine rather than with tern.
 
 ## Results
 
-<!-- Made by `scripts/measure-sign-ins.mjs --table`. Replace it whole. -->
+<!-- `node scripts/measure-sign-ins.mjs --table <file>...` prints all from "### macOS" to the last "Measured on". -->
 
-Only the tab on macOS is measured so far, on a Mac, where it stores nothing. Linux, Windows and the browsers beside the tab are measured on CI runners next.
+Measured on GitHub's runners, each twice with the same results. Google's sign-in page was opened once by each browser, as far as it asks who signs in: nobody signed in, and whether Google refuses a browser later is not known.
 
-| | tern, macOS |
-| --- | --- |
-| **HTTPS** | |
-| A page whose certificate is its own | ✗ refused |
-| **CORS** | |
-| An API on another port of `localhost` | ✓ read |
-| An API on `127.0.0.1` | ✓ read |
-| An API on an address of the local network | – not tried: the site was given no such address |
-| An API on `http://localhost`, from an HTTPS page | ✗ refused |
-| A request that needs a preflight | ✓ read |
-| A request with `credentials: "include"` | ✓ read |
-| An API that does not allow the page | ✓ refused |
-| **Cookies** | |
-| Set and read by the page's own site | ✓ unmarked, Lax, Strict, None, Partitioned |
-| The same, read on another port of `localhost` | ✓ unmarked, Lax, Strict, None, Partitioned |
-| Set and read by another site, open as the page | ✓ unmarked, Lax, Strict, None, Partitioned |
-| That site's, sent with a request to it | ✗ none |
-| That site's, sent with an `<iframe>` of it | ✗ none |
-| Set by another site's answer to a request | ✗ Partitioned |
-| Set by another site in an `<iframe>` | ✗ Partitioned |
-| **Sign-ins** | |
-| By redirect | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back |
-| By redirect, with form POSTs | ✓ signed in, with the app's unmarked, None, Partitioned back |
-| In a window that answers with `postMessage` | ✗ opened in the tab itself, so the page that asked is gone |
-| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank |
-| In a window that closes itself | ✗ opened in the tab itself, so the page that asked is gone |
-| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank |
-| In an `<iframe>` | ✗ answered, but none of its own cookies came, so it does not know the person |
-| The same, with form POSTs | ✗ answered, but none of its own cookies came, so it does not know the person |
-| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone |
-| A window nobody pressed for | ✗ opened in the tab itself, so the page that asked is gone |
-| **Kept** | |
-| Stored by the page | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
-| There after a reload | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
-| There after the tab was closed | – not measured: it takes a computer to throw away |
-| There after a restart | – not measured: it takes a computer to throw away |
-| **Questions** | |
-| Location | – not measured: it takes a computer to throw away |
-| Camera | – not measured: it takes a computer to throw away |
-| Microphone | – not measured: it takes a computer to throw away |
-| Writing the clipboard | – not measured: it takes a computer to throw away |
-| Reading the clipboard | – not measured: it takes a computer to throw away |
-| Notifications | – not measured: it takes a computer to throw away |
-| Passkeys, as the page is told | – there, but this computer has none of its own |
-| Making a passkey | – not measured: it takes a computer to throw away |
-| **Names itself** | |
-| User agent | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3.1 Safari/605.1.15 |
+The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None` has `Secure` with it, `Insecure` is a `None` without it, and `Partitioned` is a `None` that also says so. ✓ is what a page hopes for, ✗ is not, and – cannot be judged. "No answer in 10 s" is a question that waits for the person, whom a runner does not have.
 
-| Measured | System | Version | Runs |
+### macOS
+
+| | tern | Safari | Chrome |
 | --- | --- | --- | --- |
-| tern | macOS 27.3.1 | WebKit 22626.1.17.11.7 | 2, 2026-12-29 |
+| **HTTPS** | | | |
+| A page whose certificate is its own | ✗ refused | ✗ did not open by itself | ✗ "Privacy error" came in its place |
+| **CORS** | | | |
+| An API on another port of `localhost` | ✓ read | ✓ read | ✓ read |
+| An API on `127.0.0.1` | ✓ read | ✓ read | ✓ read |
+| An API on an address of the local network | ✓ read | ✓ read | ✓ read |
+| An API on `http://localhost`, from an HTTPS page | ✗ refused | ✗ refused | ✓ read |
+| A request that needs a preflight | ✓ read | ✓ read | ✓ read |
+| A request with `credentials: "include"` | ✓ read | ✓ read | ✓ read |
+| An API that does not allow the page | ✓ refused | ✓ refused | ✓ refused |
+| **Cookies** | | | |
+| Set and read by the page's own site | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| The same, read on another port of `localhost` | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| Set and read by another site, open as the page | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | HTTP: ✗ unmarked, Lax, Strict, Insecure<br>HTTPS: ✓ unmarked, Lax, Strict, None, Insecure, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| That site's, sent with a request to it | ✗ none | ✗ none | ✓ None |
+| That site's, sent with an `<iframe>` of it | ✗ none | ✗ none | ✓ None |
+| Set by another site's answer to a request | HTTP: ✗ none<br>HTTPS: ✗ Partitioned | HTTP: ✗ none<br>HTTPS: ✗ Partitioned | ✓ None, Partitioned |
+| Set by another site in an `<iframe>` | HTTP: ✗ none<br>HTTPS: ✗ Partitioned | HTTP: ✗ none<br>HTTPS: ✗ Partitioned | ✓ None, Partitioned |
+| **Sign-ins** | | | |
+| By redirect | HTTP: ✓ signed in, with the app's unmarked, Lax, Insecure back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Insecure, Partitioned back | HTTP: ✓ signed in, with the app's unmarked, Lax, Insecure back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Insecure, Partitioned back | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back |
+| By redirect, with form POSTs | HTTP: ✓ signed in, with the app's unmarked, Insecure back<br>HTTPS: ✓ signed in, with the app's unmarked, None, Insecure, Partitioned back | HTTP: ✓ signed in, with the app's unmarked, Insecure back<br>HTTPS: ✓ signed in, with the app's unmarked, None, Insecure, Partitioned back | ✓ signed in, with the app's unmarked, None, Partitioned back |
+| In a window that answers with `postMessage` | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered | ✓ answered |
+| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ answered | ✓ answered |
+| In a window that closes itself | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in | ✓ closed, and the page is signed in |
+| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ closed, and the page is signed in | ✓ closed, and the page is signed in |
+| In an `<iframe>` | ✗ answered, but none of its own cookies came, so it does not know the person | ✗ answered, but none of its own cookies came, so it does not know the person | ✓ answered, and knew the person |
+| The same, with form POSTs | ✗ answered, but none of its own cookies came, so it does not know the person | ✗ answered, but none of its own cookies came, so it does not know the person | ✓ answered, and knew the person |
+| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone | ✓ opened in a tab of its own | ✓ opened in a tab of its own |
+| A window nobody pressed for | ✗ opened in the tab itself, so the page that asked is gone | ✓ no window opened | ✓ no window opened |
+| **Kept** | | | |
+| Stored by the page | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a reload | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after the tab was closed | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | HTTP: – not measured: no program closes a tab of it as a person has it<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a restart | ✓ cookie, localStorage, IndexedDB, service worker | HTTP: ✓ cookie, localStorage, IndexedDB, service worker<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, localStorage, IndexedDB, service worker |
+| **Questions** | | | |
+| Location | ✗ refused | – no answer in 10 s | – not refused, but no position came |
+| Camera | ✗ not there | – this computer has no camera | – no answer in 10 s |
+| Microphone | ✗ not there | – no answer in 10 s | – no answer in 10 s |
+| Writing the clipboard | ✓ allowed | ✓ allowed | ✓ allowed |
+| Reading the clipboard | ✗ refused | ✓ allowed | – no answer in 10 s |
+| Notifications | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| Passkeys, as the page is told | – there, but this computer has none of its own | – there, but this computer has none of its own | – there, but this computer has none of its own |
+| Making a passkey | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| **Names itself** | | | |
+| User agent | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15 | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15 | – Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 |
+| Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
 
-The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None` has `Secure` with it, and `Partitioned` is a `None` that also says so.
+Measured on macOS 26.7.3, 2026-12-29: tern WebKit 21624.5.1.11.3 (2 runs), Safari 27.2 (2 runs), Chrome 159.0.8154.59 (2 runs).
+
+### Linux
+
+| | tern | GNOME Web | Chrome |
+| --- | --- | --- | --- |
+| **HTTPS** | | | |
+| A page whose certificate is its own | ✗ refused | ✗ did not open by itself | ✗ "Privacy error" came in its place |
+| **CORS** | | | |
+| An API on another port of `localhost` | ✓ read | ✓ read | ✓ read |
+| An API on `127.0.0.1` | ✓ read | ✓ read | ✓ read |
+| An API on an address of the local network | ✓ read | ✓ read | ✓ read |
+| An API on `http://localhost`, from an HTTPS page | ✗ refused | ✗ refused | ✓ read |
+| A request that needs a preflight | ✓ read | ✓ read | ✓ read |
+| A request with `credentials: "include"` | ✓ read | ✓ read | ✓ read |
+| An API that does not allow the page | ✓ refused | ✓ refused | ✓ refused |
+| **Cookies** | | | |
+| Set and read by the page's own site | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| The same, read on another port of `localhost` | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| Set and read by another site, open as the page | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | HTTP: ✗ unmarked, Lax, Strict<br>HTTPS: ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| That site's, sent with a request to it | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None |
+| That site's, sent with an `<iframe>` of it | HTTP: ✗ none<br>HTTPS: ✓ None, Partitioned | ✗ none | ✓ None |
+| Set by another site's answer to a request | ✗ none | ✗ none | ✓ None, Partitioned |
+| Set by another site in an `<iframe>` | ✗ none | ✗ none | ✓ None, Partitioned |
+| **Sign-ins** | | | |
+| By redirect | HTTP: ✓ signed in, with the app's unmarked, Lax back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | HTTP: ✓ signed in, with the app's unmarked, Lax back<br>HTTPS: ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back |
+| By redirect, with form POSTs | HTTP: ✗ signed in, but with none of the app's own cookies back<br>HTTPS: ✓ signed in, with the app's None, Partitioned back | HTTP: ✗ signed in, but with none of the app's own cookies back<br>HTTPS: ✓ signed in, with the app's None, Partitioned back | ✓ signed in, with the app's unmarked, None, Partitioned back |
+| In a window that answers with `postMessage` | ✗ no window opened | ✓ answered, after a press the browser did not count as a person's | ✓ answered |
+| The same, with form POSTs | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered, after a press the browser did not count as a person's | ✓ answered |
+| In a window that closes itself | ✗ no window opened | ✓ closed, and the page is signed in, after a press the browser did not count as a person's | ✓ closed, and the page is signed in |
+| The same, with form POSTs | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in, after a press the browser did not count as a person's | ✓ closed, and the page is signed in |
+| In an `<iframe>` | HTTP: ✗ answered, but none of its own cookies came, so it does not know the person<br>HTTPS: ✓ answered, and knew the person | ✗ answered, but none of its own cookies came, so it does not know the person | ✓ answered, and knew the person |
+| The same, with form POSTs | HTTP: ✗ answered, but none of its own cookies came, so it does not know the person<br>HTTPS: ✓ answered, and knew the person | ✗ answered, but none of its own cookies came, so it does not know the person | ✓ answered, and knew the person |
+| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone | – nothing opened, after a press the browser did not count as a person's | ✓ opened in a tab of its own |
+| A window nobody pressed for | ✓ no window opened | ✗ opened in a window that can answer the page | ✓ no window opened |
+| **Kept** | | | |
+| Stored by the page | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a reload | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after the tab was closed | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | HTTP: – not measured: no program closes a tab of it as a person has it<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a restart | ✓ cookie, localStorage, IndexedDB, service worker | HTTP: ✓ cookie, localStorage, IndexedDB, service worker<br>HTTPS: – not measured: under WebDriver it starts with nothing kept | ✓ cookie, localStorage, IndexedDB, service worker |
+| **Questions** | | | |
+| Location | ✗ refused | – no answer in 10 s | – not refused, but no position came |
+| Camera | ✗ refused | – this computer has no camera | – no answer in 10 s |
+| Microphone | ✗ refused | – this computer has no microphone | – no answer in 10 s |
+| Writing the clipboard | ✓ allowed | – refused, after a press the browser did not count as a person's | ✓ allowed |
+| Reading the clipboard | ✗ refused | – refused, after a press the browser did not count as a person's | – no answer in 10 s |
+| Notifications | ✗ refused | – refused, after a press the browser did not count as a person's | – no answer in 10 s |
+| Passkeys, as the page is told | ✗ not there | ✗ not there | – there, but this computer has none of its own |
+| Making a passkey | ✗ not there | – not there, after a press the browser did not count as a person's | – no answer in 10 s |
+| **Names itself** | | | |
+| User agent | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15 | – Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 |
+| Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
+
+Measured on Linux (Ubuntu 24.04.5 LTS), 2026-12-29: tern WebKitGTK 2.52.6 (2 runs), GNOME Web 46.5 (2 runs), Chrome 158.0.8127.88 (2 runs).
+
+### Windows
+
+| | tern | Edge | Chrome |
+| --- | --- | --- | --- |
+| **HTTPS** | | | |
+| A page whose certificate is its own | ✗ refused | ✗ "Privacy error" came in its place | ✗ "Privacy error" came in its place |
+| **CORS** | | | |
+| An API on another port of `localhost` | ✓ read | ✓ read | ✓ read |
+| An API on `127.0.0.1` | ✓ read | ✓ read | ✓ read |
+| An API on an address of the local network | ✓ read | ✓ read | ✓ read |
+| An API on `http://localhost`, from an HTTPS page | ✓ read | ✓ read | ✓ read |
+| A request that needs a preflight | ✓ read | ✓ read | ✓ read |
+| A request with `credentials: "include"` | ✓ read | ✓ read | ✓ read |
+| An API that does not allow the page | ✓ refused | ✓ refused | ✓ refused |
+| **Cookies** | | | |
+| Set and read by the page's own site | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| The same, read on another port of `localhost` | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| Set and read by another site, open as the page | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned | ✓ unmarked, Lax, Strict, None, Partitioned |
+| That site's, sent with a request to it | ✓ None | HTTP: ✓ None<br>HTTPS: ✓ unmarked, None | ✓ None |
+| That site's, sent with an `<iframe>` of it | ✓ None | HTTP: ✓ None<br>HTTPS: ✓ unmarked, None | ✓ None |
+| Set by another site's answer to a request | ✓ None, Partitioned | ✓ None, Partitioned | ✓ None, Partitioned |
+| Set by another site in an `<iframe>` | ✓ None, Partitioned | ✓ None, Partitioned | ✓ None, Partitioned |
+| **Sign-ins** | | | |
+| By redirect | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back | ✓ signed in, with the app's unmarked, Lax, None, Partitioned back |
+| By redirect, with form POSTs | ✓ signed in, with the app's unmarked, None, Partitioned back | ✓ signed in, with the app's unmarked, None, Partitioned back | ✓ signed in, with the app's unmarked, None, Partitioned back |
+| In a window that answers with `postMessage` | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered | ✓ answered |
+| The same, with form POSTs | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered | ✓ answered |
+| In a window that closes itself | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in | ✓ closed, and the page is signed in |
+| The same, with form POSTs | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in | ✓ closed, and the page is signed in |
+| In an `<iframe>` | ✓ answered, and knew the person | ✓ answered, and knew the person | ✓ answered, and knew the person |
+| The same, with form POSTs | ✓ answered, and knew the person | ✓ answered, and knew the person | ✓ answered, and knew the person |
+| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone | ✓ opened in a tab of its own | ✓ opened in a tab of its own |
+| A window nobody pressed for | ✗ opened in the tab itself, so the page that asked is gone | ✓ no window opened | ✓ no window opened |
+| **Kept** | | | |
+| Stored by the page | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a reload | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after the tab was closed | ✓ cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker | ✓ cookie, session cookie, localStorage, IndexedDB, service worker |
+| There after a restart | ✓ cookie, localStorage, IndexedDB, service worker | ✓ cookie, localStorage, IndexedDB, service worker | ✓ cookie, localStorage, IndexedDB, service worker |
+| **Questions** | | | |
+| Location | ✗ refused | – not refused, but no position came | – not refused, but no position came |
+| Camera | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| Microphone | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| Writing the clipboard | ✓ allowed | ✓ allowed | ✓ allowed |
+| Reading the clipboard | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| Notifications | ✗ refused | – no answer in 10 s | – no answer in 10 s |
+| Passkeys, as the page is told | – there, but this computer has none of its own | – there, but this computer has none of its own | – there, but this computer has none of its own |
+| Making a passkey | – no answer in 10 s | – no answer in 10 s | – no answer in 10 s |
+| **Names itself** | | | |
+| User agent | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0 | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0 | – Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 |
+| Google's sign-in page | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in | ✓ opened, and asks who signs in |
+
+Measured on Windows 10.0.26100, 2026-12-29: tern WebView2 158.0.4370.61 (2 runs), Edge 159.0.4402.55 (2 runs), Chrome 159.0.8154.59 (2 runs).
 
 ## What makes the difference
 
-Each difference is the engine's own, or something tern can change with the API named. *Measured* is what the table shows, or a trial that is named, *read* is what the code or the engine's documentation says, and *supposed* is neither.
+Each difference is the engine's own, or something tern can change with the API named. *Measured* is what the tables show, or a trial that is named, *read* is what the code or the engine's documentation says, and *supposed* is neither.
 
-| What | Whose | What changes it |
-| --- | --- | --- |
-| A page's window opens in the tab itself, and a tab's link too | tern, on every system. *Measured* on macOS, *read* on the others | macOS: `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed. Linux: WebKitGTK's `create` signal gives back a view made with `related-view`. Windows: `NewWindowRequested`, as `NewWindowResponse::Create` in wry. With a macOS tab patched to do so for a trial, all four window sign-ins of the table and the link worked, over HTTP and HTTPS |
-| The same with form POSTs leaves an empty tab | tern. *Measured* on macOS: the page opens an empty window and sends its form there, so the tab goes to `about:blank` and the form nowhere | The same |
-| A window opens that nobody pressed for | tern. *Measured* on macOS. *Read* for Windows, where `NewWindowRequested` comes for those too | macOS: `WKPreferences.javaScriptCanOpenWindowsAutomatically`. Linux: `javascript-can-open-windows-automatically`. Windows: `IsUserInitiated` of the request, which wry does not hand on |
-| Cookies of another site stay behind, with a request to it and in an `<iframe>` of it, on `localhost` as anywhere | WebKit, whose tracking prevention holds them all back by default ([WebKit](https://webkit.org/tracking-prevention/)). *Measured* on macOS | macOS: no public API for one web view. *Read* in the macOS 27.3 SDK, whose only setting, `WKHTTPCookieStore.setCookiePolicy`, takes all cookies or none and starts with all. The `Info.plist` key `NSCrossWebsiteTrackingUsageDescription` is for a switch in the system's settings, which a Mac [did not show](https://bugs.webkit.org/show_bug.cgi?id=220190) in 2020. Whether one does now is not known. Linux: `webkit_cookie_manager_set_accept_policy` and `webkit_network_session_set_itp_enabled`. Windows: `PreferredTrackingPreventionLevel` of the profile |
-| A `Partitioned` cookie of another site does come back, to the same page's site alone | WebKit. *Measured* on macOS | Nothing in tern: a server can set its cookies so |
-| `Secure` cookies work on `http://localhost` | WebKit. *Measured* on macOS | Nothing to change |
-| An HTTPS page cannot call `http://localhost` | WebKit, which takes it for mixed content. *Measured* on macOS. Chromium is *supposed* to let it | No public API is known |
-| A certificate of its own is refused with no way on | tern. *Measured* on macOS, *read* on the others | macOS: `webView:didReceiveAuthenticationChallenge:completionHandler:`, whose challenge is a stand-in of WebKit's that `msg_send!` refuses in a debug build (`examples/browser_probe/engine.rs`). Linux: `webkit_network_session_allow_tls_certificate_for_host`. Windows: `ServerCertificateErrorDetected` |
-| Pages have no camera and no microphone on macOS: `navigator.mediaDevices` is not there | tern. *Measured* on macOS in a trial with two bundles: it is there once the `Info.plist` says why | `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` in `scripts/bundle-macos.sh`. The hardened runtime tern is signed with also takes entitlements for them, `com.apple.security.device.camera` and `com.apple.security.device.audio-input` ([Apple](https://developer.apple.com/documentation/security/hardened-runtime)). Then `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:` answers, or WebKit asks by itself |
-| Location | tern, on every system. *Read*: WebKit on macOS refuses it for an app that does not answer, and tern refuses it on Linux (`permission-request`) and Windows (`PermissionRequested`) | macOS: `webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:`, from macOS 27 on, with `NSLocationUsageDescription` and `com.apple.security.personal-information.location`. The others: the same signal and event |
-| Camera, microphone and reading the clipboard on Linux and Windows | tern, which refuses each by the same signal and event. *Read* | The answer it gives them |
-| Writing the clipboard | The engine. *Read* for Windows, where wry has no kind of question for it. *Supposed* that a person's press is enough everywhere | Nothing that tern sets |
-| Passkeys are there, but this computer has none of its own | WebKit in an app without Apple's entitlement for browsers. *Measured* on macOS that a page is told so, *supposed* that the entitlement is why | `com.apple.developer.web-browser.public-key-credential`, which Apple gives on request |
+### Windows and tabs a page opens
+
+- **No sign-in in a window works in tern, on any system,** and all of them work in Safari, Edge, Chrome and GNOME Web. *Measured.* What happens instead differs:
+	- **macOS:** the window's address loads in the tab itself, so the page that asked is gone. With form POSTs the page opens an empty window first, so the tab goes to `about:blank` and stays there.
+	- **Windows:** it loads in the tab itself, with form POSTs too.
+	- **Linux:** `window.open` does nothing at all, since tern does not answer WebKitGTK's `create` signal. With form POSTs the form then loads in the tab itself.
+- **A link with `target="_blank"`** loads in the tab itself on every system. *Measured.*
+- **A window nobody pressed for** takes the tab with it on macOS and Windows. *Measured.* Safari, Edge and Chrome open none, and GNOME Web opens it.
+- **What changes it:** tern, on each system.
+	- macOS: `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed. *Measured* in a trial with a tab patched to do so: all four window sign-ins and the link worked, over HTTP and HTTPS. `WKPreferences.javaScriptCanOpenWindowsAutomatically` is about windows nobody pressed for.
+	- Linux: the `create` signal gives back a view made with `related-view`. `javascript-can-open-windows-automatically` is off, and nothing opened unasked.
+	- Windows: `NewWindowRequested`, as `NewWindowResponse::Create` in wry. Its `IsUserInitiated` tells the windows nobody pressed for, and wry does not hand it on.
+
+### Cookies of another site
+
+| | tern | The system's browser | Chrome |
+| --- | --- | --- | --- |
+| macOS | None is sent, over HTTP or HTTPS | Safari: the same | Sent |
+| Linux | Over HTTPS, sent when the site set them while it was open itself. None that it sets from inside another site's page is kept | GNOME Web: none is sent | Sent, and kept |
+| Windows | Sent, and kept | Edge: the same | Sent, and kept |
+
+*Measured.* Chromium sends and keeps those with `SameSite=None; Secure` alone, and Edge also sent `unmarked` ones over HTTPS.
+
+- **macOS:** WebKit's tracking prevention holds them all back, on `localhost` as anywhere ([WebKit](https://webkit.org/tracking-prevention/)). There is no public API for one web view. *Read* in the macOS 27.3 SDK, whose only setting, `WKHTTPCookieStore.setCookiePolicy`, takes all cookies or none and starts with all. The `Info.plist` key `NSCrossWebsiteTrackingUsageDescription` is for a switch in the system's settings, which a Mac [did not show](https://bugs.webkit.org/show_bug.cgi?id=220190) in 2020. Whether one does now is not known.
+- **Linux:** tern leaves both of WebKitGTK's settings as they are: `webkit_cookie_manager_set_accept_policy`, which starts with `NO_THIRD_PARTY`, and `webkit_network_session_set_itp_enabled`, which is off. *Read.* GNOME Web is *supposed* to turn the second on, and `ALWAYS` for the first is *supposed* to keep what another site's page sets.
+- **Windows:** nothing to change. `PreferredTrackingPreventionLevel` of the profile is at its default, which let them all through here.
+- **`Partitioned` cookies** are the one kind of another site's that comes back in WebKit on macOS, over HTTPS and inside the same page's site alone. A server can set its cookies so. WebKitGTK 2.52 with tern's settings keeps none that is set there. *Measured.*
+
+### `http://localhost`
+
+- **`Secure` cookies:** WebKit refuses them there on macOS 26.7.3 and in WebKitGTK 2.52, in Safari and GNOME Web too, where Chromium takes them. *Measured.* So a `SameSite=None; Secure` cookie, the only kind Chromium sends to another site, does not exist there. WebKit on macOS 27.3.1 takes them, *measured* in a trial on a Mac. Nothing in tern changes it: a page over HTTPS does.
+- **An answer by form POST,** as SAML and `response_mode=form_post` send, brings none of the app's cookies back on Linux over HTTP, since WebKitGTK holds back a cookie without `SameSite` as it does a `Lax` one. The sign-in cannot check its `state` then. *Measured,* the same in GNOME Web. The others send `unmarked` ones.
+- **From an HTTPS page** WebKit refuses a request to `http://localhost` as mixed content, on macOS and Linux and in Safari and GNOME Web too. Chromium allows it. *Measured.* No public API changes it.
+
+### A certificate of its own
+
+tern refuses the page on every system, with no way on. *Measured.* The other browsers show a warning that a person can pass. What changes it is tern's:
+
+- macOS: `webView:didReceiveAuthenticationChallenge:completionHandler:`. Its challenge is a stand-in of WebKit's that `msg_send!` refuses in a debug build (`examples/browser_probe/engine.rs`).
+- Linux: `webkit_network_session_allow_tls_certificate_for_host`.
+- Windows: `ServerCertificateErrorDetected`.
+
+The probe lets the test site's pages into the tab by the first two, *measured.*
+
+### Questions
+
+- **Location:** tern refuses it on every system. *Measured.* Safari and GNOME Web wait for the person, and Edge and Chrome did not refuse it on Windows. On macOS WebKit refuses it for an app that does not answer `webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:`, which is there from macOS 27 on and *supposed* to need `NSLocationUsageDescription` and `com.apple.security.personal-information.location` as well. Elsewhere tern itself says no, to `permission-request` on Linux and `PermissionRequested` on Windows.
+- **Camera and microphone:** on Linux and Windows tern says no by the same signal and event. On macOS a page has no `navigator.mediaDevices` at all, because tern's `Info.plist` gives no reason for them. *Measured,* and in a trial with two bundles they were there once it did. It takes:
+	- `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` in `scripts/bundle-macos.sh`.
+	- The entitlements of the hardened runtime for them, `com.apple.security.device.camera` and `com.apple.security.device.audio-input` ([Apple](https://developer.apple.com/documentation/security/hardened-runtime)).
+	- `webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:`, or WebKit asks by itself.
+- **Reading the clipboard:** refused on every system, on Linux and Windows by the same signal and event. *Measured.* On macOS WebKit refuses it, and why is not known.
+- **Writing the clipboard** works on every system after a press. *Measured.*
+- **Notifications** are refused on every system. *Measured.*
+
+### Passkeys
+
+- **Windows:** WebView2 has them, and making one waits for an answer, as in Edge and Chrome. *Measured.* What waits is *supposed* to be the system's own question.
+- **macOS:** a page is told that they are there, and making one is refused at once, where Safari waits for an answer. *Measured.* The entitlement `com.apple.developer.web-browser.public-key-credential`, which Apple gives browsers on request, is *supposed* to be why.
+- **Linux:** WebKitGTK has none, and a page is told so. *Measured,* the same in GNOME Web.
+
+### What a closed tab and a restart leave
+
+Cookies with an end, `localStorage`, IndexedDB and service workers are there after a closed tab and after a restart, on every system. Session cookies end with a restart, as in the other browsers. On Windows they also end when the last tab closes, since WebView2 ends with it. *Measured.*
+
+### How the tab names itself
+
+As the system's usual browser: Safari on macOS, GNOME Web on Linux and Edge on Windows. *Measured.* Google opened its sign-in page in each and refused none of them there.
