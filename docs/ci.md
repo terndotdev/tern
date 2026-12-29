@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/ci-macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/repo-merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/release-cut.yml` runs by hand and `.github/workflows/release-tag.yml` after a push to `main` ([Release: Cut and Release: Tag](#release-cut-and-release-tag)). `.github/workflows/ci-benchmarks.yml` runs by hand ([CI: Benchmarks](#ci-benchmarks)).
+`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/ci-macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/repo-merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/release-cut.yml` runs by hand and `.github/workflows/release-tag.yml` after a push to `main` ([Release: Cut and Release: Tag](#release-cut-and-release-tag)). `.github/workflows/ci-benchmarks.yml` runs by hand, on one system a run, and calls `.github/workflows/ci-benchmark-tries.yml` ([CI: Benchmarks](#ci-benchmarks)).
 
 ## Workflow names
 
@@ -10,7 +10,7 @@ Every workflow under `.github/workflows/` belongs to one of three categories, wh
 
 | Category | File | `name:` | Workflows |
 | --- | --- | --- | --- |
-| CI: checks, builds and measurements of a change | `ci-<role>.yml` | `CI: <Role>` | `ci-macos.yml`, `ci-windows-package.yml`, `ci-benchmarks.yml` |
+| CI: checks, builds and measurements of a change | `ci-<role>.yml` | `CI: <Role>` | `ci-macos.yml`, `ci-windows-package.yml`, `ci-benchmarks.yml`, `ci-benchmark-tries.yml` |
 | Release: cutting a release and building what it ships | `release-<role>.yml` | `Release: <Role>` | `release-cut.yml`, `release-tag.yml`, `release-macos.yml`, `release-linux.yml`, `release-windows.yml` |
 | Repo: automation that keeps the repository itself in order | `repo-<role>.yml` | `Repo: <Role>` | `repo-codex-review.yml`, `repo-merge-queue-cleanup.yml`, `repo-crate-map.yml` |
 
@@ -174,7 +174,7 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/old-state.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `scripts/benchmark-server*`, `.claude/` | common-lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/old-state.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `scripts/benchmark-server*`, `scripts/ci-benchmarks-retry.py`, `.claude/` | common-lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `scripts/benchmark-desktop.py`, `scripts/desktop_*.py` | common-lint |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
@@ -240,19 +240,30 @@ The optional Claude Code platform packages are never installed. The adapter runs
 
 ## CI: Benchmarks
 
-`.github/workflows/ci-benchmarks.yml` says whether a change made tern faster or slower, or allocate more or less: it builds the revision before the change (the reference, A) and the one after it (the candidate, B), runs the benchmarks of both and reports the difference, on macOS, Linux and Windows alike. Start it with **Run workflow** in Actions, or:
+`.github/workflows/ci-benchmarks.yml` says whether a change made tern faster or slower, or allocate more or less: it builds the revision before the change (the reference, A) and the one after it (the candidate, B), runs the benchmarks of both and reports the difference, on macOS, Linux or Windows. Start it with **Run workflow** in Actions, or:
 
 ```sh
-gh workflow run ci-benchmarks.yml -f candidate=<branch>
-gh workflow run ci-benchmarks.yml -f candidate=refs/pull/<number>/head -f reference=<commit>
-gh workflow run ci-benchmarks.yml -f candidate=<branch> -f desktop=only
+gh workflow run ci-benchmarks.yml -f system=macOS -f candidate=<branch>
+gh workflow run ci-benchmarks.yml -f system=Linux -f candidate=refs/pull/<number>/head -f reference=<commit>
+gh workflow run ci-benchmarks.yml -f system=Windows -f candidate=<branch> -f desktop=only
 ```
 
+- **system** is `macOS`, `Linux` or `Windows`. A run is one system's, because GitHub starts a job again only once its whole run has ended: in one run, a system that has to start over would wait for the slowest of the others.
 - **candidate** is a branch, a tag, a commit or `refs/pull/<number>/head`, which is how a fork's pull request is named.
 - **reference** is named the same way. Left empty, it is the commit where the candidate left `main`, its merge base. A commit already on `main` is its own merge base, so the run warns that it compares one build with itself: name the commit before it, `<commit>^`. A comparison of a build with itself on purpose shows the noise of the runners.
-- **desktop** says whether to compare how tern starts and the memory it holds as well: `with` the other benchmarks, which it is when left alone, `without` it, or `only` it. That takes 45 minutes to an hour and a half on each system, most of it building, and far longer than the others ([The desktop benchmarks](#the-desktop-benchmarks)).
+- **desktop** says whether to compare how tern starts and the memory it holds as well: `with` the other benchmarks, which it is when left alone, `without` it, or `only` it. That takes 45 minutes to an hour and a half on each system, most of it building, and far longer than the others ([The desktop benchmarks](#the-desktop-benchmarks)). `with` makes them two jobs of one run, so starting one of them again by hand waits for the other. To have them apart, start one run `without` and one with `only`.
 
-`revisions` turns both into commits, so every system builds the same two even when a branch moves. Then each system has a job on an image the workflow names, which does all of this on the one runner:
+To compare on all three systems, start a run for each:
+
+```sh
+for system in macOS Linux Windows; do
+  gh workflow run ci-benchmarks.yml -f system=$system -f candidate=<commit>
+done
+```
+
+Name the candidate by its commit here (`git rev-parse <branch>`). Each run looks a branch up for itself, so one that moves in between would have the three measure different builds. Where that commit left `main` stays the same.
+
+`revisions` turns both into commits, which the table names. Then the job `compare`, on an image the workflow names, does all of this on the one runner, and [a second one](#the-desktop-benchmarks) does the same for the desktop app:
 
 1. `scripts/benchmark.py --ab` builds both with `--locked`, optimized as a release is, and runs them by turns ([Comparing two builds](performance.md#comparing-two-builds)). The scripts are the ones of the branch the run was started on, `main` unless **Use workflow from** says otherwise. When the candidate changes the result format as well, start the run on its branch.
 2. `scripts/benchmark_report.py` writes a table for each measure to the run's summary, the time and [what is allocated](performance.md#what-it-allocates): each workload's number in the reference and the candidate, the change, the samples behind it and whether it is more than noise. How long building and measuring took stands above them, apart.
@@ -260,7 +271,11 @@ gh workflow run ci-benchmarks.yml -f candidate=<branch> -f desktop=only
 
 Nothing compares one system with another: the tables of a job hold two builds from one runner. A job fails when a benchmark fails, or when something could not be compared, such as a workload whose version differs or that only one side has. The tables still show the rest, and what is missing is named under them with the reason. A slower candidate does not fail the job. A reference from before a `[[bench]]` target was added has nothing to compare it with, so name a later one. One from before [#1208](https://github.com/terndotdev/tern/issues/1208), when the benchmarks began to count allocations, has them in [another version](performance.md#what-it-allocates), so none of theirs is compared. The [server benchmarks](performance.md#server-benchmarks) have no such limit: the scripts of the run's branch drive the `tern-server` of both sides.
 
-The workflow runs code from the revisions it is given, so its token has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). It neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each run compiles everything twice on each system. With `tern-protocol/decode` alone a job took about four minutes, half of them building. On 2026-12-29 the benchmarks Cargo runs took 17 minutes of a job on Linux, 19 on macOS and 26 on Windows, more than half of them building, and counting the allocations was about half a minute of that. Those of `tern-server` add two builds of it as it ships, which took 19 minutes on Linux, 20 on macOS and 30 on Windows. It is not part of `check`, no event but a person starts it, and only someone who can write to the repository can. GitHub lists it once it is on `main`.
+**When GitHub has no runner.** GitHub cancels a job after about 15 minutes without a runner for it, which happens to macOS most ([macOS runner shortages](#macos-runner-shortages)). The run then starts that job again by itself, three tries in all (`ci-benchmark-tries.yml`), without waiting for its other one. When a try ends without a result, `scripts/ci-benchmarks-retry.py` reads why from GitHub, and starts the next one only if GitHub says that it could not acquire a runner. A benchmark that failed, a job that ran out of time, a run a person cancelled and an answer that leaves a doubt start nothing. The run's summary says how many tries it took. After three without a runner it says that nothing was measured, and `gh run rerun <run> --failed` starts over with the same two commits.
+
+Once GitHub had no runner for a try, it marks the whole run as failed, even when a later try succeeds, as it did when the macOS retry [passed](https://github.com/terndotdev/tern/actions/runs/50989496577). Read the mark of the last try, `compare / try <number>` or `desktop / try <number>`, instead. `continue-on-error` does not help: it covers a job that failed, not one that got no runner. Starting the failed job again from outside the run would replace the mark, but that takes a token that can write to Actions, which this workflow does without.
+
+The workflow runs code from the revisions it is given, so the token of the jobs that build them has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). The job that reads why a try has no result may read the run and its checks as well, and takes nothing of those revisions: its script is the one of the branch the run was started on. The workflow neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each job compiles everything twice. With `tern-protocol/decode` alone a job took about four minutes, half of them building. On 2026-12-29 the benchmarks Cargo runs took 17 minutes of a job on Linux, 19 on macOS and 26 on Windows, more than half of them building, and counting the allocations was about half a minute of that. Those of `tern-server` add two builds of it as it ships, which took 19 minutes on Linux, 20 on macOS and 30 on Windows. It is not part of `check`, no event but a person starts it, and only someone who can write to the repository can. GitHub lists it once it is on `main`.
 
 The runners share their hardware, so what a run can see depends on the system. A build compared with itself four times on one runner of each on 2026-12-25, when `tern-protocol/decode` was the only benchmark, which is 24 rows a system, was within noise in every row:
 
@@ -284,11 +299,11 @@ The three on Linux are false alarms of 1.3% to 1.9%, for one commit. A build tha
 
 Those two changes also made four workloads on Linux up to a tenth faster whose code they do not touch. How the compiler lays out a program moves its times too, so a tenth of a time is no proof by itself, even where the noise is small.
 
-`scripts/test_benchmark_report.py` runs the comparison on written results, and the choice of the two commits without GitHub. `scripts/test_benchmark_server.py` runs what drives `tern-server` on a stand-in for it that fails in each way a server can. `common-lint` runs both, and installs the Node this workflow measures with for the second.
+`scripts/test_benchmark_report.py` runs the comparison on written results, and the choice of the two commits without GitHub. `scripts/test_benchmark_server.py` runs what drives `tern-server` on a stand-in for it that fails in each way a server can. `scripts/test_ci_benchmarks_retry.py` runs the choice to start a try again on written answers of GitHub, and checks that every try is the same job. `common-lint` runs them all, and installs the Node this workflow measures with for the server's.
 
 ### The desktop benchmarks
 
-Each system has a second job, `<system> desktop`, which measures how soon tern can be used and how much memory it holds ([Desktop benchmarks](performance.md#desktop-benchmarks)). It goes as the first one does, with `scripts/benchmark-desktop.py --ab` in place of `scripts/benchmark.py --ab`: a table in the run's summary, and the results as the artifact `benchmarks-desktop-<system>`.
+The second job of a run, `desktop`, measures how soon tern can be used and how much memory it holds ([Desktop benchmarks](performance.md#desktop-benchmarks)). It goes as the first one does, with `scripts/benchmark-desktop.py --ab` in place of `scripts/benchmark.py --ab`: a table in the run's summary, and the results as the artifact `benchmarks-desktop-<system>`.
 
 - **The builds.** Each side is built as it ships, `tern` and `tern-server` with their release profile, which took 16 to 21 minutes on macOS, 15 to 22 on Linux and 26 to 35 on Windows on 2026-12-29. The two share nothing that cargo builds: from one folder the candidate would run the reference's crates, and every change would be within noise. So both take the whole time. Measuring takes about a quarter of an hour, a job ended after 44 to 85 minutes, and it may run for three hours.
 - **The display and the GPU.** No runner is left out for want of one. Linux runners have neither, so `scripts/ci-gpui-packages.sh start run` installs a virtual display and Mesa's software Vulkan device beside the libraries tern links against, as the check of the Linux packages does. macOS and Windows runners have a display of their own. The table names what each runner had, as far as the system says it. macOS named neither. A runner where tern draws no frame makes its results invalid and its job fail, with what tern printed last.
@@ -380,7 +395,7 @@ When GitHub runs short of standard macOS runners, it has cancelled jobs after ab
 
 [A historical queue run](https://github.com/terndotdev/tern/actions/runs/48814481241) shows the runner-acquisition failure and eviction. [A run on 2026-12-21](https://github.com/terndotdev/tern/actions/runs/50846915142) scheduled the retry live and got a runner, though a flaky test (#1273) then failed it. [#1307's entry on 2026-12-22](https://github.com/terndotdev/tern/actions/runs/50989496577) got a runner on its retry, passed and merged.
 
-Nothing retries the job on a pull request, where a missing runner fails `check` too. Run it again with `gh run rerun <run> --failed`.
+Nothing retries the job on a pull request, where a missing runner fails `check` too. Run it again with `gh run rerun <run> --failed`. [CI: Benchmarks](#ci-benchmarks) tries again by itself on every system, and tells a missing runner from other cancellations the same way (`scripts/missing_runner.py`).
 
 GitHub evicts the entry when a required check fails, and an Actions job rerun still uses its original ref and SHA. This retry runs within CI while the entry is still live and uses only read permissions. The built-in token's workflow trigger exceptions do not list `merge_group`, so an automatic re-enqueue would also need a verified way to trigger fresh CI. [Merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue) · [Job reruns](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs) · [Workflow triggers](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow)
 

@@ -5,13 +5,17 @@ import json
 import os
 import re
 import sys
-import urllib.request
 from pathlib import Path
 
+# The scripts it imports would leave a __pycache__ in the tree, and CI runs it
+# with -I, which leaves their folder out.
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import missing_runner  # noqa: E402
 
 SHA = re.compile(r"[0-9a-f]{40}")
 QUEUE_REF = re.compile(r"refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-([0-9a-f]{40})")
-NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
 
 
 def merge_group(env, event):
@@ -74,41 +78,18 @@ def unacquired_job(get, env, group):
         return None
     macos = macos_jobs[0]
     if (
-        macos["status"] != "completed"
-        or macos["conclusion"] != "cancelled"
-        or macos["run_id"] != run_id
+        macos["run_id"] != run_id
         or macos["run_attempt"] != 1
         or macos["head_sha"] != head
         or macos["head_branch"] != ref.removeprefix("refs/heads/")
         or macos["labels"] != ["macos-latest"]
-        or macos["runner_id"] != 0
-        or macos["runner_name"] != ""
-        or macos["steps"] != []
         or any(
             job["conclusion"] not in (None, "success", "skipped")
             for job in jobs["jobs"] if job is not macos
         )
     ):
         return None
-    job_id = macos["id"]
-    if type(job_id) is not int or job_id < 1:
-        return None
-    if macos["check_run_url"] != (
-        f"https://api.github.com/repos/{env['GITHUB_REPOSITORY']}/check-runs/{job_id}"
-    ):
-        return None
-    annotations = get(f"check-runs/{job_id}/annotations?per_page=100")
-    if len(annotations) >= 100:
-        return None
-    problems = [item for item in annotations if item["annotation_level"] != "notice"]
-    if (
-        len(problems) == 1
-        and problems[0]["annotation_level"] == "failure"
-        and problems[0]["path"] == ".github"
-        and problems[0]["message"] == NOT_ACQUIRED
-    ):
-        return job_id
-    return None
+    return macos["id"] if missing_runner.gave_up(get, env["GITHUB_REPOSITORY"], macos) else None
 
 
 def retry_job(get, env, group):
@@ -143,22 +124,11 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         return
 
-    def get(path):
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{repo}/{path}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {env['GITHUB_TOKEN']}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.load(response)
-
     try:
         group = merge_group(env, json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text()))
         if group is None:
             return
+        get = missing_runner.reader(repo, env["GITHUB_TOKEN"])
         if mode == "snapshot":
             head = current_pull_head(get, env, group)
             if head:

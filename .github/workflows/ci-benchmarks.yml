@@ -3,8 +3,12 @@ name: "CI: Benchmarks"
 # Says whether a change made tern faster or slower (docs/ci.md, "CI:
 # Benchmarks"): it builds the revision before the change (the reference, A) and
 # the one after it (the candidate, B) on the same runner, runs the benchmarks of
-# both by turns and reports the difference, on macOS, Linux and Windows alike.
-# Each system compares its own two builds, and no two systems are compared.
+# both by turns and reports the difference, on macOS, Linux or Windows.
+#
+# A run is one system's, so no system waits for another before it can start
+# again: GitHub starts a job of a run again only once the whole run has ended.
+# There is no choice for all of them, which would tie them together. No two
+# systems are compared, so nothing needs their results in one place.
 #
 # It runs by hand alone and is not part of `check`. It builds and runs whatever
 # revision it is given, a pull request's from a fork too, so its token only
@@ -13,6 +17,11 @@ name: "CI: Benchmarks"
 on:
   workflow_dispatch:
     inputs:
+      system:
+        description: The system to compare them on. Start one run for each.
+        type: choice
+        options: [macOS, Linux, Windows]
+        required: true
       candidate:
         description: The build after the change (B), as a branch, a tag, a commit or refs/pull/<number>/head.
         type: string
@@ -27,14 +36,14 @@ on:
         options: [with, without, only]
         default: with
 
-run-name: Benchmarks of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
+run-name: Benchmarks on ${{ inputs.system }} of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
 
 permissions:
   contents: read
 
 jobs:
-  # The two commits, so every system builds the same ones even when a branch
-  # moves meanwhile. It checks out nothing.
+  # The two commits, so every try builds the same ones even when a branch moves
+  # meanwhile. It checks out nothing.
   revisions:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -97,147 +106,32 @@ jobs:
   compare:
     needs: revisions
     if: inputs.desktop != 'only'
-    name: ${{ matrix.system }}
-    strategy:
-      # A system that fails says nothing about the others.
-      fail-fast: false
-      matrix:
-        # Spelled out rather than -latest, so moving to a new image is a change
-        # here: what ci.yml's macOS and Windows labels name today, and the Linux
-        # image tern's packages are built on (release-linux.yml).
-        include:
-          - system: macOS
-            image: macos-26
-            python: python3
-          - system: Linux
-            image: ubuntu-24.04
-            python: python3
-          - system: Windows
-            image: windows-2025-vs2026
-            python: python
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      PYTHONUTF8: "1"
-      # Nothing else builds on the runner, so a build takes every core.
-      TERN_CARGO_SLOTS: "0"
-    steps:
-      # Windows checks out text with CRLF line ends unless told not to, and the
-      # benchmarks count the bytes of their fixtures.
-      - run: git config --global core.autocrlf false
-      # Both builds are measured by the scripts of the branch the run was started
-      # on, so the way of measuring never differs between them.
-      - uses: actions/checkout@v7
-        with:
-          path: tools
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.revisions.outputs.reference }}
-          path: reference
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.revisions.outputs.candidate }}
-          path: candidate
-          persist-credentials: false
-      # It drives tern-server for the benchmarks of the whole program.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.13.1
-          package-manager-cache: false
-      - name: Build both and run their benchmarks by turns
-        run: ${{ matrix.python }} tools/scripts/benchmark.py --ab reference candidate --output results
-      # Also after a benchmark failed: the report names it with the reason, and
-      # compares the others.
-      - name: Compare them
-        if: ${{ !cancelled() }}
-        run: |
-          ${{ matrix.python }} tools/scripts/benchmark_report.py \
-            --reference results/*-reference.json --candidate results/*-candidate.json |
-            tee results.md "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: benchmarks-${{ matrix.system }}
-          path: |
-            results/
-            results.md
-          if-no-files-found: error
+    # Up to three tries at a runner, all in this run.
+    uses: ./.github/workflows/ci-benchmark-tries.yml
+    # The most a job in there may ask for. The ones that build the revisions get
+    # `contents: read` alone.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    with:
+      system: ${{ inputs.system }}
+      reference: ${{ needs.revisions.outputs.reference }}
+      candidate: ${{ needs.revisions.outputs.candidate }}
 
   # How soon tern can be used and the memory it holds (docs/performance.md,
   # "Desktop benchmarks"), which open its window. A job of its own, since it
-  # builds tern twice as it ships. No system is left out: where a runner has no
-  # display or GPU it gets a virtual one and a renderer in software, and what
-  # cannot be measured there is reported as invalid.
+  # builds tern twice as it ships.
   desktop:
     needs: revisions
     if: inputs.desktop != 'without'
-    name: ${{ matrix.system }} desktop
-    strategy:
-      fail-fast: false
-      matrix:
-        # The images of `compare`.
-        include:
-          - system: macOS
-            image: macos-26
-            python: python3
-          - system: Linux
-            image: ubuntu-24.04
-            python: python3
-          - system: Windows
-            image: windows-2025-vs2026
-            python: python
-    runs-on: ${{ matrix.image }}
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash
-    env:
-      PYTHONUTF8: "1"
-      TERN_CARGO_SLOTS: "0"
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-        with:
-          path: tools
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.revisions.outputs.reference }}
-          path: reference
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.revisions.outputs.candidate }}
-          path: candidate
-          persist-credentials: false
-      # tern's server and Claude adapter run on it, and npm packs the adapter.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26.13.1
-          package-manager-cache: false
-      - name: Install the desktop libraries, a display and a renderer
-        if: runner.os == 'Linux'
-        run: |
-          tools/scripts/ci-gpui-packages.sh start run
-          tools/scripts/ci-gpui-packages.sh wait
-      - name: Build both and measure them by turns
-        run: ${{ matrix.python }} tools/scripts/benchmark-desktop.py --ab reference candidate --output results
-      - name: Compare them
-        if: ${{ !cancelled() }}
-        run: |
-          ${{ matrix.python }} tools/scripts/benchmark_report.py \
-            --reference results/*-reference.json --candidate results/*-candidate.json |
-            tee results.md "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: benchmarks-desktop-${{ matrix.system }}
-          path: |
-            results/
-            results.md
-          if-no-files-found: error
+    uses: ./.github/workflows/ci-benchmark-tries.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    with:
+      system: ${{ inputs.system }}
+      reference: ${{ needs.revisions.outputs.reference }}
+      candidate: ${{ needs.revisions.outputs.candidate }}
+      desktop: true
