@@ -35,6 +35,8 @@ pub type SetUpDevices = Rc<dyn Fn(&mut Window, &mut App)>;
 pub enum DeviceListEvent {
     /// The server opened the device for the thread, at the user's pick.
     Opened(ThreadId, DeviceKey),
+    /// The user turned the device off, so nothing waits for it to restart.
+    Stopped(DeviceKey),
 }
 
 impl EventEmitter<DeviceListEvent> for DeviceList {}
@@ -156,10 +158,19 @@ impl DeviceList {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, Result<(), DeviceCallError>, &mut Context<Self>) + 'static,
     ) {
-        let Some(backend) = &self.backend else {
-            return;
-        };
-        let answer = device_server::call(backend, call);
+        if let Some(backend) = &self.backend {
+            let answer = device_server::call(backend, call);
+            self.wait_for(answer, cx, done);
+        }
+    }
+
+    /// Hands `answer` to `done` on the UI thread.
+    fn wait_for<T: 'static>(
+        &mut self,
+        answer: impl Future<Output = Result<T, DeviceCallError>> + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<T, DeviceCallError>, &mut Context<Self>) + 'static,
+    ) {
         self._tasks.retain(|task| !task.is_ready());
         self._tasks.push(cx.spawn(async move |this, cx| {
             let result = answer.await;
@@ -171,7 +182,7 @@ impl DeviceList {
     }
 
     fn open(&mut self, device: DeviceSummary, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread.clone() else {
+        let (Some(thread), Some(backend)) = (self.thread.clone(), &self.backend) else {
             return;
         };
         let input = DeviceOpenInput {
@@ -180,17 +191,17 @@ impl DeviceList {
             device_id: device.id.clone(),
             platform: device.platform,
         };
-        let key = DeviceKey::of(&device);
+        let answer = device_server::open(backend, input);
         let name = device.name.clone();
         self.error = None;
         self.opening = Some(Opening {
             thread: thread.clone(),
             device,
         });
-        self.call(DeviceCall::Open(input), cx, move |this, result, cx| {
+        self.wait_for(answer, cx, move |this, result, cx| {
             this.opening = None;
             match result {
-                Ok(()) => cx.emit(DeviceListEvent::Opened(thread, key)),
+                Ok(open) => cx.emit(DeviceListEvent::Opened(thread, open)),
                 Err(error) => {
                     let text = error_text(&error, &name, t(cx).devices);
                     this.error = Some((thread, text.into()));
@@ -206,6 +217,7 @@ impl DeviceList {
             if !self.stopping.insert(key.clone()) {
                 continue;
             }
+            cx.emit(DeviceListEvent::Stopped(key.clone()));
             let input = DeviceShutdownInput {
                 host_id: device.host_id.clone(),
                 device_id: device.id.clone(),

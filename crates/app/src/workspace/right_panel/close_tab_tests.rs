@@ -2,19 +2,14 @@
 //! focus in the panel: one tab per press, the panel put away with the last
 //! one, and nothing outside the panel.
 
-use gpui_kit::{
-    AppContext as _, Entity, KeyDownEvent, Keystroke, Subscription, TestAppContext,
-    VisualTestContext,
-};
+use gpui_kit::{Entity, KeyDownEvent, Keystroke, TestAppContext, VisualTestContext};
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::mini_player::Source;
-use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
-use tern_protocol::device::DevicePlatform;
 use tern_protocol::ids::ThreadId;
 
 use crate::keymap::{self, primary_key};
 use crate::workspace::Workspace;
-use crate::workspace::test_support::{self, FOLDER, open_window};
+use crate::workspace::test_support::{self, FOLDER, device, devices, open_window, tell_devices};
 
 const CLOSE: &str = primary_key!("w");
 
@@ -184,28 +179,13 @@ fn a_device_the_agent_opened_floats() {
 fn device_floats_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_thread(cx);
     open_file(&workspace, "one.rs", cx);
-    // The agent opens an emulator, as a simulator's panel reads its frame
-    // from Xcode, which a test does without.
-    workspace.update(cx, |this, cx| {
-        let shown = PanelDevice {
-            name: "Phone".into(),
-            id: "phone".into(),
-            platform: DevicePlatform::Android,
-            host_id: String::new(),
-            host_kind: None,
-            host_diagnostics: None,
-        };
-        let panel = cx.new(|cx| DevicePanel::new(shown, None, cx));
-        this.device = Some((
-            "phone".into(),
-            panel,
-            std::array::from_fn(|_| Subscription::new(|| {})),
-        ));
-        this.show_device_tab(cx);
-    });
+    // The agent's device shows in the panel, where the user put it.
+    let phone = devices(&[("a", "phone")], &[]);
+    tell_devices(&workspace, phone, cx);
+    workspace.update(cx, |this, cx| this.show_devices(cx));
     draw(cx);
-    let device = PanelTab::Tool(ToolTab::Device);
-    assert_eq!(tabs(&workspace, cx), [file("one.rs"), device]);
+    let tab = PanelTab::Tool(ToolTab::Device);
+    assert_eq!(tabs(&workspace, cx), [file("one.rs"), tab]);
 
     focus(&workspace, |this| &this.panel_focus, cx);
     press(cx);
@@ -213,7 +193,7 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     let floats = workspace.read_with(cx, |this, _| {
         this.floating
             .players
-            .floats_anywhere(&Source::Device("phone".into()))
+            .floats_anywhere(&Source::Device(device("phone")))
     });
     assert!(floats);
 }

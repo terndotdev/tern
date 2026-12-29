@@ -155,3 +155,6 @@ fn emulator_name(state: &DeviceServiceState, device: &DeviceKey) -> Option<Strin
         .filter(|listed| listed.platform == DevicePlatform::Android && !listed.physical)
         .map(|listed| listed.name.clone())
 }
+
+#[cfg(test)]
+mod tests;

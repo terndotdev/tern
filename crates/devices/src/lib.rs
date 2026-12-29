@@ -329,21 +329,27 @@ impl DeviceKey {
     }
 }
 
-/// The device `thread` shows: the one the user picked there while it stays
-/// open, else the first the thread has open.
-pub fn shown_session<'a>(
+/// The devices `thread` has open, in the order the server lists them.
+pub fn open_on<'a>(
     state: &'a DeviceServiceState,
-    thread: &ThreadId,
-    picked: Option<&DeviceKey>,
-) -> Option<&'a DeviceSession> {
-    let mut sessions = state
+    thread: &'a ThreadId,
+) -> impl Iterator<Item = &'a DeviceSession> {
+    state
         .sessions
         .iter()
-        .filter(|session| &session.thread_id == thread);
-    let first = sessions.clone().next();
-    picked
-        .and_then(|picked| sessions.find(|session| DeviceKey::of_session(session) == *picked))
-        .or(first)
+        .filter(move |session| &session.thread_id == thread)
+}
+
+/// Which of the devices in `open` the panel shows: the first of `wanted` that
+/// is among them, else the first one. The server moves a device to the end
+/// each time it opens again, so the order alone would change what shows.
+pub fn shown_device(open: &[DeviceKey], wanted: [Option<&DeviceKey>; 3]) -> Option<DeviceKey> {
+    wanted
+        .into_iter()
+        .flatten()
+        .find(|device| open.contains(device))
+        .or(open.first())
+        .cloned()
 }
 
 #[cfg(test)]
@@ -567,29 +573,23 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_shows_the_device_the_user_picked() {
-        let thread = ThreadId("t".into());
-        let session = |device: &str| DeviceSession {
-            thread_id: thread.clone(),
+    fn the_panel_stays_on_its_device_as_the_server_lists_them_in_another_order() {
+        let key = |device: &str| DeviceKey {
             host_id: "local".into(),
             device_id: device.into(),
-            platform: DevicePlatform::Ios,
         };
-        let open = DeviceServiceState {
-            sessions: vec![session("agent's"), session("user's")],
-            ..DeviceServiceState::default()
-        };
-        let shown = |picked: Option<&str>| {
-            let picked = picked.map(|device| DeviceKey {
-                host_id: "local".into(),
-                device_id: device.into(),
-            });
-            shown_session(&open, &thread, picked.as_ref()).map(|s| s.device_id.as_str())
-        };
-        assert_eq!(shown(None), Some("agent's"));
-        assert_eq!(shown(Some("user's")), Some("user's"));
-        // A pick the thread closed since falls back to what stays open.
-        assert_eq!(shown(Some("closed")), Some("agent's"));
-        assert_eq!(shown_session(&open, &ThreadId("other".into()), None), None);
+        let (shown, picked, closed) = (key("shown"), key("picked"), key("closed"));
+        let open = [picked.clone(), shown.clone()];
+        assert_eq!(shown_device(&open, [None; 3]), Some(picked.clone()));
+        assert_eq!(
+            shown_device(&open, [Some(&shown), Some(&picked), None]),
+            Some(shown)
+        );
+        // One that closed since gives way to the next.
+        assert_eq!(
+            shown_device(&open, [Some(&closed), Some(&picked), None]),
+            Some(picked)
+        );
+        assert_eq!(shown_device(&[], [Some(&closed), None, None]), None);
     }
 }

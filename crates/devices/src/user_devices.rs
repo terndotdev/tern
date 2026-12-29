@@ -20,10 +20,10 @@ impl UserDevices {
     }
 
     /// Whether the user opened `device` on `thread`.
-    pub fn opened(&self, thread: &ThreadId, device: &str) -> bool {
+    pub fn opened(&self, thread: &ThreadId, device: &DeviceKey) -> bool {
         self.0
             .iter()
-            .any(|(opened, key)| opened == thread && key.device_id == device)
+            .any(|(opened, key)| opened == thread && key == device)
     }
 
     /// The device the user picked last on `thread`, if any.
@@ -35,20 +35,13 @@ impl UserDevices {
             .map(|(_, key)| key)
     }
 
-    /// Forgets that the user opened `device` on `thread`.
-    pub fn forget(&mut self, thread: &ThreadId, device: &str) {
+    /// Forgets that the user opened `device` on `thread`, and says whether
+    /// they had.
+    pub fn forget(&mut self, thread: &ThreadId, device: &DeviceKey) -> bool {
+        let before = self.0.len();
         self.0
-            .retain(|(opened, key)| !(opened == thread && key.device_id == device));
-    }
-
-    /// Takes `device` out if the user opened it on `thread`, with the thread
-    /// and the host it is on.
-    pub fn take(&mut self, thread: &ThreadId, device: &str) -> Option<(ThreadId, DeviceKey)> {
-        let at = self
-            .0
-            .iter()
-            .position(|(opened, key)| opened == thread && key.device_id == device)?;
-        Some(self.0.remove(at))
+            .retain(|(opened, key)| !(opened == thread && key == device));
+        self.0.len() < before
     }
 }
 
@@ -74,11 +67,11 @@ mod tests {
         // Opening one again picks it again.
         devices.open(&a, &key("phone"));
         assert_eq!(devices.picked(&a), Some(&key("phone")));
-        devices.forget(&a, "phone");
+        assert!(devices.forget(&a, &key("phone")));
         assert_eq!(devices.picked(&a), Some(&key("tablet")));
-        assert!(!devices.opened(&b, "tablet"));
-        assert_eq!(devices.take(&b, "watch"), Some((b.clone(), key("watch"))));
-        assert_eq!(devices.take(&b, "watch"), None);
+        assert!(!devices.opened(&b, &key("tablet")));
+        assert!(devices.forget(&b, &key("watch")));
+        assert!(!devices.forget(&b, &key("watch")));
         assert_eq!(devices.picked(&b), None);
     }
 }

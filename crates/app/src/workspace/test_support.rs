@@ -13,6 +13,11 @@ use tern_backend::{Backend, ConnectionStatus, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_connections::{local_server, saved};
 use tern_core::Shell;
+use tern_devices::DeviceKey;
+use tern_devices::server::DeviceEvent;
+use tern_protocol::device::{
+    DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary, HostStatus,
+};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::server::{ServerSettings, WorkflowAutonomy};
 use tern_protocol::shell::ThreadShell;
@@ -209,6 +214,67 @@ pub(super) fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut V
         })
     });
     (workspace, cx)
+}
+
+/// How the tests name the device `id`.
+pub(super) fn device(id: &str) -> DeviceKey {
+    DeviceKey {
+        host_id: "local".into(),
+        device_id: id.into(),
+    }
+}
+
+/// A server whose threads have devices open, as pairs of a thread and a
+/// device, and which lists the devices in `listed` too. All are emulators, as
+/// a simulator's panel reads its frame from Xcode, which a test does without.
+pub(super) fn devices(open: &[(&str, &str)], listed: &[&str]) -> DeviceServiceState {
+    let mut ids: Vec<&str> = open
+        .iter()
+        .map(|(_, id)| *id)
+        .chain(listed.to_vec())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    DeviceServiceState {
+        host_status: HostStatus::Ready,
+        onboarding_completed: true,
+        devices: ids
+            .into_iter()
+            .map(|id| DeviceSummary {
+                host_id: "local".into(),
+                id: id.into(),
+                platform: DevicePlatform::Android,
+                name: id.into(),
+                version: "16".into(),
+                booted: open.iter().any(|(_, open)| *open == id),
+                physical: false,
+            })
+            .collect(),
+        sessions: open
+            .iter()
+            .map(|(thread, id)| DeviceSession {
+                thread_id: ThreadId((*thread).into()),
+                host_id: "local".into(),
+                device_id: (*id).into(),
+                platform: DevicePlatform::Android,
+            })
+            .collect(),
+        ..DeviceServiceState::default()
+    }
+}
+
+/// Has the server at [`SERVER`] say what its devices are, and lets what
+/// follows happen.
+pub(super) fn tell_devices(
+    workspace: &Entity<Workspace>,
+    state: DeviceServiceState,
+    cx: &mut VisualTestContext,
+) {
+    workspace.update(cx, |this, cx| {
+        let event = Event::Feature(Box::new(DeviceEvent::State(state)));
+        this.receive(&ServerKey(SERVER.into()), event, cx)
+    });
+    cx.run_until_parked();
 }
 
 /// Has the server send the thread `id`, with an answer for each of `texts`.
