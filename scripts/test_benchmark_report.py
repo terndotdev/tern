@@ -483,18 +483,6 @@ class Revisions(unittest.TestCase):
             self.find("main", "gone", {"commits/main": "a" * 40})
         self.assertIn("Could not find the reference 'gone'", str(stopped.exception))
 
-    def test_the_run_can_only_read(self):
-        lines = [line.strip() for line in self.TEXT.splitlines()]
-        triggers = lines[lines.index("on:") + 1 : lines.index("inputs:")]
-        self.assertEqual(triggers, ["workflow_dispatch:"])
-        self.assertEqual(lines.count("permissions:"), 1)
-        self.assertEqual(lines[lines.index("permissions:") + 1], "contents: read")
-        self.assertFalse([line for line in lines if "write" in line and not line.startswith("#")])
-        self.assertNotIn("secrets.", self.TEXT)
-        self.assertEqual(
-            lines.count("- uses: actions/checkout@v7"), lines.count("persist-credentials: false")
-        )
-
 
 if __name__ == "__main__":
     unittest.main()

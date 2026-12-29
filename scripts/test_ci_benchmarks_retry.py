@@ -1,6 +1,7 @@
 """Tests for scripts/ci-benchmarks-retry.py: which tries of CI: Benchmarks start
-again. GitHub's answers are stand-ins, written as it gave them for runs of this
-repository.
+again. And for the workflows that ask it: that every try is the same, and what
+their jobs may do. GitHub's answers are stand-ins, written as it gave them for
+runs of this repository.
 
 usage: python3 scripts/test_ci_benchmarks_retry.py
 """
@@ -9,6 +10,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import runpy
 import tempfile
 import unittest
@@ -149,6 +151,62 @@ class Decisions(unittest.TestCase):
                 summary = self.not_again(1, answers)
                 self.assertIn("why could not be read from GitHub", summary)
                 self.assertIn(said, summary)
+
+
+class Workflows(unittest.TestCase):
+    FOLDER = SCRIPTS.parent / ".github" / "workflows"
+    BENCHMARKS = (FOLDER / "ci-benchmarks.yml").read_text(encoding="utf-8")
+    TRIES = (FOLDER / "ci-benchmark-tries.yml").read_text(encoding="utf-8")
+
+    def jobs(self):
+        """The text of each job that ci-benchmark-tries.yml has, by its id."""
+        parts = re.split(r"^  ([\w-]+):\n", self.TRIES.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+        return dict(zip(parts[1::2], parts[2::2]))
+
+    def test_every_try_is_the_same_job(self):
+        jobs = self.jobs()
+        numbers = range(1, RETRY["TRIES"] + 1)
+        names = [f"{kind}-{number}" for number in numbers for kind in ("try", "why")]
+        self.assertEqual(list(jobs), names)
+        for number in numbers:
+            with self.subTest(number):
+                tried, why = jobs[f"try-{number}"], jobs[f"why-{number}"]
+                self.assertIn(f"    name: ${{{{ inputs.system }}}}, try {number}\n", tried)
+                self.assertIn(f"    needs: try-{number}\n", why)
+                self.assertIn(f"""'["abandoned", "cancelled"]'), needs.try-{number}.result)""", why)
+                self.assertIn(f"      TRY: {number}\n", why)
+                self.assertIn(f"    steps: {'&' if number == 1 else '*'}why\n", why)
+                if number > 1:
+                    asked = f"needs.why-{number - 1}.outputs.again == 'true'"
+                    self.assertIn(f"    if: ${{{{ !cancelled() && {asked} }}}}\n", tried)
+                    # The rest is try-1's, part by part.
+                    parts = r"^    ([\w-]+): [&*]([\w-]+)"
+                    given = re.findall(parts, jobs["try-1"], flags=re.MULTILINE)
+                    taken = re.findall(parts, tried, flags=re.MULTILINE)
+                    self.assertEqual(taken, given)
+                    self.assertEqual(
+                        [part for part, _ in taken],
+                        ["runs-on", "timeout-minutes", "defaults", "env", "steps"],
+                    )
+
+    def test_the_run_can_only_read_and_what_builds_reads_the_code_alone(self):
+        lines = [line.strip() for line in self.BENCHMARKS.splitlines()]
+        triggers = lines[lines.index("on:") + 1 : lines.index("inputs:")]
+        self.assertEqual(triggers, ["workflow_dispatch:"])
+        for text in (self.BENCHMARKS, self.TRIES):
+            self.assertIn("\npermissions:\n  contents: read\n\n", text)
+            self.assertFalse(re.search(r"^[^#\n]*write", text, flags=re.MULTILINE))
+            self.assertNotIn("secrets", text)
+            self.assertEqual(
+                text.count("uses: actions/checkout@"), text.count("persist-credentials: false")
+            )
+        for name, text in self.jobs().items():
+            with self.subTest(name):
+                # A job that may read the run takes nothing of the revisions it is
+                # given, and one that builds them has the workflow's own rights.
+                self.assertEqual("permissions:" in text, name.startswith("why-"))
+                if name.startswith("why-"):
+                    self.assertNotIn("ref:", text)
 
 
 if __name__ == "__main__":

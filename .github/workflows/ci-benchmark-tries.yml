@@ -1,0 +1,165 @@
+name: "CI: Benchmark tries"
+
+# Compares two builds of tern on one system for ci-benchmarks.yml. GitHub is at
+# times short of runners, macOS's most of all, and cancels a job it has had none
+# for after about 15 minutes. That try says nothing about either build, so it
+# starts again in the same run, three tries in all (docs/ci.md, "CI: Benchmarks").
+#
+# A try that got its runner is never started again, however it ends: a benchmark
+# that failed, or that ran out of time, is a result.
+on:
+  workflow_call:
+    inputs:
+      system:
+        description: The system to compare them on, macOS, Linux or Windows.
+        type: string
+        required: true
+      reference:
+        description: The commit of the build before the change (A).
+        type: string
+        required: true
+      candidate:
+        description: The commit of the build after it (B).
+        type: string
+        required: true
+
+# All a try gets, which builds and runs whatever revisions it was given.
+permissions:
+  contents: read
+
+jobs:
+  # Every try is this job: the others take each part of it from here. Nothing
+  # differs between the systems but the image and the name of Python.
+  try-1:
+    # scripts/ci-benchmarks-retry.py finds a try by this name.
+    name: ${{ inputs.system }}, try 1
+    # Spelled out rather than -latest, so moving to a new image is a change here:
+    # what ci.yml's macOS and Windows labels name today, and the Linux image
+    # tern's packages are built on (release-linux.yml).
+    runs-on: &image ${{ fromJSON('{"macOS":"macos-26","Linux":"ubuntu-24.04","Windows":"windows-2025-vs2026"}')[inputs.system] }}
+    timeout-minutes: &limit 120
+    defaults: &defaults
+      run:
+        shell: bash
+    env: &env
+      PYTHONUTF8: "1"
+      # Nothing else builds on the runner, so a build takes every core.
+      TERN_CARGO_SLOTS: "0"
+    steps: &steps
+      # Windows checks out text with CRLF line ends unless told not to, and the
+      # benchmarks count the bytes of their fixtures.
+      - run: git config --global core.autocrlf false
+      # Both builds are measured by the scripts of the branch the run was started
+      # on, so the way of measuring never differs between them.
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.reference }}
+          path: reference
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      # It drives tern-server for the benchmarks of the whole program.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+      - name: Build both and run their benchmarks by turns
+        run: |
+          ${{ inputs.system == 'Windows' && 'python' || 'python3' }} tools/scripts/benchmark.py \
+            --ab reference candidate --output results
+      # Also after a benchmark failed: the report names it with the reason, and
+      # compares the others.
+      - name: Compare them
+        if: ${{ !cancelled() }}
+        run: |
+          ${{ inputs.system == 'Windows' && 'python' || 'python3' }} tools/scripts/benchmark_report.py \
+            --reference results/*-reference.json --candidate results/*-candidate.json |
+            tee results.md "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmarks-${{ inputs.system }}
+          path: |
+            results/
+            results.md
+          if-no-files-found: error
+
+  # Whether GitHub had a runner for the try. `needs` calls a job that never got
+  # one abandoned, which GitHub's documentation does not name, so the job reads
+  # why from the run itself. It may, since it takes nothing of the two revisions:
+  # the script is the one of the branch the run was started on.
+  why-1:
+    name: Why try 1 was cancelled
+    needs: try-1
+    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-1.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &read-the-run
+      actions: read
+      checks: read
+      contents: read
+    outputs: &again
+      again: ${{ steps.why.outputs.again }}
+    env:
+      TRY: 1
+    steps: &why
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Start it again if GitHub had no runner for it
+        id: why
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SYSTEM: ${{ inputs.system }}
+        run: python3 -I scripts/ci-benchmarks-retry.py
+
+  try-2:
+    name: ${{ inputs.system }}, try 2
+    needs: why-1
+    if: ${{ !cancelled() && needs.why-1.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    defaults: *defaults
+    env: *env
+    steps: *steps
+
+  why-2:
+    name: Why try 2 was cancelled
+    needs: try-2
+    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-2.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    outputs: *again
+    env:
+      TRY: 2
+    steps: *why
+
+  try-3:
+    name: ${{ inputs.system }}, try 3
+    needs: why-2
+    if: ${{ !cancelled() && needs.why-2.outputs.again == 'true' }}
+    runs-on: *image
+    timeout-minutes: *limit
+    defaults: *defaults
+    env: *env
+    steps: *steps
+
+  # It says so when GitHub had no runner for this one either.
+  why-3:
+    name: Why try 3 was cancelled
+    needs: try-3
+    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-3.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *read-the-run
+    env:
+      TRY: 3
+    steps: *why
