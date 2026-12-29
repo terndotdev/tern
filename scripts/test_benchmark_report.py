@@ -265,6 +265,21 @@ class Tables(Report):
         self.assertIn("| 121.00 MB | 121.00 MB | +0 B | +0.0% |", printed)
         self.assertIn("\n\nMemory is the physical footprint of each process.\n", printed)
 
+    def test_a_share_of_frames_can_rise_from_none(self):
+        view = {"width": 939, "height": 547, "scale": 1, "refresh": 1000 / 60}
+        for run in (*self.reference, *self.candidate):
+            workload_of(run).update(unit="share", passes=1, samples=[0, 0])
+            workload_of(run)["view"] = {**view, "refresh_assumed": True}
+        self.assertIn("| 0.00% | 0.00% | +0.00% | - | - | 4 + 4 | within noise |", self.report()[1])
+        for run in self.candidate:
+            workload_of(run)["samples"] = [0.04, 0.05]
+        code, printed = self.report()
+        self.assertEqual(code, 0)
+        self.assertIn("| 0.00% | 4.50% | +4.50% | - | - | 4 + 4 | **more** |", printed)
+        self.assertIn("a conversation 939x547 points large, at 1 pixels to a point.", printed)
+        assumed = "A refresh is at 60 Hz, which is assumed: the display names no rate.\n"
+        self.assertIn(assumed, printed)
+
 
 class Refusals(Report):
     def refused(self, reason):
@@ -327,6 +342,11 @@ class Refusals(Report):
         for run in self.candidate:
             workload_of(run)["measure"] = "RSS"
         self.refused("its measure is PSS in the reference's 1-reference.json and RSS in")
+
+    def test_another_size_of_the_view_is_not_compared(self):
+        for run, width in zip((*self.reference, *self.candidate), (939, 939, 940, 940)):
+            workload_of(run)["view"] = {"width": width}
+        self.refused('its view is {"width": 939} in the reference\'s 1-reference.json and')
 
     def test_other_compiler_flags_are_not_compared(self):
         for run in self.candidate:
