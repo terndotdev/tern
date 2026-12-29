@@ -7,6 +7,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::host::Frame;
+use tern_preview::opening::site_and_rest;
 use tern_protocol::preview_automation::DialogKind;
 
 use super::PreviewPanel;
@@ -50,11 +51,17 @@ impl PreviewPanel {
         }
         let dialog = asked?;
         let t = t(cx);
-        let address = self.session.borrow().address();
-        let site = url::Url::parse(&address)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned))
-            .unwrap_or(address);
+        let site = if self.is_popup() {
+            // Named as its bar names it: an address on its way is not whose
+            // page asks.
+            site_and_rest(self.session.borrow().shown_address()).0
+        } else {
+            let address = self.session.borrow().address();
+            url::Url::parse(&address)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .unwrap_or(address)
+        };
         let theme = cx.theme();
         let radius = theme.radius_lg;
         let session = self.session.clone();

@@ -3,10 +3,9 @@
 //! can hear the page that opened it. They are the tab's: they close with it,
 //! and stay while it is hidden or its page loads again.
 //!
-//! What such a window shows is not tern's to trust, and people type passwords
-//! there. So tern draws its bar itself, above the page and out of its reach,
-//! with the address of the page that shows ([`Session::shown_address`]), and
-//! its title is the site rather than what the page calls itself.
+//! What it shows is not tern's to trust, and people type passwords there. So
+//! tern draws its bar itself, out of the page's reach, with the address that
+//! shows ([`Session::shown_address`]), and its title is the site.
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -30,9 +29,12 @@ const LEAST: (f32, f32) = (360., 320.);
 /// server where to go first, which a slow network holds up.
 const EMPTY: Duration = Duration::from_secs(30);
 
-/// How long after it hides a window is removed. macOS still watches the key
-/// window for the Touch Bar as it goes, and tern aborts when it is gone too
-/// soon (#1062).
+/// The most windows a tab has at once. WebKit lets a page open any number with
+/// one press, which could cover the screen. A sign-in needs one.
+const MOST: usize = 4;
+
+/// How long after it hides a window is removed. macOS watches the key window
+/// for the Touch Bar, and tern aborts when it is gone too soon (#1062).
 #[cfg(target_os = "macos")]
 const RELEASE_DELAY: Duration = Duration::from_millis(100);
 
@@ -52,17 +54,19 @@ pub(super) struct Popup {
     _events: Subscription,
 }
 
-/// What the panel in such a window keeps.
-pub(super) struct Inside {
-    /// Closes a window that stays empty.
-    _empty: Task<()>,
-    _theme: Subscription,
-}
+/// What the panel in such a window keeps: what closes it when it stays empty,
+/// and what follows the theme.
+pub(super) type Inside = (Task<()>, Subscription);
 
 impl PreviewPanel {
     /// The windows the page opened, with the number each has in this tab.
     pub fn popups(&self) -> impl DoubleEndedIterator<Item = (u64, &Entity<PreviewPanel>)> {
         self.popups.iter().map(|popup| (popup.number, &popup.panel))
+    }
+
+    /// The windows of [`Self::popups`].
+    pub fn popup_windows(&self) -> impl Iterator<Item = AnyWindowHandle> {
+        self.popups.iter().map(|popup| popup.window)
     }
 
     pub(super) fn open_popup(
@@ -71,13 +75,20 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One dropped here goes away, and the page finds its window closed.
+        if self.popups.len() >= MOST {
+            self.address_error = Some(t(cx).too_many_windows.into());
+            return;
+        }
         let Some(opened) = asked.take::<Opened>() else {
             return;
         };
         self.last_popup += 1;
         let number = self.last_popup;
-        // A person types in it next. An agent leaves them the keys.
-        let (shows, focus) = (opened.shows, opened.shows && self.idle.users == 0);
+        let shows = opened.shows;
+        // Who pressed types in it next. One who looks at something else, or
+        // whose agent pressed, keeps the keys.
+        let focus = shows && self.idle.selected && !self.agent_presses(cx);
         let opener = cx.weak_entity();
         #[cfg(any(target_os = "macos", windows))]
         let over = window_handle(window).filter(|_| shows);
@@ -90,9 +101,8 @@ impl PreviewPanel {
                 title: Some(BLANK.into()),
                 ..Default::default()
             }),
-            // Linux keeps such a window over the one that has the keys.
-            // Elsewhere `keep_over` does, since a floating one would cover
-            // other apps on macOS and be like any other on Windows.
+            // Linux keeps such a window over the one with the keys. Elsewhere
+            // `keep_over` does: a floating one would cover other apps on macOS.
             kind: if cfg!(target_os = "linux") {
                 WindowKind::Floating
             } else {
@@ -112,7 +122,7 @@ impl PreviewPanel {
             window.on_window_should_close(cx, move |_, cx| {
                 // The page goes first: its web view is drawn in this window.
                 // This only fails once the tab closed.
-                let _ = opener.update(cx, |opener, cx| opener.forget_popup(number, cx));
+                let _ = opener.update(cx, |opener, cx| opener.take_popup(number, cx).is_some());
                 true
             });
             let (host, events) = opened.attach(window, cx);
@@ -120,6 +130,7 @@ impl PreviewPanel {
         });
         let Ok((window, panel)) = made else {
             // The web view went with it, so the page finds its window closed.
+            self.address_error = Some(t(cx).window_failed.into());
             return;
         };
         let events = cx.subscribe(&panel, move |this, _, event, cx| match event {
@@ -174,13 +185,16 @@ impl PreviewPanel {
         });
         #[cfg(target_os = "macos")]
         mac::set_dark(window, cx.theme().is_dark());
-        let inside = Inside {
-            _empty: empty,
-            _theme: theme,
-        };
         #[cfg(target_os = "linux")]
         let raster = host.raster;
-        let mut panel = Self::build(host.web_view, host.page, events, Some(inside), window, cx);
+        let mut panel = Self::build(
+            host.web_view,
+            host.page,
+            events,
+            Some((empty, theme)),
+            window,
+            cx,
+        );
         #[cfg(target_os = "linux")]
         panel.attach_raster(raster, window, cx);
         panel.set_shown(true, cx);
@@ -198,18 +212,10 @@ impl PreviewPanel {
     /// Closes the window `number`, if it is there still. Says whether it was.
     pub fn close_popup(&mut self, number: u64, cx: &mut Context<Self>) -> bool {
         let popup = self.take_popup(number, cx);
-        let was_there = popup.is_some();
-        if let Some(popup) = popup {
-            popup.remove(cx);
-        }
-        was_there
+        popup.map(|popup| popup.remove(cx)).is_some()
     }
 
-    /// Lets go of a window that is closing by itself.
-    fn forget_popup(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.take_popup(number, cx);
-    }
-
+    /// Lets go of the window `number`, which may be closing by itself.
     fn take_popup(&mut self, number: u64, cx: &mut Context<Self>) -> Option<Popup> {
         let at = self
             .popups
@@ -257,7 +263,7 @@ impl PreviewPanel {
             Lucide::Globe
         };
         let theme = cx.theme();
-        look::panel_header(cx)
+        let bar = look::panel_header(cx)
             .relative()
             .gap_2()
             .bg(theme.background)
@@ -291,7 +297,11 @@ impl PreviewPanel {
                             .child(rest),
                     ),
             )
-            .children(chrome::progress(session.navigation(), cx))
+            .children(chrome::progress(session.navigation(), cx));
+        v_flex()
+            .flex_none()
+            .child(bar)
+            .children(self.render_address_error(cx))
             .into_any_element()
     }
 }

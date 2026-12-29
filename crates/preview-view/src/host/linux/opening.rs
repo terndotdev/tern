@@ -3,22 +3,20 @@
 //! share cookies.
 
 use std::rc::Rc;
+use std::time::Instant;
 
+use gpui_kit::{App, Window};
 use gtk::prelude::*;
 use tern_preview::host::HostEvent;
 use tern_preview::opening::{Asked, By, From, NewWindow, Opens};
 use webkit6::{NavigationAction, NavigationType, WebView, prelude::*};
 
-use super::super::Opened;
+use super::super::{Host, Opened, Shows};
 use super::LinuxWebView;
 use super::signals::State;
 
-/// A window whose web view WebKit has, before it said how the window should
-/// look.
-pub(super) struct Opening {
-    view: WebView,
-    opened: Opened,
-}
+/// A window whose web view WebKit has, before it said how it should look.
+pub(super) type Opening = (WebView, Opened);
 
 /// GTK's number for the middle button.
 const MIDDLE: u32 = 2;
@@ -77,14 +75,15 @@ fn window(opener: &Rc<State>, page: &WebView) -> WebView {
     // It loads no file, and its page is told the addresses of those as a tab's.
     let state = State::connect(&view, opener.files.clone(), events, From::Window);
     let made = view.clone();
-    let opened = Opened::new(received, true, move |_, cx| {
-        LinuxWebView::host_opened(made, state, cx)
-    });
-    let opening = Opening {
-        view: view.clone(),
-        opened,
+    let attach = move |_: &mut Window, cx: &mut App| {
+        let (web_view, raster) = LinuxWebView::draw(made, state, Shows::Tab, cx)?;
+        Some(Host {
+            raster: Some(raster),
+            ..Host::over(Box::new(web_view))
+        })
     };
-    opener.opening.replace(Some(opening));
+    let opened = Opened::new(received, true, attach);
+    opener.opening.replace(Some((view.clone(), opened)));
     let opener = Rc::downgrade(opener);
     view.connect_ready_to_show(move |view| {
         let Some(opener) = opener.upgrade() else {
@@ -93,8 +92,8 @@ fn window(opener: &Rc<State>, page: &WebView) -> WebView {
         let ready = opener
             .opening
             .borrow_mut()
-            .take_if(|opening| opening.view == *view);
-        if let Some(Opening { opened, .. }) = ready {
+            .take_if(|(opening, _)| opening == view);
+        if let Some((_, opened)) = ready {
             let asked = view
                 .window_properties()
                 .map(|properties| properties.geometry());
@@ -122,9 +121,9 @@ impl State {
                 self.from
             },
             by: asked_by(action),
-            // WebKit asks for none that nobody pressed for, since the settings
-            // say that scripts may not open windows by themselves.
-            pressed: true,
+            // WebKit asks for none by itself, since the settings say that
+            // scripts may not open windows.
+            pressed: self.presses.pressed(Instant::now()),
             decision: self.decision(uri, true),
         }
         .opens()
@@ -134,7 +133,7 @@ impl State {
     /// the middle button, and it opened. WebKit follows such a link in place
     /// unless it is told not to.
     pub(super) fn opens_a_tab(&self, uri: &str, action: &mut NavigationAction) -> bool {
-        if !matches!(asked_by(action), By::Link { .. }) || !clicked_apart(action) {
+        if !matches!(asked_by(action), By::Link { apart: true, .. }) {
             return false;
         }
         let Opens::Tab { background } = self.opens(uri, action) else {
@@ -151,7 +150,7 @@ fn asked_by(action: &mut NavigationAction) -> By {
     match action.navigation_type() {
         NavigationType::FormSubmitted | NavigationType::FormResubmitted => By::Form,
         NavigationType::LinkClicked => {
-            let keys = keys(action);
+            let keys = gtk::gdk::ModifierType::from_bits_truncate(action.modifiers());
             By::link(
                 keys.contains(gtk::gdk::ModifierType::CONTROL_MASK),
                 action.mouse_button() == MIDDLE,
@@ -160,13 +159,4 @@ fn asked_by(action: &mut NavigationAction) -> By {
         }
         _ => By::Script,
     }
-}
-
-/// Whether a link was clicked in a way that asks for a tab whatever its target.
-fn clicked_apart(action: &mut NavigationAction) -> bool {
-    keys(action).contains(gtk::gdk::ModifierType::CONTROL_MASK) || action.mouse_button() == MIDDLE
-}
-
-fn keys(action: &mut NavigationAction) -> gtk::gdk::ModifierType {
-    gtk::gdk::ModifierType::from_bits_truncate(action.modifiers())
 }

@@ -75,6 +75,10 @@ pub struct Text {
     pub dismiss: &'static str,
     /// The system's panel for the files a page asks for did not open.
     pub files_failed: &'static str,
+    /// A window or a tab the page asked for did not open.
+    pub window_failed: &'static str,
+    /// The tab has as many windows of its page as it may.
+    pub too_many_windows: &'static str,
     pub unavailable: &'static str,
     pub unavailable_hint: &'static str,
     pub webview2_missing: &'static str,
@@ -211,6 +215,8 @@ static EN: Text = Text {
         "The file picker couldn’t open. Try again.",
         "The file picker couldn’t open. Check that xdg-desktop-portal is installed and running.",
     ),
+    window_failed: "The window or tab this page asked for couldn’t open. Try again.",
+    too_many_windows: "This page has too many windows open. Close one and try again.",
     unavailable: "Preview isn’t available here yet",
     unavailable_hint: "This platform has no web view tern can show in the panel.",
     webview2_missing: "Install Microsoft Edge WebView2 Runtime and restart tern to use the preview.",
@@ -294,6 +300,8 @@ static KO: Text = Text {
         "파일 선택 창을 열지 못했어요. 다시 시도하세요.",
         "파일 선택 창을 열지 못했어요. xdg-desktop-portal이 설치되어 실행 중인지 확인하세요.",
     ),
+    window_failed: "이 페이지가 요청한 창이나 탭을 열지 못했어요. 다시 시도하세요.",
+    too_many_windows: "이 페이지가 연 창이 너무 많아요. 창을 닫고 다시 시도하세요.",
     unavailable: "여기서는 아직 미리보기를 쓸 수 없어요",
     unavailable_hint: "이 플랫폼에는 패널에 띄울 수 있는 웹 뷰가 없어요.",
     webview2_missing: "미리보기를 사용하려면 Microsoft Edge WebView2 런타임을 설치하고 tern을 다시 시작하세요.",

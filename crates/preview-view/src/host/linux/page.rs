@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
 use gtk::prelude::*;
 use tern_preview::host::{Detail, Frame, HostEvents, PICTURE, Still};
+use tern_preview::opening::Presses;
 use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -39,13 +40,21 @@ pub(super) struct Surface {
     window_visible: Cell<bool>,
     focused: Cell<bool>,
     pub pressed_button: Cell<Option<MouseButton>>,
+    /// Hears of every button and key.
+    pub presses: Rc<Presses>,
     /// Where the wheel goes, when the page shares it, and what hears of the
     /// wheel the page leaves.
     pub wheel: RefCell<Option<(SharedWheel, HostEvents)>>,
 }
 
 impl Surface {
-    pub fn new(view: webkit6::WebView, display: Display, damage: Sender<()>, shows: Shows) -> Self {
+    pub fn new(
+        view: webkit6::WebView,
+        display: Display,
+        damage: Sender<()>,
+        shows: Shows,
+        presses: Rc<Presses>,
+    ) -> Self {
         let overlay = gtk::Overlay::builder().child(&view).build();
         let options = Options::new(&overlay, &view);
         let window = gtk::Window::builder()
@@ -80,6 +89,7 @@ impl Surface {
             window_visible: Cell::default(),
             focused: Cell::default(),
             pressed_button: Cell::default(),
+            presses,
             wheel: RefCell::default(),
         }
     }

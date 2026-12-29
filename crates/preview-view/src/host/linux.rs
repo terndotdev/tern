@@ -14,7 +14,7 @@ mod signals;
 mod storage;
 mod zoom;
 
-use super::{Host, Shows};
+use super::Shows;
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -140,7 +140,8 @@ impl LinuxWebView {
         let pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
-        let surface = Rc::new(page::Surface::new(view, display, damage, shows));
+        let presses = state.presses.clone();
+        let surface = Rc::new(page::Surface::new(view, display, damage, shows, presses));
         if shows == Shows::Tab {
             menu::Menu::connect(&surface, state.clone());
         } else {
@@ -157,20 +158,6 @@ impl LinuxWebView {
             },
             page,
         ))
-    }
-
-    /// The web view a page opened (`opening`), drawn for its window.
-    fn host_opened(
-        view: webkit6::WebView,
-        state: Rc<signals::State>,
-        cx: &mut App,
-    ) -> Option<Host> {
-        let (web_view, raster) = Self::draw(view, state, Shows::Tab, cx)?;
-        Some(Host {
-            web_view: Box::new(web_view),
-            page: None,
-            raster: Some(raster),
-        })
     }
 }
 
@@ -275,18 +262,22 @@ impl WebView for LinuxWebView {
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
-        let world = match world {
-            // WebKit takes every script of the app's for a press.
-            World::Tern | World::Press => Some(TERN_WORLD),
+        let frame_world = match world {
+            World::Tern | World::Touch | World::Press => Some(TERN_WORLD),
             World::Page => None,
         };
+        let presses = self.state.presses.clone();
+        let counts = presses.starts(world, Instant::now());
         self.surface.view.call_async_javascript_function(
             script,
             None,
-            world,
+            frame_world,
             None,
             gtk::gio::Cancellable::NONE,
             move |value| {
+                if counts {
+                    presses.ended(Instant::now());
+                }
                 let _ = answer.send(match value {
                     Ok(value) if value.is_string() => Ok(value.to_string()),
                     Ok(_) => Err("The page answered nothing.".to_owned()),

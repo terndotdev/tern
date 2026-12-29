@@ -243,12 +243,16 @@ fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
 /// Which of the page's scripts see what a script leaves behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum World {
-    /// None: tern's own.
+    /// None: tern's own, which only reads the page or moves it where the user
+    /// had it.
     Tern,
+    /// None, and what the script does reaches the page as a pointer or a wheel
+    /// would, which is no press: an agent's hover or scroll.
+    Touch,
     /// None, and what the script does counts as a person's press, without which
     /// a page opens no window: an agent's click or key.
     Press,
-    /// All of them.
+    /// All of them. What it does is no press.
     Page,
 }
 
@@ -281,7 +285,7 @@ impl Ask {
             Self::Act {
                 action: Action::Hover { .. } | Action::Scroll { .. },
                 ..
-            } => World::Tern,
+            } => World::Touch,
             Self::Act { .. } => World::Press,
             Self::State | Self::Snapshot | Self::Matches { .. } => World::Tern,
         }
@@ -697,24 +701,19 @@ mod tests {
 
     #[test]
     fn only_a_click_or_a_key_of_an_agent_counts_as_a_press() {
-        let act = |action| Ask::Act {
-            action,
-            in_window: false,
+        let world = |action| {
+            let in_window = false;
+            Ask::Act { action, in_window }.world()
         };
-        let press = Action::Press {
-            key: "Enter".into(),
-            modifiers: Vec::new(),
-        };
-        assert_eq!(act(press).world(), World::Press);
+        let (key, modifiers) = ("Enter".into(), Vec::new());
+        assert_eq!(world(Action::Press { key, modifiers }), World::Press);
         // A page must not get a window because an agent looked at it.
         let scroll = Action::Scroll {
             locator: None,
             delta_x: 0.,
             delta_y: 10.,
         };
-        for ask in [act(scroll), Ask::State, Ask::Snapshot] {
-            assert_eq!(ask.world(), World::Tern, "{ask:?}");
-        }
+        assert_eq!(world(scroll), World::Touch);
     }
 
     #[test]

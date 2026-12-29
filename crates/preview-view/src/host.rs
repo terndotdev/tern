@@ -184,7 +184,7 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
     let web_view: Box<dyn WebView> = {
         use windows::{OpenError, WindowsWebView};
 
-        let event = match WindowsWebView::open(window, cx, events.clone(), shows) {
+        let event = match WindowsWebView::open(window, cx, events.clone(), shows, None) {
             Ok(mut view) => {
                 return Host {
                     raster: view.raster.take(),

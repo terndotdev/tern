@@ -8,7 +8,7 @@ use gtk::prelude::*;
 use tern_preview::failure::Failure;
 use tern_preview::host::{FileRequest, HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide, decide_staying};
-use tern_preview::opening::From;
+use tern_preview::opening::{From, Presses};
 use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
     FileChooserRequest, LoadEvent, NavigationPolicyDecision, NetworkError, PolicyDecision,
@@ -28,6 +28,8 @@ pub(super) struct State {
     pub stays: Cell<bool>,
     /// Whether it is a tab's page or that of a window a page opened.
     pub from: From,
+    /// Whether what the page asks for follows a press.
+    pub presses: Rc<Presses>,
     /// The window the page opened last, until WebKit says how it should look.
     pub opening: RefCell<Option<Opening>>,
     navigation: RefCell<Navigation>,
@@ -52,6 +54,7 @@ impl State {
             find_ticket: Cell::default(),
             stays: Cell::default(),
             from,
+            presses: Rc::default(),
             opening: RefCell::default(),
             navigation: RefCell::default(),
             dialog: RefCell::default(),

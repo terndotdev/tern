@@ -278,6 +278,9 @@ pub(super) fn point(surface: &Rc<Surface>, pointer: Pointer) {
             Some((left, ButtonState::Released))
         }
     };
+    if button.is_some() {
+        surface.presses.press();
+    }
     let zoom = surface.view.zoom_level();
     let keys = pointer.keys;
     surface.display.send(Command::Pointer {
@@ -307,6 +310,9 @@ fn pointer(
     button: Option<(u32, ButtonState)>,
     scroll: Option<Scroll>,
 ) {
+    if button.is_some() {
+        surface.presses.press();
+    }
     surface.display.send(Command::Pointer {
         point: location(&surface.view, bounds, position),
         inside,
@@ -336,6 +342,7 @@ fn cut_key(key: &Keystroke) -> bool {
 }
 
 fn key(surface: &Surface, keystroke: &Keystroke, state: KeyState) {
+    surface.presses.press();
     if surface.clipboard.is_some() && cut_key(keystroke) {
         return;
     }

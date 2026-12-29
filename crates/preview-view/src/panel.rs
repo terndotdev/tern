@@ -162,8 +162,8 @@ pub struct PreviewPanel {
     focus: FocusHandle,
     address: Entity<InputState>,
     address_focused: bool,
-    /// Why what was typed opened nothing, or the system's panel for the files
-    /// the page asked for did not open.
+    /// Why what was typed or the page asked for did not open: an address, a
+    /// window, a tab, or the system's panel for files.
     address_error: Option<String>,
     find_input: Entity<InputState>,
     /// The page's dialog as last drawn, and what a prompt of it is answered.
@@ -203,6 +203,8 @@ pub struct PreviewPanel {
     locale: Locale,
     events: Option<Task<()>>,
     idle: idle::Idle,
+    /// When an agent last pressed something on the page.
+    agent_pressed: Option<std::time::Instant>,
     /// The windows its page opened, and the number the last of them took.
     popups: Vec<popup::Popup>,
     last_popup: u64,
@@ -316,6 +318,7 @@ impl PreviewPanel {
             locale,
             events: None,
             idle: idle::Idle::default(),
+            agent_pressed: None,
             popups: Vec::new(),
             last_popup: 0,
             inside,
@@ -544,6 +547,10 @@ impl PreviewPanel {
         }
         if event == HostEvent::Committed {
             self.watch_edits();
+            // It was about the page before, unless it is about what is typed.
+            if !self.address_focused {
+                self.address_error = None;
+            }
         }
         match &event {
             HostEvent::Files(request) => self.pick_files(request, cx),
@@ -551,9 +558,10 @@ impl PreviewPanel {
             HostEvent::NewTab { url, background } => {
                 let target = self.session.borrow().linked(url);
                 if let Some(target) = target {
-                    // An agent that presses a link leaves the user where they are.
-                    let background = *background || self.idle.users > 0;
+                    let background = *background || self.agent_presses(cx);
                     cx.emit(PreviewPanelEvent::NewTab { target, background });
+                } else {
+                    self.address_error = Some(t(cx).window_failed.into());
                 }
             }
             // No page may close the tab a person opened.

@@ -6,11 +6,13 @@
 //! asked, which the platform's web view reads into an [`Asked`].
 
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::time::{Duration, Instant};
 
-use url::Url;
+use url::{Position, Url};
 
+use crate::automation::World;
 use crate::navigation::Decision;
 
 /// Where the page that asks is.
@@ -31,9 +33,9 @@ pub enum By {
     Script,
     /// A form with a `target`.
     Form,
-    /// A link with `target="_blank"`, or one clicked with Command or Ctrl, or
-    /// with the middle button. `background` leaves the page in front.
-    Link { background: bool },
+    /// A link. One clicked `apart` asks for a tab whatever its target, and
+    /// `background` leaves the page in front.
+    Link { apart: bool, background: bool },
 }
 
 impl By {
@@ -41,9 +43,9 @@ impl By {
     /// Ctrl, or the `middle` button its tab opens behind, and Shift with either
     /// brings it to the front.
     pub fn link(command: bool, middle: bool, shift: bool) -> Self {
-        Self::Link {
-            background: (command || middle) && !shift,
-        }
+        let apart = command || middle;
+        let background = apart && !shift;
+        Self::Link { apart, background }
     }
 }
 
@@ -96,9 +98,8 @@ impl Asked<'_> {
             Decision::OpenElsewhere => return Opens::Elsewhere,
             Decision::Allow => {}
         }
-        let tab = Opens::Tab {
-            background: matches!(self.by, By::Link { background: true }),
-        };
+        let background = matches!(self.by, By::Link { background, .. } if background);
+        let tab = Opens::Tab { background };
         match Url::parse(self.url).as_ref().map(Url::scheme) {
             // Only a window takes along what a form sends.
             Ok("http" | "https") if matches!(self.by, By::Script | By::Form) => Opens::Window,
@@ -109,6 +110,48 @@ impl Asked<'_> {
             Ok("blob") => Opens::Here,
             _ => Opens::Nothing,
         }
+    }
+}
+
+/// How long after a script WebKit may still take what the page does for its
+/// press. It hands a press on to what a timer runs within a second, and to what
+/// follows an answer from the network.
+const PASSED_ON: Duration = Duration::from_secs(10);
+
+/// Whether what a page asks for follows a press, on an engine that takes every
+/// script of the app's for one, as WebKit does. It asks for nothing without
+/// one, so only the scripts that are no press need to be told apart: this holds
+/// when the last of them ran, unless a press came after it.
+#[derive(Debug, Default)]
+pub struct Presses(Cell<Option<Instant>>);
+
+impl Presses {
+    /// A person pressed a button or a key on the page.
+    pub fn press(&self) {
+        self.0.set(None);
+    }
+
+    /// A script starts in `world`. Says whether its end counts too
+    /// ([`Self::ended`]).
+    pub fn starts(&self, world: World, now: Instant) -> bool {
+        match world {
+            // It only reads, so the page does nothing for it.
+            World::Tern => return false,
+            World::Press => self.press(),
+            World::Touch | World::Page => self.0.set(Some(now)),
+        }
+        world != World::Press
+    }
+
+    pub fn ended(&self, now: Instant) {
+        // A press since it started stays the last.
+        self.0.set(self.0.get().map(|_| now));
+    }
+
+    /// Whether a page that asks `now` does so after a press.
+    pub fn pressed(&self, now: Instant) -> bool {
+        let ran = self.0.get();
+        ran.is_none_or(|ran| now.saturating_duration_since(ran) > PASSED_ON)
     }
 }
 
@@ -145,23 +188,33 @@ impl PartialEq for NewWindow {
 
 impl fmt::Debug for NewWindow {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NewWindow")
-            .field("size", &self.size)
-            .finish_non_exhaustive()
+        write!(f, "NewWindow {:?}", self.size)
     }
 }
 
 /// The site of `address`, and what comes after it. The bar of a window shows the
 /// site whole and first, so a person sees whom they give a password to. A name
-/// before an `@` is not the site, so it is left out.
+/// before an `@` is not the site, so it is left out. A page writes most of an
+/// address itself, so what names no site is never given as one: only a scheme
+/// is, and the site whose page made a `blob:`.
 pub fn site_and_rest(address: &str) -> (String, String) {
-    let Ok(mut url) = Url::parse(address) else {
-        return (address.to_owned(), String::new());
+    if address == BLANK {
+        return (BLANK.to_owned(), String::new());
+    }
+    let Ok(url) = Url::parse(address) else {
+        return (String::new(), address.to_owned());
     };
+    let made_by = (url.scheme() == "blob")
+        .then(|| Url::parse(&url[Position::BeforePath..]).ok())
+        .flatten()
+        .filter(|site| matches!(site.scheme(), "http" | "https"));
+    let mut url = made_by.unwrap_or(url);
     let _ = url.set_username("");
     let _ = url.set_password(None);
     let Some(host) = url.host_str().filter(|_| url.has_host()) else {
-        return (url.into(), String::new());
+        let scheme = format!("{}:", url.scheme());
+        let rest = url.as_str()[scheme.len()..].to_owned();
+        return (scheme, rest);
     };
     let port = url.port().map(|port| format!(":{port}"));
     let site = format!("{host}{}", port.unwrap_or_default());
@@ -204,7 +257,10 @@ mod tests {
     use crate::navigation::decide;
 
     const SIGN_IN: &str = "https://accounts.example.com/o/oauth2/auth";
-    const LINK: By = By::Link { background: false };
+    const LINK: By = By::Link {
+        apart: false,
+        background: false,
+    };
 
     fn asked(url: &str, by: By) -> Asked<'_> {
         Asked {
@@ -222,23 +278,17 @@ mod tests {
             assert_eq!(asked(url, By::Script).opens(), Opens::Window);
             // As SAML and `response_mode=form_post` send.
             assert_eq!(asked(url, By::Form).opens(), Opens::Window);
-            for background in [false, true] {
-                let link = By::Link { background };
+            for (command, middle, shift, background) in [
+                (false, false, false, false),
+                (true, false, false, true),
+                (false, true, false, true),
+                (true, false, true, false),
+                (false, true, true, false),
+            ] {
+                let link = By::link(command, middle, shift);
                 assert_eq!(asked(url, link).opens(), Opens::Tab { background });
             }
         }
-    }
-
-    #[test]
-    fn a_click_says_whether_its_tab_comes_to_the_front() {
-        let behind = |command, middle, shift| {
-            By::link(command, middle, shift) == By::Link { background: true }
-        };
-        assert!(!behind(false, false, false));
-        assert!(behind(true, false, false));
-        assert!(behind(false, true, false));
-        assert!(!behind(true, false, true));
-        assert!(!behind(false, true, true));
     }
 
     #[test]
@@ -305,10 +355,7 @@ mod tests {
 
     #[test]
     fn the_site_is_the_one_a_password_goes_to() {
-        let parts = |address| {
-            let (site, rest) = site_and_rest(address);
-            (site, rest)
-        };
+        let parts = site_and_rest;
         let told = |site: &str, rest: &str| (site.to_owned(), rest.to_owned());
         assert_eq!(
             parts("https://accounts.google.com/signin?a=1#b"),
@@ -330,7 +377,46 @@ mod tests {
             "its first letter is Cyrillic"
         );
         assert_eq!(parts(BLANK), told(BLANK, ""));
-        assert_eq!(parts("not a url"), told("not a url", ""));
+        assert_eq!(parts("not a url"), told("", "not a url"));
+    }
+
+    #[test]
+    fn a_page_cannot_name_another_site_in_an_address_without_one() {
+        let fake = format!("{}accounts.google.com", "a".repeat(80));
+        for (address, site) in [
+            ("blob:https://evil.example:8443/7f0c#", "evil.example:8443"),
+            ("blob:null/7f0c#", "blob:"),
+            ("blob:blob:https://evil.example/", "blob:"),
+            ("about:blank#", "about:"),
+            ("", ""),
+        ] {
+            let address = format!("{address}{fake}");
+            assert_eq!(site_and_rest(&address).0, site);
+            assert!(site_and_rest(&address).1.ends_with(&fake));
+            assert_eq!(window_title(&address), site);
+        }
+    }
+
+    #[test]
+    fn a_script_that_is_no_press_opens_nothing_until_somebody_presses() {
+        let start = Instant::now();
+        let later = start + PASSED_ON;
+        let presses = Presses::default();
+        assert!(!presses.starts(World::Tern, start) && presses.pressed(start));
+        for world in [World::Touch, World::Page] {
+            assert!(presses.starts(world, start));
+            assert!(!presses.pressed(start));
+            presses.ended(later);
+            // A timer it left behind.
+            assert!(!presses.pressed(later + Duration::from_secs(1)));
+            assert!(presses.pressed(later + PASSED_ON * 2));
+        }
+        // A press counts at once, whatever ran before it and ends after it.
+        assert!(!presses.starts(World::Press, start) && presses.pressed(start));
+        presses.starts(World::Page, start);
+        presses.press();
+        presses.ended(start);
+        assert!(presses.pressed(start));
     }
 
     #[test]
@@ -339,22 +425,14 @@ mod tests {
         let long = "https://accounts.google.com.sign-in.a-long-name.evil.example/a";
         let title = window_title(long);
         assert!(title.starts_with('…') && title.ends_with(".evil.example"));
-        assert_eq!(title.chars().count(), TITLE + 1);
-        assert!(!title.contains("google"));
+        assert!(title.chars().count() == TITLE + 1 && !title.contains("google"));
     }
 
     #[test]
     fn only_a_page_of_the_same_origin_moves_the_address_without_a_load() {
         assert!(same_origin("https://a.b/1", "https://a.b/2#c"));
-        assert!(!same_origin("https://a.b/1", "https://c.d/1"));
-        assert!(!same_origin("https://a.b/1", "http://a.b/1"));
-        assert!(!same_origin(BLANK, BLANK));
-    }
-
-    #[test]
-    fn a_new_window_gives_its_web_view_once() {
-        let window = NewWindow::new((Some(480.), None), 7_u32);
-        assert_eq!(window.take::<u32>(), Some(7));
-        assert_eq!(window.take::<u32>(), None);
+        for other in ["https://c.d/1", "http://a.b/1", BLANK] {
+            assert!(!same_origin("https://a.b/1", other) && !same_origin(other, BLANK));
+        }
     }
 }

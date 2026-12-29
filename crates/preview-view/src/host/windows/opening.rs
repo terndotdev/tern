@@ -1,7 +1,6 @@
 //! The windows and tabs a page asks for. WebView2 waits while tern makes the web
-//! view of a window, and takes it once it is there. It is made from the page's
-//! own environment, which ties the two together: they hear each other and share
-//! cookies.
+//! view of a window from the page's own environment, which ties the two together:
+//! they hear each other and share cookies.
 //!
 //! wry hears the same event and does not hand on who asked, so tern hears it
 //! too. wry answers that nothing opens, and what tern answers comes after.
@@ -30,7 +29,7 @@ use super::{State, WindowsWebView};
 
 /// A page that waits for the web view of its window. When this goes away
 /// before it has one, the page hears that no window opened.
-pub(super) struct Waiting {
+pub(in crate::host) struct Waiting {
     args: ICoreWebView2NewWindowRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
     pub(super) environment: ICoreWebView2Environment,
@@ -126,7 +125,7 @@ fn open(
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
             let opened = Opened::new(received, true, move |window, cx| {
                 let view =
-                    WindowsWebView::open_for(window, cx, events, Shows::Tab, Some(waiting)).ok()?;
+                    WindowsWebView::open(window, cx, events, Shows::Tab, Some(waiting)).ok()?;
                 Some(Host::over(Box::new(view)))
             });
             let window = NewWindow::new(size(&features), opened);
@@ -134,8 +133,7 @@ fn open(
         }
         Opens::Here => {
             let uri = CoTaskMemPWSTR::from(uri.as_str());
-            // SAFETY: a call on the page's own thread with a string that lives
-            // through it.
+            // SAFETY: a call on the page's own thread, which the string outlives.
             unsafe { page.Navigate(*uri.as_ref().as_pcwstr())? };
         }
         Opens::Tab { background } => state.send(HostEvent::NewTab {

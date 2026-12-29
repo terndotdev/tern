@@ -45,14 +45,14 @@ mod mac {
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+    use tern_preview::automation::World;
     use tern_preview::host::{Does, FileRequest, HostEvent, Keys, Pointer, WebView as _};
-    use tern_preview::opening::NewWindow;
     use tern_preview_view::host::{MacWebView, Shows, page_delegate, page_view};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     type Test = (&'static str, fn() -> Result<(), &'static str>);
 
-    pub const TESTS: [Test; 5] = [
+    pub const TESTS: [Test; 6] = [
         (
             "page_under_an_opaque_title_bar_moves_with_its_frame",
             page_under_an_opaque_title_bar_moves_with_its_frame,
@@ -66,8 +66,12 @@ mod mac {
             a_page_gets_the_files_that_were_picked_and_can_ask_again,
         ),
         (
-            "a_pressed_window_hears_its_page_and_an_unasked_one_never_opens",
-            a_pressed_window_hears_its_page_and_an_unasked_one_never_opens,
+            "a_window_hears_the_page_that_opened_it",
+            a_window_hears_the_page_that_opened_it,
+        ),
+        (
+            "a_script_opens_nothing_until_somebody_presses",
+            a_script_opens_nothing_until_somebody_presses,
         ),
         (
             "a_link_opens_a_tab_where_the_click_says",
@@ -279,6 +283,7 @@ mod mac {
         drop(left);
         Ok(())
     }
+
     /// A tab's web view in a window that never shows, on `page`, which says
     /// `ready` as its title once it can be pressed.
     fn tab(
@@ -310,50 +315,79 @@ mod mac {
         unsafe { page.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
     }
 
-    fn opened(events: &mut UnboundedReceiver<HostEvent>) -> Result<Rc<NewWindow>, &'static str> {
-        wait_for("no window opened", || match events.try_recv() {
-            Ok(HostEvent::Opened(window)) => Some(window),
-            _ => None,
-        })
+    /// Clicks in the middle of the page, as a person does.
+    fn click(tab: &mut MacWebView, keys: Keys) {
+        for does in [Does::Press, Does::Release] {
+            tab.point(Pointer {
+                does,
+                at: (400., 300.),
+                clicks: 1,
+                keys,
+            });
+        }
     }
 
-    fn a_pressed_window_hears_its_page_and_an_unasked_one_never_opens() -> Result<(), &'static str>
-    {
+    fn a_window_hears_the_page_that_opened_it() -> Result<(), &'static str> {
         let (tab, _window, mut events) = tab(r#"<title>ready</title>
             <script>
-            const ask = (name) => { window[name] = open("", name, "popup,width=480,height=600"); };
-            const later = () => setTimeout(() => {
-              ask("late");
-              document.title = String(late);
-            }, 1500);
+            let signIn;
+            const ask = () => { signIn = open("", "", "popup,width=480,height=600"); };
             </script>"#)?;
         run(
             tab.page_view(),
-            "ask('signIn'); document.title = String(signIn.opener === window)",
+            "ask(); document.title = String(signIn.opener === window)",
         );
         says(tab.page_view(), "true")?;
-        let asked = opened(&mut events)?;
+        let asked = wait_for("no window opened", || match events.try_recv() {
+            Ok(HostEvent::Opened(window)) => Some(window),
+            _ => None,
+        })?;
         assert_eq!(asked.size, (Some(480.), Some(600.)));
 
-        // The page still hears a window that tern did not put up yet, and finds
-        // it closed when tern lets it go.
+        // The page finds it closed when tern lets it go.
         run(tab.page_view(), "document.title = String(signIn.closed)");
         says(tab.page_view(), "false")?;
         drop(asked);
         let closed = "const wait = () => signIn.closed ? document.title = 'gone' : setTimeout(wait, 20); wait()";
         run(tab.page_view(), closed);
         says(tab.page_view(), "gone")?;
-
-        // The press is long over when this one asks.
-        run(tab.page_view(), "later()");
-        says(tab.page_view(), "null")?;
-        while let Ok(event) = events.try_recv() {
-            assert!(
-                !matches!(event, HostEvent::Opened(_)),
-                "a window opened unasked"
-            );
-        }
         Ok(())
+    }
+
+    fn a_script_opens_nothing_until_somebody_presses() -> Result<(), &'static str> {
+        // Its title counts the windows it asked for, with what became of each.
+        let (mut tab, _window, _events) = tab(r#"<title>ready</title>
+            <style>button { position: fixed; inset: 0 }</style><button>open</button>
+            <script>
+            let asked = 0;
+            document.querySelector("button").onclick = () => {
+              asked += 1;
+              document.title = asked + (open("", "", "popup") ? " opened" : " nothing");
+            };
+            </script>"#)?;
+        const CLICK: &str = "document.querySelector('button').click()";
+        fn evaluate(tab: &mut MacWebView, script: &str, world: World) {
+            let (answer, _) = tokio::sync::oneshot::channel();
+            tab.evaluate(&format!("{script}; return ''"), world, answer);
+        }
+        // An agent's hover and its own script. WebKit takes both for presses,
+        // and what a timer does after them too.
+        let later = format!("setTimeout(() => {CLICK}, 300)");
+        evaluate(&mut tab, CLICK, World::Touch);
+        says(tab.page_view(), "1 nothing")?;
+        evaluate(&mut tab, &later, World::Page);
+        says(tab.page_view(), "2 nothing")?;
+
+        click(&mut tab, Keys::default());
+        says(tab.page_view(), "3 opened")?;
+        evaluate(&mut tab, CLICK, World::Page);
+        says(tab.page_view(), "4 nothing")?;
+        evaluate(&mut tab, CLICK, World::Press);
+        says(tab.page_view(), "5 opened")?;
+        // This press is long over when the page asks.
+        let late = format!("setTimeout(() => {CLICK}, 1500)");
+        evaluate(&mut tab, &late, World::Press);
+        says(tab.page_view(), "6 nothing")
     }
 
     fn a_link_opens_a_tab_where_the_click_says() -> Result<(), &'static str> {
@@ -378,14 +412,7 @@ mod mac {
                 <a href="{LINK}" target="{target}">link</a>"#
             );
             let (mut tab, _window, mut events) = tab(&page)?;
-            for does in [Does::Press, Does::Release] {
-                tab.point(Pointer {
-                    does,
-                    at: (400., 300.),
-                    clicks: 1,
-                    keys,
-                });
-            }
+            click(&mut tab, keys);
             let link = wait_for("no tab opened", || match events.try_recv() {
                 Ok(HostEvent::NewTab { url, background }) => Some((url, background)),
                 _ => None,

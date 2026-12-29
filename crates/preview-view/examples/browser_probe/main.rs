@@ -144,10 +144,11 @@ struct Probe {
 impl Probe {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tab = Some(Tab::open(&options, window, cx));
+        let opened = Vec::new();
         Self {
             options,
             tab,
-            opened: Vec::new(),
+            opened,
         }
     }
 

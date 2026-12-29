@@ -28,6 +28,21 @@ pub(super) fn progress(navigation: &Navigation, cx: &App) -> Option<Div> {
 }
 
 impl PreviewPanel {
+    /// Why something did not open, in a row under the bar.
+    pub(super) fn render_address_error(&self, cx: &App) -> Option<Div> {
+        let theme = cx.theme();
+        self.address_error.clone().map(|error| {
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(error)
+        })
+    }
+
     pub(super) fn render_chrome(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
@@ -87,17 +102,8 @@ impl PreviewPanel {
                 .tooltip(t.open_in_browser)
         });
         let progress = progress(&navigation, cx);
+        let error = self.render_address_error(cx);
         let theme = cx.theme();
-        let error = self.address_error.clone().map(|error| {
-            div()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(theme.danger)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(error)
-        });
         v_flex()
             .flex_none()
             .child(

@@ -175,17 +175,8 @@ impl State {
 }
 
 impl WindowsWebView {
-    pub(super) fn open(
-        window: &mut Window,
-        cx: &mut App,
-        events: HostEvents,
-        shows: super::Shows,
-    ) -> Result<Self, OpenError> {
-        Self::open_for(window, cx, events, shows, None)
-    }
-
     /// `waiting` is the page that opened this window, if it is one.
-    fn open_for(
+    pub(super) fn open(
         window: &mut Window,
         cx: &mut App,
         events: HostEvents,

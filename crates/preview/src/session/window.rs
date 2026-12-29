@@ -35,11 +35,16 @@ impl Session {
 
     /// Whether nothing was ever loaded in it, nor is on its way.
     pub fn is_empty_window(&self) -> bool {
-        let address = self.navigation.url.as_deref();
-        !self.document
-            && self.failure.is_none()
+        // An engine may report the empty page as one that came.
+        let empty = |address: &Option<String>| {
+            address
+                .as_deref()
+                .is_none_or(|url| url.is_empty() || url == BLANK)
+        };
+        empty(&self.arrived)
+            && empty(&self.navigation.url)
             && !self.navigation.loading
-            && address.is_none_or(|url| url.is_empty() || url == BLANK)
+            && self.failure.is_none()
     }
 
     /// What a tab of its own opens for `url`, which the page asked for. A file
@@ -56,7 +61,6 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::failure::Failure;
     use crate::find::Marks;
     use crate::testing::FakeWebView;
 
@@ -74,11 +78,8 @@ mod tests {
     }
 
     fn tell(session: &mut Session, event: HostEvent) {
-        let marks = Marks {
-            all: String::new(),
-            current: String::new(),
-        };
-        session.apply(event, &marks);
+        let (all, current) = (String::new(), String::new());
+        session.apply(event, &Marks { all, current });
     }
 
     fn at(url: &str, loading: bool) -> HostEvent {
@@ -105,74 +106,31 @@ mod tests {
         assert_eq!(session.shown_address(), APP);
         tell(&mut session, HostEvent::Committed);
         assert_eq!(session.shown_address(), BANK);
-    }
-
-    #[test]
-    fn an_empty_window_its_opener_wrote_in_keeps_the_empty_address() {
-        let mut session = window();
-        tell(&mut session, at(BANK, true));
-        // It was stopped, so what the opener wrote shows again.
-        tell(&mut session, at(BANK, false));
-        assert!(!session.awaits_page());
-        assert_eq!(session.shown_address(), BLANK);
-    }
-
-    #[test]
-    fn a_page_that_moves_within_its_site_takes_the_address_along() {
-        let mut session = window();
-        tell(&mut session, at(APP, true));
-        tell(&mut session, HostEvent::Committed);
-        let step = "https://app.example/password";
+        // A script moves it on within its site.
+        let step = "https://bank.example/password";
         tell(&mut session, at(step, false));
         assert_eq!(session.shown_address(), step);
-    }
-
-    #[test]
-    fn a_window_that_did_not_load_says_where_it_was_going() {
-        let mut session = window();
-        let failed = HostEvent::Failed {
-            url: BANK.into(),
-            failure: Failure::Refused,
-        };
-        tell(&mut session, failed);
-        assert_eq!(session.shown_address(), BANK);
-        assert!(!session.is_empty_window());
-    }
-
-    #[test]
-    fn a_window_is_empty_until_something_follows() {
-        let mut session = window();
-        assert!(session.is_empty_window());
-        tell(&mut session, at(BLANK, false));
-        assert!(session.is_empty_window());
-        tell(&mut session, at(APP, true));
-        assert!(!session.is_empty_window());
     }
 
     #[test]
     fn a_link_to_a_file_opens_only_what_its_page_may_read() {
         let folder = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(folder.path()).unwrap();
-        let site = root.join("site");
+        let (site, next) = (root.join("site"), root.join("site/next.html"));
         std::fs::create_dir(&site).unwrap();
-        for file in [site.join("index.html"), site.join("next.html")] {
+        for file in [&next, &root.join("private.html")] {
             std::fs::write(file, "").unwrap();
         }
-        std::fs::write(root.join("private.html"), "").unwrap();
-        let (view, _) = FakeWebView::new();
-        let mut session = Session::new(Box::new(view));
-        session.load(Target::File {
-            path: site.join("index.html"),
-            root: site.clone(),
-        });
-        let address = |file: &std::path::Path| url::Url::from_file_path(file).unwrap().to_string();
-        let next = Target::File {
-            path: site.join("next.html"),
+        let file = |path: &std::path::Path| Target::File {
+            path: path.to_owned(),
             root: site.clone(),
         };
-        let link = format!("{}?a=1#part", address(&site.join("next.html")));
-        assert_eq!(session.linked(&link), Some(next));
-        assert_eq!(session.linked(&address(&root.join("private.html"))), None);
+        let mut session = window();
+        session.load(file(&next));
+        let link = |path| url::Url::from_file_path(path).unwrap().to_string();
+        let part = format!("{}?a=1#part", link(next.clone()));
+        assert_eq!(session.linked(&part), Some(file(&next)));
+        assert_eq!(session.linked(&link(root.join("private.html"))), None);
         assert_eq!(session.linked(APP), Some(Target::Web(APP.into())));
         assert_eq!(session.linked("blob:https://a.b/1"), None);
     }

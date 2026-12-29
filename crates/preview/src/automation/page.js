@@ -403,7 +403,9 @@ const setValue = (element, value) => {
 // In a window a page opened, such as a sign-in's, only the person types a
 // password. `request.inWindow` says that this is one.
 const leavePassword = (element) => {
-  if (!request.inWindow || element.type !== "password") return;
+  // A field whose password is shown says so only here.
+  const password = element.type === "password" || /\b(current|new)-password\b/.test(element.autocomplete || "");
+  if (!request.inWindow || !password) return;
   fail("Only the user types a password in a window a page opened. Ask them to sign in there, then go on.");
 };
 

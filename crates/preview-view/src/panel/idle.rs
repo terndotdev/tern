@@ -17,7 +17,7 @@ const CHECK_PAGE: Duration = Duration::from_millis(300);
 pub(super) struct Idle {
     timer: Option<Task<()>>,
     pub(super) selected: bool,
-    pub(super) users: usize,
+    users: usize,
     scroll: Option<(f64, f64)>,
     parked: Option<Target>,
     pub(super) restoring: bool,

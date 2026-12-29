@@ -56,7 +56,7 @@ use tern_preview::host::{
     PICTURE, Pointer, Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
-use tern_preview::opening::{Asked, By, From, NewWindow, Opens};
+use tern_preview::opening::{Asked, By, From, NewWindow, Opens, Presses};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
@@ -97,6 +97,8 @@ struct State {
     shows: Shows,
     /// Whether it is a tab's page or that of a window a page opened.
     from: From,
+    /// Whether what the page asks for follows a press.
+    presses: Rc<Presses>,
     /// The folder the file the tab loaded may read, none for a web page.
     file_root: RefCell<Option<PathBuf>>,
     /// The page is one an agent wrote, and stays.
@@ -337,6 +339,8 @@ struct Placement {
     /// Where the wheel goes, when the page shares it, and what hears of the
     /// wheel the page leaves.
     wheel: RefCell<Option<(SharedWheel, HostEvents)>>,
+    /// Hears of the buttons and keys the page gets.
+    presses: Rc<Presses>,
 }
 
 define_class!(
@@ -375,6 +379,26 @@ define_class!(
             }
             // SAFETY: `scrollWheel:` is a WKWebView method, on the main thread.
             unsafe { msg_send![super(self), scrollWheel: event] }
+        }
+
+        // SAFETY: the signature of this and of those below is NSResponder's.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.ivars().presses.press();
+            // SAFETY: a WKWebView method, on the main thread, as those below.
+            unsafe { msg_send![super(self), mouseDown: event] }
+        }
+
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            self.ivars().presses.press();
+            unsafe { msg_send![super(self), otherMouseDown: event] }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.ivars().presses.press();
+            unsafe { msg_send![super(self), keyDown: event] }
         }
     }
 );
@@ -469,11 +493,18 @@ impl PageView {
 }
 
 impl Delegate {
-    fn new(events: HostEvents, shows: Shows, from: From, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(
+        events: HostEvents,
+        shows: Shows,
+        from: From,
+        presses: Rc<Presses>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
             shows,
             from,
+            presses,
             file_root: RefCell::new(None),
             stays: Cell::new(false),
             dialog: RefCell::new(None),
@@ -502,10 +533,9 @@ impl Delegate {
             url,
             from,
             by: asked_by(action),
-            // WebKit asks for none that nobody pressed for, since
-            // `configuration` says that scripts may not open windows by
-            // themselves.
-            pressed: true,
+            // WebKit asks for none by itself, since `configuration` says that
+            // scripts may not open windows.
+            pressed: self.ivars().presses.pressed(Instant::now()),
             decision: self.decision(url, true),
         }
         .opens()
@@ -515,7 +545,7 @@ impl Delegate {
     /// or the middle button, and it opened. WebKit follows such a link in place
     /// unless it is told not to.
     fn opens_a_tab(&self, url: &str, action: &WKNavigationAction) -> bool {
-        if !matches!(asked_by(action), By::Link { .. }) || !clicked_apart(action) {
+        if !matches!(asked_by(action), By::Link { apart: true, .. }) {
             return false;
         }
         let Opens::Tab { background } = self.opens(url, action) else {
@@ -643,31 +673,22 @@ impl Delegate {
 /// What on the page asks for `action`.
 fn asked_by(action: &WKNavigationAction) -> By {
     // SAFETY: WKNavigationAction properties, read on the main thread.
-    let (kind, keys) = unsafe { (action.navigationType(), action.modifierFlags()) };
+    let (kind, keys, buttons) = unsafe {
+        let buttons = action.buttonNumber();
+        (action.navigationType(), action.modifierFlags(), buttons)
+    };
     match kind {
         WKNavigationType::FormSubmitted | WKNavigationType::FormResubmitted => By::Form,
         WKNavigationType::LinkActivated => By::link(
             keys.contains(NSEventModifierFlags::Command),
-            middle_button(action),
+            // A mask, as AppKit's `pressedMouseButtons` is.
+            buttons & (1 << 2) != 0,
             keys.contains(NSEventModifierFlags::Shift),
         ),
         // WebKit says nothing apart for `window.open` with a `popup` alone and
         // with no features, so each is taken for a window.
         _ => By::Script,
     }
-}
-
-fn middle_button(action: &WKNavigationAction) -> bool {
-    // SAFETY: a WKNavigationAction property, read on the main thread. It is a
-    // mask as AppKit's `pressedMouseButtons` is.
-    unsafe { action.buttonNumber() & (1 << 2) != 0 }
-}
-
-/// Whether a link was clicked in a way that asks for a tab whatever its target.
-fn clicked_apart(action: &WKNavigationAction) -> bool {
-    // SAFETY: a WKNavigationAction property, read on the main thread.
-    let keys = unsafe { action.modifierFlags() };
-    keys.contains(NSEventModifierFlags::Command) || middle_button(action)
 }
 
 /// Where tern's scripts run, which no page sees.
@@ -711,7 +732,14 @@ pub fn page_delegate(
     events: HostEvents,
     mtm: MainThreadMarker,
 ) -> Retained<ProtocolObject<dyn WKUIDelegate>> {
-    ProtocolObject::from_retained(Delegate::new(events, Shows::Unseen, From::Tab, mtm))
+    let presses = Rc::default();
+    ProtocolObject::from_retained(Delegate::new(
+        events,
+        Shows::Unseen,
+        From::Tab,
+        presses,
+        mtm,
+    ))
 }
 
 impl MacWebView {
@@ -744,8 +772,9 @@ impl MacWebView {
         from: From,
         mtm: MainThreadMarker,
     ) -> Self {
-        let delegate = Delegate::new(events, shows, from, mtm);
         let view = PageView::new(configuration, shows, mtm);
+        let presses = view.ivars().presses.clone();
+        let delegate = Delegate::new(events, shows, from, presses, mtm);
         // SAFETY: WKWebView methods taking the delegate, which `MacWebView`
         // keeps alive as long as the web view, and booleans. WebKit holds
         // its delegates weakly.
@@ -964,14 +993,18 @@ impl WebView for MacWebView {
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
+        let presses = self.delegate.ivars().presses.clone();
+        let counts = presses.starts(world, Instant::now());
         let world = match world {
             // SAFETY: a WKContentWorld class method, on the main thread.
             World::Page => unsafe { WKContentWorld::pageWorld(self.delegate.mtm()) },
-            // WebKit takes every script of the app's for a press.
-            World::Tern | World::Press => self.world.clone(),
+            World::Tern | World::Touch | World::Press => self.world.clone(),
         };
         let answer = Cell::new(Some(answer));
         let answered = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {
+            if counts {
+                presses.ended(Instant::now());
+            }
             let Some(answer) = answer.take() else {
                 return;
             };
