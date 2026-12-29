@@ -94,6 +94,9 @@ pub struct Turn<'a> {
     pub open: bool,
     /// The items the fold hides while closed.
     pub hidden: Vec<&'a TurnItemId>,
+    /// The last plan among them, which is the turn's answer when the agent
+    /// wrote nothing else.
+    pub plan: Option<&'a str>,
 }
 
 /// Steps between two messages.
@@ -533,12 +536,17 @@ fn fold<'a>(
     };
     let key = turn.key();
     let open = context.open_turns.contains(&key);
+    let plan = span.iter().rev().find_map(|entry| match entry {
+        Entry::Plan { markdown, .. } if !markdown.trim().is_empty() => Some(*markdown),
+        _ => None,
+    });
     Some((
         Turn {
             key,
             label,
             open,
             hidden: ids,
+            plan,
         },
         hidden,
     ))

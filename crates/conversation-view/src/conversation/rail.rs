@@ -846,13 +846,19 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
         let Some(asked) = c.thread.older_questions().get(question) else {
             return (SharedString::default(), None);
         };
-        // The end of its answer can be loaded, and longer by now.
-        let loaded = (question + 1 == c.rail.not_loaded()).then(|| answer(&c.rows[..next]));
+        // The end of its turn can be loaded, with more of its answer by now. A
+        // plan there counts last, as the answer can be before what is loaded.
+        let loaded = if question + 1 == c.rail.not_loaded() {
+            &c.rows[..next]
+        } else {
+            &[]
+        };
+        let answer = written(loaded)
+            .or(asked.answer.as_deref())
+            .or_else(|| plan(loaded));
         return (
             older_question(asked, question, c.locale),
-            loaded
-                .flatten()
-                .or_else(|| asked.answer.as_deref().and_then(answer_excerpt)),
+            answer.and_then(answer_excerpt),
         );
     };
     let Row::Message {
@@ -872,19 +878,29 @@ pub(super) fn texts(c: &Conversation, question: usize) -> (SharedString, Option<
     } else {
         excerpt(text)
     };
-    (question, answer(&c.rows[row + 1..next]))
+    // As the server picks the answer of one that is not loaded.
+    let turn = &c.rows[row + 1..next];
+    let answer = written(turn).or_else(|| plan(turn));
+    (question, answer.and_then(answer_excerpt))
 }
 
-/// The start of the answer in the rows of a turn. Opening a turn's work can
-/// reveal earlier assistant notes. Keep showing the start of the final answer
-/// in either state.
-fn answer(rows: &[Row]) -> Option<SharedString> {
-    let text = rows.iter().rev().find_map(|row| match row {
-        Row::Message { text, .. } if !text.trim().is_empty() => Some(text),
-        Row::Plan { markdown, .. } => Some(markdown),
+/// What the agent last wrote in the rows of a turn. Opening a turn's work can
+/// reveal earlier assistant notes. Keep the final answer in either state.
+fn written(rows: &[Row]) -> Option<&str> {
+    rows.iter().rev().find_map(|row| match row {
+        Row::Message { text, .. } if !text.trim().is_empty() => Some(text.as_ref()),
         _ => None,
-    })?;
-    answer_excerpt(text)
+    })
+}
+
+/// The last plan in the rows of a turn, which a finished one folds away with
+/// its work.
+fn plan(rows: &[Row]) -> Option<&str> {
+    rows.iter().rev().find_map(|row| match row {
+        Row::Plan { markdown, .. } if !markdown.trim().is_empty() => Some(markdown.as_ref()),
+        Row::Turn { plan, .. } => plan.as_deref(),
+        _ => None,
+    })
 }
 
 /// The start of a question that is not loaded, as its row will show it.
