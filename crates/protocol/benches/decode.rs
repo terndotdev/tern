@@ -1,19 +1,18 @@
-//! Times how tern decodes the frames a server sent, from recordings: the RPC
+//! Measures how tern decodes the frames a server sent, from recordings: the RPC
 //! envelope ([`decode_frame`]) and the values it carries, each by itself.
 //!
 //! It prints one JSON document in the format of `docs/performance.md`, and
 //! nothing when a result is not what the recording holds.
 //!
 //! usage: cargo bench --locked -p tern-protocol --bench decode
-//!        scripts/benchmark.py tern-protocol/decode    a table, and what it ran on
+//!        scripts/benchmark.py tern-protocol/decode    tables, and what it ran on
 
 use std::fmt::Display;
 use std::hint::black_box;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -28,7 +27,7 @@ mod harness;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-protocol/decode",
-    version: 1,
+    version: 2,
     source: "crates/protocol/benches/decode.rs",
 };
 
@@ -175,10 +174,10 @@ fn known(item: &TurnItem) -> bool {
 }
 
 impl Recording {
-    /// Times both halves of what the client does with the recording: the
+    /// Measures both halves of what the client does with the recording: the
     /// frames' envelopes, then the values out of them as `T`.
     ///
-    /// Only the decoding is timed. Reading the file, copying the values each
+    /// Only the decoding is measured. Reading the file, copying the values each
     /// pass uses up, checking what came out and dropping it are not.
     fn measure<T: DeserializeOwned>(
         &self,
@@ -190,13 +189,13 @@ impl Recording {
 
         let envelopes = self.workload("envelope", bytes).measure(|| {
             let mut decoded = Vec::with_capacity(frames.len());
-            let start = Instant::now();
+            let region = Region::start();
             for frame in &frames {
                 decoded.push(black_box(decode_frame(black_box(&frame.what))));
             }
-            let elapsed = start.elapsed();
+            let cost = region.stop();
             self.values(&frames, decoded)?;
-            Ok(elapsed)
+            Ok(cost)
         })?;
 
         let values = self.values(
@@ -206,18 +205,18 @@ impl Recording {
         let typed = self.workload("values", bytes).measure(|| {
             let inputs: Vec<Value> = values.iter().map(|value| value.what.clone()).collect();
             let mut decoded = Vec::with_capacity(inputs.len());
-            let start = Instant::now();
+            let region = Region::start();
             for value in inputs {
                 decoded.push(black_box(serde_json::from_value::<T>(black_box(value))));
             }
-            let elapsed = start.elapsed();
+            let cost = region.stop();
 
             let mut found = 0;
             for (value, item) in values.iter().zip(decoded) {
                 found += rows(&item.map_err(|error| self.problem_at(value.line, error))?);
             }
             self.expect("rows in its items", self.rows, found)?;
-            Ok(elapsed)
+            Ok(cost)
         })?;
 
         Ok([envelopes, typed])

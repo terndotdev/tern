@@ -1,4 +1,4 @@
-//! Times how the Changes panel reads a patch: indexing it by file
+//! Measures how the Changes panel reads a patch: indexing it by file
 //! ([`Patch::parse`]) and numbering a file's lines ([`Patch::lines`]), for a
 //! patch of many files and for one very large file.
 //!
@@ -6,14 +6,13 @@
 //! nothing when a file, a count or a line is not what the patch says.
 //!
 //! usage: cargo bench --locked -p tern-git --bench diff
-//!        scripts/benchmark.py tern-git/diff    a table, and what it ran on
+//!        scripts/benchmark.py tern-git/diff    tables, and what it ran on
 
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use tern_git::diff::{FileStatus, Line, LineKind, Patch};
 
 #[path = "../../protocol/benches/support/harness.rs"]
@@ -21,7 +20,7 @@ mod harness;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-git/diff",
-    version: 1,
+    version: 2,
     source: "crates/git/benches/diff.rs",
 };
 
@@ -63,7 +62,7 @@ struct File {
     lines: Vec<Written>,
 }
 
-/// Times indexing the patch, and then the lines of every file in it.
+/// Measures indexing the patch, and then the lines of every file in it.
 fn measure(name: &str, made: Made, passes: u32) -> Result<[Measured; 2], String> {
     let workload = |part: &str| Workload {
         id: format!("{name}/{part}"),
@@ -80,25 +79,25 @@ fn measure(name: &str, made: Made, passes: u32) -> Result<[Measured; 2], String>
         passes,
     };
     let parsed = workload("parse").measure(|| {
-        let start = Instant::now();
+        let region = Region::start();
         let patch = black_box(Patch::parse(black_box(&made.text)));
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         check_files(&made, &patch)?;
-        Ok(elapsed)
+        Ok(cost)
     })?;
 
     let patch = Patch::parse(&made.text);
     let numbered = workload("lines").measure(|| {
         let mut files = Vec::with_capacity(made.files.len());
-        let start = Instant::now();
+        let region = Region::start();
         for index in 0..made.files.len() {
             files.push(black_box(patch.lines(black_box(index))));
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         for (file, lines) in made.files.iter().zip(&files) {
             check_lines(file, &patch, lines)?;
         }
-        Ok(elapsed)
+        Ok(cost)
     })?;
     Ok([parsed, numbered])
 }

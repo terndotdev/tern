@@ -1,4 +1,4 @@
-//! Times how the client keeps its projects and thread rows current
+//! Measures how the client keeps its projects and thread rows current
 //! ([`Shell::apply`]): a server's recorded changes, applied by themselves and
 //! with their decoding, and a change to every thread of a long list.
 //!
@@ -6,13 +6,12 @@
 //! nothing when a shell does not end as it should.
 //!
 //! usage: cargo bench --locked -p tern-core --bench shell
-//!        scripts/benchmark.py tern-core/shell    a table, and what it ran on
+//!        scripts/benchmark.py tern-core/shell    tables, and what it ran on
 
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Cost, Measured, Region, Workload, expect};
 use recording::Recording;
 use tern_core::Shell;
 use tern_protocol::ids::{ProjectId, ThreadId};
@@ -27,7 +26,7 @@ mod recording;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-core/shell",
-    version: 1,
+    version: 2,
     source: "crates/core/benches/shell.rs",
 };
 
@@ -121,7 +120,7 @@ fn recorded(recording: &Recording, items: &[ShellStreamItem]) -> Result<Measured
     .measure(|| {
         let copies: Vec<_> = (0..REPEATS).map(|_| items.to_vec()).collect();
         let mut shells = Vec::with_capacity(REPEATS);
-        let start = Instant::now();
+        let region = Region::start();
         for items in copies {
             let mut shell = Shell::default();
             for item in items {
@@ -129,9 +128,9 @@ fn recorded(recording: &Recording, items: &[ShellStreamItem]) -> Result<Measured
             }
             shells.push(shell);
         }
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         shells.iter().try_for_each(ends_as_recorded)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
@@ -150,14 +149,14 @@ fn decoded(recording: &Recording) -> Result<Measured, String> {
     }
     .measure(|| {
         let mut shell = Shell::default();
-        let start = Instant::now();
+        let region = Region::start();
         black_box(recording).decode(|item| {
             black_box(shell.apply(serde_json::from_value(item)?));
             Ok(())
         })?;
-        let elapsed = start.elapsed();
+        let cost = region.stop();
         ends_as_recorded(&shell)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
@@ -227,24 +226,24 @@ fn list(
     }
     .measure(|| {
         let (mut shell, changes) = (before.clone(), changes.clone());
-        let (elapsed, applied) = apply(&mut shell, changes);
+        let (cost, applied) = apply(&mut shell, changes);
         expect("the changes that took", size + 2 * gone, applied)?;
         expect("the shell's sequence", after.sequence, shell.sequence)?;
         if shell != after {
             return Err("the threads are not the changed ones and then the new ones".to_owned());
         }
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 
-/// How long applying the items took, and how many changed a row.
-fn apply(shell: &mut Shell, items: Vec<ShellStreamItem>) -> (Duration, usize) {
+/// What applying the items took, and how many changed a row.
+fn apply(shell: &mut Shell, items: Vec<ShellStreamItem>) -> (Cost, usize) {
     let mut applied = 0;
-    let start = Instant::now();
+    let region = Region::start();
     for item in items {
         applied += usize::from(shell.apply(black_box(item)));
     }
-    (start.elapsed(), black_box(applied))
+    (region.stop(), black_box(applied))
 }
 
 /// The rows the lists are made of: the first ones the server sent.

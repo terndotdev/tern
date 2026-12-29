@@ -164,7 +164,70 @@ class Assessments(Report):
         self.assertEqual(self.assessed([STEADY], [times(2)]), "needs a second run")
 
 
+class Counts(Report):
+    """What a workload allocates, which is the same every time unless the work differs."""
+
+    def compared(self, reference, candidate, **kind):
+        """The cells from the reference's number on, for these counts of each side's runs."""
+        kind = {"passes": 1, "warm_up": 0, **(kind or {"unit": "allocations"})}
+        self.reference = [kept(samples) for samples in reference]
+        self.candidate = [kept(samples, "b" * 40) for samples in candidate]
+        for run in (*self.reference, *self.candidate):
+            workload_of(run).update(kind)
+        code, printed = self.report()
+        self.assertEqual(code, 0)
+        [row] = [line for line in printed.splitlines() if WORKLOAD in line]
+        return row.removesuffix(" |").split(" | ")[2:]
+
+    def test_one_more_allocation_shows(self):
+        before, after = [[70_000] * 3] * 2, [[70_001] * 3] * 2
+        self.assertEqual(
+            self.compared(before, after),
+            ["70,000", "70,001", "+1", "+0.0%", "none", "6 + 6", "**more**"],
+        )
+        self.assertEqual(self.compared(after, before)[-1], "**fewer**")
+
+    def test_more_or_less_memory_shows(self):
+        kind = {"unit": "bytes", "measure": "allocated bytes"}
+        before, after = [[4_096] * 3] * 2, [[4_104] * 3] * 2
+        self.assertEqual(
+            self.compared(before, after, **kind),
+            ["4.10 kB", "4.10 kB", "+8 B", "+0.2%", "none", "6 + 6", "**more**"],
+        )
+        self.assertEqual(self.compared(after, before, **kind)[-1], "**less**")
+
+    def test_a_build_compared_with_itself_is_the_same(self):
+        self.assertEqual(self.compared([[7] * 3] * 2, [[7] * 3] * 2)[-1], "the same")
+
+    def test_a_workload_that_allocated_nothing_has_no_percentage(self):
+        self.assertEqual(
+            self.compared([[0] * 3] * 2, [[2] * 3] * 2),
+            ["0", "2", "+2", "-", "none", "6 + 6", "**more**"],
+        )
+        self.assertEqual(self.compared([[0] * 3] * 2, [[0] * 3] * 2)[-1], "the same")
+
+    def test_the_noise_of_a_count_is_as_far_as_it_ever_varied(self):
+        # The middle half of these is the same, and only one pass is not.
+        varying = [[1_000] * 9 + [1_010], [1_000] * 10]
+        self.assertEqual(self.compared(varying, [[1_005] * 10] * 2)[-1], "within noise")
+        cells = self.compared(varying, [[1_011] * 10] * 2)
+        self.assertEqual((cells[4], cells[-1]), ("varies by 1.0%", "**more**"))
+
+
 class Tables(Report):
+    def test_each_measure_has_a_table_of_its_own(self):
+        for run in (*self.reference, *self.candidate):
+            made = copy.deepcopy(workload_of(run))
+            made.update(id=f"{WORKLOAD}/allocations", unit="allocations", samples=[5, 5])
+            benchmark_of(run)["workloads"].append({**made, "passes": 1})
+        code, printed = self.report()
+        self.assertEqual(code, 0)
+        _, time, allocations = printed.split("\n### ")
+        self.assertTrue(time.startswith("Time\n\n| Benchmark |"))
+        self.assertIn(f"| {WORKLOAD} | 1.00 us |", time)
+        self.assertTrue(allocations.startswith("Allocations\n\n| Benchmark |"))
+        self.assertIn(f"| {WORKLOAD}/allocations | 5 | 5 | +0 |", allocations)
+
     def test_the_table_shows_the_time_of_one_pass_and_what_was_compared(self):
         self.candidate = [kept(times(1.5), "b" * 40), kept(times(1.5), "b" * 40)]
         code, printed = self.report()
@@ -199,7 +262,7 @@ class Tables(Report):
         code, printed = self.report()
         self.assertEqual(code, 0)
         self.assertIn("\nDisplay: Xvfb 1600x1000. Drawn by: llvmpipe.\n", printed)
-        self.assertIn("| 121.00 MB | 121.00 MB | +0.00 MB | +0.0% |", printed)
+        self.assertIn("| 121.00 MB | 121.00 MB | +0 B | +0.0% |", printed)
         self.assertIn("\n\nMemory is the physical footprint of each process.\n", printed)
 
 
@@ -232,6 +295,13 @@ class Refusals(Report):
         self.refused("the candidate's 1-candidate.json is invalid: shell-stream/envelope: unit")
         with mock.patch.object(benchmark_report.benchmark, "UNITS", ("ns", "ms")):
             self.refused("its unit is ns in the reference's 1-reference.json and ms in")
+
+    def test_another_measure_of_memory_is_not_compared(self):
+        for run in (*self.reference, *self.candidate):
+            workload_of(run).update(unit="bytes", measure="allocated bytes")
+        for run in self.candidate:
+            workload_of(run)["measure"] = "physical footprint"
+        self.refused("its measure is allocated bytes in the reference's 1-reference.json and phys")
 
     def test_another_machine_is_not_compared(self):
         for field, value in (

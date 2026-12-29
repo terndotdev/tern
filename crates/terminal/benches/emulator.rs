@@ -1,4 +1,4 @@
-//! Times how a terminal takes in what a program prints: the same output fed in
+//! Measures how a terminal takes in what a program prints: the same output fed in
 //! small and large chunks ([`Emulator::feed`]), and replayed at once as history
 //! ([`Emulator::replay`]). It is longer than the history a terminal keeps.
 //!
@@ -6,13 +6,12 @@
 //! nothing when the screen or the history does not hold what was printed.
 //!
 //! usage: cargo bench --locked -p tern-terminal --bench emulator
-//!        scripts/benchmark.py tern-terminal/emulator    a table, and what it ran on
+//!        scripts/benchmark.py tern-terminal/emulator    tables, and what it ran on
 
 use std::hint::black_box;
 use std::process::ExitCode;
-use std::time::Instant;
 
-use harness::{Benchmark, Measured, Workload, expect};
+use harness::{Benchmark, Measured, Region, Workload, expect};
 use log::{Log, Shown};
 use tern_terminal::emulator::{Rgb, SCROLLBACK};
 use tern_terminal::{Emulator, Frame, GridSize, Palette, Span};
@@ -24,7 +23,7 @@ mod log;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-terminal/emulator",
-    version: 1,
+    version: 2,
     source: "crates/terminal/benches/emulator.rs and crates/protocol/benches/support/log.rs",
 };
 
@@ -77,7 +76,7 @@ fn main() -> ExitCode {
     })
 }
 
-/// Times `take` on each of the chunks, in a terminal of its own.
+/// Measures `take` on each of the chunks, in a terminal of its own.
 fn measure(
     id: &str,
     log: &Log,
@@ -97,12 +96,12 @@ fn measure(
     }
     .measure(|| {
         let mut terminal = Emulator::new(SIZE, PALETTE);
-        let start = Instant::now();
+        let region = Region::start();
         for chunk in chunks {
             take(&mut terminal, black_box(chunk));
         }
         let mut terminal = black_box(terminal);
-        let elapsed = start.elapsed();
+        let cost = region.stop();
 
         // Every line kept, a screen at a time from the oldest one in the history.
         // The cursor's row, below the last line, is still empty.
@@ -117,7 +116,7 @@ fn measure(
         let cursor = terminal.frame().cursor.clone();
         let cursor = cursor.map(|cursor| (cursor.col, cursor.row));
         expect("the cursor", Some((0, SIZE.rows - 1)), cursor)?;
-        Ok(elapsed)
+        Ok(cost)
     })
 }
 

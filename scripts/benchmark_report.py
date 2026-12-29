@@ -7,13 +7,15 @@ Each side is one or more results the script kept, all of one commit. They have t
 come from one machine, and a workload is compared only with itself: the same
 versions, unit, counts, fixture and build profile, and the same Node when a
 script drove the program (docs/performance.md, "Comparing two results"). What
-cannot be compared is named under the table with the reason, and has no numbers.
+cannot be compared is named under the tables with the reason, and has no numbers.
 
-A time, or an amount of memory, is the median of every sample of its side. The
-noise is how far apart the middle half of a side's samples is, or its runs' medians,
-whichever is most. A change is called slower or faster, or more or less memory, only
-when it is larger than that and every run of one side is on the same side of every
-run of the other.
+Times, what the benchmarks count and the memory processes hold have a table each. A
+number is the median of every sample of its side. The noise of a time or of a process's
+memory is how far apart the middle half of a side's samples is, or its runs' medians,
+whichever is most. A count differs only when the work does, so its noise is how far
+apart any two of a side are, and most have none. A change is called slower or faster,
+or more or less, only when it is larger than the noise and every run of one side is on
+the same side of every run of the other.
 
 The exit code is 1 when anything could not be compared. A slower candidate is no
 failure: the numbers are for a person to judge.
@@ -41,7 +43,11 @@ GRAPHICS = ("display", "gpu")
 BUILD = ("version", "profile")
 WORK = ("version", "unit", "measure", "counts", "passes", "fixture_sha256")
 # What a change that counts is called, when it is less and when it is more.
-CHANGES = {"ns": ("**faster**", "**slower**"), "bytes": ("**less**", "**more**")}
+CHANGES = {
+    "ns": ("**faster**", "**slower**"),
+    "allocations": ("**fewer**", "**more**"),
+    "bytes": ("**less**", "**more**"),
+}
 SYSTEMS = {"Darwin": "macOS"}
 
 
@@ -148,7 +154,10 @@ class Side:
         self.samples = [sample for run in runs for sample in run]
         self.medians = [statistics.median(run) for run in runs]
         self.median = statistics.median(self.samples)
-        self.noise = max(spread(self.samples), max(self.medians) - min(self.medians))
+        if benchmark.counted(workloads[0]):
+            self.noise = max(self.samples) - min(self.samples)
+        else:
+            self.noise = max(spread(self.samples), max(self.medians) - min(self.medians))
 
 
 class Change:
@@ -157,30 +166,39 @@ class Change:
     def __init__(self, name, workload, reference, candidate):
         self.benchmark, self.workload = name, workload["id"]
         self.unit, self.measure = workload["unit"], workload.get("measure")
+        self.table = benchmark.title(workload)
+        self.counted = benchmark.counted(workload)
         self.reference, self.candidate = reference, candidate
         self.change = candidate.median - reference.median
-        self.noise = max(reference.noise, candidate.noise)
+        self.noisier = max(reference, candidate, key=lambda side: side.noise)
 
     def assessment(self):
         before, after = self.reference.medians, self.candidate.medians
         if min(len(before), len(after)) < 2:
             # One run does not show how far two runs of one build differ.
             return "needs a second run"
+        if self.counted and not self.change and not self.noisier.noise:
+            return "the same"
         apart = min(after) > max(before) or max(after) < min(before)
-        if abs(self.change) <= self.noise or not apart:
+        if abs(self.change) <= self.noisier.noise or not apart:
             return "within noise"
         return CHANGES[self.unit][self.change > 0]
 
     def row(self):
-        sign = "-" if self.change < 0 else "+"
+        before, sign = self.reference.median, "-" if self.change < 0 else "+"
+        if self.counted:
+            noise = benchmark.varies(self.noisier.samples)
+        else:
+            noise = f"{self.noisier.noise / before:.1%}"
         cells = [
             self.benchmark,
             self.workload,
-            benchmark.amount(self.reference.median, self.unit),
+            benchmark.amount(before, self.unit),
             benchmark.amount(self.candidate.median, self.unit),
             f"{sign}{benchmark.amount(abs(self.change), self.unit)}",
-            f"{self.change / self.reference.median:+.1%}",
-            f"{self.noise / self.reference.median:.1%}",
+            # A workload may have allocated nothing before.
+            f"{self.change / before:+.1%}" if before else "-",
+            noise,
             f"{len(self.reference.samples)} + {len(self.candidate.samples)}",
             self.assessment(),
         ]
@@ -289,15 +307,21 @@ def report(reference, candidate, changes, refused):
         described("Reference", reference),
         described("Candidate", candidate),
     ]
-    if changes:
+    # A table for each measure, so that no two units stand below each other.
+    rows = {}
+    for change in changes:
+        rows.setdefault(change.table, []).append(change.row())
+    for heading, found in rows.items():
         lines += [
+            "",
+            f"### {heading}",
             "",
             "| Benchmark | Workload | Reference | Candidate | Change | Change, % | Noise "
             "| Samples | Assessment |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-            *(change.row() for change in changes),
-            *benchmark.measured({"measure": change.measure} for change in changes),
+            *found,
         ]
+    lines += benchmark.measured({"measure": change.measure} for change in changes)
     if refused:
         lines += ["", "Not compared, so these have no numbers:", ""]
         lines += [f"- {name}: {' '.join(reason.split())}" for name, reason in refused]

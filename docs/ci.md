@@ -240,7 +240,7 @@ The optional Claude Code platform packages are never installed. The adapter runs
 
 ## CI: Benchmarks
 
-`.github/workflows/ci-benchmarks.yml` says whether a change made tern faster or slower: it builds the revision before the change (the reference, A) and the one after it (the candidate, B), runs the benchmarks of both and reports the difference, on macOS, Linux and Windows alike. Start it with **Run workflow** in Actions, or:
+`.github/workflows/ci-benchmarks.yml` says whether a change made tern faster or slower, or allocate more or less: it builds the revision before the change (the reference, A) and the one after it (the candidate, B), runs the benchmarks of both and reports the difference, on macOS, Linux and Windows alike. Start it with **Run workflow** in Actions, or:
 
 ```sh
 gh workflow run ci-benchmarks.yml -f candidate=<branch>
@@ -255,12 +255,12 @@ gh workflow run ci-benchmarks.yml -f candidate=<branch> -f desktop=only
 `revisions` turns both into commits, so every system builds the same two even when a branch moves. Then each system has a job on an image the workflow names, which does all of this on the one runner:
 
 1. `scripts/benchmark.py --ab` builds both with `--locked`, optimized as a release is, and runs them by turns ([Comparing two builds](performance.md#comparing-two-builds)). The scripts are the ones of the branch the run was started on, `main` unless **Use workflow from** says otherwise. When the candidate changes the result format as well, start the run on its branch.
-2. `scripts/benchmark_report.py` writes a table to the run's summary: each workload's time in the reference and the candidate, the change, the samples behind it and whether it is more than noise. How long building and measuring took stands above it, apart.
-3. The raw results of every turn and the table are kept as the artifact `benchmarks-<system>`, for as long as the repository keeps artifacts.
+2. `scripts/benchmark_report.py` writes a table for each measure to the run's summary, the time and [what is allocated](performance.md#what-it-allocates): each workload's number in the reference and the candidate, the change, the samples behind it and whether it is more than noise. How long building and measuring took stands above them, apart.
+3. The raw results of every turn and the tables are kept as the artifact `benchmarks-<system>`, for as long as the repository keeps artifacts.
 
-Nothing compares one system with another: each table holds two builds from one runner. A job fails when a benchmark fails, or when something could not be compared, such as a workload whose version differs or that only one side has. The table still shows the rest, and names what is missing with the reason. A slower candidate does not fail the job. A reference from before a `[[bench]]` target was added has nothing to compare it with, so name a later one. The [server benchmarks](performance.md#server-benchmarks) have no such limit: the scripts of the run's branch drive the `tern-server` of both sides.
+Nothing compares one system with another: the tables of a job hold two builds from one runner. A job fails when a benchmark fails, or when something could not be compared, such as a workload whose version differs or that only one side has. The tables still show the rest, and what is missing is named under them with the reason. A slower candidate does not fail the job. A reference from before a `[[bench]]` target was added has nothing to compare it with, so name a later one. One from before [#1208](https://github.com/terndotdev/tern/issues/1208), when the benchmarks began to count allocations, has them in [another version](performance.md#what-it-allocates), so none of theirs is compared. The [server benchmarks](performance.md#server-benchmarks) have no such limit: the scripts of the run's branch drive the `tern-server` of both sides.
 
-The workflow runs code from the revisions it is given, so its token has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). It neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each run compiles everything twice on each system. With `tern-protocol/decode` alone a job took about four minutes, half of them building. The benchmarks Cargo runs take about 13 minutes together on an M1 Mac, two thirds of them building. Those of `tern-server` add two builds of it as it ships, which took about 26 minutes on such a Mac while it was busy. It is not part of `check`, no event but a person starts it, and only someone who can write to the repository can. GitHub lists it once it is on `main`.
+The workflow runs code from the revisions it is given, so its token has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). It neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each run compiles everything twice on each system. With `tern-protocol/decode` alone a job took about four minutes, half of them building. On 2026-12-29 the benchmarks Cargo runs took 17 minutes of a job on Linux, 19 on macOS and 26 on Windows, more than half of them building, and counting the allocations was about half a minute of that. Those of `tern-server` add two builds of it as it ships, which took 19 minutes on Linux, 20 on macOS and 30 on Windows. It is not part of `check`, no event but a person starts it, and only someone who can write to the repository can. GitHub lists it once it is on `main`.
 
 The runners share their hardware, so what a run can see depends on the system. A build compared with itself four times on one runner of each on 2026-12-25, when `tern-protocol/decode` was the only benchmark, which is 24 rows a system, was within noise in every row:
 
@@ -271,6 +271,18 @@ The runners share their hardware, so what a run can see depends on the system. A
 | Windows | 3.7% (1.7% to 54%) | 21.9% |
 
 A loop added to `decode_frame` for a test was compared four times as well. The two workloads it cost about a tenth or less were called slower in 7 of 8 rows on Linux, 5 of 8 on Windows and none on macOS, and the one it about doubled in 11 of 12 over all three. So "within noise" does not say that nothing changed, least of all on macOS, where a slowdown of a tenth does not show. For a smaller one, compare the two builds [on a computer of your own](performance.md#comparing-two-builds).
+
+[What is allocated](performance.md#what-it-allocates) has no such limit. A build with all 33 workloads was compared with itself on one runner of each on 2026-12-29. Every workload asked for memory exactly as often, and for as much of it, in each of its 80 counted passes, while the times were as far apart as before:
+
+| System | Allocations and allocated bytes | Time, noise, median (range) | Largest change of a time | Times called faster or slower |
+| --- | --- | --- | --- | ---: |
+| macOS | the same in all 66 rows | 49% (12% to 83%) | 20.4% | 0 |
+| Linux | the same in all 66 rows | 1.5% (0.7% to 117%) | 1.9% | 3 |
+| Windows | the same in all 66 rows | 4.5% (0.7% to 63%) | 17.6% | 0 |
+
+The three on Linux are false alarms of 1.3% to 1.9%, for one commit. A build that allocated once more for each decoded frame was then called `more` on each system in exactly the workloads that decode frames, by the number of their frames, and `the same` in all others. A loop in another function that allocates nothing made its two workloads slower on each, by 74% to 372%, and left their allocations the same.
+
+Those two changes also made four workloads on Linux up to a tenth faster whose code they do not touch. How the compiler lays out a program moves its times too, so a tenth of a time is no proof by itself, even where the noise is small.
 
 `scripts/test_benchmark_report.py` runs the comparison on written results, and the choice of the two commits without GitHub. `scripts/test_benchmark_server.py` runs what drives `tern-server` on a stand-in for it that fails in each way a server can. `common-lint` runs both, and installs the Node this workflow measures with for the second.
 
