@@ -406,9 +406,8 @@ impl Workspace {
             return;
         };
         let fresh = FilePanel::new(path, None, newer, false);
-        for open in std::iter::once(&mut self.panel)
-            .chain(self.panels.away_mut())
-            .flat_map(own_panel::ThreadPanel::open_files_mut)
+        for open in self
+            .all_open_files_mut()
             .filter(|open| open.save_target() == Some(&target))
         {
             open.take_editor(&fresh);
@@ -474,8 +473,7 @@ impl Workspace {
     /// and it has no edits on their way.
     fn forget_disk(&mut self, target: &SaveTarget) {
         let shown = self
-            .all_panels()
-            .flat_map(own_panel::ThreadPanel::open_files)
+            .all_open_files()
             .any(|open| open.save_target() == Some(target));
         if !shown {
             self.file_saves.forget(target);
@@ -486,6 +484,7 @@ impl Workspace {
     /// could not be saved, and whether it changed on disk since.
     fn mark_files(&mut self, target: &SaveTarget) {
         let save = self.file_saves.standing(target);
+        // Not `all_open_files_mut`: the edits are borrowed too.
         let open = std::iter::once(&mut self.panel)
             .chain(self.panels.away_mut())
             .flat_map(own_panel::ThreadPanel::open_files_mut)

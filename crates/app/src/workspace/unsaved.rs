@@ -31,8 +31,7 @@ impl Workspace {
     /// off: what leaving the server would close.
     pub(super) fn unsaved_shown(&self, cx: &App) -> Vec<SaveTarget> {
         let shown: Vec<&SaveTarget> = self
-            .all_panels()
-            .flat_map(own_panel::ThreadPanel::open_files)
+            .all_open_files()
             .filter_map(FilePanel::save_target)
             .collect();
         let mut unsaved = self.unsaved_files(cx);
@@ -56,8 +55,7 @@ impl Workspace {
             return None;
         }
         let tabs = self
-            .all_panels()
-            .flat_map(own_panel::ThreadPanel::open_files)
+            .all_open_files()
             .filter(|open| open.save_target() == Some(target))
             .count();
         (tabs == 1).then(|| target.clone())

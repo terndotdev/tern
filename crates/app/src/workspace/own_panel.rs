@@ -203,6 +203,18 @@ impl Workspace {
         std::iter::once(&self.panel).chain(self.panels.away())
     }
 
+    /// The files every panel shows.
+    pub(super) fn all_open_files(&self) -> impl Iterator<Item = &FilePanel> {
+        self.all_panels().flat_map(ThreadPanel::open_files)
+    }
+
+    /// [`Self::all_open_files`], to change them.
+    pub(super) fn all_open_files_mut(&mut self) -> impl Iterator<Item = &mut FilePanel> {
+        std::iter::once(&mut self.panel)
+            .chain(self.panels.away_mut())
+            .flat_map(ThreadPanel::open_files_mut)
+    }
+
     /// The thread the shell lists that the thread on screen belongs to,
     /// which a subagent's thread opened from it goes with.
     pub(super) fn listed_parent(&self) -> Option<ThreadId> {
