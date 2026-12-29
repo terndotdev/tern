@@ -17,6 +17,7 @@ use crate::threads::thread::{self, iso};
 use crate::threads::{Outcome, Threads, control, launch, read_receipt, records};
 use crate::turns::Session;
 use crate::turns::intake::Limit;
+use crate::unwind::unfinished;
 use tern_server_threads_model::threads::delegation::cancel::{
     OwnerReads, Unstoppable, cancel_stops, cancelled_task, modes, owns, queued_cancels, replays,
     stop_command_id,
@@ -204,7 +205,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|_| "Unable to read the modes of the calling thread and its delegates.".to_owned())
     }
 

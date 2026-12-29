@@ -26,6 +26,7 @@ use tern_server_threads_model::threads::agents::{
 use super::delegation::completion::{Record, awaits_restart, child_with_runs};
 use super::{Answer, Threads, control, read_receipt, thread};
 use crate::turns::BackgroundWaitError;
+use crate::unwind::unfinished;
 
 pub use tern_server_threads_model::threads::agents::limit;
 
@@ -360,7 +361,7 @@ impl Threads {
                     })
                 })
                 .await
-                .map_err(|error| error.to_string())?
+                .map_err(unfinished)?
                 .map_err(|error| error.to_string())
             }
         };

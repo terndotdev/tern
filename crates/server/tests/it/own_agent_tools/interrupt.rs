@@ -227,7 +227,7 @@ async fn interrupt_targets_the_run_and_stop_holds_the_queue_and_ends_the_watch()
         })
         .unwrap();
     own.turns
-        .interrupt(target, &serde_json::from_str(&request).unwrap(), true)
+        .interrupt(target, &serde_json::from_str(&request).unwrap())
         .await
         .unwrap();
     assert_eq!(run_record(&own, target, 3)?["status"], "running");

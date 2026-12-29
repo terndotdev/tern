@@ -13,6 +13,7 @@
 
 pub mod batch;
 pub mod boundary;
+mod broken;
 mod checkpoint;
 pub mod continuation;
 mod control;
@@ -58,6 +59,7 @@ pub use self::sessions::BackgroundWaitError;
 use crate::db::Database;
 use crate::reads::Viewers;
 use crate::settings::Settings;
+use crate::unwind::{caught, caught_blocking};
 use tern_server_provider::event::OfferGuard;
 use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
 use tern_server_terminals::manager::{CloseInput, TerminalManager};
@@ -95,6 +97,8 @@ pub(crate) struct Session {
     /// Its provider process is gone (its adapter exited, or the session ended on its own), so
     /// work that outlived its turn can never report again.
     pub lost: std::sync::atomic::AtomicBool,
+    /// Why the server let go of it after a panic (`broken`), which a turn it cuts short reads.
+    pub broken: OnceLock<&'static str>,
     /// The thread and the MCP credential it was opened with, revoked when it closes.
     pub mcp_credential: Mutex<Option<(String, String)>>,
     /// Its background tasks and tool calls end with its process
@@ -354,9 +358,28 @@ impl Turns {
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
                 let Some(turns) = turns.upgrade() else { return };
-                match event {
-                    SessionEvent::Exited { adapter } => turns.adapter_exited(adapter).await,
-                    event => turns.route(event).await,
+                let session_id = match &event {
+                    SessionEvent::Event { session_id, .. }
+                    | SessionEvent::Ended { session_id, .. } => Some(session_id.clone()),
+                    _ => None,
+                };
+                let taken = caught(async {
+                    match event {
+                        SessionEvent::Exited { adapter } => turns.adapter_exited(adapter).await,
+                        event => turns.route(event).await,
+                    }
+                });
+                // Every session's events come through here, so a panic over one must not end the
+                // loop. Its turn may have lost its end, so it is ended; closing a session can
+                // wait on events this loop has yet to take.
+                if taken.await.is_err()
+                    && let Some(session_id) = session_id
+                {
+                    tokio::spawn(async move {
+                        turns
+                            .end_broken_session(&session_id, broken::REPORTING)
+                            .await;
+                    });
                 }
             }
         });
@@ -581,14 +604,18 @@ impl Turns {
         self.suggestions.subscribe()
     }
 
-    /// The `checkpoint.capture` effect.
+    /// The `checkpoint.capture` effect. A panic is a failure to capture, which must not hold the
+    /// thread's queue.
     pub fn capture_checkpoint(
         &self,
         thread_id: &str,
         run_id: &str,
         scope_id: &str,
     ) -> Result<(), String> {
-        checkpoint::capture(&self.db, &self.checkpoints, thread_id, run_id, scope_id)
+        caught_blocking(|| {
+            checkpoint::capture(&self.db, &self.checkpoints, thread_id, run_id, scope_id)
+        })
+        .unwrap_or_else(|panicked| Err(panicked.to_string()))
     }
 
     /// Reconciles the work a restart or shutdown left (`recovery`); after a restart, runs the

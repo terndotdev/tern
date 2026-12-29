@@ -40,6 +40,7 @@ use super::command::{Command, Kind};
 use super::{Threads, thread};
 use crate::turns::ids;
 use crate::turns::intake::Message;
+use crate::unwind::caught;
 
 /// A continuation an adapter offered (`ProviderContinuationRequest`).
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +198,10 @@ impl Threads {
                     offer.guard.0.clear_if_current();
                     return;
                 }
-                this.continue_offer(&offer).await;
+                // An offer nobody answers keeps the thread waiting for its work.
+                if caught(this.continue_offer(&offer)).await.is_err() {
+                    offer.guard.0.clear_if_current();
+                }
             }
             this.continuations.unlock(&offer.thread_id, &lock);
         });

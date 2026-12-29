@@ -30,6 +30,7 @@ use super::Threads;
 use super::decide::{Plan, Refusal};
 use super::launch::commit_internal;
 use super::thread::{self, iso};
+use crate::unwind::{caught, unfinished};
 
 pub(crate) use tern_server_threads_model::threads::titles::Outcome;
 
@@ -189,8 +190,18 @@ impl Threads {
             return;
         };
         runtime.spawn(async move {
-            if let Err(error) = this.run_title(&job).await {
+            let ran = caught(this.run_title(&job)).await;
+            if let Err(error) = ran.unwrap_or_else(|panicked| Err(panicked.to_string())) {
                 tracing::warn!(%error, effect = job.effect_id, "an effect failed");
+                // Left running, it would hold every later title of the thread.
+                let (db, effect_id) = (this.db.clone(), job.effect_id.clone());
+                let failed = tokio::task::spawn_blocking(move || {
+                    db.write(|transaction| super::effects::fail(transaction, &effect_id, &error))
+                })
+                .await;
+                if !matches!(failed, Ok(Ok(()))) {
+                    tracing::warn!(effect = job.effect_id, "a failed effect was not recorded");
+                }
             }
             this.run_effects_later(&job.thread_id);
         });
@@ -207,7 +218,7 @@ impl Threads {
             db.read(|transaction| prepare(transaction, &thread_id, &request_id, &kind))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         let outcome = match prepared {
             Prepared::Stale => None,
@@ -215,7 +226,11 @@ impl Threads {
             Prepared::Generate(input) => {
                 let settings = self.turns.settings();
                 let generation = self.text_generation.clone();
-                Some(outcome(generation.thread_title(&settings, &input).await))
+                let generated = caught(generation.thread_title(&settings, &input)).await;
+                Some(match generated {
+                    Ok(title) => outcome(title),
+                    Err(panicked) => Outcome::Failed(panicked.to_string()),
+                })
             }
         };
         let db = self.db.clone();
@@ -243,7 +258,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())
     }
 }

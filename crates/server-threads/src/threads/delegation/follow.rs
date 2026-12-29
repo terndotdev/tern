@@ -24,6 +24,7 @@ use crate::threads::thread::iso;
 use crate::threads::{Answer, Threads, commit, control, launch};
 use crate::turns::ids;
 use crate::turns::intake::{Limit, Message};
+use crate::unwind::{caught, unfinished};
 use tern_server_threads_model::threads::delegation::follow::{
     self, Due, Recovery, observed_run, offer_due, offered_runs, recover_wake, settles_soon,
     syncs_child, wake_ended,
@@ -155,18 +156,28 @@ impl Threads {
                         tracing::warn!(%error, "reading events for the delegated tasks failed");
                         continue;
                     }
+                    Err(ended) if ended.is_panic() => {
+                        tracing::error!("reading events for the delegated tasks panicked");
+                        continue;
+                    }
                     Err(_) => return,
                 };
                 for (sequence, thread_id, kind, id, status, holds) in events {
                     cursor = sequence;
-                    this.react_to_delegation(
+                    // Every delegated task's result comes through here, so a panic over one
+                    // event must not end the loop. What it left undone is recovered.
+                    let reacted = caught(this.react_to_delegation(
                         &thread_id,
                         &kind,
                         id.as_deref(),
                         status.as_deref(),
                         holds,
-                    )
-                    .await;
+                    ));
+                    if let Err(panicked) = reacted.await {
+                        tracing::error!(%panicked, thread = thread_id, kind, "a delegated task's event was not followed");
+                        recovered = false;
+                        retry.as_mut().reset(Instant::now() + RECOVERY_RETRY);
+                    }
                 }
             }
         });
@@ -303,7 +314,7 @@ impl Threads {
                 .read(|transaction| recover_wake(&mut Store(transaction), &thread, &run))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         match recovery {
             Recovery::Finish(run_id) => self.finish_delegated_wake(thread_id, &run_id).await,
@@ -337,7 +348,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         if !synced.is_empty() {
             self.run_effects_later(child_id);
@@ -361,7 +372,7 @@ impl Threads {
                 .write(|transaction| completion::finish_wake(transaction, &thread, &run, &now()))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         if let Some(Some(parent_run)) = finished {
             self.offer_delivery(thread_id, &parent_run).await?;
@@ -383,7 +394,7 @@ impl Threads {
                 .read(|transaction| offer_due(&mut Store(transaction), &thread_key, &run))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         let Some(Due {
             message_id,
@@ -455,7 +466,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         // A cancelled wake may let the queue move on.
         self.run_effects_later(thread_id);
@@ -481,7 +492,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error| error.to_string())?;
         let resolution = Resolution::Acknowledge {
             observed_by: observed,
@@ -557,7 +568,7 @@ impl Threads {
                     .read(|transaction| stopped_children(transaction, &thread))
             })
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(unfinished)?
             .map_err(|error| error.to_string())?;
             let mut failures = Vec::new();
             for (child, should_stop, delegates) in children {

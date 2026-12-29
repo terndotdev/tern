@@ -147,7 +147,7 @@ impl super::Turns {
         let read_thread = thread_id.to_owned();
         let Some(need) = tokio::task::spawn_blocking(move || db.read(|tx| need(tx, &read_thread)))
             .await
-            .map_err(|error| error.to_string())?
+            .map_err(crate::unwind::unfinished)?
             .map_err(|error: rusqlite::Error| error.to_string())?
         else {
             return Ok(None);

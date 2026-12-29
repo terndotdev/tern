@@ -6,7 +6,8 @@
 //! thread), and within a tier a stream whose control waits first, then the stream served longest
 //! ago. A batch holds up to 64 jobs and 1 MiB; a snapshot a later one of the same entity follows
 //! in its stream, with no other entity first appearing in between, is dropped (`coalesce`). Each
-//! job gets a savepoint when the batch holds more than one, so a failed job ends only its stream.
+//! job gets a savepoint when the batch holds more than one, so a failed job ends only its stream, and
+//! so does one that panics: the other threads' turns go on.
 //! The thread `updatedAt` moves and the projected sequence are written once, at the batch's end.
 //!
 //! Not ported: upstream's `barrier`, which holds a command's write until queued snapshots of its
@@ -14,7 +15,6 @@
 //! thread with no run under way (PR 9a refuses the rest), so no command waits on a stream.
 
 use std::collections::{HashMap, VecDeque};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use tokio::sync::{Semaphore, oneshot};
 use super::write::{self, Touches};
 use crate::db::Database;
 use crate::reads::Viewers;
+use crate::unwind::caught_blocking;
 
 const MAX_EVENTS: usize = 64;
 const MAX_BYTES: usize = 1024 * 1024;
@@ -56,6 +57,11 @@ impl Batch {
 
 /// A job's work, run in the shared transaction.
 pub type Work = Box<dyn FnOnce(&Transaction<'_>, &mut Batch) -> rusqlite::Result<()> + Send>;
+
+/// Runs a job's work. A panic in it fails the job, whose writes roll back as any failed job's do.
+fn run(work: Work, transaction: &Transaction<'_>, batch: &mut Batch) -> rusqlite::Result<()> {
+    caught_blocking(|| work(transaction, batch)).unwrap_or(Err(rusqlite::Error::UnwindingPanic))
+}
 
 /// How a job ended: `Err` with why, for a failed or cancelled one.
 pub type Outcome = Result<(), String>;
@@ -379,7 +385,7 @@ impl Batcher {
                     continue;
                 }
                 if !isolate {
-                    work(transaction, &mut batch)?;
+                    run(work, transaction, &mut batch)?;
                     outcomes.push(Ok(()));
                     continue;
                 }
@@ -387,7 +393,7 @@ impl Batcher {
                 // A failed unit's deferred touches roll back with it.
                 let touches = batch.touches.clone();
                 let projected = batch.projected;
-                match work(transaction, &mut batch) {
+                match run(work, transaction, &mut batch) {
                     Ok(()) => {
                         transaction.execute_batch("RELEASE provider_batch_unit")?;
                         outcomes.push(Ok(()));
@@ -410,7 +416,7 @@ impl Batcher {
         let result = self.db.write(|transaction| {
             // Convert the unwind to a failed write while the database still owns
             // its transaction. This rolls it back without poisoning the connection.
-            match catch_unwind(AssertUnwindSafe(|| write_batch(transaction))) {
+            match caught_blocking(|| write_batch(transaction)) {
                 Ok(outcome) => outcome,
                 Err(_) => {
                     panicked = true;
@@ -521,6 +527,8 @@ impl Drop for StreamHandle {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
     use super::*;
 
     fn job(key: &str) -> (Job, oneshot::Receiver<Outcome>) {
@@ -563,62 +571,58 @@ mod tests {
         );
     }
 
+    /// The panic closed the batcher, so every turn on the server failed until it restarted.
     #[tokio::test]
-    async fn interrupted_batch_rolls_back_and_replies_to_all_waiters() {
+    async fn a_job_that_panics_ends_its_own_stream_and_no_other() {
         let (_dir, batcher) = batcher_without_worker();
         let db = &batcher.db;
         db.write::<_, rusqlite::Error>(|tx| {
             tx.execute_batch("CREATE TABLE test_batch_writes (value INTEGER)")
         })
         .unwrap();
-        let stream = batcher.stream(None);
-        let (earlier, earlier_reply) = job("same");
-        let (mut interrupted, interrupted_reply) = job("same");
-        interrupted.work = Box::new(|tx, _| {
-            tx.execute("INSERT INTO test_batch_writes VALUES (1)", [])?;
-            panic!("synthetic interruption after a write");
-        });
-        let queued = stream
-            .enqueue("queued".into(), 1, job("unused").0.work)
-            .await;
-        let _remaining = batcher
-            .backlog
-            .acquire_many((MAX_QUEUED - 1) as u32)
-            .await
-            .unwrap();
-        let blocked = stream.enqueue("blocked".into(), 1, job("unused").0.work);
-        tokio::pin!(blocked);
-        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(std::future::Future::poll(blocked.as_mut(), &mut context).is_pending());
+        let writes = |value: i64| -> Work {
+            Box::new(move |tx, _| {
+                tx.execute("INSERT INTO test_batch_writes VALUES (?1)", [value])?;
+                Ok(())
+            })
+        };
+        let panics = || -> Work {
+            Box::new(|tx, _| {
+                tx.execute("INSERT INTO test_batch_writes VALUES (0)", [])?;
+                panic!("synthetic interruption after a write");
+            })
+        };
+        let (broken, alone, other) = (
+            batcher.stream(None),
+            batcher.stream(None),
+            batcher.stream(None),
+        );
+        // Beside another stream's job, the job runs in a savepoint; alone, it has the transaction.
+        let earlier = broken.enqueue("same".into(), 1, writes(0)).await;
+        let interrupted = broken.enqueue("same".into(), 1, panics()).await;
+        let beside = other.enqueue("other".into(), 1, writes(1)).await;
+        assert!(batcher.serve_once());
+        let interrupted_alone = alone.enqueue("alone".into(), 1, panics()).await;
+        assert!(batcher.serve_once());
+        let after = other.enqueue("other".into(), 1, writes(2)).await;
+        assert!(batcher.serve_once());
 
-        let worker = batcher.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            worker.commit(coalesce(0, vec![earlier, interrupted]));
-        });
-        tokio::time::timeout(Duration::from_secs(5), worker)
-            .await
-            .unwrap()
-            .unwrap();
-        let blocked = tokio::time::timeout(Duration::from_secs(5), blocked)
-            .await
-            .unwrap();
-        for reply in [earlier_reply, interrupted_reply, queued, blocked] {
-            assert!(
-                tokio::time::timeout(Duration::from_secs(5), reply)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .is_err()
-            );
+        for failed in [earlier, interrupted, interrupted_alone] {
+            assert!(failed.await.unwrap().is_err());
         }
-        let writes = db
+        for stored in [beside, after] {
+            assert_eq!(stored.await.unwrap(), Ok(()));
+        }
+        let ended = broken.enqueue("later".into(), 1, writes(0)).await;
+        assert!(ended.await.unwrap().is_err());
+        let stored: Vec<i64> = db
             .read::<_, rusqlite::Error>(|tx| {
-                tx.query_row("SELECT COUNT(*) FROM test_batch_writes", [], |row| {
-                    row.get::<_, i64>(0)
-                })
+                tx.prepare("SELECT value FROM test_batch_writes ORDER BY value")?
+                    .query_map([], |row| row.get(0))?
+                    .collect()
             })
             .unwrap();
-        assert_eq!(writes, 0);
+        assert_eq!(stored, [1, 2]);
     }
 
     #[tokio::test]

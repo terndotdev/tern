@@ -6,6 +6,9 @@
 //! and records each as upstream does: claimed (`running`, one attempt, a lease), then
 //! `succeeded` with the lease cleared.
 //!
+//! An effect that panics has failed: it is recorded so, or it would stay `running` and hold the
+//! thread's later ones. The ones that hand the agent something end what they broke (`turns`).
+//!
 //! What each effect does in own mode, which has no previews or devices yet:
 //!
 //! - `terminal.cleanup`: stops the thread's terminals and deletes their history, in the bridge
@@ -55,6 +58,7 @@ use super::purge;
 use super::thread::iso;
 use crate::db::Database;
 use crate::turns::Turns;
+use crate::unwind::caught_blocking;
 
 mod steer;
 
@@ -254,6 +258,14 @@ pub fn run(
     title: &dyn Fn(super::titles::Job),
     stop_delegated: &StopDelegated<'_>,
 ) -> rusqlite::Result<bool> {
+    let worker = Worker {
+        db,
+        state_dir,
+        thread_id,
+        turns,
+        dispatch,
+        stop_delegated,
+    };
     // A continuation can finish without starting a run. There is then no run event
     // to trigger a second attempt at storing the delegated result.
     let mut continued = false;
@@ -285,6 +297,38 @@ pub fn run(
             });
             continue;
         }
+        continued |= claimed.kind == "provider-runtime.continue";
+        match caught_blocking(|| worker.perform(&claimed)) {
+            Ok(performed) => performed?,
+            Err(panicked) => {
+                tracing::error!(effect = claimed.id, "an effect panicked");
+                db.write(|transaction| fail(transaction, &claimed.id, &panicked.to_string()))?;
+            }
+        }
+    }
+}
+
+/// What runs a thread's claimed effects.
+struct Worker<'a> {
+    db: &'a Database,
+    state_dir: &'a Path,
+    thread_id: &'a str,
+    turns: &'a Arc<Turns>,
+    dispatch: &'a dyn Fn(&Command),
+    stop_delegated: &'a StopDelegated<'a>,
+}
+
+impl Worker<'_> {
+    /// Runs a claimed effect and records how it ended.
+    fn perform(&self, claimed: &Claimed) -> rusqlite::Result<()> {
+        let Self {
+            db,
+            state_dir,
+            thread_id,
+            turns,
+            dispatch,
+            stop_delegated,
+        } = *self;
         let field = |key: &str| claimed.request[key].as_str().unwrap_or_default().to_owned();
         let outcome = match claimed.kind.as_str() {
             "provider-turn.start" => {
@@ -309,11 +353,8 @@ pub fn run(
                 delivered
             }
             "provider-turn.interrupt" => {
-                let interrupted = tokio::runtime::Handle::current().block_on(turns.interrupt(
-                    thread_id,
-                    &claimed.request,
-                    true,
-                ));
+                let interrupted = tokio::runtime::Handle::current()
+                    .block_on(turns.interrupt(thread_id, &claimed.request));
                 if interrupted.is_ok() {
                     dispatch(&Command {
                         command_id: format!("{}:background-work-settled", claimed.id),
@@ -333,28 +374,24 @@ pub fn run(
                 interrupted
             }
             "provider-turn.restart" => {
-                let handle = tokio::runtime::Handle::current();
-                handle
-                    .block_on(turns.interrupt(thread_id, &claimed.request, false))
-                    .and_then(|()| {
-                        // The interrupted turn's run lets its session go idle once it has
-                        // settled; the new attempt starts after that.
-                        handle.block_on(turns.await_turn_end(thread_id));
-                        handle.block_on(turns.start(thread_id, &field("runId")))
-                    })
+                let run_id = field("runId");
+                tokio::runtime::Handle::current().block_on(turns.restart(
+                    thread_id,
+                    &run_id,
+                    &claimed.request,
+                ))
             }
             "provider-turn.steer" => {
-                let queued = steer::deliver_steer(db, thread_id, &claimed, turns.as_ref(), || {
+                let queued = steer::deliver_steer(db, thread_id, claimed, turns.as_ref(), || {
                     tokio::runtime::Handle::current()
                         .block_on(turns.steer(thread_id, &claimed.request))
                 })?;
                 if queued {
                     turns.start_queued(thread_id, &Default::default());
                 }
-                continue;
+                return Ok(());
             }
             "provider-runtime.continue" => {
-                continued = true;
                 let source = field("sourceRunId");
                 let loss = claimed.request["processLossCount"].as_i64();
                 let continues = |project: &str| turns.continues_after_restart(project);
@@ -433,10 +470,11 @@ pub fn run(
             }
             _ => Ok(()),
         };
-        if let Err(error) = outcome {
+        if let Err(error) = &outcome {
             tracing::warn!(effect = claimed.id, %error, "an effect failed");
-            db.write(|transaction| fail(transaction, &claimed.id, &error))?;
-            continue;
+            if claimed.kind != "checkpoint.capture" {
+                return db.write(|transaction| fail(transaction, &claimed.id, error));
+            }
         }
         let mut plan_queued = false;
         db.write(|transaction| {
@@ -444,7 +482,10 @@ pub fn run(
                 "scheduled-tasks.cleanup" => delete_scheduled_tasks(transaction, thread_id)?,
                 "thread-content.purge" => purge::purge_deleted_thread(transaction, thread_id)?,
                 "checkpoint.capture" => {
-                    succeed(transaction, &claimed.id)?;
+                    match &outcome {
+                        Ok(()) => succeed(transaction, &claimed.id)?,
+                        Err(error) => fail(transaction, &claimed.id, error)?,
+                    }
                     if let Some(run_id) = claimed.request["runId"].as_str() {
                         crate::turns::queue::release_unattended_holds(
                             transaction,
@@ -452,8 +493,9 @@ pub fn run(
                             run_id,
                         )?;
                     }
-                    // A completed run's queue starts once its checkpoint is recorded; a start
-                    // that changes the model is planned after this write.
+                    // A completed run's queue starts once its checkpoint is recorded, or could
+                    // not be: no other message would wake it. A start that changes the model is
+                    // planned after this write.
                     let started = crate::turns::queue::start_next(
                         transaction,
                         thread_id,
@@ -472,5 +514,6 @@ pub fn run(
         if plan_queued {
             turns.start_queued(thread_id, &crate::turns::queue::Options::default());
         }
+        Ok(())
     }
 }

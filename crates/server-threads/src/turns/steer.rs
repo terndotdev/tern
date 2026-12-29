@@ -163,7 +163,7 @@ impl super::Turns {
             db.read(|tx| reading(tx, &thread, target.as_deref(), queued.as_deref()))
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(crate::unwind::unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         let Some(read) = read else {
             return Ok(None);

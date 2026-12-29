@@ -36,6 +36,7 @@ use super::thread::{self, iso};
 use super::{Answer, Threads, commit, insert_receipt, read_receipt, records};
 use crate::assets::claims;
 use crate::turns::intake::{self, Create, Message, WORKSPACE_PREPARATION_INPUT};
+use crate::unwind::unfinished;
 use tern_server_threads_model::threads::launch::{self as decided, Launched, ReleaseReads};
 use tern_server_vcs::checkpoints::folders::TRACKED_FOLDERS_MAX;
 use tern_server_wire::schema::js_trim;
@@ -875,12 +876,7 @@ impl Threads {
         let blocking = launch.clone();
         let resolved = tokio::task::spawn_blocking(move || this.resolve_ids(&blocking))
             .await
-            .unwrap_or_else(|error| {
-                Ok(Err(Failure::new(
-                    "create-thread",
-                    format!("the launch's task ended: {error}"),
-                )))
-            });
+            .unwrap_or_else(|ended| Ok(Err(Failure::new("create-thread", unfinished(ended)))));
         match resolved {
             Ok(Ok((thread_id, message_id))) => {
                 launch.thread_id = thread_id;
@@ -903,7 +899,7 @@ impl Threads {
             let blocking = launch.clone();
             let folder = tokio::task::spawn_blocking(move || this.scratch_folder(&blocking, &root))
                 .await
-                .unwrap_or_else(|error| Err(format!("the launch's task ended: {error}")));
+                .unwrap_or_else(|ended| Err(unfinished(ended)));
             match folder {
                 Ok(Some(worktree_path)) => launch.set_strategy(Strategy::ExistingWorktree {
                     worktree_path,
@@ -947,12 +943,7 @@ impl Threads {
         let blocking = launch.clone();
         let committed = tokio::task::spawn_blocking(move || this.commit_launch(&blocking))
             .await
-            .unwrap_or_else(|error| {
-                Ok(Err(Failure::new(
-                    "create-thread",
-                    format!("the launch's task ended: {error}"),
-                )))
-            });
+            .unwrap_or_else(|ended| Ok(Err(Failure::new("create-thread", unfinished(ended)))));
         let committed = match committed {
             Ok(committed) => committed,
             Err(error) => Err(Failure::new("create-thread", error.to_string())),

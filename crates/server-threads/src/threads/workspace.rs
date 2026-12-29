@@ -36,6 +36,7 @@ use super::thread::{self, iso};
 use super::{Answer, Threads};
 use crate::turns::intake::WORKSPACE_PREPARATION_INPUT;
 use crate::turns::{ids, stores};
+use crate::unwind::{caught, unfinished};
 use tern_server_threads_model::threads::launch::not_waiting;
 use tern_server_threads_model::threads::workspace::{
     self as decided, BranchNaming, ErrorItem, Expected, Placed, Preparing, Step,
@@ -443,7 +444,11 @@ impl Threads {
         }
         let reservation = Reservation(this.clone(), preparation.command_id.clone());
         runtime.spawn(async move {
-            let outcome = this.prepare(&preparation).await;
+            let outcome = caught(this.prepare(&preparation))
+                .await
+                .unwrap_or_else(|panicked| {
+                    Err(Failure::new("prepare-workspace", panicked.to_string()))
+                });
             if let Err(failure) = outcome {
                 let message = failure_detail(&failure);
                 tracing::warn!(
@@ -496,7 +501,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())?
     }
 
@@ -533,7 +538,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| Failure::new("resolve-project", error.to_string()))?
+        .map_err(|ended| Failure::new("resolve-project", unfinished(ended)))?
         .map_err(|error| Failure::new("resolve-project", error.to_string()))?;
         let project =
             project.ok_or_else(|| Failure::new("resolve-project", "Project no longer exists."))?;
@@ -817,7 +822,7 @@ impl Threads {
             .map_err(|error: rusqlite::Error| error.to_string())?
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
     }
 
     /// Removes an abandoned worktree and its branch, then clears the thread's

@@ -6,6 +6,7 @@ use tern_server_provider::Operation;
 
 use super::*;
 use crate::turns::subagents;
+use crate::unwind::unfinished;
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -68,7 +69,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         let target = match target {
             Ok(target) => target,
@@ -107,7 +108,7 @@ impl Threads {
                         db.read(|transaction| subagents::read(transaction, &id))
                     })
                     .await
-                    .map_err(|error| error.to_string())?
+                    .map_err(unfinished)?
                     .map_err(|error| error.to_string())?;
                     let Some(current) =
                         current.filter(|row| subagents::same_task(row, &target.task))
@@ -134,7 +135,7 @@ impl Threads {
             })
         })
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(unfinished)?
         .map_err(|error: rusqlite::Error| error.to_string())
     }
 }

@@ -45,6 +45,7 @@ use super::subagents::{self, Dying};
 use super::write::{Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
+use crate::unwind::caught;
 use tern_server_provider::{Operation, SessionRuntime};
 use tern_server_threads_model::turns::sessions::{
     self as decide, cleared_tasks, expired, interrupted_tool_call, released, started_before,
@@ -304,7 +305,7 @@ impl Turns {
     }
 
     /// Closes the session in the bridge and stops routing its events.
-    async fn close(&self, session: &Session) {
+    pub(super) async fn close(&self, session: &Session) {
         session.cancel_idle_release();
         let credential = match session.mcp_credential.lock() {
             Ok(mut credential) => credential.take(),
@@ -320,8 +321,15 @@ impl Turns {
             self.mcp.release(&thread_id, &credential);
         }
         self.unroute(&session.id);
-        if let Err(error) = session.runtime.close().await {
-            tracing::warn!(session = session.id, %error, "a provider session did not close");
+        // A panic here must not keep who waits for the session to be closed waiting.
+        match caught(async { session.runtime.close().await }).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(session = session.id, %error, "a provider session did not close");
+            }
+            Err(panicked) => {
+                tracing::error!(session = session.id, %panicked, "a provider session did not close");
+            }
         }
     }
 
@@ -1077,6 +1085,7 @@ mod tests {
             idle_release: Default::default(),
             gone: Default::default(),
             lost: Default::default(),
+            broken: Default::default(),
             mcp_credential: Default::default(),
             ends_work_with_process,
             _agent_guard: None,
