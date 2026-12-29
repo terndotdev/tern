@@ -611,7 +611,9 @@ impl Workspace {
         let view = self.terminal_view(id, cx)?;
         let folder = self.thread_folder().unwrap_or_default();
         let drawer = side(prefs::get(cx).panels.terminal.dock);
-        Some(surfaces::render_panel(id, view, folder, drawer, cx))
+        let terminal = surfaces::render_panel(id, view, folder, drawer, cx);
+        let shown = Self::hear_terminal_commands(div().size_full(), cx).child(terminal);
+        Some(shown.into_any_element())
     }
 }
 

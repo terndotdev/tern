@@ -36,6 +36,8 @@ T3 Code shows some screens as overlays and others beside the sidebar, with no ru
 - **Popover or menu:** a small choice anchored to the control that opened it, such as a model, a mode, a snooze or a context menu.
 - **Floating card:** a live screen kept in view over the conversation, such as a device floated out of the panel. See below.
 
+While a page or the settings cover the thread on screen, the commands for it and for what is beside it rest: pinning and settling it, the composer's pickers, the tools of the panel, the terminal, Go to File and the like. Their shortcuts do nothing and type nothing, their items in the menus are off, and the palette leaves them out, over every page alike and on every OS. A command that means something beside a page works as ever, such as a new thread, the next thread, another page, Find and Undo. So do the sidebar's rows and their menus, and the keys pressed in the panel that Pull requests and Issues show beside them. The Usage page is an overlay and puts nothing to rest. `crates/app/src/workspace/thread_commands.rs` has the one list all of this goes by, where a new command for the thread belongs too.
+
 ### Start screen without Node
 
 Without Node, tern has no server to work on unless it follows one on another computer, so it holds itself to this screen ([server](server.md#without-node)). It is the same on every OS.
