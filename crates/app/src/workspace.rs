@@ -663,7 +663,11 @@ impl Workspace {
         // Focus in a panel that went with its thread would leave the
         // shortcuts nowhere to go.
         let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
-            if std::mem::take(&mut this.panel_changed) {
+            let panel_changed = std::mem::take(&mut this.panel_changed);
+            // So would focus that went back to a hidden sidebar.
+            if this.take_given_back() {
+                this.focus_shown(window, cx);
+            } else if panel_changed {
                 window.focus(&this.focus_handle, cx);
             }
         });
@@ -1517,10 +1521,8 @@ impl Workspace {
     /// Goes back from the settings to where the user was.
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
-        match self.focus_before_settings.take() {
-            Some(before) => before.focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
+        let before = self.focus_before_settings.take();
+        self.give_focus_back(before, window, cx);
         cx.notify();
     }
 
@@ -1795,6 +1797,7 @@ impl Render for Workspace {
         if let Some(no_node) = self.node_lock.clone() {
             return self.render_locked(&no_node, window, cx);
         }
+        self.leave_hidden_sidebar(window, cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);

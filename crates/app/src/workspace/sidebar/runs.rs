@@ -15,12 +15,14 @@ use tern_sidebar_view::tabs;
 
 use super::*;
 
-/// What the sidebar keeps of the workflows, while the window is open.
+/// What the sidebar keeps while the window is open.
 #[derive(Default)]
 pub(in crate::workspace) struct Tabs {
     /// The page whose place the thread of a step has, which its list led to.
     behind: Option<Entity<WorkflowsPage>>,
     folds: Folds,
+    /// Set as a page that closes gives the focus back while the sidebar is hidden.
+    pub(super) given_back: bool,
 }
 
 impl Workspace {

@@ -1,7 +1,7 @@
 //! The buttons over the sidebar and the workflows it lists, under the pointer, on
 //! a fake server's runs.
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use jiff::Timestamp;
 use tern_backend::{Event, WorkflowEvent};
 use tern_connections::servers::{ServerKey, ServerRun};
@@ -366,6 +366,94 @@ fn hidden_in_scratch(cx: &mut TestAppContext) {
     };
     assert_eq!(on(&workspace, cx), hidden);
     assert_eq!(hide(false, &workspace, cx), STEP_THREAD);
+}
+
+#[test]
+fn the_keys_leave_the_list_with_the_sidebar() {
+    run("focus_in_scratch");
+}
+
+/// Beside the thread of a step the focus stayed in the list that was gone, where no
+/// key led anywhere.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn focus_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = turned_on(cx);
+    press(TAB, cx);
+    let search = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            workspace.update(cx, |this, cx| this.focus_workflow_search(window, cx));
+        });
+        draw(cx);
+    };
+    // On the page.
+    search(cx);
+    hide(true, &workspace, cx);
+    cx.update(|window, cx| {
+        let page = workspace.read(cx).workflows.clone().unwrap();
+        assert!(page.focus_handle(cx).is_focused(window));
+    });
+    // Beside the thread of a step, where the page is not drawn. The panel that comes
+    // with the thread takes the focus back the first time.
+    hide(false, &workspace, cx);
+    press(STEP, cx);
+    for _ in 0..2 {
+        hide(false, &workspace, cx);
+        search(cx);
+        hide(true, &workspace, cx);
+        cx.update(|window, cx| assert!(workspace.read(cx).focus_handle.is_focused(window)));
+    }
+}
+
+#[test]
+fn a_page_that_closes_gives_the_keys_to_no_list_that_is_gone() {
+    run("given_back_in_scratch");
+}
+
+/// Hidden while the settings or the page were open, the sidebar got the focus back
+/// that it had before them, and no key led anywhere.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn given_back_in_scratch(cx: &mut TestAppContext) {
+    type Act = fn(&mut Workspace, &mut gpui_kit::Window, &mut gpui_kit::Context<Workspace>);
+    let (workspace, cx) = turned_on(cx);
+    let act = |act: Act, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| workspace.update(cx, |this, cx| act(this, window, cx)));
+        draw(cx);
+    };
+    let set_hidden = |hidden: bool, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            this.sidebar_hidden = hidden;
+            cx.notify();
+        });
+        draw(cx);
+    };
+    // From the settings to the page, whose list had the focus.
+    press(TAB, cx);
+    act(
+        |this, window, cx| this.focus_workflow_search(window, cx),
+        cx,
+    );
+    act(|this, window, cx| this.open_settings(window, cx), cx);
+    set_hidden(true, cx);
+    act(|this, window, cx| this.close_settings(window, cx), cx);
+    cx.update(|window, cx| {
+        let page = workspace.read(cx).workflows.clone().unwrap();
+        assert!(page.focus_handle(cx).is_focused(window));
+    });
+    // From the page to the conversation, beside which the threads had it. In the
+    // sidebar it goes back there.
+    for hidden in [false, true] {
+        act(|this, window, cx| this.focus_thread_search(window, cx), cx);
+        act(|this, window, cx| this.open_workflows(window, cx), cx);
+        set_hidden(hidden, cx);
+        act(|this, window, cx| this.close_workflows(window, cx), cx);
+        cx.update(|window, cx| {
+            let this = workspace.read(cx);
+            assert_eq!(this.focus_handle.is_focused(window), hidden);
+            assert_eq!(this.search.focus_handle(cx).is_focused(window), !hidden);
+        });
+    }
 }
 
 #[test]

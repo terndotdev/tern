@@ -191,6 +191,42 @@ impl Workspace {
             )
     }
 
+    /// Takes the focus out of the sidebar once that is hidden, where the keys would
+    /// lead nowhere.
+    pub(super) fn leave_hidden_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_hidden && self.sidebar_focus.contains_focused(window, cx) {
+            self.focus_shown(window, cx);
+        }
+    }
+
+    /// Moves focus to what the sidebar is beside. The Workflows page has keys of
+    /// its own.
+    pub(super) fn focus_shown(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.workflows.as_ref().map(|page| page.focus_handle(cx));
+        let to = page.unwrap_or_else(|| self.focus_handle.clone());
+        to.focus(window, cx);
+    }
+
+    /// Moves focus back to where it was `before` a page that closes. That can have
+    /// been in the sidebar, hidden since: only the next frame shows whether it is
+    /// still there (`take_given_back`).
+    pub(super) fn give_focus_back(
+        &mut self,
+        before: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = before.unwrap_or_else(|| self.focus_handle.clone());
+        to.focus(window, cx);
+        self.sidebar_tabs.given_back = self.sidebar_hidden;
+    }
+
+    /// Whether the focus that a frame lost was given back while the sidebar was
+    /// hidden.
+    pub(super) fn take_given_back(&mut self) -> bool {
+        std::mem::take(&mut self.sidebar_tabs.given_back)
+    }
+
     /// The sidebar's right edge.
     pub(super) fn render_sidebar_edge(
         &self,
