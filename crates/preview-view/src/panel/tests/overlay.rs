@@ -188,14 +188,19 @@ fn a_child_gives_up_input_before_its_picture_takes_its_place(cx: &mut TestAppCon
     });
     child.pictures.try_recv().unwrap().send(Ok(png())).unwrap();
     cx.run_until_parked();
-    child.panel.update_in(cx, |panel, _, cx| {
-        let image = panel.overlay.as_ref().unwrap().image.as_ref().unwrap();
+    let image = child.panel.update_in(cx, |panel, window, cx| {
+        let image = panel.overlay.as_ref().unwrap().image.clone().unwrap();
         assert_eq!(image.as_bytes(0).unwrap(), [56, 34, 12, 255]);
+        assert!(window.has_image_atlas_entry(&image));
         panel.set_visibility(true, false, cx);
         assert!(panel.overlay.is_none());
         assert!(panel.session.borrow().page_shows());
+        image
     });
     cx.run_until_parked();
+    // What the frame let go of goes with the next update.
+    cx.update(|_, _| {});
+    assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
     assert!(
         child
             .calls

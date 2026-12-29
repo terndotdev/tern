@@ -33,7 +33,8 @@ mod tests;
 const KEPT: usize = 3;
 /// How much memory the pictures of the pages may hold, in bytes, those the
 /// pages with a web view hold of themselves included: about a dozen pages of a
-/// screen each. Only the pictures in view are in the GPU's memory too.
+/// screen each. The GPU's memory holds only what is in view of them too, and
+/// some of what was last ([`tern_ui::textures::Kept`]).
 const PICTURES: usize = 128 << 20;
 /// How many measured heights are remembered, as upstream's.
 const REMEMBERED: usize = 200;

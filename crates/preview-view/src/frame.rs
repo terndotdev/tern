@@ -10,11 +10,11 @@
 
 mod cover;
 mod press;
+mod strips;
 pub mod viewer;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::Button;
@@ -26,7 +26,6 @@ use tern_preview::host::{Edit, Frame, HostEvent, Still, WebView};
 use tern_preview::page::{self, LIVE, Measured, News, ROOM, Room, Theme};
 use tern_preview::wheel::SharedWheel;
 use tern_ui::look::{self, Lucide};
-use tern_ui::textures::while_drawn;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::host::{Host, INLINE_APPEARANCE, Shows};
@@ -35,6 +34,7 @@ use crate::placeholder::Placeholder;
 use crate::text::t;
 use cover::Cover;
 use press::Press;
+use strips::{Cut, Strips, Unseen};
 
 /// The least a page is given, in CSS pixels, as upstream's.
 const SHORTEST: f32 = 80.;
@@ -83,7 +83,7 @@ pub enum FrameEvent {
 #[derive(Clone)]
 pub struct Picture {
     place: Bounds<Pixels>,
-    image: Arc<RenderImage>,
+    strips: Strips,
     theme: Theme,
     /// Where [`Self::element`] drew it last, in the window.
     drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -99,9 +99,7 @@ impl std::fmt::Debug for Picture {
 
 impl PartialEq for Picture {
     fn eq(&self, other: &Self) -> bool {
-        self.place == other.place
-            && Arc::ptr_eq(&self.image, &other.image)
-            && self.theme == other.theme
+        self.place == other.place && self.strips == other.strips && self.theme == other.theme
     }
 }
 
@@ -126,24 +124,20 @@ impl Picture {
     /// the first on, `across` of the way from its left to its right: red, green,
     /// blue and alpha, from the highest byte down.
     pub fn colors(&self, across: f32, every: f32) -> Vec<u32> {
-        let size = self.image.size(0);
-        let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
-        let Some(pixels) = self.image.as_bytes(0).filter(|_| width > 0) else {
-            return Vec::new();
-        };
-        let x = ((width as f32 * across) as usize).min(width - 1);
+        let (width, height) = self.strips.size();
+        let x = ((width as f32 * across) as u32).min(width.saturating_sub(1));
         let step = every.max(1.) * height as f32 / f32::from(self.place.size.height).max(1.);
         (0..)
-            .map(|at| ((at as f32 + 0.5) * step) as usize)
+            .map(|at| ((at as f32 + 0.5) * step) as u32)
             .take_while(|y| *y < height)
-            .filter_map(|y| pixels.get((y * width + x) * 4..)?.first_chunk())
-            .map(|[blue, green, red, alpha]| u32::from_be_bytes([*red, *green, *blue, *alpha]))
+            .filter_map(|y| self.strips.pixel(x, y))
+            .map(|[blue, green, red, alpha]| u32::from_be_bytes([red, green, blue, alpha]))
             .collect()
     }
 
     /// How much memory it holds.
     pub fn bytes(&self) -> usize {
-        bytes(&self.image)
+        self.strips.bytes()
     }
 
     /// Whether it shows the page as tern's theme draws it now.
@@ -161,12 +155,12 @@ impl Picture {
     /// was: a picture of the page at another height would leave the place
     /// blank below it, or run past it.
     pub fn element(&self) -> impl IntoElement + use<> {
-        let (place, image, drawn) = (self.place, self.image.clone(), self.drawn.clone());
+        let (place, strips, drawn) = (self.place, self.strips.clone(), self.drawn.clone());
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 if fits(place.size, bounds.size) {
-                    paint(place + bounds.origin, image, window, cx);
+                    strips.paint(place + bounds.origin, Unseen::Stays, window, cx);
                     drawn.set(Some(place + bounds.origin));
                 }
             },
@@ -180,10 +174,41 @@ impl Picture {
 impl Picture {
     /// `image` as a picture of a page laid out as large as `size`, in the
     /// theme tern shows now.
-    pub(crate) fn test(image: Arc<RenderImage>, size: Size<Pixels>, cx: &App) -> Self {
+    pub(crate) fn test(
+        image: std::sync::Arc<RenderImage>,
+        size: Size<Pixels>,
+        cx: &mut App,
+    ) -> Self {
+        Self::of(Strips::whole(image, cx), size, cx)
+    }
+
+    /// A picture `width` pixels wide and `height` tall of a page laid out as
+    /// large as `size`, cut as any page's is.
+    pub(crate) fn cut(width: u32, height: u32, size: Size<Pixels>, cx: &mut App) -> Self {
+        let still = tern_preview::host::Still {
+            width,
+            height,
+            pixels: vec![0; (width * height * 4) as usize],
+            part: Frame {
+                x: 0.,
+                y: 0.,
+                width: size.width.into(),
+                height: size.height.into(),
+            },
+        };
+        let cut = Cut::new(still).expect("it holds pixels");
+        Self::of(Strips::new(cut, cx), size, cx)
+    }
+
+    /// The pictures its strips are, from its top down.
+    pub(crate) fn images(&self) -> &[std::sync::Arc<RenderImage>] {
+        self.strips.images()
+    }
+
+    fn of(strips: Strips, size: Size<Pixels>, cx: &App) -> Self {
         Self {
             place: Bounds::new(Point::default(), size),
-            image,
+            strips,
             theme: theme(cx),
             drawn: Rc::default(),
         }
@@ -453,20 +478,21 @@ impl PageFrame {
             point(px(0.), px(0.)),
             size(bounds.size.width, px(tall * self.zoom)),
         );
-        let still = self.still(Frame {
+        let part = Frame {
             x: 0.,
             y: 0.,
             width: f32::from(bounds.size.width) / self.zoom,
             height: tall,
-        });
+        };
+        let still = self.still(part, cx);
         let theme = self.theme.clone();
         self.picturing = Some(cx.spawn(async move |this, cx| {
-            let image = still.await;
+            let still = still.await;
             let _ = this.update(cx, |this, cx| {
                 this.picturing = None;
-                match image {
+                match still {
                     // Still the page's height and width once it came.
-                    Some(image)
+                    Some(still)
                         if this.tall() == tall
                             && this
                                 .placed
@@ -474,7 +500,7 @@ impl PageFrame {
                     {
                         let picture = Picture {
                             place,
-                            image,
+                            strips: Strips::new(still, cx),
                             theme,
                             drawn: Rc::default(),
                         };
@@ -513,7 +539,7 @@ impl PageFrame {
 
     /// Reads `part` of the page, as [`holds`] makes sure it holds that part
     /// of the page drawn at its height now: nothing when it does not.
-    fn still(&self, part: Frame) -> impl Future<Output = Option<Arc<RenderImage>>> + use<> {
+    fn still(&self, part: Frame, cx: &App) -> impl Future<Output = Option<Cut>> + use<> {
         let (said, room) = oneshot::channel();
         let (answer, answered) = oneshot::channel();
         {
@@ -524,12 +550,15 @@ impl PageFrame {
             view.still(part, answer);
         }
         let tall = self.tall();
+        let executor = cx.background_executor().clone();
         async move {
             let room = parse::<Room>(&room.await.ok()?.ok()?).ok()?;
             let still = answered.await.ok()?.ok()?;
-            holds(part, &still, &room, tall)
-                .then(|| cover::image(still))
-                .flatten()
+            if !holds(part, &still, &room, tall) {
+                return None;
+            }
+            // A tall page has tens of megabytes to copy, too many for a frame.
+            executor.spawn(async move { Cut::new(still) }).await
         }
     }
 
@@ -553,7 +582,7 @@ impl PageFrame {
         if !self.settled {
             return None;
         }
-        let (place, image) = self.cover.last()?;
+        let (place, strips) = self.cover.last()?;
         // Its place is the part a still held, which is all of the page only
         // where it starts at the top and is as tall as the page is now.
         let whole = place.origin.y.abs() < px(0.5)
@@ -563,7 +592,7 @@ impl PageFrame {
         }
         Some(Picture {
             place,
-            image,
+            strips,
             theme: self.theme.clone(),
             drawn: Rc::default(),
         })
@@ -571,7 +600,7 @@ impl PageFrame {
 
     /// How much memory the pictures it holds of its page take.
     pub fn bytes(&self) -> usize {
-        let cover = (self.cover.last()).map_or(0, |(_, image)| bytes(&image));
+        let cover = (self.cover.last()).map_or(0, |(_, strips)| strips.bytes());
         cover + self.stand_in.as_ref().map_or(0, Picture::bytes)
     }
 
@@ -926,8 +955,8 @@ impl Render for PageFrame {
                         let _ = this.update(cx, |this, cx| this.placed(bounds, shows, window, cx));
                     },
                     move |bounds, _, window, cx| {
-                        if let Some((place, image)) = cover {
-                            paint(place + bounds.origin, image, window, cx);
+                        if let Some((place, strips)) = cover {
+                            strips.paint(place + bounds.origin, Unseen::Goes, window, cx);
                         }
                         if pressed {
                             Self::follow_press(&frame_of, window);
@@ -1026,19 +1055,6 @@ fn holds(part: Frame, still: &Still, room: &Room, tall: f32) -> bool {
         && part.y + part.height <= room.height + NEAR
         && near(room.page.clamp(SHORTEST, TALLEST), tall)
         && room.drawn
-}
-
-/// How much memory `image` takes, in bytes.
-fn bytes(image: &RenderImage) -> usize {
-    let size = image.size(0);
-    size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4
-}
-
-/// Draws `image`, which the GPU's memory holds only while it shows.
-fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window, cx: &mut App) {
-    while_drawn(&image, window, cx);
-    // A picture that cannot be drawn leaves the page itself.
-    let _ = window.paint_image(place, place, Corners::default(), image, 0, false);
 }
 
 #[cfg(test)]
