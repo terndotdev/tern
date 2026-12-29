@@ -308,6 +308,10 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
             }
             text += "\n\n";
             text += &"- An item of a list\n".repeat(1 + n % 5);
+            // One that is parsed beside the window, and is lower after it.
+            if n % 9 == 4 {
+                text = [text.as_str(); 12].join("\n");
+            }
             let row = |position: usize, id: String, mut item: Value| {
                 item["id"] = json!(id);
                 item["messageId"] = json!(id);
@@ -387,6 +391,7 @@ fn marks(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, bool)> {
 }
 
 // Eighty questions from the newest to the first, in a flick and with a wheel.
+// The frame that reached a long answer once went a few pixels less (#1736).
 // Events that come once a page landed and before the list is laid out with it
 // are where the reader once jumped several questions. The rail stays as it was
 // when the thread opened, and its lit marks only go up.
