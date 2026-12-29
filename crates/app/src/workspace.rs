@@ -148,6 +148,7 @@ mod terminals;
 #[cfg(test)]
 mod test_support;
 mod text_selection;
+mod thread_commands;
 mod thread_panel;
 mod threads;
 mod title_bar;
@@ -1954,32 +1955,13 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.open_palette(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleFilePicker, window, cx| {
-                this.open_file_picker(window, cx)
-            }))
             .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.step_thread(-1, cx)))
             .on_action(cx.listener(|this, _: &NextThread, _, cx| this.step_thread(1, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.sidebar_hidden = !this.sidebar_hidden;
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleChanges, _, cx| this.toggle_changes(cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleThreadPanel, _, cx| this.toggle_thread_panel(cx)),
-            )
-            .on_action(cx.listener(|this, _: &FloatScreen, _, cx| this.float_screen(cx)))
-            .map(|this| {
-                #[cfg(target_os = "macos")]
-                let this = this.on_action(cx.listener(
-                    |this, _: &tern_devices_view::mac_app_panel::ToggleMacApp, window, cx| {
-                        this.toggle_mac_app(window, cx)
-                    },
-                ));
-                this
-            })
-            .on_action(cx.listener(|this, _: &TogglePullRequest, window, cx| {
-                this.toggle_pull_request(window, cx)
-            }))
+            .map(|this| Self::hear_thread_commands(this, cx))
             .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
                 this.toggle_listing(listings::ListingKind::Pulls, window, cx)
             }))
@@ -1992,49 +1974,11 @@ impl Render for Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleDocker, _, cx| this.toggle_docker(cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleDevices, window, cx| this.toggle_devices(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                    this.toggle_terminal(window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal_here(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
-                this.close_active_terminal(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &NextTerminal, window, cx| this.step_terminal(1, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &PreviousTerminal, window, cx| {
-                this.step_terminal(-1, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleProjectSearch, window, cx| {
-                this.toggle_project_search(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &ToggleSourceControl, _, cx| this.toggle_source_control(cx)),
-            )
-            .on_action(cx.listener(|this, _: &StashChanges, window, cx| this.ask_stash(window, cx)))
-            .on_action(cx.listener(|this, _: &CopyPullRequestNumber, _, cx| {
-                this.copy_pull_request_number(cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &OpenPullRequestInNewThread, window, cx| {
                     this.open_checkout_dialog(window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin(cx)))
-            .on_action(cx.listener(|this, _: &RegenerateTitle, _, cx| {
-                if let Some(thread) = this.selected.clone() {
-                    this.regenerate_title(thread, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleSettle, _, cx| this.toggle_settle(cx)))
             .on_action(cx.listener(|this, _: &JumpToThread1, _, cx| this.jump_to_thread(0, cx)))
             .on_action(cx.listener(|this, _: &JumpToThread2, _, cx| this.jump_to_thread(1, cx)))
             .on_action(cx.listener(|this, _: &JumpToThread3, _, cx| this.jump_to_thread(2, cx)))
@@ -2048,24 +1992,6 @@ impl Render for Workspace {
                 cx.listener(|this, _: &ToggleSuggestions, _, cx| this.toggle_suggestions(cx)),
             )
             .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| this.undo_thread_action(cx)))
-            .on_action(cx.listener(|this, _: &ToggleModelPicker, window, cx| {
-                this.toggle_picker(Picker::Model, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleModePicker, window, cx| {
-                this.toggle_picker(Picker::Mode, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleWorkspacePicker, window, cx| {
-                this.toggle_picker(Picker::Workspace, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleBranchPicker, window, cx| {
-                this.toggle_branch_picker(window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &UsePreviousWorktree, _, cx| this.use_previous_worktree(cx)),
-            )
-            .on_action(cx.listener(|this, _: &SteerQueued, _, cx| {
-                this.thread_view.update(cx, |view, cx| view.steer_next(cx))
-            }))
             .on_action(
                 cx.listener(|this, _: &FindThread, window, cx| {
                     this.focus_thread_search(window, cx)
