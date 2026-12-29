@@ -1,11 +1,15 @@
-//! Tells the user of what a server's threads, its coordinators' workers and its
-//! workflow runs came to: which alert is about what, where the user is as it
-//! bears on it, and what a click on one opens (`docs/notifications.md`).
+//! Tells the user of what a server's threads, its coordinators' workers, its
+//! workflow runs and the agents of their steps came to: which alert is about
+//! what, where the user is as it bears on it, and what a click on one opens
+//! (`docs/notifications.md`).
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_notifications::present::Focus;
 use tern_notifications::workflows::News;
 use tern_notifications::{About, Alert};
+use tern_notifications_view::mutes;
+use tern_protocol::ids::WorkflowRunId;
+use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled::coordination::Graph;
 use tern_scheduled::workflows::Filter;
 
@@ -134,9 +138,9 @@ impl Workspace {
         self.take_news(from, &news, cx);
     }
 
-    /// Tells of what the workflow runs of the server at `from` need of the
-    /// user since the last time, and puts away the alerts of what they no
-    /// longer do.
+    /// Tells of what the workflow runs of the server at `from`, and the agents
+    /// of their steps, need of the user since the last time, and puts away the
+    /// alerts of what they no longer do.
     pub(super) fn tell_of_workflows(&mut self, from: &ServerKey, cx: &mut App) {
         let Some(server) = self.servers.get_mut(from) else {
             return;
@@ -149,6 +153,29 @@ impl Workspace {
                 .collect()
         });
         let news = server.workflow_notifier.observe(waiting);
+        self.take_news(from, &news, cx);
+        self.tell_of_steps(from, cx);
+    }
+
+    /// Does so for the agents of the steps alone, which the server's threads
+    /// say, not its runs.
+    pub(super) fn tell_of_steps(&mut self, from: &ServerKey, cx: &mut App) {
+        let Some(server) = self.servers.get_mut(from) else {
+            return;
+        };
+        let workflows = &server.workflows;
+        // A run on another server is not this one's to tell of, nor to mute.
+        let run = |origin: &WorkflowOrigin| {
+            let environment = workflows.environment();
+            let is_here = environment.is_none_or(|here| here == origin.environment_id);
+            workflows.run(&origin.run_id).filter(|_| is_here)
+        };
+        let is_muted = |run: &WorkflowRunId| {
+            mutes::is_muted(&ServerRun::new(from.clone(), run.clone()).key(), cx)
+        };
+        let threads = workflows.has_runs().then_some(&server.shell.threads[..]);
+        let notifier = &mut server.workflow_notifier;
+        let news = notifier.observe_steps(threads, run, is_muted);
         self.take_news(from, &news, cx);
     }
 

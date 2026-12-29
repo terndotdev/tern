@@ -211,7 +211,8 @@ struct Server {
     scheduled: ScheduledState,
     /// The server's workflow runs, and the one that is open.
     workflows: tern_scheduled::workflows::state::Workflows,
-    /// Decides when the server's workflow runs notify.
+    /// Decides when the server's workflow runs and the agents of their steps
+    /// notify.
     workflow_notifier: tern_notifications::workflows::WorkflowNotifier,
     /// The threads the server's agents started, and the coordinator of theirs
     /// that is open.
@@ -1444,7 +1445,10 @@ impl Workspace {
             move |this, cx| {
                 if this.shell().threads.iter().any(|row| row.id == thread.id) {
                     this.settings = None;
-                    this.select(Some(thread.id), cx);
+                    // The step of a run has its place in their list alone.
+                    let open =
+                        |this: &mut Self, cx: &mut Context<Self>| this.select(Some(thread.id), cx);
+                    this.open_beside_workflows(open, cx);
                     this.opened_alert(cx);
                 }
             },
