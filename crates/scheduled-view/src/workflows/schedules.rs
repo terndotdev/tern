@@ -2,8 +2,7 @@
 //! starts its next run, what came of the times before, and the way to make,
 //! change and delete one.
 //!
-//! The list and the open schedule stand side by side, or in each other's place
-//! without room for both, as the runs do. Which one is open is the page's to
+//! They are on a shelf of the page's list. Which one is open is the page's to
 //! know: the list has all there is to say of each.
 
 use std::rc::Rc;
@@ -29,6 +28,7 @@ use tern_scheduled::workflows::Command;
 use tern_scheduled::workflows::state::Workflows;
 use tern_scheduled::workflows::state::library::Entry;
 use tern_scheduled::workflows::state::schedules::ScheduleState;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 use tern_ui::surfaces;
@@ -36,13 +36,10 @@ use tern_ui::surfaces;
 use super::launcher::{self, Purpose};
 use super::menus::{self, Press, only_on};
 use super::question::failure_card;
-use super::rows::{Move, Place, Rows};
+use super::rows::Move;
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
-use super::{
-    Go, Host, Leave, NARROW, ShownServer, library, list, marks, names, on_this_server, open_pane,
-    side_by_side, workflow_title,
-};
+use super::{Go, Host, ShownServer, library, list, marks, names, on_this_server, workflow_title};
 use crate::{host, pickers};
 use text::t;
 
@@ -51,21 +48,17 @@ pub(super) mod text;
 /// How often the times to come are drawn again.
 const TICK: Duration = Duration::from_secs(60);
 
-/// The schedules in the page, under its header.
+/// The schedule that is open on the page.
 pub(super) struct SchedulesPane {
     app: Rc<dyn Host>,
-    /// The page's, where the keys go when a row goes that had them.
-    focus: FocusHandle,
-    rows: Rows<WorkflowTriggerId>,
     open: Option<WorkflowTriggerId>,
     /// The open schedule's buttons.
     stops: Rc<Stops>,
     scroll: ScrollHandle,
     /// Draws the pane again as the next times come closer.
     clock: Option<Task<()>>,
-    /// Where the pane is drawn. Empty before the first frame.
-    bounds: Bounds<Pixels>,
-    /// Where the open schedule is drawn, below the way back to the list.
+    /// Where the open schedule is drawn, below the way back to the list. Empty
+    /// before the first frame.
     view: Bounds<Pixels>,
 }
 
@@ -124,19 +117,140 @@ pub(super) fn confirm_delete(
     });
 }
 
+/// What there is to say over the schedules, or in their place: that they may
+/// have changed since, that none starts while workflows are off, why they did
+/// not come, or that there are none.
+pub(super) fn notes(app: &Rc<dyn Host>, workflows: &Workflows, cx: &App) -> Vec<AnyElement> {
+    let Some(schedules) = workflows.schedules() else {
+        return Vec::new();
+    };
+    let text = t(cx);
+    let again = || {
+        let ask = |app: &dyn Host, cx: &mut App| app.follow_schedules(cx);
+        list::try_again("workflow-schedules-reload", app, ask, cx)
+    };
+    if schedules.held().is_none() {
+        let standing = schedules.standing();
+        let missing = (text.list).missing(standing, Lucide::CalendarClock, again(), cx);
+        return vec![div().w_full().py_4().child(missing).into_any_element()];
+    }
+    let none = workflows.triggers().is_empty();
+    let over = match schedules.is_stale() {
+        true => Some(text.list.outdated(schedules.standing(), again(), cx)),
+        false => (!app.is_on(cx) && !none).then(|| list::off(text.off, app, cx)),
+    };
+    let empty = none.then(|| {
+        list::quiet(text.none, cx)
+            .debug_selector(|| "workflow-no-schedules".into())
+            .child(div().pt_1().child(text.none_hint))
+    });
+    let notes = over.into_iter().chain(empty);
+    notes.map(IntoElement::into_any_element).collect()
+}
+
+/// The button that makes a schedule, for one of the workflows that can start on
+/// one.
+pub(super) fn add_button(
+    app: &Rc<dyn Host>,
+    workflows: &Workflows,
+    pane: WeakEntity<SchedulesPane>,
+    cx: &App,
+) -> AnyElement {
+    let entries = workflows.entries().into_iter();
+    let startable =
+        entries.filter(|entry| workflows.can_start(entry.workflow(), WorkflowStartKind::Schedule));
+    let workflow = |entry: Entry| {
+        let title = SharedString::from(library::title(&entry, cx));
+        (entry.workflow().to_owned(), title)
+    };
+    let startable: Vec<_> = startable.map(workflow).collect();
+    let server = ShownServer::now(app, cx);
+    let app = app.clone();
+    look::row_icon_button("workflow-new-schedule", IconName::Plus, t(cx).new)
+        .debug_selector(|| "workflow-new-schedule".into())
+        .disabled(startable.is_empty() || !workflows.can_schedule())
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            startable.iter().fold(menu, |menu, (workflow, title)| {
+                let (app, pane) = (app.clone(), pane.clone());
+                let (workflow, name) = (workflow.clone(), title.clone());
+                let item = PopupMenuItem::new(title.clone());
+                menu.item(item.on_click(only_on(&server, move |_, window, cx| {
+                    let (app, pane) = (app.clone(), pane.clone());
+                    let (workflow, name) = (workflow.clone(), name.clone());
+                    launcher::open(app, workflow, name, Purpose::Schedule, pane, window, cx);
+                })))
+            })
+        })
+        .into_any_element()
+}
+
+/// The line of a schedule: its name and when it starts its next run, or why it
+/// starts none.
+pub(super) fn row(
+    app: &Rc<dyn Host>,
+    workflows: &Workflows,
+    trigger: &WorkflowTrigger,
+    (picked, focus): (bool, &FocusHandle),
+    open: Press,
+    pane: WeakEntity<SchedulesPane>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (ring, muted) = (theme.ring, theme.muted_foreground);
+    let state = ScheduleState::of(trigger);
+    let word = (t(cx).state)(state);
+    let next = until_next(trigger, cx).filter(|_| state == ScheduleState::On);
+    let title = trigger.title.clone();
+    let workflow = workflow_title(workflows, &trigger.workflow, cx);
+    // Whole here, as the row cuts them.
+    let mut whole = vec![title.clone(), word.into(), describe(workflows, trigger, cx)];
+    whole.extend(next.clone());
+    // A schedule goes by the same name unless it was given its own.
+    whole.extend((workflow != trigger.title).then(|| workflow.to_owned()));
+    let end = match next {
+        Some(next) => div().text_color(muted).child(next),
+        None => div()
+            .text_color(marks::schedule_color(state, cx))
+            .child(word),
+    };
+    let selector = format!("workflow-schedule-{}", trigger.trigger_id);
+    let row = h_flex()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .track_focus(focus)
+        .role(Role::ListItem)
+        .aria_label(whole.join(". "))
+        .aria_selected(picked)
+        .flex_none()
+        .w_full()
+        .min_h_8()
+        .px(px(9.))
+        .gap_2()
+        .cursor_pointer();
+    let (app, id) = (app.clone(), trigger.trigger_id.clone());
+    look::picked(row, picked, cx)
+        .focus_visible(move |style| style.border_color(ring))
+        .child(marks::schedule_icon(state, cx))
+        .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+        .child(end.flex_none().text_xs())
+        .live_tooltip_element(move |_, _| {
+            v_flex().gap_0p5().max_w(px(280.)).children(whole.clone())
+        })
+        .on_click(menus::press(&open))
+        .context_menu(move |menu, _, cx| menus::of_schedule(menu, &app, &id, &open, &pane, cx))
+        .into_any_element()
+}
+
 impl EventEmitter<Go> for SchedulesPane {}
 
 impl SchedulesPane {
-    pub(super) fn new(app: Rc<dyn Host>, focus: FocusHandle, cx: &Context<Self>) -> Self {
+    pub(super) fn new(app: Rc<dyn Host>, cx: &Context<Self>) -> Self {
         Self {
             app,
-            focus,
-            rows: Rows::default(),
             open: None,
             stops: Stops::new(cx.entity_id()),
             scroll: ScrollHandle::new(),
             clock: None,
-            bounds: Bounds::default(),
             view: Bounds::default(),
         }
     }
@@ -150,259 +264,22 @@ impl SchedulesPane {
         cx.notify();
     }
 
-    fn is_narrow(&self) -> bool {
-        !self.bounds.is_empty() && self.bounds.size.width < px(NARROW)
-    }
-
-    /// Whether going back leads from the open schedule to the list, which it
-    /// took the place of.
-    pub(super) fn covers_list(&self, cx: &App) -> bool {
-        let workflows = self.app.workflows(cx);
-        self.is_narrow() && workflows.is_some_and(|workflows| self.opened(workflows).is_some())
-    }
-
     /// The schedule that is open, unless it was deleted since.
     pub(super) fn opened<'a>(&self, workflows: &'a Workflows) -> Option<&'a WorkflowTrigger> {
         workflows.trigger(self.open.as_ref()?)
     }
 
-    /// Up, down, Home and End move among the rows of the list. With focus on a
-    /// button of the open schedule, or without the list, they scroll it instead.
-    pub(super) fn key_down(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether a button of the open schedule has the focus.
+    pub(super) fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.stops.focused(window, cx).is_some()
+    }
+
+    /// Up, down, Home and End scroll the open schedule.
+    pub(super) fn key_down(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(to) = Move::of(key) else { return };
-        if self.stops.focused(window, cx).is_some() || self.covers_list(cx) {
-            to.scroll(&self.scroll);
-        } else {
-            self.rows.go(to, self.open.as_ref(), window, cx);
-        }
+        to.scroll(&self.scroll);
         cx.stop_propagation();
         cx.notify();
-    }
-
-    fn render_panes(
-        &mut self,
-        room: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        self.bounds = room;
-        let app = self.app.clone();
-        let Some(workflows) = app.workflows(cx) else {
-            return div();
-        };
-        let Some(schedules) = workflows.schedules() else {
-            return div();
-        };
-        let text = t(cx);
-        let again = || {
-            let ask = |app: &dyn Host, cx: &mut App| app.follow_schedules(cx);
-            list::try_again("workflow-schedules-reload", &self.app, ask, cx)
-        };
-        let standing = schedules.standing();
-        if schedules.held().is_none() {
-            let missing = text
-                .list
-                .missing(standing, Lucide::CalendarClock, again(), cx);
-            return div().size_full().child(missing);
-        }
-        let notice = match schedules.is_stale() {
-            true => Some(text.list.outdated(standing, again(), cx)),
-            false => (!app.is_on(cx) && !workflows.triggers().is_empty())
-                .then(|| list::off(text.off, &app, cx)),
-        };
-        let content = if workflows.triggers().is_empty() {
-            look::empty_state(
-                Lucide::CalendarClock,
-                text.none,
-                Some(text.none_hint.into()),
-                cx,
-            )
-            .debug_selector(|| "workflow-no-schedules".into())
-            .child(self.new_button(workflows, cx).pt_2())
-        } else {
-            let narrow = self.is_narrow();
-            let covered = narrow && self.opened(workflows).is_some();
-            let list = (!covered).then(|| self.render_list(workflows, narrow, window, cx));
-            let open = self.opened(workflows).map(|_| {
-                let back = narrow.then(|| {
-                    let (pane, focus) = (cx.weak_entity(), self.focus.clone());
-                    let leave: Leave = Box::new(move |window, cx| {
-                        focus.focus(window, cx);
-                        let _ = pane.update(cx, |pane, cx| pane.open(None, cx));
-                    });
-                    ("workflow-schedules-back", text.back, leave)
-                });
-                open_pane(in_room(cx.processor(Self::render_open)), back, cx)
-            });
-            let pick = (Lucide::CalendarClock, text.pick);
-            side_by_side(list, open, pick, narrow, cx)
-        };
-        v_flex().size_full().children(notice).child(content)
-    }
-
-    /// The button that makes a schedule, for one of the workflows that can start
-    /// on one.
-    fn new_button(&self, workflows: &Workflows, cx: &Context<Self>) -> Div {
-        let entries = workflows.entries().into_iter();
-        let startable = entries
-            .filter(|entry| workflows.can_start(entry.workflow(), WorkflowStartKind::Schedule));
-        let workflow = |entry: Entry| {
-            let title = SharedString::from(library::title(&entry, cx));
-            (entry.workflow().to_owned(), title)
-        };
-        let startable: Vec<_> = startable.map(workflow).collect();
-        let server = ShownServer::now(&self.app, cx);
-        let (app, pane) = (self.app.clone(), cx.weak_entity());
-        let button = Button::new("workflow-new-schedule")
-            .debug_selector(|| "workflow-new-schedule".into())
-            .outline()
-            .small()
-            .icon(IconName::Plus)
-            .label(t(cx).new)
-            .dropdown_caret(true)
-            .disabled(startable.is_empty() || !workflows.can_schedule())
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                startable.iter().fold(menu, |menu, (workflow, title)| {
-                    let (app, pane) = (app.clone(), pane.clone());
-                    let (workflow, name) = (workflow.clone(), title.clone());
-                    let item = PopupMenuItem::new(title.clone());
-                    menu.item(item.on_click(only_on(&server, move |_, window, cx| {
-                        let (app, pane) = (app.clone(), pane.clone());
-                        let (workflow, name) = (workflow.clone(), name.clone());
-                        launcher::open(app, workflow, name, Purpose::Schedule, pane, window, cx);
-                    })))
-                })
-            });
-        h_flex().child(button)
-    }
-
-    fn render_list(
-        &mut self,
-        workflows: &Workflows,
-        narrow: bool,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let triggers = workflows.triggers();
-        let keys = triggers.iter().map(|trigger| trigger.trigger_id.clone());
-        // The button to make one is the first child.
-        let place = Place::At((1..=triggers.len()).collect());
-        let focuses = self
-            .rows
-            .draw(keys.collect(), place, self.open.as_ref(), window, cx);
-        let rows = triggers.iter().zip(focuses);
-        let rows: Vec<AnyElement> = rows
-            .map(|(trigger, focus)| self.render_row(workflows, trigger, focus, narrow, cx))
-            .collect();
-        div()
-            .id("workflow-schedules")
-            .debug_selector(|| "workflow-schedules".into())
-            .role(Role::List)
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.rows.scroll)
-            .p_2()
-            .child(self.new_button(workflows, cx).pb_2())
-            .children(rows)
-            .into_any_element()
-    }
-
-    /// A schedule: its name and when it starts its next run, where it stands and
-    /// how often it starts one, and the workflow it starts.
-    fn render_row(
-        &self,
-        workflows: &Workflows,
-        trigger: &WorkflowTrigger,
-        focus: FocusHandle,
-        narrow: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let text = t(cx);
-        let theme = cx.theme();
-        let picked = self.open.as_ref() == Some(&trigger.trigger_id);
-        let state = ScheduleState::of(trigger);
-        let word = (text.state)(state);
-        let often = describe(workflows, trigger, cx);
-        let next = until_next(trigger, cx);
-        let title = trigger.title.clone();
-        let label = [
-            Some(title.clone()),
-            Some(word.into()),
-            Some(often.clone()),
-            next.clone(),
-        ];
-        let label: Vec<String> = label.into_iter().flatten().collect();
-        let selector = format!("workflow-schedule-{}", trigger.trigger_id);
-        let row = v_flex()
-            .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
-            .track_focus(&focus)
-            .role(Role::ListItem)
-            .aria_label(label.join(". "))
-            .aria_selected(picked)
-            .w_full()
-            .px(px(7.))
-            .py(px(7.))
-            .mb_0p5()
-            .gap_1()
-            .cursor_pointer();
-        let ring = theme.ring;
-        let quiet = |words: String| {
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(words)
-        };
-        let workflow = workflow_title(workflows, &trigger.workflow, cx);
-        // A schedule goes by the same name unless it was given its own.
-        let workflow = (workflow != trigger.title).then(|| {
-            h_flex()
-                .pl(px(list::INDENT))
-                .gap_1()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(Lucide::Workflow).size_3().flex_none())
-                .child(quiet(workflow.to_owned()))
-        });
-        let id = trigger.trigger_id.clone();
-        let open: Press = {
-            let id = id.clone();
-            Rc::new(cx.listener(move |pane, _, window, cx| {
-                if narrow {
-                    // The schedule takes the list's place.
-                    pane.focus.focus(window, cx);
-                }
-                pane.open(Some(id.clone()), cx);
-            }))
-        };
-        let (app, pane) = (self.app.clone(), cx.weak_entity());
-        look::picked(row, picked, cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(marks::schedule_icon(state, cx))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
-                    .children(next.map(|next| quiet(next).flex_none().text_xs())),
-            )
-            .child(
-                h_flex()
-                    .pl(px(list::INDENT))
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(marks::schedule_color(state, cx))
-                            .child(word),
-                    )
-                    .child(quiet(often).flex_1()),
-            )
-            .children(workflow)
-            .on_click(menus::press(&open))
-            .context_menu(move |menu, _, cx| menus::of_schedule(menu, &app, &id, &open, &pane, cx))
-            .into_any_element()
     }
 
     /// What there is of the open schedule, in the `room` it has.
@@ -719,7 +596,7 @@ impl Render for SchedulesPane {
             // The page can be gone by then.
             let _ = pane.update(cx, |_, cx| cx.notify());
         }));
-        let panes = cx.processor(Self::render_panes);
-        div().size_full().min_w_0().child(in_room(panes))
+        let open = cx.processor(Self::render_open);
+        div().size_full().min_w_0().child(in_room(open))
     }
 }

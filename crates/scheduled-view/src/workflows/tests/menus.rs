@@ -4,7 +4,7 @@ use gpui_kit::MouseButton;
 use gpui_kit::test::TestWindowExt as _;
 use tern_protocol::workflow::WorkflowRunSubject;
 
-use super::coordination::beside_runs;
+use super::coordination::{self, beside_runs};
 use super::*;
 
 /// Right-clicks what goes by `selector`, and draws the menu it opens.
@@ -84,6 +84,12 @@ impl Shown<'_> {
         items(self.cx)
     }
 
+    /// Opens the library, as the menu of the button that starts a workflow does.
+    pub(super) fn manage(&mut self) {
+        self.click("workflow-launch");
+        self.pick("Manage");
+    }
+
     pub(super) fn pick(&mut self, label: &str) {
         pick(label, self.cx);
         self.draw();
@@ -103,7 +109,7 @@ pub(super) fn on_runs(cx: &mut TestAppContext) -> Shown<'_> {
     let workflows = testing::workflow_library(Timestamp::now());
     let mut shown = Shown::new(1100., Some(workflows), cx);
     shown.resize(1100., 1600.);
-    shown.click("workflow-filter-All");
+    shown.click(ENDED);
     shown
 }
 
@@ -157,7 +163,7 @@ fn an_older_servers_run_has_no_item_for_what_the_server_cannot_do(cx: &mut TestA
         Timestamp::now(),
     ))));
     let mut shown = Shown::new(1100., Some(workflows), cx);
-    shown.click("workflow-filter-All");
+    shown.click(ENDED);
     // Muting is the app's own. This one cannot pause a run either.
     let goes_on = ["Open", "Mute Notifications", "-", "Copy", "-"];
     let goes_on = [&goes_on[..], &["Cancel Run…"]].concat();
@@ -242,12 +248,18 @@ fn the_menus_of_workflows_and_schedules_do_nothing_on_the_next_server(cx: &mut T
     assert_eq!(shown.open_entry(), None);
     shown.switch_server();
 
-    shown.click("workflow-section-schedules");
+    shown.click(SCHEDULES);
     let row = "workflow-schedule-nightly";
     shown.does_nothing_elsewhere(row, &["Open", "Edit…", "Turn Off", "Delete…"]);
     assert!(!shown.shows("workflow-schedule-switch"));
-    // Nor does the one that makes a schedule.
+    // Nor does the one that makes a schedule, whose button is there under the
+    // pointer.
+    let shelf = shown.cx.debug_bounds(SCHEDULES).unwrap().center();
     for opens in [false, true] {
+        shown
+            .cx
+            .simulate_mouse_move(shelf, None, Modifiers::default());
+        shown.draw();
         shown.click("workflow-new-schedule");
         let workflow = items(shown.cx).remove(0);
         if !opens {
@@ -263,7 +275,9 @@ fn the_menus_of_workflows_and_schedules_do_nothing_on_the_next_server(cx: &mut T
 
 #[gpui_kit::test]
 fn the_menus_of_threads_do_nothing_on_the_next_server(cx: &mut TestAppContext) {
-    let mut shown = beside_runs(1100., cx);
+    let now = Timestamp::now();
+    let workflows = Some(testing::workflow_library(now));
+    let mut shown = coordination::on(1100., workflows, testing::coordination(now), cx);
     let row = "workflow-graph-coordinator-1";
     shown.does_nothing_elsewhere(row, &["Open", "Open Thread"]);
     assert!(!shown.shows("workflow-graph-title"));
@@ -386,9 +400,11 @@ fn a_workflows_menu_starts_it_and_deletes_the_users_own(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_schedules_menu_turns_it_on_or_off_and_deletes_it(cx: &mut TestAppContext) {
     let mut shown = Shown::library(1100., cx);
-    shown.click("workflow-section-schedules");
+    shown.click(SCHEDULES);
     let on = ["Open", "Edit…", "Turn Off", "-", "Delete…"];
     assert_eq!(shown.menu("workflow-schedule-nightly"), on);
+    // It is over the other schedules.
+    shown.press("escape");
     let off = ["Open", "Edit…", "Turn On", "-", "Delete…"];
     assert_eq!(shown.menu("workflow-schedule-notes"), off);
     shown.pick("Turn On");
@@ -407,7 +423,7 @@ fn a_schedules_menu_turns_it_on_or_off_and_deletes_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_schedule_is_not_deleted_on_a_server_that_came_on_screen_meanwhile(cx: &mut TestAppContext) {
     let mut shown = Shown::library(1100., cx);
-    shown.click("workflow-section-schedules");
+    shown.click(SCHEDULES);
     for deleted in [0, 1] {
         shown.menu("workflow-schedule-nightly");
         shown.pick("Delete…");

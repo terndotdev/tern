@@ -24,12 +24,13 @@ use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult, Workflo
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure, Filter};
+use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::{CONTEXT, CloseWorkflows, Host, ServerChoice, WorkflowsPage};
+use super::{CONTEXT, CloseWorkflows, Host, Project, ServerChoice, WorkflowsPage};
 
 mod agents;
 mod coordination;
@@ -40,6 +41,7 @@ mod flow;
 mod heading;
 mod launcher;
 mod library;
+mod list;
 pub(super) mod menus;
 mod question;
 mod schedules;
@@ -67,6 +69,7 @@ pub(super) struct Fake {
     /// The runs the user muted, and the threads that go with one they deleted.
     muted: HashSet<WorkflowRunId>,
     pub(super) dropped: Vec<ThreadId>,
+    folds: Folds,
 }
 
 impl Fake {
@@ -91,6 +94,7 @@ impl Fake {
             fails: None,
             muted: HashSet::new(),
             dropped: Vec::new(),
+            folds: Folds::default(),
         }
     }
 
@@ -149,6 +153,23 @@ impl Host for FakeHost {
     }
 
     fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
+
+    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
+        Some(&self.0.read(cx).folds)
+    }
+
+    fn fold(&self, fold: Fold, open: bool, cx: &mut App) {
+        self.update(cx, |fake| fake.folds.set(fold, open));
+    }
+
+    fn projects(&self, _: &App) -> Vec<Project> {
+        vec![Project {
+            key: "sample".into(),
+            name: "Sample project".into(),
+            badge: None,
+            ids: vec![ProjectId(testing::PROJECT.into())],
+        }]
+    }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
         self.0.read(cx).coordination.as_ref()
@@ -613,24 +634,39 @@ fn loaded() -> Option<Workflows> {
     Some(testing::workflows(Timestamp::now()))
 }
 
-#[gpui_kit::test]
-fn the_filters_show_what_needs_the_user_then_the_rest(cx: &mut TestAppContext) {
-    let mut shown = Shown::new(1000., loaded(), cx);
-    assert_eq!(shown.listed(), [1, 3]);
-    shown.press("right");
-    assert_eq!(shown.listed(), [2]);
-    shown.press("right right");
-    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
-    shown.click("workflow-filter-NeedsYou");
-    assert_eq!(shown.listed(), [1, 3]);
+const PROJECT: &str = "workflow-fold-project-sample";
+const SCHEDULES: &str = "workflow-fold-schedules";
+const ENDED: &str = "workflow-fold-ended";
 
-    // The list stays on its filter once nothing there needs the user.
-    let mut runs = testing::workflow_runs(Timestamp::now());
-    runs.revision += 1;
-    runs.questions.clear();
-    runs.runs.retain(|run| run.run_id.as_str() != "run-3");
-    shown.change(|workflows| workflows.receive(WorkflowEvent::Runs(Box::new(runs))));
+#[gpui_kit::test]
+fn what_goes_on_is_under_its_project_and_what_ended_is_folded(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    shown.resize(1000., 1200.);
+    assert_eq!(shown.listed(), [1, 2, 3]);
+    let top = |shown: &mut Shown, run| shown.cx.debug_bounds(run).unwrap().top();
+    // What needs the user is over what is under way.
+    let rows = [
+        "workflow-run-run-1",
+        "workflow-run-run-3",
+        "workflow-run-run-2",
+    ];
+    assert!(rows.map(|run| top(&mut shown, run)).is_sorted());
+    shown.click(ENDED);
+    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
+    shown.click(PROJECT);
+    assert_eq!(shown.listed(), [4, 5]);
+}
+
+#[gpui_kit::test]
+fn left_and_right_fold_what_is_under_a_line(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    // From the first run to its project, which folds.
+    shown.press("down left");
+    assert_eq!(shown.listed(), [1, 2, 3]);
+    shown.press("left");
     assert!(shown.listed().is_empty());
+    shown.press("right down enter");
+    assert_eq!(shown.open_run().as_deref(), Some("run-1"));
 }
 
 #[gpui_kit::test]
@@ -656,7 +692,7 @@ fn a_focused_row_that_goes_leaves_the_keys_on_the_page(cx: &mut TestAppContext) 
     runs.revision += 1;
     runs.runs.retain(|run| run.run_id.as_str() != "run-1");
     shown.change(|workflows| workflows.receive(WorkflowEvent::Runs(Box::new(runs))));
-    assert_eq!(shown.listed(), [3]);
+    assert_eq!(shown.listed(), [2, 3]);
     shown.press("down enter");
     assert_eq!(shown.open_run().as_deref(), Some("run-3"));
 }
@@ -672,7 +708,7 @@ fn a_narrow_page_shows_the_list_or_the_run(cx: &mut TestAppContext) {
     assert_eq!(shown.picked().as_deref(), Some("first-answer"));
 
     shown.press("escape");
-    assert_eq!(shown.listed(), [1, 3]);
+    assert_eq!(shown.listed(), [1, 2, 3]);
     assert!(shown.asked().is_empty());
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);
@@ -680,7 +716,7 @@ fn a_narrow_page_shows_the_list_or_the_run(cx: &mut TestAppContext) {
     // With room for both again, the run stands beside the list.
     shown.click("workflow-run-run-1");
     shown.resize(1000., 500.);
-    assert_eq!(shown.listed(), [1, 3]);
+    assert_eq!(shown.listed(), [1, 2, 3]);
     assert!(shown.shows("workflow-run-title"));
 }
 
@@ -713,32 +749,12 @@ fn a_run_opened_at_a_step_shows_that_step(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn another_server_opens_with_what_matters_most_on_it(cx: &mut TestAppContext) {
+fn older_runs_come_at_the_end_of_what_ended(cx: &mut TestAppContext) {
     let mut shown = Shown::new(1000., loaded(), cx);
-    shown.press("right right");
-    assert_eq!(shown.listed(), [1, 2, 3, 4, 5]);
-    let mut runs = testing::workflow_runs(Timestamp::now());
-    runs.questions.clear();
-    runs.runs.retain(|run| run.run_id.as_str() == "run-2");
-    shown.change(|workflows| *workflows = Workflows::default());
-    shown.page.update(shown.cx, WorkflowsPage::arrive);
-    shown.change(|workflows| {
-        workflows.status(&ConnectionStatus::Connected);
-        workflows.receive(WorkflowEvent::Runs(Box::new(runs)));
-    });
-    let filter = shown.page.read_with(shown.cx, |page, _| page.filter);
-    assert_eq!(filter, Some(Filter::Running));
-    assert_eq!(shown.listed(), [2]);
-}
-
-#[gpui_kit::test]
-fn older_runs_come_at_the_end_of_the_whole_list(cx: &mut TestAppContext) {
-    let mut shown = Shown::new(1000., loaded(), cx);
-    assert!(!shown.shows("workflows-older"));
-    shown.press("right right");
     // Tall enough for the end of the list.
-    shown.cx.simulate_resize(size(px(1000.), px(900.)));
-    shown.draw();
+    shown.resize(1000., 1200.);
+    assert!(!shown.shows("workflows-older"));
+    shown.click(ENDED);
     shown.click("workflows-older");
     assert_eq!(shown.listed(), [1, 2, 3, 4, 5, 6, 7]);
     assert!(!shown.shows("workflows-older"));

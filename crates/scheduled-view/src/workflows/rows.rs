@@ -121,6 +121,10 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         }
     }
 
+    pub(super) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.rows.iter().map(|(key, _)| key)
+    }
+
     fn position(&self, key: &K) -> Option<usize> {
         self.rows.iter().position(|(row, _)| row == key)
     }
@@ -143,13 +147,25 @@ impl<K: Clone + Eq + Hash> Rows<K> {
         Some(key)
     }
 
-    /// Focuses the row `to` leads to and scrolls to it. With no row focused,
-    /// up and down start from `current`'s.
+    /// Focuses the row `to` leads to and scrolls to it, from the row that has
+    /// focus or a button in it that does. With neither, up and down start from
+    /// `current`'s.
     pub(super) fn go(&self, to: Move, current: Option<&K>, window: &mut Window, cx: &mut App) {
         let current = current.and_then(|key| self.position(key));
-        if let Some(index) = to.target(self.focused(window), current, self.rows.len()) {
+        let mut rows = self.rows.iter();
+        let from = rows.position(|(_, focus)| focus.contains_focused(window, cx));
+        if let Some(index) = to.target(from, current, self.rows.len()) {
             self.focus_at(index, window, cx);
         }
+    }
+
+    /// Scrolls to `key`'s row, and says whether there is one.
+    pub(super) fn scroll_to(&self, key: &K) -> bool {
+        let index = self.position(key);
+        if let Some(index) = index {
+            self.scroll_to_index(index);
+        }
+        index.is_some()
     }
 
     /// Focuses `key`'s row, if there is one, and scrolls to it.

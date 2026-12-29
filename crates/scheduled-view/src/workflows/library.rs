@@ -27,7 +27,7 @@ use super::inspector::{Inspector, Panel};
 use super::menus::{self, Press};
 use super::rows::{Move, Place, Rows};
 use super::stops::Stops;
-use super::{Go, Host, NARROW, list, marks, names, side_by_side};
+use super::{Go, Host, is_narrow, list, marks, names, side_by_side};
 use text::t;
 
 pub(super) use detail::{can_delete, confirm_delete, starts};
@@ -84,10 +84,6 @@ impl LibraryPane {
         }
     }
 
-    fn is_narrow(&self) -> bool {
-        !self.bounds.is_empty() && self.bounds.size.width < px(NARROW)
-    }
-
     /// Up, down, Home and End move among the rows that have focus, those of the
     /// list otherwise, and the arrows go along the lines of the flow. With focus
     /// on a button of the open workflow, they scroll what is beside the flow
@@ -107,7 +103,7 @@ impl LibraryPane {
             return;
         }
         let open = library.open();
-        let on_list = !self.steps.has_focus(window) && (open.is_none() || !self.is_narrow());
+        let on_list = !self.steps.has_focus(window) && (open.is_none() || !is_narrow(self.bounds));
         let step = open.and_then(OpenEntry::step).map(str::to_owned);
         match Move::of(key) {
             Some(to) if on_list => {
@@ -136,7 +132,7 @@ impl LibraryPane {
     /// took the place of.
     pub(super) fn covers_list(&self, cx: &App) -> bool {
         let library = self.app.workflows(cx).and_then(Workflows::library);
-        self.is_narrow() && library.is_some_and(|library| library.open().is_some())
+        is_narrow(self.bounds) && library.is_some_and(|library| library.open().is_some())
     }
 
     fn render_panes(
@@ -153,20 +149,15 @@ impl LibraryPane {
         else {
             return div();
         };
-        let narrow = self.is_narrow();
-        let covered = narrow && library.open().is_some();
-        let list = (!covered).then(|| self.render_list(workflows, library, narrow, window, cx));
+        let narrow = is_narrow(self.bounds);
         let open = library.open().map(|_| self.render_open(narrow, cx));
+        let pick = (Lucide::Workflow, t(cx).pick);
+        let covered = narrow && open.is_some();
+        let list = (!covered).then(|| self.render_list(workflows, library, narrow, window, cx));
         v_flex()
             .size_full()
             .children(self.render_notice(library, cx))
-            .child(side_by_side(
-                list,
-                open,
-                (Lucide::Workflow, t(cx).pick),
-                narrow,
-                cx,
-            ))
+            .child(side_by_side(list, open, Some(pick), narrow, cx))
     }
 
     /// A line over workflows that may have changed since, or over some that wait

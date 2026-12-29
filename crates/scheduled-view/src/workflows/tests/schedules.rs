@@ -20,9 +20,10 @@ impl<'a> Shown<'a> {
         // The one the schedules are of.
         choices.projects.push(project(testing::PROJECT));
         cx.update(|cx| offer(choices, cx));
-        let mut shown = Self::library(width, cx);
-        shown.click("workflow-section-schedules");
-        shown.asked();
+        let workflows = testing::workflow_library(Timestamp::now());
+        let mut shown = Self::new(width, Some(workflows), cx);
+        shown.resize(width, 1600.);
+        shown.click(SCHEDULES);
         shown
     }
 
@@ -61,7 +62,7 @@ impl<'a> Shown<'a> {
 #[gpui_kit::test]
 fn a_schedule_is_made_from_the_workflow_it_starts(cx: &mut TestAppContext) {
     let mut shown = Shown::schedules(1100., cx);
-    shown.click("workflow-section-library");
+    shown.manage();
     shown.click("workflow-entry-custom/release-notes");
     shown.click("workflow-schedule");
     shown.write("What changed today");
@@ -86,7 +87,7 @@ fn a_schedule_is_made_from_the_workflow_it_starts(cx: &mut TestAppContext) {
     assert_eq!(save.input["brief"], "What changed today");
     assert_eq!(save.input["project"], "app");
     // It opens beside the others.
-    assert!(shown.shows("workflow-schedules") && shown.shows("workflow-schedule-switch"));
+    assert!(shown.shows(NIGHTLY) && shown.shows("workflow-schedule-switch"));
     assert_eq!(shown.kept().len(), 5);
 }
 
@@ -120,7 +121,7 @@ fn a_schedule_waits_for_the_server_its_form_was_opened_on(cx: &mut TestAppContex
             shown.click("workflow-schedule-edit");
         },
         |shown| {
-            shown.click("workflow-section-library");
+            shown.manage();
             shown.click("workflow-entry-custom/release-notes");
             shown.click("workflow-schedule");
         },
@@ -185,13 +186,11 @@ fn a_schedule_leads_to_its_runs_and_its_workflow(cx: &mut TestAppContext) {
     assert!(shown.shows("workflow-skipped"));
     shown.click("workflow-skipped-run-0");
     assert_eq!(shown.open_run().as_deref(), Some("run-1"));
-    assert!(!shown.shows("workflow-schedules"));
-    // The page kept its place.
-    shown.click("workflow-section-schedules");
+    assert!(!shown.shows("workflow-schedule-switch"));
+    shown.click(ANSWERS);
     shown.click("workflow-schedule-workflow");
     assert!(shown.shows("workflow-library") && shown.shows("workflow-start"));
     // One whose workflow is gone leads nowhere.
-    shown.click("workflow-section-schedules");
     shown.click(REPORT);
     assert!(!shown.shows("workflow-schedule-workflow"));
 }
@@ -199,13 +198,12 @@ fn a_schedule_leads_to_its_runs_and_its_workflow(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_narrow_page_shows_the_list_or_the_schedule(cx: &mut TestAppContext) {
     let mut shown = Shown::schedules(600., cx);
-    shown.press("down enter");
-    assert!(!shown.shows("workflow-schedules") && shown.shows("workflow-schedule-switch"));
+    shown.click(NIGHTLY);
+    assert!(!shown.shows(NOTES) && shown.shows("workflow-schedule-switch"));
     shown.press("escape");
-    assert!(shown.shows("workflow-schedules"));
     shown.click(NOTES);
-    shown.click("workflow-schedules-back");
-    assert!(shown.shows("workflow-schedules"));
+    shown.click("workflow-back");
+    assert!(shown.shows(NOTES));
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);
 }

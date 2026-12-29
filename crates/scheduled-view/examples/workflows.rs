@@ -48,7 +48,9 @@ use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
-use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, planned_agent, sidebar};
+use tern_scheduled_view::workflows::{
+    Host, Project, ServerChoice, WorkflowsPage, planned_agent, sidebar,
+};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_ui::text::{self, ChosenLocale};
 
@@ -462,7 +464,7 @@ impl sidebar::Host for Example {
 
     fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
         self.folds.set(Fold::Run(run), open);
-        cx.notify();
+        self.drawn(cx);
     }
 
     fn show_workflows(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -531,6 +533,26 @@ impl Host for ExampleHost {
             _ => Server::Empty,
         };
         self.update(cx, |example, cx| example.connect(server, cx));
+    }
+
+    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
+        self.0.upgrade().map(|example| &example.read(cx).folds)
+    }
+
+    fn fold(&self, fold: Fold, open: bool, cx: &mut App) {
+        self.update(cx, |example, cx| {
+            example.folds.set(fold, open);
+            example.drawn(cx);
+        });
+    }
+
+    fn projects(&self, _: &App) -> Vec<Project> {
+        vec![Project {
+            key: testing::PROJECT.into(),
+            name: "tern".into(),
+            badge: None,
+            ids: vec![ProjectId(testing::PROJECT.into())],
+        }]
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {

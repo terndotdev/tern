@@ -10,7 +10,10 @@ use std::rc::Rc;
 use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled::workflows::server;
 use tern_scheduled::workflows::sidebar::{self as runs, Fold, Folds};
+use tern_scheduled_view::workflows::Project;
 use tern_scheduled_view::workflows::sidebar::{self as runs_view, Host};
+use tern_sidebar::groups;
+use tern_sidebar_view::card::{Badge, project_badge};
 use tern_sidebar_view::tabs;
 
 use super::*;
@@ -58,6 +61,52 @@ impl Workspace {
     /// none, it does not.
     pub(in crate::workspace) fn lists_workflows(&self, cx: &App) -> bool {
         !self.sidebar_hidden && self.sidebar_tab(cx) == Tab::Workflows
+    }
+
+    pub(in crate::workspace) fn workflow_folds(&self) -> &Folds {
+        &self.sidebar_tabs.folds
+    }
+
+    /// Shows what is in `fold` of the workflows, or hides it.
+    pub(in crate::workspace) fn fold_workflows(
+        &mut self,
+        fold: Fold,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_tabs.folds.set(fold, open);
+        self.draw_workflows(cx);
+        cx.notify();
+    }
+
+    /// The projects of the active server, as its threads are listed under them.
+    pub(in crate::workspace) fn listed_projects(&self, cx: &App) -> Vec<Project> {
+        let (shell, settings) = (self.shell(), &prefs::get(cx).sidebar);
+        let mut listed = groups::group_projects(&shell.projects, settings);
+        groups::sort_groups(&mut listed, &shell.threads, settings.project_sort);
+        let listed = listed.into_iter().map(|group| {
+            let first = group.representative();
+            let name = SharedString::from(first.title.clone());
+            let (title, no_project) = (name.clone(), self.is_no_project_here(first));
+            let badge = move |cx: &App| {
+                let badge = match no_project {
+                    true => Badge::NoProject,
+                    false => Badge::Project(&title),
+                };
+                project_badge(badge, cx).into_any_element()
+            };
+            let others = group.projects.iter().filter(|other| other.id != first.id);
+            Project {
+                name,
+                badge: Some(Rc::new(badge)),
+                ids: std::iter::once(first)
+                    .chain(others.copied())
+                    .map(|project| project.id.clone())
+                    .collect(),
+                key: group.key,
+            }
+        });
+        listed.collect()
     }
 
     /// How many of the active server's runs go on. `None` while it runs no
@@ -124,8 +173,7 @@ impl Host for Workspace {
     }
 
     fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.sidebar_tabs.folds.set(Fold::Run(run), open);
-        cx.notify();
+        self.fold_workflows(Fold::Run(run), open, cx);
     }
 
     fn show_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {

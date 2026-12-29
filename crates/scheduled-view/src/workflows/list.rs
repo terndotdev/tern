@@ -1,16 +1,24 @@
-//! The list of runs and of coordinators, its filters, and what stands in its
-//! place while there are none to show.
+//! The list of what there is on the page, in the shape of the thread list: the
+//! runs and the coordinators that go on under their projects, then the schedules
+//! and what ended, each on a shelf that folds. What stands in its place while
+//! there is nothing to show is here too.
+//!
+//! It is on the page, beside what is open of it.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_protocol::ids::{ProjectId, WorkflowTriggerId};
+use tern_protocol::workflow::WorkflowTrigger;
 use tern_scheduled::coordination::Coordination;
-use tern_scheduled::entries::{self, Entry, EntryId};
+use tern_scheduled::entries::{self, Entry, EntryId, Listing};
 use tern_scheduled::workflows::older::Older;
-use tern_scheduled::workflows::sidebar::SidebarRun;
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Failure, Filter};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
@@ -18,26 +26,17 @@ use tern_ui::look::{self, Lucide, SkeletonShape::*};
 use super::menus::{self, Press};
 use super::rows::Place;
 use super::text::t;
-use super::{
-    Host, LIST_WIDTH, WorkflowsPage, coordination, edits, marks, names, tabs, workflow_title,
-};
+use super::{Go, Host, LIST_WIDTH, Section, WorkflowsPage, coordination, schedules};
+use line::{Heading, Spot};
 
-const FILTERS: [Filter; 3] = [Filter::NeedsYou, Filter::Running, Filter::All];
+pub(super) mod line;
+
+/// How often the times on the list are drawn again.
+const TICK: Duration = Duration::from_secs(60);
 
 /// How far a row's second line starts in, under its title: the icon and the
 /// gap after it.
 pub(super) const INDENT: f32 = 22.;
-
-/// The filter an arrow leads to from `filter`.
-pub(super) fn beside(filter: Filter, key: &str) -> Option<Filter> {
-    let at = FILTERS.iter().position(|each| *each == filter)?;
-    match key {
-        "left" => FILTERS.get(at.checked_sub(1)?),
-        "right" => FILTERS.get(at + 1),
-        _ => None,
-    }
-    .copied()
-}
 
 /// Whether something may still come on this connection that the list has none
 /// of yet. It shows once all came, so that nothing on it moves.
@@ -296,252 +295,437 @@ pub(super) fn open_entry(
     })
 }
 
-/// What a row of the list says, of a run or of a coordinator.
-pub(super) struct Row {
-    /// In the page, after what it stands for.
-    pub id: String,
-    pub icon: AnyElement,
-    pub title: String,
-    pub pinned: bool,
-    pub ago: Option<String>,
-    pub state: (&'static str, Hsla),
-    /// What it is at.
-    pub at: String,
-    /// What waits for the user.
-    pub waiting: Option<String>,
-    /// What it is about, and what it is.
-    pub about: Vec<(Lucide, String)>,
+/// Names a line of the list that the keys come to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum LineId {
+    /// Over what is in it, which it shows or hides.
+    Heading(Fold),
+    Entry(EntryId),
+    Schedule(WorkflowTriggerId),
 }
 
-impl Row {
-    /// The title and the last change, then the state, what it is at and what
-    /// waits, then what it is about.
-    fn render(self, picked: bool, focus: &FocusHandle, cx: &App) -> Stateful<Div> {
-        let theme = cx.theme();
-        let ring = theme.ring;
-        let (word, color) = self.state;
-        let beside = self.waiting.as_ref().unwrap_or(&self.at);
-        let pinned = self.pinned.then(|| edits::text::t(cx).pinned);
-        let label = format!("{}. {word}. {beside}", self.title);
-        let label = match pinned {
-            Some(pinned) => format!("{label}. {pinned}"),
-            None => label,
+/// Where Left and Right lead from a line.
+#[derive(Default)]
+pub(super) struct Branch {
+    /// What the line shows or hides, and whether it shows.
+    fold: Option<(Fold, bool)>,
+    /// The line that this one is under.
+    under: Option<LineId>,
+}
+
+enum Line<'a> {
+    Heading(Heading),
+    Entry(&'a Entry<'a>, Spot),
+    Schedule(&'a WorkflowTrigger),
+}
+
+/// What the list draws, from its top.
+enum Child<'a> {
+    Line(LineId, Line<'a>),
+    /// What says why there are no lines, or what else there is to know.
+    Note(AnyElement),
+}
+
+/// The list as it comes together.
+struct Lines<'a> {
+    folds: &'a Folds,
+    children: Vec<Child<'a>>,
+    branches: HashMap<LineId, Branch>,
+}
+
+impl<'a> Lines<'a> {
+    fn note(&mut self, note: impl IntoElement) {
+        self.children.push(Child::Note(note.into_any_element()));
+    }
+
+    fn line(&mut self, id: LineId, line: Line<'a>, branch: Branch) {
+        self.branches.insert(id.clone(), branch);
+        self.children.push(Child::Line(id, line));
+    }
+
+    /// Adds a heading, and says whether what is in it shows.
+    fn heading(
+        &mut self,
+        fold: &Fold,
+        name: SharedString,
+        badge: Option<AnyElement>,
+        count: Option<String>,
+        action: Option<AnyElement>,
+    ) -> bool {
+        let open = self.folds.is_open(fold);
+        let heading = Heading {
+            fold: fold.clone(),
+            open,
+            name,
+            badge,
+            count,
+            action,
         };
-        let selector = self.id.clone();
-        let row = v_flex()
-            .id(SharedString::from(self.id))
-            .debug_selector(move || selector)
-            .track_focus(focus)
-            .role(Role::ListItem)
-            .aria_label(label)
-            .aria_selected(picked)
-            .w_full()
-            .px(px(7.))
-            .py(px(7.))
-            .mb_0p5()
-            .gap_1()
-            .cursor_pointer();
-        look::picked(row, picked, cx)
-            .focus_visible(move |style| style.border_color(ring))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(self.icon)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(self.title),
-                    )
-                    .children(pinned.map(|_| edits::pin(cx)))
-                    .children(self.ago.map(|ago| {
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(ago)
-                    })),
-            )
-            .child(
-                h_flex()
-                    .pl(px(INDENT))
-                    .gap_2()
-                    .text_xs()
-                    .child(div().flex_none().text_color(color).child(word))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(self.at),
-                    )
-                    .children(
-                        self.waiting.map(|waiting| {
-                            div().flex_none().text_color(theme.warning).child(waiting)
-                        }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .pl(px(INDENT))
-                    .gap_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .children(self.about.into_iter().map(|(icon, name)| {
-                        h_flex()
-                            .min_w_0()
-                            .gap_1()
-                            .child(Icon::new(icon).size_3().flex_none())
-                            .child(div().min_w_0().truncate().child(name))
-                    })),
-            )
+        let branch = Branch {
+            fold: Some((fold.clone(), open)),
+            under: None,
+        };
+        let id = LineId::Heading(fold.clone());
+        self.line(id, Line::Heading(heading), branch);
+        open
+    }
+
+    /// Adds what is in `fold`, each where `spot` says.
+    fn entries(
+        &mut self,
+        entries: &'a [Entry<'a>],
+        fold: &Fold,
+        spot: impl Fn(&Entry<'_>) -> Spot,
+    ) {
+        for entry in entries {
+            let branch = Branch {
+                fold: None,
+                under: Some(LineId::Heading(fold.clone())),
+            };
+            let line = Line::Entry(entry, spot(entry));
+            self.line(LineId::Entry(entry.id()), line, branch);
+        }
     }
 }
 
-/// The row of a run.
-fn run_row(workflows: &Workflows, of: &SidebarRun, cx: &App) -> Row {
-    let text = t(cx);
-    let (listed, state) = (&of.listed, of.state());
-    let run = listed.run;
-    let names = names(&run.workflow, cx);
-    let at = match run.current_steps.is_empty() {
-        // Once it ended it says why, in as many lines as it takes.
-        true => {
-            let detail = run.detail.as_deref().map(|detail| names.detail(detail));
-            let first = detail.as_deref().and_then(|detail| detail.lines().next());
-            first.unwrap_or_default().to_owned()
-        }
-        false => names.steps(run.current_steps.iter().map(String::as_str)),
-    };
-    let waiting = listed.questions.len();
-    let subject = run.subject.as_ref().map(|subject| subject.title.clone());
-    let subject = subject.filter(|title| !title.is_empty());
-    let workflow = workflow_title(workflows, &run.workflow, cx).to_owned();
-    Row {
-        id: format!("workflow-run-{}", run.run_id),
-        icon: marks::run_icon(state, cx),
-        title: names.title(run).to_owned(),
-        pinned: run.pinned_at.is_some(),
-        ago: text.ago(&run.updated_at),
-        state: ((text.state)(state), marks::run_color(state, cx)),
-        at,
-        waiting: (waiting > 0).then(|| (text.questions_waiting)(waiting)),
-        about: subject
-            .map(|title| (Lucide::FolderOpen, title))
-            .into_iter()
-            .chain([(Lucide::Workflow, workflow)])
-            .collect(),
-    }
+/// What a list says in a line of its own.
+pub(super) fn quiet(words: &'static str, cx: &App) -> Div {
+    div()
+        .px_2()
+        .py_1p5()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(words)
 }
 
 impl WorkflowsPage {
+    /// Where the keys come to the list: the line of what is open, else the first
+    /// that opens something.
+    pub(super) fn start(&self, current: Option<LineId>) -> Option<LineId> {
+        let mut lines = self.entries.keys();
+        current.or_else(|| {
+            let first = lines.find(|line| !matches!(line, LineId::Heading(_)));
+            first.cloned()
+        })
+    }
+
+    /// Has what was opened from elsewhere show in the list, once the list found it
+    /// in what the user folded.
+    pub(super) fn show_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fold) = self.hidden.take() {
+            // The app reaches the page, which is being drawn.
+            let app = self.app.clone();
+            window.defer(cx, move |_, cx| app.fold(fold, true, cx));
+        }
+    }
+
+    /// The line of what is open.
+    pub(super) fn current(
+        &self,
+        workflows: &Workflows,
+        coordination: Option<&Coordination>,
+        cx: &App,
+    ) -> Option<LineId> {
+        match self.section(Some(workflows)) {
+            Section::Runs => open_entry(workflows, coordination).map(LineId::Entry),
+            Section::Schedules => {
+                let open = self.schedules.read(cx).opened(workflows)?;
+                Some(LineId::Schedule(open.trigger_id.clone()))
+            }
+            Section::Library => None,
+        }
+    }
+
     pub(super) fn render_list(
         &mut self,
         workflows: &Workflows,
-        narrow: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let app = self.app.clone();
+        let text = t(cx);
         let graphs = app.coordination(cx);
-        let filter = self.filter.unwrap_or(Filter::All);
-        let entries = entries::list(workflows, graphs, &[], filter);
-        let open = open_entry(workflows, graphs);
-        let keys = entries.iter().map(Entry::id).collect();
-        let place = Place::At((0..entries.len()).collect());
-        let focuses = self.entries.draw(keys, place, open.as_ref(), window, cx);
-        let rows: Vec<AnyElement> = entries
+        let threads = app.shell(cx).map_or(&[][..], |shell| &shell.threads);
+        let projects = app.projects(cx);
+        let place = |id: &ProjectId| projects.iter().position(|project| project.ids.contains(id));
+        let listing = entries::listing(workflows, graphs, threads, place);
+        let untouched = Folds::default();
+        let folds = app.folds(cx).unwrap_or(&untouched);
+        let mut lines = Lines {
+            folds,
+            children: Vec::new(),
+            branches: HashMap::new(),
+        };
+        let mut kept = Vec::new();
+        match state(workflows, &app, cx) {
+            Some(state) => lines.note(div().w_full().py_4().child(state)),
+            None if listing.projects.is_empty() => lines.note(quiet(text.nothing, cx)),
+            None => {}
+        }
+        let on_its_way = is_on_its_way(workflows, graphs);
+        // It shows once all came, so that nothing on it moves.
+        let projects_shown = listing.projects.iter().filter(|_| !on_its_way);
+        for project in projects_shown {
+            let group = project.place.map(|place| &projects[place]);
+            let fold = match &group {
+                Some(group) => Fold::Project(group.key.clone()),
+                None => Fold::NoProject,
+            };
+            kept.push((fold.clone(), &project.entries));
+            let (name, badge) = match group {
+                Some(group) => {
+                    let badge = group.badge.as_ref().map(|badge| badge(cx));
+                    (group.name.clone(), badge)
+                }
+                None => (text.elsewhere.into(), None),
+            };
+            let count = Some(project.entries.len().to_string());
+            if lines.heading(&fold, name, badge, count, None) {
+                lines.entries(&project.entries, &fold, |_| match fold {
+                    Fold::NoProject => Spot::Elsewhere,
+                    _ => Spot::Project,
+                });
+            }
+        }
+        if !on_its_way {
+            self.list_schedules(&mut lines, workflows, cx);
+            let spot = |entry: &Entry| {
+                let project = entry.project().and_then(|project| place(&project));
+                Spot::Shelf(project.and_then(|place| {
+                    let project = &projects[place];
+                    let badge = project.badge.as_ref()?(cx);
+                    Some((project.name.clone(), badge))
+                }))
+            };
+            self.list_ended(&mut lines, workflows, &listing, spot, cx);
+        }
+        kept.push((Fold::Ended, &listing.ended));
+
+        let current = self.current(workflows, graphs, cx);
+        let is_line = |(at, child): (usize, &Child)| match child {
+            Child::Line(id, _) => Some((id.clone(), at)),
+            Child::Note(_) => None,
+        };
+        let (ids, places) = lines
+            .children
             .iter()
-            .zip(focuses)
-            .map(|(entry, focus)| {
-                let row = match entry {
-                    Entry::Run(run) => run_row(workflows, run, cx),
-                    Entry::Graph(graph) => coordination::row(graph, cx),
-                };
-                let id = entry.id();
-                let title = row.title.clone();
-                let row = row.render(open.as_ref() == Some(&id), &focus, cx);
-                let (app, open) = (app.clone(), self.opens(id.clone(), narrow));
-                row.on_click(menus::press(&open))
-                    .context_menu(move |menu, window, cx| match &id {
-                        EntryId::Run(run) => menus::of_run(menu, &app, run, &open, window, cx),
-                        EntryId::Graph(id) => {
-                            let of = (id, &*title);
-                            menus::of_coordinator(menu, &app, of, &open, window, cx)
-                        }
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        let older = (filter == Filter::All && *workflows.standing() == Standing::Loaded)
-            .then(|| self.render_older(workflows.older(), cx))
-            .flatten();
-        let nothing = entries.is_empty().then(|| {
-            div()
-                .py_8()
-                .text_xs()
-                .text_center()
-                .text_color(cx.theme().muted_foreground)
-                .child((t(cx).nothing)(filter))
+            .enumerate()
+            .filter_map(is_line)
+            .unzip();
+        let mut focuses = self
+            .entries
+            .draw(ids, Place::At(places), current.as_ref(), window, cx)
+            .into_iter();
+        self.branches = lines.branches;
+        // How long ago and how far off things are.
+        self.list_clock = Some(cx.spawn(async move |page, cx| {
+            cx.background_executor().timer(TICK).await;
+            // The page can be gone by then.
+            let _ = page.update(cx, |_, cx| cx.notify());
+        }));
+        if self.bring && !on_its_way {
+            let shows = current.as_ref().is_none_or(|it| self.entries.scroll_to(it));
+            let hides = |id: &LineId| match id {
+                LineId::Schedule(_) => Some(Fold::Schedules),
+                LineId::Entry(id) => {
+                    let mut kept = kept.iter();
+                    let of = kept.find(|(_, entries)| entries.iter().any(|it| it.id() == *id));
+                    of.map(|(fold, _)| fold.clone())
+                }
+                _ => None,
+            };
+            let hidden = current.as_ref().filter(|_| !shows).and_then(hides);
+            // It is there once what it is in shows.
+            self.bring = hidden.is_some();
+            self.hidden = hidden;
+        }
+        let children = lines.children.into_iter().map(|child| match child {
+            Child::Note(note) => note,
+            Child::Line(id, line) => {
+                // There is one for each line.
+                let focus = focuses.next().unwrap_or_else(|| cx.focus_handle());
+                let picked = current.as_ref() == Some(&id);
+                match line {
+                    Line::Heading(heading) => heading.render(&app, &focus, cx),
+                    Line::Entry(entry, spot) => {
+                        self.render_entry(workflows, entry, spot, (picked, &focus), cx)
+                    }
+                    Line::Schedule(trigger) => {
+                        let open = self.opens(Go::Schedule(trigger.trigger_id.clone()), cx);
+                        let pane = self.schedules.downgrade();
+                        schedules::row(&app, workflows, trigger, (picked, &focus), open, pane, cx)
+                    }
+                }
+            }
         });
+        let children: Vec<AnyElement> = children.collect();
         v_flex()
             .size_full()
-            .child(self.render_filters(filter, cx))
+            .children(self.render_top(workflows, cx))
+            .children(notice(workflows, &app, cx))
             .child(
                 div()
-                    .id("workflow-runs")
+                    .id("workflow-list")
+                    .debug_selector(|| "workflow-list".into())
                     .role(Role::List)
+                    .aria_label(text.title)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.entries.scroll)
                     .px_2()
                     .pb_2()
-                    .children(rows)
-                    .children(nothing)
-                    .children(older),
+                    .children(children),
             )
             .into_any_element()
     }
 
-    /// Upstream's tabs over the list.
-    fn render_filters(&self, current: Filter, cx: &Context<Self>) -> impl IntoElement {
-        let text = t(cx);
-        let tab = |filter| {
-            (
-                filter,
-                (text.filter)(filter),
-                format!("workflow-filter-{filter:?}"),
-            )
+    /// The schedules, on a server that keeps some.
+    fn list_schedules<'a>(&self, lines: &mut Lines<'a>, workflows: &'a Workflows, cx: &App) {
+        let Some(kept) = workflows.schedules() else {
+            return;
         };
-        let page = cx.entity();
-        let tabs = tabs::tabs(
-            "workflow-filters",
-            text.filters,
-            FILTERS.map(tab),
-            current,
-            true,
-            move |filter, _, cx| page.update(cx, |page, cx| page.show(filter, cx)),
-            cx,
-        );
-        div().flex_none().p_2().child(tabs.w_full())
+        let triggers = workflows.triggers();
+        let count = kept.held().map(|_| triggers.len().to_string());
+        let pane = self.schedules.downgrade();
+        let add = schedules::add_button(&self.app, workflows, pane, cx);
+        let name = t(cx).schedules.into();
+        if !lines.heading(&Fold::Schedules, name, None, count, Some(add)) {
+            return;
+        }
+        for note in schedules::notes(&self.app, workflows, cx) {
+            lines.note(note);
+        }
+        for trigger in triggers {
+            let branch = Branch {
+                fold: None,
+                under: Some(LineId::Heading(Fold::Schedules)),
+            };
+            let id = LineId::Schedule(trigger.trigger_id.clone());
+            lines.line(id, Line::Schedule(trigger), branch);
+        }
     }
 
-    /// What a press on the row of `entry` does.
-    fn opens(&self, entry: EntryId, narrow: bool) -> Press {
-        let (app, focus) = (self.app.clone(), self.focus.clone());
+    /// What ended, with the older runs that the server has besides.
+    fn list_ended<'a>(
+        &self,
+        lines: &mut Lines<'a>,
+        workflows: &Workflows,
+        listing: &'a Listing<'a>,
+        spot: impl Fn(&Entry<'_>) -> Spot,
+        cx: &App,
+    ) {
+        let older = workflows.older();
+        let more = older.has_more();
+        if listing.ended.is_empty() && !more {
+            return;
+        }
+        let count = match (listing.ended.len(), more) {
+            (count, true) => format!("{count}+"),
+            (count, false) => count.to_string(),
+        };
+        let name = t(cx).past.into();
+        if !lines.heading(&Fold::Ended, name, None, Some(count), None) {
+            return;
+        }
+        lines.entries(&listing.ended, &Fold::Ended, spot);
+        if *workflows.standing() == Standing::Loaded
+            && let Some(older) = self.render_older(older, cx)
+        {
+            lines.note(older);
+        }
+    }
+
+    /// What a press on a line of the list does, which leads `to` what it stands
+    /// for.
+    fn opens(&self, to: Go, cx: &Context<Self>) -> Press {
+        let page = cx.weak_entity();
         Rc::new(move |_, window, cx| {
-            if narrow {
-                // What is opened takes the list's place.
-                focus.focus(window, cx);
+            // The page can have gone.
+            let _ = page.update(cx, |page, cx| {
+                if page.is_narrow() {
+                    // What is opened takes the list's place.
+                    page.focus.focus(window, cx);
+                }
+                page.open(to.clone(), window, cx);
+            });
+        })
+    }
+
+    /// Has Right show what is under the focused line, and Left hide it, or go to
+    /// the line over it. Says whether the key did anything.
+    pub(super) fn turn(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let line = self.entries.focused_key(window);
+        let Some(Branch { fold, under }) = line.and_then(|line| self.branches.get(line)) else {
+            return false;
+        };
+        let (fold, open) = match (key, fold, under) {
+            ("right", Some((fold, false)), _) => (fold.clone(), true),
+            ("left", Some((fold, true)), _) => (fold.clone(), false),
+            ("left", _, Some(under)) => {
+                self.entries.focus(under, window, cx);
+                return true;
             }
-            match entry.clone() {
-                EntryId::Run(run) => app.open_run(Some(run), cx),
-                EntryId::Graph(coordinator) => app.open_graph(coordinator, cx),
-            }
+            _ => return false,
+        };
+        let app = self.app.clone();
+        cx.defer(move |cx| app.fold(fold, open, cx));
+        true
+    }
+
+    /// Which server this is, where tern follows several, and the button that starts
+    /// a workflow, on a server that has a library of them.
+    fn render_top(&self, workflows: &Workflows, cx: &App) -> Option<Div> {
+        let text = t(cx);
+        let servers = self.app.servers(cx);
+        let active = servers.iter().find(|server| server.active);
+        let active = active.filter(|_| servers.len() > 1);
+        let server = active.map(|active| active.name.clone()).map(|name| {
+            let app = self.app.clone();
+            Button::new("workflows-server")
+                .debug_selector(|| "workflows-server".into())
+                .ghost()
+                .small()
+                .min_w_0()
+                .icon(Icon::new(Lucide::Server))
+                .label(name)
+                .dropdown_caret(true)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    servers.iter().fold(menu, |menu, server| {
+                        let (key, app) = (server.key.clone(), app.clone());
+                        menu.item(
+                            PopupMenuItem::new(server.name.clone())
+                                .checked(server.active)
+                                .on_click(move |_, window, cx| app.show_server(&key, window, cx)),
+                        )
+                    })
+                })
+        });
+        let start = workflows.library().map(|_| {
+            let (app, pane) = (self.app.clone(), self.library.downgrade());
+            Button::new("workflow-launch")
+                .debug_selector(|| "workflow-launch".into())
+                .ghost()
+                .small()
+                .size(px(28.))
+                .icon(Lucide::ListPlus)
+                .tooltip(text.launch)
+                .accessibility_label(text.launch)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                    menus::to_start(menu, &app, &pane, cx)
+                })
+        });
+        (server.is_some() || start.is_some()).then(|| {
+            let server = h_flex().flex_1().min_w_0().children(server);
+            h_flex()
+                .flex_none()
+                .w_full()
+                .gap_1()
+                .px_2()
+                .pt_2()
+                .pb_1()
+                .child(server)
+                .children(start)
         })
     }
 
@@ -556,7 +740,7 @@ impl WorkflowsPage {
             .failure()
             .map(|failure| (text.more_unread)(&text.failure(failure)));
         let app = self.app.clone();
-        let footer = h_flex().id("workflows-older").h_6().justify_center();
+        let footer = h_flex().id("workflows-older").h_6();
         let footer = match older.is_loading() {
             true => footer
                 .role(Role::ProgressIndicator)
@@ -581,14 +765,13 @@ impl WorkflowsPage {
                 .py_3()
                 .gap_2()
                 .items_center()
-                .children(failure.map(|failure| {
-                    div()
-                        .px_2()
-                        .text_xs()
-                        .text_center()
-                        .text_color(cx.theme().danger)
-                        .child(failure)
-                }))
+                .px_2()
+                .text_center()
+                .children(
+                    failure.map(|failure| {
+                        div().text_xs().text_color(cx.theme().danger).child(failure)
+                    }),
+                )
                 .child(footer)
                 .into_any_element(),
         )

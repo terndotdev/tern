@@ -26,7 +26,7 @@ use tern_ui::one_line::one_line;
 use tern_ui::room::in_room;
 
 use super::inspector::{self, Asks, Item};
-use super::list::Row;
+use super::list::line::Row;
 use super::question::{complaint, tinted};
 use super::rows::Place;
 use super::run::{facts_line, heading};
@@ -60,21 +60,19 @@ pub(super) fn row(graph: &Graph, cx: &App) -> Row {
     let project = project(&host::task_choices(cx), graph.coordinator);
     Row {
         id: format!("workflow-graph-{}", graph.id()),
-        icon: marks::step_icon(state, cx),
+        icon: marks::small_step_icon(state, cx),
         title: graph.coordinator.title.clone(),
         pinned: false,
         ago: page.ago(graph.changed_at()),
         state: ((page.step_state)(state), marks::step_color(state, cx)),
-        at: match asks {
-            0 => (text.workers)(graph.worker_count(), graph.workers_at_work()),
-            // Beside the requests there is no room for more.
-            _ => (text.workers)(graph.worker_count(), 0),
-        },
-        waiting: (asks > 0).then(|| (text.requests_waiting)(asks)),
-        about: project
-            .map(|title| (Lucide::FolderOpen, title))
+        kind: (
+            role_icon(graph.coordinator),
+            (text.workers)(graph.worker_count(), graph.workers_at_work()),
+        ),
+        project,
+        more: [text.coordinator.to_owned()]
             .into_iter()
-            .chain([(role_icon(graph.coordinator), text.coordinator.to_owned())])
+            .chain((asks > 0).then(|| (text.requests_waiting)(asks)))
             .collect(),
     }
 }
