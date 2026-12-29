@@ -21,5 +21,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+# The example that `scripts/benchmark-desktop.py` reads the memory of tern's
+# processes with. The server finds processes with the same crate.
+[dev-dependencies]
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
 [lints]
 workspace = true

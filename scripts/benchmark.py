@@ -66,7 +66,8 @@ Problem = seed_target.Problem
 
 # The shape of what a target prints and of what this script keeps.
 FORMAT = 1
-UNITS = ("ns",)
+# Times in nanoseconds, and memory, whose workloads say which measure of it.
+UNITS = ("ns", "bytes")
 # The counts the table divides the time by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
 
@@ -397,6 +398,9 @@ def check(workload):
         raise Invalid(f"unit is {workload.get('unit')!r}, not one of {', '.join(UNITS)}")
     if "fixture" in workload and not isinstance(workload["fixture"], str):
         raise Invalid(f"fixture is {workload['fixture']!r}, not a path")
+    measure = workload.get("measure")
+    if workload["unit"] == "bytes" and not (isinstance(measure, str) and measure):
+        raise Invalid(f"measure is {measure!r}, which does not name what the bytes count")
     counts = workload.get("counts")
     if not isinstance(counts, dict) or not any(counts.values()):
         raise Invalid("it counts no work")
@@ -427,6 +431,11 @@ def duration(nanoseconds):
     return f"{nanoseconds:.3f} ns"
 
 
+def amount(value, unit):
+    """A time or an amount of memory as a person reads it."""
+    return duration(value) if unit == "ns" else f"{value / 1e6:.2f} MB"
+
+
 def spread(samples):
     """How far apart the middle half of the samples is, against their median."""
     if len(samples) < 2:
@@ -436,14 +445,14 @@ def spread(samples):
 
 
 def row(benchmark, workload):
-    counts = workload["counts"]
+    counts, unit = workload["counts"], workload["unit"]
     one_pass = statistics.median(workload["samples"]) / workload["passes"]
     cells = [
         f"{benchmark['benchmark']} v{benchmark['version']}",
         f"{workload['id']} v{workload['version']}",
         ", ".join(f"{count:,} {name}" for name, count in counts.items()),
-        duration(one_pass),
-        *(duration(one_pass / counts[name]) if counts.get(name) else "-" for name in RATES),
+        amount(one_pass, unit),
+        *(amount(one_pass / counts[name], unit) if counts.get(name) else "-" for name in RATES),
         spread(workload["samples"]),
     ]
     return f"| {' | '.join(cells)} |"
@@ -461,7 +470,7 @@ def table(report):
         rates = " | ".join(RATES.values())
         lines += [
             "",
-            f"| Benchmark | Workload | One pass | Time | {rates} | Spread |",
+            f"| Benchmark | Workload | One pass | Median | {rates} | Spread |",
             f"| --- | --- | --- | ---: |{' ---: |' * len(RATES)} ---: |",
         ]
         lines += [
@@ -469,13 +478,27 @@ def table(report):
             for benchmark in report["benchmarks"]
             for workload in benchmark["workloads"]
         ]
+        lines += measured(
+            workload for benchmark in report["benchmarks"] for workload in benchmark["workloads"]
+        )
     if report["invalid"]:
         lines += ["", "Invalid, so these have no numbers:", ""]
         lines += [
-            f"- {failed['benchmark']}: {' '.join(failed['reason'].split())}"
+            f"- {name_of(failed)}: {' '.join(failed['reason'].split())}"
             for failed in report["invalid"]
         ]
     return "\n".join(lines) + "\n"
+
+
+def measured(workloads):
+    """The line under a table that says what its memory is, or none without any."""
+    measures = sorted({work["measure"] for work in workloads if work.get("measure")})
+    return ["", f"Memory is the {' and the '.join(measures)} of each process."] if measures else []
+
+
+def name_of(failed):
+    """What an entry of `invalid` is about: a benchmark, or one workload of it."""
+    return " ".join(filter(None, (failed["benchmark"], failed.get("workload"))))
 
 
 def chosen(only, found):
@@ -523,18 +546,28 @@ def measure_both(reference, candidate, only, output):
     names = chosen(only, {name for side in sides.values() for name in side.targets})
     if output is None:
         output = os.path.join(sides["candidate"].target_folder, "results", now())
-    os.makedirs(output, exist_ok=True)
-    if os.listdir(output):
-        raise Problem(f"{output} already holds files. Name a folder that is new or empty.")
-    reports = []
+    claim(output)
     with cargo_slot.held(["cargo", "bench", *names], ROOT) as variables:
         for side in sides.values():
             side.build(names, variables)
-        for turn, name in enumerate(TURNS, 1):
-            print(f"Turn {turn} of {len(TURNS)}: the {name}", file=sys.stderr, flush=True)
-            reports.append(sides[name].run(variables))
-            keep(reports[-1], os.path.join(output, f"{turn}-{name}.json"))
-    return reports, output
+        return take_turns(lambda name: sides[name].run(variables), output), output
+
+
+def claim(folder):
+    """Makes the folder for the results of one comparison, which holds nothing else."""
+    os.makedirs(folder, exist_ok=True)
+    if os.listdir(folder):
+        raise Problem(f"{folder} already holds files. Name a folder that is new or empty.")
+
+
+def take_turns(run, folder):
+    """Has `run` measure the side it is told, by turns, and keeps each turn's result."""
+    reports = []
+    for turn, name in enumerate(TURNS, 1):
+        print(f"Turn {turn} of {len(TURNS)}: the {name}", file=sys.stderr, flush=True)
+        reports.append(run(name))
+        keep(reports[-1], os.path.join(folder, f"{turn}-{name}.json"))
+    return reports
 
 
 def main():

@@ -117,7 +117,9 @@ impl Workspace {
                 }
                 if server.shell.synchronized {
                     static SYNCED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-                    crate::perf::mark_once(&SYNCED, "sidebar filled");
+                    crate::perf::mark_once(&SYNCED, || {
+                        format!("sidebar filled, {} threads", server.shell.threads.len())
+                    });
                 }
                 // A thread that is gone takes its floating player along.
                 let present: Option<std::collections::HashSet<ThreadId>> =

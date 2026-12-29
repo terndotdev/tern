@@ -772,7 +772,10 @@ fn main() -> std::process::ExitCode {
                 // Closing it quits, once the files the user edited are saved.
                 window.on_window_should_close(cx, |_, cx| workspace::close_when_saved(cx));
                 let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
-                workspace.update(cx, |_, cx| window_state::track(window, cx));
+                workspace.update(cx, |workspace, cx| {
+                    window_state::track(window, cx);
+                    workspace.follow_requests(cx);
+                });
                 cx.set_global(workspace::Links(workspace.downgrade()));
                 crash_reports::follow(&workspace, cx);
                 workspace

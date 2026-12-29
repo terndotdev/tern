@@ -9538,6 +9538,7 @@ name = "tern-process-memory"
 version = "1.20261226.2"
 dependencies = [
  "nix 0.32.0",
+ "sysinfo 0.40.5",
  "windows-sys 0.61.2",
 ]
 

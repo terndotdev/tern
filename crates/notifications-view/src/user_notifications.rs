@@ -117,8 +117,12 @@ impl Delegate {
     }
 }
 
-/// The notification center, when tern runs as an app bundle.
+/// The notification center, when tern runs as an app bundle and its
+/// notifications are not [`off`](crate::notify::off).
 fn center() -> Option<Retained<UNUserNotificationCenter>> {
+    if crate::notify::off() {
+        return None;
+    }
     NSBundle::mainBundle().bundleIdentifier()?;
     Some(UNUserNotificationCenter::currentNotificationCenter())
 }

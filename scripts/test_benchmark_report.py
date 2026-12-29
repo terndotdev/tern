@@ -148,6 +148,18 @@ class Assessments(Report):
         after = [times(1.2), times(1.2), times(1.2), times(1)]
         self.assertEqual(self.assessed(before, after), "within noise")
 
+    def test_memory_is_more_or_less(self):
+        before, after = [times(1), times(1.01)], [times(1.1), times(1.11)]
+        for unit, more, less in (("ns", "slower", "faster"), ("bytes", "more", "less")):
+            kind = {"unit": unit, "measure": "physical footprint"}
+            for first, second, assessment in ((before, after, more), (after, before, less)):
+                self.reference = [kept(samples) for samples in first]
+                self.candidate = [kept(samples, "b" * 40) for samples in second]
+                for run in (*self.reference, *self.candidate):
+                    workload_of(run).update(kind)
+                with self.subTest(unit, assessment=assessment):
+                    self.assertIn(f"| **{assessment}** |", self.report()[1])
+
     def test_one_run_of_a_build_settles_nothing(self):
         self.assertEqual(self.assessed([STEADY], [times(2)]), "needs a second run")
 
@@ -177,6 +189,18 @@ class Tables(Report):
         code, printed = self.report()
         self.assertEqual(code, 0)
         self.assertIn("rustc 1.99.0, 2 runs\n", printed)
+
+
+    def test_memory_and_what_drew_the_window_are_named(self):
+        for run in (*self.reference, *self.candidate):
+            run["metadata"].update(display="Xvfb 1600x1000", gpu="llvmpipe")
+            workload_of(run).update(unit="bytes", measure="physical footprint", passes=1)
+            workload_of(run)["samples"] = [120_000_000, 121_000_000, 122_000_000]
+        code, printed = self.report()
+        self.assertEqual(code, 0)
+        self.assertIn("\nDisplay: Xvfb 1600x1000. Drawn by: llvmpipe.\n", printed)
+        self.assertIn("| 121.00 MB | 121.00 MB | +0.00 MB | +0.0% |", printed)
+        self.assertIn("\n\nMemory is the physical footprint of each process.\n", printed)
 
 
 class Refusals(Report):
@@ -222,6 +246,18 @@ class Refusals(Report):
                 self.candidate[1]["metadata"][field] = value
                 self.refused(f"Nothing was compared. These are from two machines: {field} is")
 
+    def test_another_display_or_gpu_is_not_compared(self):
+        for run in self.candidate:
+            run["metadata"].update(display="Xvfb 1600x1000", gpu="llvmpipe")
+        self.refused("These are from two machines: display is None in the reference's")
+
+    def test_another_measure_of_memory_is_not_compared(self):
+        for run in (*self.reference, *self.candidate):
+            workload_of(run).update(unit="bytes", measure="PSS")
+        for run in self.candidate:
+            workload_of(run)["measure"] = "RSS"
+        self.refused("its measure is PSS in the reference's 1-reference.json and RSS in")
+
     def test_other_compiler_flags_are_not_compared(self):
         for run in self.candidate:
             run["metadata"]["compiler_flags"] = "RUSTFLAGS=-Ctarget-cpu=native"
@@ -249,6 +285,26 @@ class Refusals(Report):
         self.candidate[1]["benchmarks"] = []
         self.candidate[1]["invalid"] = [{"benchmark": NAME, "reason": "it failed: line 5"}]
         self.refused("the candidate's 2-candidate.json is invalid: it failed: line 5")
+
+    def test_a_workload_one_build_cannot_do_is_named_and_the_rest_compared(self):
+        for run in self.candidate:
+            new = copy.deepcopy(workload_of(run))
+            new.update(id="existing/conversation", samples=times(0.5))
+            benchmark_of(run)["workloads"].append(new)
+        for run in self.reference:
+            reason = "this build opens no thread when asked"
+            run["invalid"] = [
+                {"benchmark": NAME, "workload": "existing/conversation", "reason": reason}
+            ]
+        code, printed = self.report()
+        self.assertEqual(code, 1)
+        self.assertIn(f"| {NAME} | {WORKLOAD} |", printed)
+        self.assertNotIn("faster", printed)
+        self.assertIn(
+            f"- {NAME} existing/conversation: the reference's 1-reference.json is invalid: "
+            "this build opens no thread when asked\n",
+            printed,
+        )
 
     def test_samples_that_are_no_times_are_refused(self):
         for samples in ([], [0, 1], [-5], ["9900"], None):

@@ -15,7 +15,7 @@ scripts/benchmark.py --output before.json    # keep the result in this file
 The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table. The [server benchmarks](#server-benchmarks) are not such targets: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
 
 - **One pass** is the work the time is for.
-- **Time** is the median sample divided by its passes, so the time of one pass. **Per frame** and **Per byte** divide it by what the pass went through.
+- **Median** is the median sample divided by its passes, so the time of one pass, or the memory of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
 - **Spread** is how far apart the middle half of the samples is, against the median. A change smaller than the spread, or than the difference between two runs of the same build, says nothing.
 
 The table is a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for, not in the repository.
@@ -42,9 +42,9 @@ git worktree remove --force ../tern-before    # with what was built in it
 
 `scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table:
 
-- **Reference** and **Candidate** are the time of one pass: the median of all samples of all runs of that side. **Change** is the candidate's time less the reference's, so less is faster.
+- **Reference** and **Candidate** are the time of one pass, or an amount of memory: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
 - **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side.
-- **Assessment** says **slower** or **faster** only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
+- **Assessment** says **slower** or **faster**, or **more** or **less** for memory, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
 
 What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the table with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
 
@@ -147,7 +147,8 @@ One document on standard output, and nothing else there:
 | `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
 | `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
 | `workloads[].counts` | What one pass works through, as whole numbers by name. The table shows the time per frame and per byte for the names `frames` and `bytes`. |
-| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds. |
+| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, or `bytes`, memory. |
+| `workloads[].measure` | For `bytes`, which measure of a process's memory they are. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
 | `workloads[].passes` | How many passes one sample adds up. It is fixed, not fitted to the machine, so A and B do the same work. |
 | `workloads[].samples` | Every measured sample, in the order it was taken. |
@@ -159,7 +160,7 @@ One document on standard output, and nothing else there:
 | `format`, `started` | The format, and when the run started, in UTC. |
 | `metadata` | What it was measured from and on: `commit`, `uncommitted_changes`, `rustc`, `cargo`, `compiler_flags` (`RUSTFLAGS` and `CARGO_PROFILE_*` in the environment), `python`, `node` (`null` without one), `os`, `arch`, `cpu`, `cores`, and `runner_image` on GitHub's hosted runners, `null` elsewhere. |
 | `benchmarks` | Each valid document as printed, with the build's `profile`, how long cargo took to build it and the program to run as `build_seconds` and `run_seconds`, and the SHA-256 of each workload's fixture as `fixture_sha256`. A build that found everything compiled takes about a second. |
-| `invalid` | Each benchmark without a result that counts, with the `reason`. |
+| `invalid` | Each benchmark without a result that counts, with the `reason`. With a `workload`, only that one has none, and the others of its benchmark are in `benchmarks`. |
 
 ### Invalid results
 
@@ -172,6 +173,63 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 - Compare A and B only from the same OS, machine and runner image, one right after the other. No OS is the reference, and numbers from two OSes are never compared with each other. A tool that exists on one OS only is a limit of that tool, not a reason to measure on that OS alone.
 - Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
 - Take the difference seriously only when it shows again in a second run of both.
+- For a [desktop benchmark](#desktop-benchmarks) the display and the GPU have to be the same too, and for memory the `measure`.
+
+## Desktop benchmarks
+
+These start the app itself and measure how soon it can be used and how much memory it holds. `scripts/benchmark-desktop.py` runs them, apart from `scripts/benchmark.py`, since they open tern's window again and again, which takes the keyboard's focus: leave the computer alone meanwhile. It works the same way on macOS, Linux and Windows, and nothing is clicked.
+
+```sh
+scripts/benchmark-desktop.py                                          # both, of this checkout
+scripts/benchmark-desktop.py startup                                  # only this one, or memory
+scripts/benchmark-desktop.py --ab ../tern-before . --output "$results"  # two builds by turns
+scripts/benchmark-desktop.py --display <id>                           # on this display
+```
+
+It builds `tern` and `tern-server` with `cargo build --release`, packs the Claude adapter as the bundles do, which needs bash and npm, and runs them with the Node on `PATH`. With `--ab` each side is built in a folder of its own, `benchmark-desktop/<side>` in the target folder: cargo names a crate by its place in the workspace and takes a source file older than its last build for unchanged, so in one folder the second side would get the first one's crates. The results have the [format](#result-format) above, and `scripts/benchmark_report.py` compares them.
+
+| Benchmark | Workloads | What it measures |
+| --- | --- | --- |
+| `tern/startup` | `<profile>/first-frame` | from the start of the process until the window's first frame is drawn |
+| | `<profile>/thread-list` | until the first frame with the server's projects and threads |
+| | `<profile>/conversation` | until the first frame with the thread that is opened as soon as the list is there |
+| `tern/memory` | `<moment>/<process>` | the memory of a tern on an `existing` profile |
+
+**The profiles.** `fresh` is an empty home, where tern makes its folders and its server the database. `existing` holds 10 projects and 200 threads, as this build left it when it was last closed, copied anew for each start. `restart` starts tern on it once more, right after it was closed. The files a start reads are in the system's cache by then, so none of them is a cold start.
+
+- The threads are copies of the rows in `crates/server/tests/fixtures/own-thread-reads.json`, added to the database each build made itself (`scripts/desktop_profile.py`). The one that opens has 12 turns with an answer of about 3.5 kB of Markdown each: headings, lists, a table and code. tern loads the 10 newest turns of a thread of any length, so a longer one opens the same way.
+- The projects' folders do not exist, so no time of Git's is in a number.
+- `claude` on `PATH` is the fake one of the adapter's tests, and `codex` and `agy` only fail, so tern checks its agents at start as it does for a person, and starts the Claude adapter, but no agent runs. Everything that would be fetched is sent to a proxy that is not there. What tern can still reach is below.
+
+**The times.** The script takes the time as each line of tern's frame log arrives (`TERN_FRAME_LOG=1`, `crates/app/src/perf.rs`), counted from just before it starts the process, so they hold loading the program too. Without that variable tern times and prints nothing.
+
+- A frame is noted at the end of its drawing, right before it goes to the GPU. When it is on the screen is not measured. The frame after a milestone is the one that counts, such as the first after the threads arrived.
+- `conversation` is the first frame with the rows of the thread. All the text of this thread is drawn with it, since tern parses an answer of up to 4 kB on the spot. How a thread with longer ones fills and scrolls is [#1214](https://github.com/terndotdev/tern/issues/1214).
+- The thread is opened by a line on tern's standard input, `open <thread>`, which it reads only with the frame log on, and `close` goes back to the start screen. So `conversation` holds the trip of that line too, the same in both builds.
+
+**The memory.** It is read ten times in five seconds, ten seconds after the thread list shows (`idle`), after the thread does (`loaded`) and after the start screen is back (`retained`), and the median of the ten is a sample. `app` is tern, `server` its `tern-server`, `helpers` every other process under them, such as the Claude adapter, and `all` the sum. What processes share can be in the sum more than once.
+
+Each system has its own measure of the memory a process owns. It is the one tern shows in its own window (`tern-process-memory`), the result names it as `measure`, and only results with the same one are compared:
+
+| System | Measure |
+| --- | --- |
+| macOS | the physical footprint |
+| Linux | the resident memory that no file backs, `RssAnon` and `RssShmem`. PSS would add a share of the files a process maps, which depends on what else runs and which the other two leave out |
+| Windows | the private working set |
+
+**What counts.** A run is invalid when tern lists another number of threads than there are, shows fewer rows of the thread than its turns have or not the same number each time, runs without its server, ends by itself, or leaves a process behind. The script asks tern to end, with a signal, or by closing its window on Windows. It waits for the server and the adapter to end too, and ends what is left when something fails.
+
+A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) reads no requests. Its `conversation`, `loaded` and `retained` workloads are reported as invalid with that reason, and the others are measured. It does not say how many threads it lists either, so **that one check is left out for it**: its `thread-list` and `idle` count 200 threads because the profile holds them, and a list that came up short would go unnoticed.
+
+**The display.** The windows open beside the main display when there is another one, so the main one stays free, and on it otherwise. `--display` names one, and an id that is none of them stops the script before anything is built and prints those there are. On Linux tern cannot choose: an X11 screen spans all displays, and a Wayland desktop places the windows. Before it builds, the script also asks the system for its displays and GPU, and the `metadata` of the result names both as `display` and `gpu`, `null` when the system does not. A Linux without a display gets a virtual one (Xvfb with openbox, 1600x1000). Without a GPU, tern draws in software where the system has a renderer for it: Mesa's Vulkan device on Linux, which has to be installed (`mesa-vulkan-drivers`), and the one that comes with Windows. macOS has none. Where tern draws no frame, for want of a display or a renderer, the run is invalid, with what tern printed last.
+
+**What tern can reach.** The script gives tern an environment made for it (`scripts/desktop_profile.py`), with only those of your variables that name the machine, the language and the display. Its `PATH` has stand-ins for `claude`, `codex` and `agy`, then the system's own programs. tern is built, and its adapter packed, with your own environment. Of what the script uses only the frame log is in what tern ships, and it is off. The systems let through a little that no variable moves:
+
+- Windows keeps `PATH` in the registry too, and `tern-server` looks there after the one it is given (`crates/server-paths/src/programs/windows.rs`). So on a computer with the real `claude`, `codex` or `agy` they are on its `PATH`, behind the stand-ins, which are the ones that run.
+- The system's notifications are left alone with `TERN_NOTIFICATIONS=off` ([Notifications](notifications.md#permission)). On Windows they need a shortcut in your Start menu, and Windows names that folder whatever the environment says. A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) does not know the switch, so on Windows the script does not start one, and says so as the reason its benchmarks are invalid.
+- macOS keeps a program's settings in your `~/Library/Preferences` whatever its home is. GPUI looks for one there as it starts, `NSAutoFillHeuristicControllerEnabled`, and saves it when there is none. The script answers it with an argument to tern, which holds for that launch alone, so nothing is saved.
+
+Each turn starts tern 20 times: six rounds of the three profiles, the first of which does not count, and two starts for the memory, which take a minute and a half in all, most of it to let it settle. Both benchmarks run the same build, so only the first in a result has its `build_seconds`, and the other 0.
 
 ## Isolation
 

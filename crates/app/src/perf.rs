@@ -4,14 +4,18 @@
 //! workspace draws (`tern-frame <at> <cpu>`: the time from its render to the
 //! end of its paint), a line per milestone (`tern-mark <at> <what>`) and a
 //! line per stretch of work done between frames (`tern-span <at> <what>
-//! <ms>`), such as applying a stream item.
+//! <ms>`), such as applying a stream item. It also takes requests on standard
+//! input ([`requests`]), so `scripts/benchmark-desktop.py` can open a thread
+//! without a click (docs/performance.md, "Desktop benchmarks").
 //! GPUI's own `ZED_MEASUREMENTS=1` adds the whole draw and present of each
 //! frame, without the time.
 
+use std::io::{BufRead as _, IsTerminal as _};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use gpui_kit::*;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 fn start() -> Option<Instant> {
     static START: OnceLock<Option<Instant>> = OnceLock::new();
@@ -43,11 +47,32 @@ pub fn mark_with(what: impl FnOnce() -> String) {
     }
 }
 
-/// Notes `what` the first time only.
-pub fn mark_once(flag: &OnceLock<()>, what: &str) {
+/// Notes a milestone the first time only.
+pub fn mark_once(flag: &OnceLock<()>, what: impl FnOnce() -> String) {
     if start().is_some() && flag.set(()).is_ok() {
-        mark(what);
+        mark(&what());
     }
+}
+
+/// The lines a benchmark writes to tern's standard input while the log is on.
+/// Without the log nothing reads the input, nor from a terminal, which would
+/// stop a tern that runs in its background.
+pub fn requests() -> Option<UnboundedReceiver<String>> {
+    start()?;
+    let input = std::io::stdin();
+    if input.is_terminal() {
+        return None;
+    }
+    let (request, requests) = unbounded_channel();
+    std::thread::spawn(move || {
+        for line in input.lock().lines().map_while(Result::ok) {
+            if request.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    mark("takes requests");
+    Some(requests)
 }
 
 /// Times work done between frames while the log is on, noting it when the
@@ -81,7 +106,7 @@ pub fn frame_probe() -> Option<impl IntoElement> {
             |_, _, _| {},
             move |_, _, _, _| {
                 static FIRST: OnceLock<()> = OnceLock::new();
-                mark_once(&FIRST, "first frame");
+                mark_once(&FIRST, || "first frame".to_owned());
                 let now = Instant::now();
                 eprintln!(
                     "tern-frame {:.1} {:.2}",
@@ -93,4 +118,25 @@ pub fn frame_probe() -> Option<impl IntoElement> {
         .absolute()
         .size_0(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+
+    // Not all of `super`, whose `gpui_kit::*` has a `test` of its own.
+    use super::{frame_probe, init, mark_once, mark_with, requests, span};
+
+    #[test]
+    fn nothing_is_timed_read_or_drawn_without_the_log() {
+        assert!(std::env::var_os("TERN_FRAME_LOG").is_none());
+        init();
+        mark_with(|| unreachable!("built the text of a milestone"));
+        let flag = OnceLock::new();
+        mark_once(&flag, || unreachable!("built the text of a milestone"));
+        assert!(flag.get().is_none());
+        assert!(span("work").0.is_none());
+        assert!(requests().is_none());
+        assert!(frame_probe().is_none());
+    }
 }
