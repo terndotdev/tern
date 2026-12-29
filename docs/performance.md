@@ -12,7 +12,7 @@ scripts/benchmark.py tern-protocol/decode    # only this one, as <crate>/<target
 scripts/benchmark.py --output before.json    # keep the result in this file
 ```
 
-The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table for each of three measures: the time, the allocations and the [allocated bytes](#what-it-allocates). The [server benchmarks](#server-benchmarks) are not such targets, and have only times: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
+The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table for each of three measures: the time, the allocations and the [allocated bytes](#what-it-allocates). The [server benchmarks](#server-benchmarks) are not such targets: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`. Beside their times they have tables of [what the database does](#what-the-database-does).
 
 - **One pass** is the work the numbers are for.
 - **Median** is the median sample divided by its passes, so the time of one pass or what it allocates, or the memory or the share of frames of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
@@ -38,13 +38,13 @@ scripts/benchmark_report.py --reference "$results"/*-reference.json --candidate 
 git worktree remove --force ../tern-before    # with what was built in it
 ```
 
-`scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way. The script that drives `tern-server` and the data it loads are among them, so a build from before they were added is measured too.
+`scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. What an earlier comparison built there of tern's own crates is removed first, and only the dependencies are used again: cargo names a crate by its place in the workspace and takes a source file older than its last build for unchanged, so another checkout's program would pass for this one's. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way. The script that drives `tern-server` and the data it loads are among them, so a build from before they were added is measured too.
 
 `scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table for each measure:
 
 - **Reference** and **Candidate** are the time of one pass, what it allocates, the memory a process holds or a share of frames: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
-- **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count has none unless [the work itself varies](#what-it-allocates), and then it is how far apart any two passes of a side are.
-- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** of a memory or a share, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ. A number that rests on too little for a verdict, such as [the slowest frames](#long-conversations), is `not assessed`.
+- **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count, of [allocations](#what-it-allocates) or of [what a database does](#what-the-database-does), has none unless the work itself varies, and then it is how far apart any two passes of a side are.
+- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, statements or steps, or **more** or **less** bytes or of a share, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ. A number that rests on too little for a verdict, such as [the slowest frames](#long-conversations), is `not assessed`.
 
 What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the tables with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
 
@@ -100,7 +100,7 @@ It is worth another try once the fork runs on the macOS of the runners and there
 
 ### Server benchmarks
 
-These time what a client waits for from `tern-server`, from outside the program:
+These time what a client waits for from `tern-server`, from outside the program, and count [what the database does](#what-the-database-does) for it:
 
 | Benchmark | Workloads | What it times |
 | --- | --- | --- |
@@ -131,6 +131,30 @@ node scripts/benchmark-server.mjs target/release/tern-server reads
 - `ready` holds what the server does before it accepts a client: it reads the `PATH` of a login shell with a profile of one line (outside Windows), opens the database, reads the system's TLS roots and recovers what an earlier process left. It reads the stored projections as they are and rebuilds none from the events, so it is a start, not a replay. The file cache is warm, so it is no cold start either.
 - `tern-server/reads` asks one server again and again, so its caches are warm, while `first-shell` is the first read a server makes.
 - No turn runs. The recording's provider, `devReplay`, was upstream's and is not in `tern-server`, and the time of a turn is mostly its provider's.
+
+### What the database does
+
+The times of the server vary far too much on the hosted runners to show a small change. So each of its workloads also has three counts, which follow from the data and the code alone:
+
+| Workload | Unit | What it counts | What a rise shows |
+| --- | --- | --- | --- |
+| `<workload>/statements` | `statements` | the SQL statements that ended, `BEGIN` and `COMMIT` among them | a query that now runs once for each row, or twice |
+| `<workload>/steps` | `steps` | the steps SQLite's virtual machine took for them (`SQLITE_STMTSTATUS_VM_STEP`) | a query that reads more rows, scans a table or lost its index, with as many statements as before |
+| `<workload>/answer-bytes` | `bytes` | the bytes of the answer as they reach the client | an answer that grew |
+
+**What they miss** is everything outside the database: building the answer, writing it as JSON and sending it. Nor is a step a measure of time. One can compare two numbers or read a long text from the disk, and pull a value out of a large JSON payload. So fewer steps are often faster, and not always, and a change in how the server builds an answer shows in its time alone.
+
+**How they are taken.** With `TERN_DATABASE_WORK=1` every connection of the server's database counts what ends on it (`crates/server-store/src/work.rs`), and the server prints three numbers, the statements a client waited for, the steps of those and the statements of its own work, once before it listens and once for each line on its standard input. It never prints the text of a query, a parameter, a path or anything a person wrote. Without the variable no connection has a callback, and nothing is counted or printed. Counting takes time, so nothing is timed on a server that counts: `tern-server/reads` has one for 10 passes of each read, and `tern-server/startup` starts 5 more.
+
+- **Only what a client waits for** counts: the reads the workloads ask for with the check of the session, and what the server's start waits for. The code marks each of them (`awaited`). Everything else is the server's own work, such as its timers, which look at the database every few seconds. A pass that any of it went along with is thrown away and made again. After three times as many passes as are needed, the workload is invalid with that reason. A read that is moved out of its mark is the server's own too, so it is refused and not lost, but for the end of a start.
+- **`ready`** counts what the server does from opening the database until it can take clients, and the client's connection. The timers have their first round just then, and what they do is in none of its counts. So of work outside a mark only what was done before the server listened makes a start invalid. Some that came later would be missing from the counts without a word. Its answer is that of `server.probe`.
+- **`first-shell`** is asked once the first round of the timers is over, which is not waited for when it is timed.
+- **A statement that is kept and run again** adds to its counter of steps, so what it counted before is taken off. One of the server's transactions is three statements or more: its begin, its reads and its end.
+- **The answer** is counted without the number of the request and without the scratch folder, whose name is in every project's. The times and ids the server makes anew are as long each time. The first `shell/resume` of a server is shorter than those after it, because the server looks the projects' repositories up only then and adds what it found from the next one on. So each read is made once, and the server left to settle, before it is counted.
+- **Not counted** are the databases that are not the server's own: the lock on its folder (`crates/server/src/own/lock.rs`) and those of the agents.
+- A build from before [#1704](https://github.com/terndotdev/tern/issues/1704) does not count. Its statements and steps are named with that reason, and its times and the bytes of its answers compare as before.
+
+As with every number here, two builds are compared on one system. The systems need not agree with each other: the paths of the projects are in the data, and Windows writes a path differently.
 
 ## Result format
 
@@ -179,14 +203,15 @@ One document on standard output, and nothing else there:
 | `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
 | `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
 | `workloads[].counts` | What one pass works through, as whole numbers by name. The tables divide a pass by the ones named `frames` and `bytes`. |
-| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, `bytes`, memory, or `share`, a part of what the pass went through, from 0 to 1. |
-| `workloads[].measure` | For `bytes`, which measure of memory they are: `allocated bytes`, or how a process's memory was measured. |
+| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, `statements` or `steps` of a database, `bytes`, or `share`, a part of what the pass went through, from 0 to 1. |
+| `workloads[].measure` | For `bytes`, what they are of: `allocated bytes`, `answer bytes`, or how a process's memory was measured. |
 | `workloads[].view` | For the frames of a window, what they were drawn on: the `width` and `height` of the conversation in points, the `scale`, the `refresh` in milliseconds, and `refresh_assumed` when the display names none. |
 | `workloads[].frames` | Every frame behind the samples, in nanoseconds, a list for each sample. |
 | `workloads[].assessed` | `false` where the samples rest on too little to call a change of them faster or slower. A comparison then gives the change and its noise alone. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
 | `workloads[].passes` | How many passes one sample adds up. It is fixed, not fitted to the machine, so A and B do the same work. |
 | `workloads[].samples` | Every measured sample, in the order it was taken. |
+| `invalid` | Only there when a workload has no number: the `workload` and the `reason` of each. |
 
 ### What the script keeps
 
@@ -195,11 +220,11 @@ One document on standard output, and nothing else there:
 | `format`, `started` | The format, and when the run started, in UTC. |
 | `metadata` | What it was measured from and on: `commit`, `uncommitted_changes`, `rustc`, `cargo`, `compiler_flags` (`RUSTFLAGS` and `CARGO_PROFILE_*` in the environment), `python`, `node` (`null` without one), `os`, `arch`, `cpu`, `cores`, and `runner_image` on GitHub's hosted runners, `null` elsewhere. |
 | `benchmarks` | Each valid document as printed, with the build's `profile`, how long cargo took to build it and the program to run as `build_seconds` and `run_seconds`, and the SHA-256 of each workload's fixture as `fixture_sha256`. A build that found everything compiled takes about a second. |
-| `invalid` | Each benchmark without a result that counts, with the `reason`. With a `workload`, only that one has none, and the others of its benchmark are in `benchmarks`. |
+| `invalid` | Each benchmark without a result that counts, with the `reason`. With a `workload`, only that one has none, and the others of its benchmark are in `benchmarks`. Those a target names itself are here, and not with what it printed. |
 
 ### Invalid results
 
-A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a time that is not a positive number, a count of allocations that is not a whole one, a share that is not from 0 to 1, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
+A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a time that is not a positive number, a share that is not from 0 to 1, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
 
 ## Comparing two results
 
@@ -221,7 +246,7 @@ scripts/benchmark-desktop.py --ab ../tern-before . --output "$results"  # two bu
 scripts/benchmark-desktop.py --display <id>                           # on this display
 ```
 
-It builds `tern` and `tern-server` with `cargo build --release`, packs the Claude adapter as the bundles do, which needs bash and npm, and runs them with the Node on `PATH`. With `--ab` each side is built in a folder of its own, `benchmark-desktop/<side>` in the target folder: cargo names a crate by its place in the workspace and takes a source file older than its last build for unchanged, so in one folder the second side would get the first one's crates. The results have the [format](#result-format) above, and `scripts/benchmark_report.py` compares them.
+It builds `tern` and `tern-server` with `cargo build --release`, packs the Claude adapter as the bundles do, which needs bash and npm, and runs them with the Node on `PATH`. With `--ab` each side is built in a folder of its own, `benchmark-desktop/<side>` in the target folder, and always compiles tern's own crates anew there, [as `scripts/benchmark.py` does](#comparing-two-builds). The results have the [format](#result-format) above, and `scripts/benchmark_report.py` compares them.
 
 | Benchmark | Workloads | What it measures |
 | --- | --- | --- |
