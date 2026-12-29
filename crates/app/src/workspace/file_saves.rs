@@ -384,8 +384,10 @@ impl Workspace {
             return;
         };
         if self.file_saves.overwrite(&target) {
-            self.mark_files(&target);
+            // Marked after the save lets go of why the last one stopped, or
+            // that would show as a failure until the server answers.
             self.save_file(&target, cx);
+            self.mark_files(&target);
         }
     }
 

@@ -19,7 +19,7 @@ use super::ANSWER_WAIT;
 use crate::keymap::{self, primary_key};
 use crate::prefs;
 use crate::workspace::test_support::{self, FOLDER, SERVER};
-use crate::workspace::{ConnectionStatus, Workspace};
+use crate::workspace::{ConnectionStatus, Workspace, conversation_text};
 
 const REFRESH: &str = "file-refresh";
 
@@ -389,6 +389,50 @@ fn auto_save_off_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(text(&workspace, cx), "changed again");
     assert_eq!(edits(&workspace, cx), (None, false));
     server.idle(cx);
+}
+
+#[test]
+fn overwriting_a_file_says_nothing_until_the_server_answers() {
+    run("overwrite_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn overwrite_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, cx) = open_file(cx);
+    turn_auto_save_off(cx);
+    type_in_file(&workspace, " typed", cx);
+    // Whether the line that asks shows, and the one on a save that failed.
+    let lines = |cx: &mut VisualTestContext| {
+        let asks = cx.update(|window, _| window.try_find("file-overwrite").is_some());
+        (asks, cx.debug_bounds("file-save-failure").is_some())
+    };
+    click(REFRESH, cx);
+    server.reads("changed on disk", cx);
+    assert_eq!(lines(cx), (true, false));
+
+    // The save reads the file first, to compare it. One that changed once
+    // more asks again.
+    click("file-overwrite", cx);
+    let compared = server.call(READ_FILE, cx);
+    assert_eq!(lines(cx), (false, false));
+    compared.answer(Ok(file("changed again", false)));
+    draw(cx);
+    assert_eq!(lines(cx), (true, false));
+
+    // One the server refuses says why.
+    click("file-overwrite", cx);
+    server.reads("changed again", cx);
+    let write = server.call(WRITE_FILE, cx);
+    assert_eq!(lines(cx), (false, false));
+    write.answer(Err(failure("operation_failed")));
+    draw(cx);
+    assert_eq!(lines(cx), (false, true));
+    workspace.read_with(cx, |this, cx| {
+        let why = this.file_saves.standing(&target()).failure;
+        assert_eq!(why, Some(conversation_text(cx).save_refused_write));
+    });
+    assert_eq!(edits(&workspace, cx).0.as_deref(), Some("before typed"));
 }
 
 #[test]

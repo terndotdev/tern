@@ -705,8 +705,9 @@ impl FilePanel {
             }
             _ => None,
         };
-        let notice_line = |text: String, color: Hsla| {
+        let notice_line = |name: &'static str, text: String, color: Hsla| {
             div()
+                .debug_selector(move || name.into())
                 .flex_none()
                 .px_3()
                 .py_1p5()
@@ -720,10 +721,12 @@ impl FilePanel {
         let notice = match (&self.save_failure, unavailable) {
             _ if self.changed_on_disk => Some(changed_on_disk_line(&self.name(), focus, cx)),
             (Some(why), _) => Some(notice_line(
+                "file-save-failure",
                 (t.could_not_save_changes)(&self.name(), why),
                 cx.theme().danger,
             )),
             (None, Some(why)) => Some(notice_line(
+                "file-picture-unavailable",
                 match why {
                     Unavailable::CutShort => t.picture_cut_short,
                     Unavailable::TooLarge => t.picture_too_large,
@@ -736,10 +739,7 @@ impl FilePanel {
         };
         let not_refreshed = self.refresh_failure.as_ref().map(|why| {
             let line = (t.could_not_refresh_file)(&self.name(), why);
-            div()
-                .debug_selector(|| "file-refresh-failure".into())
-                .child(notice_line(line, cx.theme().danger))
-                .into_any_element()
+            notice_line("file-refresh-failure", line, cx.theme().danger)
         });
         let lines: Vec<AnyElement> = notice.into_iter().chain(not_refreshed).collect();
         let notice =
