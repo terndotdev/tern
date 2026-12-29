@@ -26,7 +26,7 @@ mod recording;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-core/shell",
-    version: 1,
+    version: 2,
     source: "crates/core/benches/shell.rs",
 };
 

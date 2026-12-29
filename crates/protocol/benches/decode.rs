@@ -27,7 +27,7 @@ mod harness;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-protocol/decode",
-    version: 1,
+    version: 2,
     source: "crates/protocol/benches/decode.rs",
 };
 

@@ -23,7 +23,7 @@ mod log;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-terminal/emulator",
-    version: 1,
+    version: 2,
     source: "crates/terminal/benches/emulator.rs and crates/protocol/benches/support/log.rs",
 };
 

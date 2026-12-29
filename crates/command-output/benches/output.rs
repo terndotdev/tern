@@ -23,7 +23,7 @@ mod log;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-command-output/output",
-    version: 1,
+    version: 2,
     source: "crates/command-output/benches/output.rs and crates/protocol/benches/support/log.rs",
 };
 

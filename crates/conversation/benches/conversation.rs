@@ -36,7 +36,7 @@ mod text;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-conversation/conversation",
-    version: 1,
+    version: 2,
     source: "crates/conversation/benches/conversation.rs and its support folder",
 };
 

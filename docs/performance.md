@@ -83,7 +83,7 @@ Each workload above is measured three times over: `<workload>` is its time, `<wo
 
 - Every target allocates through a counter around the system's own allocator (`crates/protocol/benches/support/allocations.rs`), the same code on every system. A request counts with the size it asks for, before the allocator rounds it up. Growing or shrinking an allocation is one more request, for its whole new size, and giving memory back is none. So the bytes are what was asked for over the whole pass, not what was held at once.
 - Only what the measured region does is counted, on every thread, and nothing of preparing the input or checking the result.
-- Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag. The `version`s did not go up for that look, so the times of a build from before [#1208](https://github.com/terndotdev/tern/issues/1208) still compare with those of one after it. On an M1 Mac the fastest runs of every workload of `tern-protocol/decode` and `tern-command-output/output` were within 3% with and without it, some faster and some slower. So in such a comparison, a difference that small may be the counter's.
+- Counting takes time, so it has 10 passes of its own, which run after the timed ones. What a program allocates once, at its first use, is there by then. In the timed passes the counter is off, and a request looks at one flag. Still, the times moved when the counter came ([#1208](https://github.com/terndotdev/tern/issues/1208)): on the Linux runner 7 of the 33 workloads took up to a tenth less or more time with it, one that allocates nothing among them, while the median change of all was 0.1%. So every `version` went to 2, and a build from before it has no times to compare with.
 - A workload that does not allocate the same each time, for example because a hash map gets a new random seed, has samples that differ, and both scripts say by how much it varies. A change has to be larger than that to count.
 
 ### Why no instructions are counted
@@ -144,7 +144,7 @@ One document on standard output, and nothing else there:
 {
   "format": 1,
   "benchmark": "tern-protocol/decode",
-  "version": 1,
+  "version": 2,
   "workloads": [
     {
       "id": "shell-stream/envelope",

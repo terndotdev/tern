@@ -20,7 +20,7 @@ mod harness;
 
 const BENCHMARK: Benchmark = Benchmark {
     name: "tern-git/diff",
-    version: 1,
+    version: 2,
     source: "crates/git/benches/diff.rs",
 };
 
