@@ -1,7 +1,8 @@
 //! The web view of a page on macOS: a page scrolled up under an opaque title
 //! bar, as the window has in full screen, moves with its frame (#1416), a
-//! pinch leaves a page in the conversation its size (#1606), and a page gets
-//! the files that were picked for it (#1621).
+//! pinch leaves a page in the conversation its size (#1606), a page gets the
+//! files that were picked for it (#1621), and what it asks for opens in a window
+//! that hears it or in a tab (#1697).
 //!
 //! AppKit's views live on the main thread, where the test harness runs no
 //! test, so these have no harness and answer cargo and cargo-nextest
@@ -44,13 +45,14 @@ mod mac {
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString};
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
-    use tern_preview::host::{FileRequest, HostEvent};
-    use tern_preview_view::host::{Shows, page_delegate, page_view};
+    use tern_preview::host::{Does, FileRequest, HostEvent, Keys, Pointer, WebView as _};
+    use tern_preview::opening::NewWindow;
+    use tern_preview_view::host::{MacWebView, Shows, page_delegate, page_view};
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
     type Test = (&'static str, fn() -> Result<(), &'static str>);
 
-    pub const TESTS: [Test; 3] = [
+    pub const TESTS: [Test; 5] = [
         (
             "page_under_an_opaque_title_bar_moves_with_its_frame",
             page_under_an_opaque_title_bar_moves_with_its_frame,
@@ -62,6 +64,14 @@ mod mac {
         (
             "a_page_gets_the_files_that_were_picked_and_can_ask_again",
             a_page_gets_the_files_that_were_picked_and_can_ask_again,
+        ),
+        (
+            "a_pressed_window_hears_its_page_and_an_unasked_one_never_opens",
+            a_pressed_window_hears_its_page_and_an_unasked_one_never_opens,
+        ),
+        (
+            "a_link_opens_a_tab_where_the_click_says",
+            a_link_opens_a_tab_where_the_click_says,
         ),
     ];
 
@@ -267,6 +277,123 @@ mod mac {
         let left = press(&page, "one", &mut events)?;
         drop(page);
         drop(left);
+        Ok(())
+    }
+    /// A tab's web view in a window that never shows, on `page`, which says
+    /// `ready` as its title once it can be pressed.
+    fn tab(
+        page: &str,
+    ) -> Result<(MacWebView, Retained<NSWindow>, UnboundedReceiver<HostEvent>), &'static str> {
+        let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
+        let _app = NSApplication::sharedApplication(mtm);
+        let window = full_screen_window(mtm);
+        let content = window
+            .contentView()
+            .ok_or("the window has no content view")?;
+        let (sender, events) = unbounded_channel();
+        let tab = MacWebView::in_no_window(sender, mtm);
+        content.addSubview(tab.page_view());
+        let room = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
+        tab.page_view().setFrame(room);
+        // SAFETY: a WKWebView method, on the main thread, with no address.
+        unsafe {
+            tab.page_view()
+                .loadHTMLString_baseURL(&NSString::from_str(page), None)
+        };
+        says(tab.page_view(), "ready")?;
+        Ok((tab, window, events))
+    }
+
+    /// Runs `script` as an agent's press runs.
+    fn run(page: &WKWebView, script: &str) {
+        // SAFETY: a WKWebView method, on the main thread, with no handler.
+        unsafe { page.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
+    }
+
+    fn opened(events: &mut UnboundedReceiver<HostEvent>) -> Result<Rc<NewWindow>, &'static str> {
+        wait_for("no window opened", || match events.try_recv() {
+            Ok(HostEvent::Opened(window)) => Some(window),
+            _ => None,
+        })
+    }
+
+    fn a_pressed_window_hears_its_page_and_an_unasked_one_never_opens() -> Result<(), &'static str>
+    {
+        let (tab, _window, mut events) = tab(r#"<title>ready</title>
+            <script>
+            const ask = (name) => { window[name] = open("", name, "popup,width=480,height=600"); };
+            const later = () => setTimeout(() => {
+              ask("late");
+              document.title = String(late);
+            }, 1500);
+            </script>"#)?;
+        run(
+            tab.page_view(),
+            "ask('signIn'); document.title = String(signIn.opener === window)",
+        );
+        says(tab.page_view(), "true")?;
+        let asked = opened(&mut events)?;
+        assert_eq!(asked.size, (Some(480.), Some(600.)));
+
+        // The page still hears a window that tern did not put up yet, and finds
+        // it closed when tern lets it go.
+        run(tab.page_view(), "document.title = String(signIn.closed)");
+        says(tab.page_view(), "false")?;
+        drop(asked);
+        let closed = "const wait = () => signIn.closed ? document.title = 'gone' : setTimeout(wait, 20); wait()";
+        run(tab.page_view(), closed);
+        says(tab.page_view(), "gone")?;
+
+        // The press is long over when this one asks.
+        run(tab.page_view(), "later()");
+        says(tab.page_view(), "null")?;
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, HostEvent::Opened(_)),
+                "a window opened unasked"
+            );
+        }
+        Ok(())
+    }
+
+    fn a_link_opens_a_tab_where_the_click_says() -> Result<(), &'static str> {
+        // Nothing listens there: neither a tab nor a window loads it here.
+        const LINK: &str = "http://127.0.0.1:9/";
+        let command = Keys {
+            command: true,
+            ..Keys::default()
+        };
+        let shift = Keys {
+            shift: true,
+            ..command
+        };
+        for (target, keys, background) in [
+            ("_blank", Keys::default(), false),
+            ("_blank", command, true),
+            ("_self", command, true),
+            ("_self", shift, false),
+        ] {
+            let page = format!(
+                r#"<title>ready</title><style>a {{ position: fixed; inset: 0 }}</style>
+                <a href="{LINK}" target="{target}">link</a>"#
+            );
+            let (mut tab, _window, mut events) = tab(&page)?;
+            for does in [Does::Press, Does::Release] {
+                tab.point(Pointer {
+                    does,
+                    at: (400., 300.),
+                    clicks: 1,
+                    keys,
+                });
+            }
+            let link = wait_for("no tab opened", || match events.try_recv() {
+                Ok(HostEvent::NewTab { url, background }) => Some((url, background)),
+                _ => None,
+            })?;
+            assert_eq!(link, (LINK.to_owned(), background), "{target} {keys:?}");
+            // The page the link is on stays.
+            says(tab.page_view(), "ready")?;
+        }
         Ok(())
     }
 }

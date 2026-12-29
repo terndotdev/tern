@@ -6,6 +6,7 @@ mod display;
 mod files;
 mod input;
 mod menu;
+mod opening;
 mod options;
 mod page;
 pub(crate) use page::PendingPage;
@@ -13,7 +14,7 @@ mod signals;
 mod storage;
 mod zoom;
 
-use super::Shows;
+use super::{Host, Shows};
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -29,6 +30,7 @@ use tern_preview::host::{
     Answer, Detail, Edit, Frame, HostEvent, HostEvents, Pointer, Still, WebView,
 };
 use tern_preview::navigation::PAGE_URL;
+use tern_preview::opening::From;
 use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
@@ -95,8 +97,8 @@ impl LinuxWebView {
         events: HostEvents,
         shows: Shows,
     ) -> Option<(Self, PendingPage)> {
-        let pump = gtk_pump(cx)?;
-        let display = display::Display::open()?;
+        // GTK starts with it, which everything after this needs.
+        let _pump = gtk_pump(cx)?;
         let context = webkit6::WebContext::new();
         let network = storage::session(shows.storage())?;
         let files = files::Files::register(&context)?;
@@ -108,6 +110,9 @@ impl LinuxWebView {
         settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
+        // WebKitGTK starts with it off, and then a page opens windows and tabs
+        // only after a press.
+        settings.set_javascript_can_open_windows_automatically(false);
         // WebKit drops a world nothing holds, with all that its scripts left in
         // the page. A script registered for it holds it as long as the view.
         let scripts = view.user_content_manager()?;
@@ -121,7 +126,19 @@ impl LinuxWebView {
                 &[],
             ));
         }
-        let state = signals::State::connect(&view, files, events);
+        let state = signals::State::connect(&view, files, events, From::Tab);
+        Self::draw(view, state, shows, cx)
+    }
+
+    /// Draws `view` for the window, and says that it can take calls.
+    fn draw(
+        view: webkit6::WebView,
+        state: Rc<signals::State>,
+        shows: Shows,
+        cx: &mut App,
+    ) -> Option<(Self, PendingPage)> {
+        let pump = gtk_pump(cx)?;
+        let display = display::Display::open()?;
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let surface = Rc::new(page::Surface::new(view, display, damage, shows));
         if shows == Shows::Tab {
@@ -140,6 +157,20 @@ impl LinuxWebView {
             },
             page,
         ))
+    }
+
+    /// The web view a page opened (`opening`), drawn for its window.
+    fn host_opened(
+        view: webkit6::WebView,
+        state: Rc<signals::State>,
+        cx: &mut App,
+    ) -> Option<Host> {
+        let (web_view, raster) = Self::draw(view, state, Shows::Tab, cx)?;
+        Some(Host {
+            web_view: Box::new(web_view),
+            page: None,
+            raster: Some(raster),
+        })
     }
 }
 
@@ -245,7 +276,8 @@ impl WebView for LinuxWebView {
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
         let world = match world {
-            World::Tern => Some(TERN_WORLD),
+            // WebKit takes every script of the app's for a press.
+            World::Tern | World::Press => Some(TERN_WORLD),
             World::Page => None,
         };
         self.surface.view.call_async_javascript_function(

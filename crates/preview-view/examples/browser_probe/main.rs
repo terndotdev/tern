@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use tern_preview::address::Target;
 use tern_preview::reopen::Reopen;
 use tern_preview_view::host::{self, Shows};
-use tern_preview_view::panel::{AgentUse, PreviewPanel};
+use tern_preview_view::panel::{AgentUse, PreviewPanel, PreviewPanelEvent};
 use tern_protocol::preview_automation::{Action, Button, Readiness, Target as Place};
 use tern_ui::text;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -87,6 +87,8 @@ enum Asked {
     Evaluate { script: String },
     /// Answers where the tab is, and why its page did not load.
     State,
+    /// Closes the windows and the tabs its page opened.
+    Tidy,
     /// Closes the tab, which leaves the window with none.
     Close,
     /// Opens an empty tab where the last was closed.
@@ -97,6 +99,7 @@ struct Tab {
     panel: Entity<PreviewPanel>,
     /// Else a tab that does not show gives up its page after a minute.
     _in_use: AgentUse,
+    _events: Subscription,
 }
 
 impl Tab {
@@ -115,9 +118,18 @@ impl Tab {
         });
         engine::prepare_tab(options.trust.as_deref());
         let in_use = panel.update(cx, |panel, cx| panel.agent_use(window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            if let PreviewPanelEvent::NewTab { target, .. } = event {
+                let tab = Tab::open(&this.options, window, cx);
+                tab.panel
+                    .update(cx, |panel, cx| panel.open(target.clone(), window, cx));
+                this.opened.push(tab);
+            }
+        });
         Self {
             panel,
             _in_use: in_use,
+            _events: events,
         }
     }
 }
@@ -125,12 +137,18 @@ impl Tab {
 struct Probe {
     options: Options,
     tab: Option<Tab>,
+    /// The tabs its page opened, which the app would have in its panel.
+    opened: Vec<Tab>,
 }
 
 impl Probe {
     fn new(options: Options, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tab = Some(Tab::open(&options, window, cx));
-        Self { options, tab }
+        Self {
+            options,
+            tab,
+            opened: Vec::new(),
+        }
     }
 
     fn start(
@@ -171,7 +189,18 @@ impl Probe {
                     "failed": state.load_error.map(|error| error.description),
                 })))
             }),
+            Asked::Tidy => {
+                self.opened.clear();
+                self.on_tab(cx, |panel, cx| {
+                    let windows: Vec<_> = panel.popups().map(|(number, _)| number).collect();
+                    for number in windows {
+                        panel.close_popup(number, cx);
+                    }
+                    Task::ready(Ok(Value::Null))
+                })
+            }
             Asked::Close => {
+                self.opened.clear();
                 self.tab = None;
                 cx.notify();
                 Task::ready(Ok(Value::Null))

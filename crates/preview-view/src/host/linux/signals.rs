@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use tern_preview::failure::Failure;
 use tern_preview::host::{FileRequest, HostEvent, HostEvents, Navigation};
 use tern_preview::navigation::{Decision, decide, decide_staying};
+use tern_preview::opening::From;
 use tern_protocol::preview_automation::{Dialog, DialogKind};
 use webkit6::{
     FileChooserRequest, LoadEvent, NavigationPolicyDecision, NetworkError, PolicyDecision,
@@ -16,6 +17,7 @@ use webkit6::{
 };
 
 use super::files::Files;
+use super::opening::{self, Opening};
 use super::storage::Developed;
 
 pub(super) struct State {
@@ -24,6 +26,10 @@ pub(super) struct State {
     pub find_ticket: Cell<u64>,
     /// The page is one an agent wrote, and stays.
     pub stays: Cell<bool>,
+    /// Whether it is a tab's page or that of a window a page opened.
+    pub from: From,
+    /// The window the page opened last, until WebKit says how it should look.
+    pub opening: RefCell<Option<Opening>>,
     navigation: RefCell<Navigation>,
     /// The dialog the page waits on, which WebKit holds until it closes.
     dialog: RefCell<Option<ScriptDialog>>,
@@ -34,17 +40,25 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn connect(view: &WebView, files: Rc<Files>, events: HostEvents) -> Rc<Self> {
+    pub(super) fn connect(
+        view: &WebView,
+        files: Rc<Files>,
+        events: HostEvents,
+        from: From,
+    ) -> Rc<Self> {
         let state = Rc::new(Self {
             files,
             events,
             find_ticket: Cell::default(),
             stays: Cell::default(),
+            from,
+            opening: RefCell::default(),
             navigation: RefCell::default(),
             dialog: RefCell::default(),
             developed: RefCell::default(),
             next_developed: RefCell::default(),
         });
+        opening::connect(view, &state);
         let policy = state.clone();
         view.connect_decide_policy(move |view, decision, kind| policy.policy(view, decision, kind));
 
@@ -177,7 +191,7 @@ impl State {
         (self.decision(uri, true) == Decision::Allow).then(|| (uri.to_owned(), self.address(uri)))
     }
 
-    fn address(&self, uri: &str) -> String {
+    pub(super) fn address(&self, uri: &str) -> String {
         self.files.address(uri).unwrap_or_else(|| uri.to_owned())
     }
 
@@ -204,7 +218,7 @@ impl State {
         });
     }
 
-    fn decision(&self, uri: &str, main_frame: bool) -> Decision {
+    pub(super) fn decision(&self, uri: &str, main_frame: bool) -> Decision {
         if self.stays.get() {
             return decide_staying(uri, main_frame);
         }
@@ -263,16 +277,19 @@ impl State {
             decision.ignore();
             return true;
         };
-        let new_window = kind == PolicyDecisionType::NewWindowAction;
+        if kind == PolicyDecisionType::NewWindowAction {
+            // WebKit asks for the window next (`opening`), which decides.
+            decision.use_();
+            return true;
+        }
+        if self.opens_a_tab(&uri, &mut action) {
+            decision.ignore();
+            return true;
+        }
         // WebKitGTK does not report the destination frame on navigation
         // actions. Gate external apps on user input and check the actual
         // main frame on the response before accepting its content.
-        let visible_action = new_window || action.is_user_gesture();
-        match self.decision(&uri, visible_action) {
-            Decision::Allow if new_window => {
-                decision.ignore();
-                view.load_uri(&uri);
-            }
+        match self.decision(&uri, action.is_user_gesture()) {
             Decision::Allow => decision.use_(),
             Decision::OpenElsewhere => {
                 let _ = self.events.send(HostEvent::OpenElsewhere(uri.into()));

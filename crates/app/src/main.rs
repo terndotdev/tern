@@ -651,6 +651,8 @@ fn main() -> std::process::ExitCode {
             prefs::install(prefs::load(), cx);
             tern_terminal_view::terminal_view::init(cx);
             tern_preview_view::panel::init(cx);
+            #[cfg(target_os = "linux")]
+            cx.set_global(tern_preview_view::panel::LinuxAppId(LINUX_APP_ID));
             thread_view::init(cx);
             tern_providers_view::model_picker::init(cx);
             workspace::install_scheduled(cx);

@@ -7,10 +7,25 @@ use gpui_kit::component::input::{self, Input};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_preview::host::Navigation;
 use tern_ui::look;
 
 use super::PreviewPanel;
 use crate::text::t;
+
+/// How far a load is, along the bottom edge of the row over the page.
+pub(super) fn progress(navigation: &Navigation, cx: &App) -> Option<Div> {
+    navigation.loading.then(|| {
+        div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .h(px(2.))
+            .w(relative(navigation.progress.clamp(0.05, 1.) as f32))
+            .rounded_r_full()
+            .bg(cx.theme().primary)
+    })
+}
 
 impl PreviewPanel {
     pub(super) fn render_chrome(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -71,18 +86,8 @@ impl PreviewPanel {
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))
                 .tooltip(t.open_in_browser)
         });
+        let progress = progress(&navigation, cx);
         let theme = cx.theme();
-        let progress = loading.then(|| {
-            let fraction = navigation.progress.clamp(0.05, 1.) as f32;
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .h(px(2.))
-                .w(relative(fraction))
-                .rounded_r_full()
-                .bg(theme.primary)
-        });
         let error = self.address_error.clone().map(|error| {
             div()
                 .px_3()

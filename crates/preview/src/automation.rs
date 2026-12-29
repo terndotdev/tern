@@ -245,6 +245,9 @@ fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
 pub enum World {
     /// None: tern's own.
     Tern,
+    /// None, and what the script does counts as a person's press, without which
+    /// a page opens no window: an agent's click or key.
+    Press,
     /// All of them.
     Page,
 }
@@ -263,11 +266,28 @@ pub enum Ask {
         url_includes: Option<String>,
     },
     /// Does it, once the page can take it. Answers an [`Acted`].
-    Act(Action),
+    Act {
+        action: Action,
+        /// The page is in a window that a page opened, where an agent types no
+        /// password.
+        in_window: bool,
+    },
 }
 
 impl Ask {
-    /// The body of the function that asks it, to run in [`World::Tern`].
+    /// Where it runs. Moving the pointer or the wheel is no press.
+    pub fn world(&self) -> World {
+        match self {
+            Self::Act {
+                action: Action::Hover { .. } | Action::Scroll { .. },
+                ..
+            } => World::Tern,
+            Self::Act { .. } => World::Press,
+            Self::State | Self::Snapshot | Self::Matches { .. } => World::Tern,
+        }
+    }
+
+    /// The body of the function that asks it, to run in [`Self::world`].
     pub fn script(&self) -> String {
         let request = match self {
             Self::State => json!({ "run": "state" }),
@@ -279,7 +299,9 @@ impl Ask {
             } => json!({
                 "run": "matches", "locator": locator, "text": text, "urlIncludes": url_includes,
             }),
-            Self::Act(action) => json!({ "run": "act", "action": action }),
+            Self::Act { action, in_window } => {
+                json!({ "run": "act", "action": action, "inWindow": in_window })
+            }
         };
         // JSON is a JavaScript expression, so nothing an agent passes is code.
         format!("const request = {request};\n{SCRIPT}")
@@ -671,6 +693,28 @@ mod tests {
             script.contains(r#""locator":"\"; alert(1); \"""#),
             "{script}"
         );
+    }
+
+    #[test]
+    fn only_a_click_or_a_key_of_an_agent_counts_as_a_press() {
+        let act = |action| Ask::Act {
+            action,
+            in_window: false,
+        };
+        let press = Action::Press {
+            key: "Enter".into(),
+            modifiers: Vec::new(),
+        };
+        assert_eq!(act(press).world(), World::Press);
+        // A page must not get a window because an agent looked at it.
+        let scroll = Action::Scroll {
+            locator: None,
+            delta_x: 0.,
+            delta_y: 10.,
+        };
+        for ask in [act(scroll), Ask::State, Ask::Snapshot] {
+            assert_eq!(ask.world(), World::Tern, "{ask:?}");
+        }
     }
 
     #[test]

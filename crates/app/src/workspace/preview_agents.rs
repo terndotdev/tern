@@ -138,7 +138,9 @@ impl Workspace {
     }
 
     /// The panel on screen and those put away, with whose each is.
-    fn panels_by_owner(&self) -> impl Iterator<Item = (&Owner, &own_panel::ThreadPanel)> {
+    pub(super) fn panels_by_owner(
+        &self,
+    ) -> impl Iterator<Item = (&Owner, &own_panel::ThreadPanel)> {
         std::iter::once((self.panels.on_screen(), &self.panel)).chain(self.panels.put_away())
     }
 

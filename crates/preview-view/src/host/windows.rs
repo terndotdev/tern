@@ -6,6 +6,7 @@
 mod files;
 pub(crate) mod inline;
 mod keyboard;
+mod opening;
 mod overlay;
 mod scripts;
 mod viewport;
@@ -22,6 +23,7 @@ use tern_preview::host::{
     Answer, Detail, Edit, Frame, HostEvent, HostEvents, Navigation, Pointer, Still, WebView,
 };
 use tern_preview::navigation::{self, Decision};
+use tern_preview::opening::From;
 use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -32,7 +34,7 @@ use webview2_com::{
     WebResourceRequestedEventHandler,
 };
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
-use wry::{NewWindowResponse, WebViewExtWindows as _};
+use wry::{WebViewBuilderExtWindows as _, WebViewExtWindows as _};
 
 const WEBVIEW2_NOT_FOUND: u32 = 0x8007_0002;
 
@@ -101,6 +103,8 @@ struct State {
     events: HostEvents,
     inline: Option<Rc<inline::Surface>>,
     files: files::Files,
+    /// Whether it is a tab's page or that of a window a page opened.
+    from: From,
     loading: Cell<Option<u64>>,
     requested: RefCell<Option<String>>,
     document: Rc<Cell<u64>>,
@@ -177,6 +181,17 @@ impl WindowsWebView {
         events: HostEvents,
         shows: super::Shows,
     ) -> Result<Self, OpenError> {
+        Self::open_for(window, cx, events, shows, None)
+    }
+
+    /// `waiting` is the page that opened this window, if it is one.
+    fn open_for(
+        window: &mut Window,
+        cx: &mut App,
+        events: HostEvents,
+        shows: super::Shows,
+        waiting: Option<opening::Waiting>,
+    ) -> Result<Self, OpenError> {
         if let Err(error) = wry::webview_version() {
             return Err(open_error(error));
         }
@@ -186,6 +201,11 @@ impl WindowsWebView {
             inline,
             events,
             files: files::Files::default(),
+            from: if waiting.is_some() {
+                From::Window
+            } else {
+                From::Tab
+            },
             loading: Cell::new(None),
             requested: RefCell::new(None),
             document: Rc::new(Cell::new(0)),
@@ -206,14 +226,22 @@ impl WindowsWebView {
                 .ok_or(OpenError::Unavailable)
                 // Wry pumps Windows messages while creating the controller.
                 // It must do that without a GPUI window or app borrow.
-                .and_then(|parent| Self::build(&parent, ready.clone()));
+                .and_then(|parent| {
+                    let environment = waiting.as_ref().map(|page| page.environment.clone());
+                    Self::build(&parent, &ready, environment)
+                });
             let Some(native) = pending.upgrade() else {
                 return;
             };
             let result = result.and_then(|view| {
-                window
+                let view = window
                     .update(|window, cx| Self::attach(view, window, cx, &ready))
-                    .map_err(|_| OpenError::Unavailable)?
+                    .map_err(|_| OpenError::Unavailable)??;
+                if let Some(page) = waiting {
+                    page.give(&view.raw().webview())
+                        .map_err(|_| OpenError::Unavailable)?;
+                }
+                Ok(view)
             });
             let event = match result {
                 Ok(view) => {
@@ -243,8 +271,11 @@ impl WindowsWebView {
         })
     }
 
-    fn build(parent: &ParentWindow, state: Rc<State>) -> Result<wry::WebView, OpenError> {
-        let opening = state.clone();
+    fn build(
+        parent: &ParentWindow,
+        state: &Rc<State>,
+        environment: Option<ICoreWebView2Environment>,
+    ) -> Result<wry::WebView, OpenError> {
         // WebView2 defaults to the executable's folder, which can be
         // read-only. Keep its profile under tern's Windows data directory.
         let data = tern_core_dir().ok_or(OpenError::Unavailable)?;
@@ -258,25 +289,11 @@ impl WindowsWebView {
             .with_general_autofill_enabled(false)
             .with_drag_drop_handler(|_| true)
             .with_download_started_handler(|_, _| false)
-            .with_permission_handler(|_| wry::PermissionResponse::Deny)
-            .with_new_window_req_handler(move |uri, features| {
-                if opening.inline.is_some() {
-                    return NewWindowResponse::Deny;
-                }
-                match opening.decision(&uri, true) {
-                    Decision::Allow => {
-                        // SAFETY: Wry dispatches this handler on the opener
-                        // thread after the native callback. Its own window
-                        // stays the target and the navigation policy runs again.
-                        let uri = CoTaskMemPWSTR::from(uri.as_str());
-                        let _ =
-                            unsafe { features.opener.webview.Navigate(*uri.as_ref().as_pcwstr()) };
-                    }
-                    Decision::OpenElsewhere => opening.send(HostEvent::OpenElsewhere(uri)),
-                    Decision::Block => {}
-                }
-                NewWindowResponse::Deny
-            });
+            .with_permission_handler(|_| wry::PermissionResponse::Deny);
+        let builder = match environment {
+            Some(environment) => builder.with_environment(environment),
+            None => builder,
+        };
         let builder = match &state.inline {
             Some(surface) => surface.register(builder),
             None => state
@@ -309,11 +326,13 @@ impl WindowsWebView {
                 .map_err(|_| OpenError::Unavailable)?;
         }
         connect(&page, state.clone()).map_err(|_| OpenError::Unavailable)?;
+        opening::connect(&page, state).map_err(|_| OpenError::Unavailable)?;
         if let Some(surface) = &state.inline {
             surface.prepare(&page).map_err(|_| OpenError::Unavailable)?;
             return Ok(native);
         }
-        keyboard::attach(&native.raw().controller(), window, cx)
+        let popup = state.from == From::Window;
+        keyboard::attach(&native.raw().controller(), popup, window, cx)
             .map_err(|_| OpenError::Unavailable)?;
         let focused = state.clone();
         // SAFETY: The controller owns the callback until the view closes.

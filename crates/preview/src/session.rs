@@ -8,6 +8,7 @@
 //! of a web view are drawn by the tab itself.
 
 mod history;
+mod window;
 
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -97,6 +98,8 @@ pub struct Session {
     /// What the tab loaded last, from the address bar or a local server.
     target: Option<Target>,
     navigation: Navigation,
+    /// The address of the page that came last ([`Session::shown_address`]).
+    arrived: Option<String>,
     history: history::History,
     /// The page the last load asked for came.
     committed: bool,
@@ -135,6 +138,7 @@ impl Session {
             visible: None,
             target: None,
             navigation: Navigation::default(),
+            arrived: None,
             history: history::History::default(),
             committed: false,
             landing: Landing::Nowhere,
@@ -238,6 +242,7 @@ impl Session {
                     (first, ..) => first,
                 };
                 self.navigation = navigation;
+                self.move_within_site();
                 if !self.navigation.loading
                     && self.document
                     && self.failure.is_none()
@@ -265,6 +270,7 @@ impl Session {
                     let url = self.navigation.url.clone();
                     self.landing = url.map_or(Landing::Nowhere, Landing::At);
                 }
+                self.arrived.clone_from(&self.navigation.url);
                 self.committed = true;
                 self.document = true;
                 self.first = First::Came;
@@ -286,7 +292,12 @@ impl Session {
                 self.sync_visible();
             }
             HostEvent::OpenElsewhere(url) => return Some(url),
-            HostEvent::Focused | HostEvent::Wheel(_) => {}
+            // The tab answers these: they change nothing of its page.
+            HostEvent::Focused
+            | HostEvent::Wheel(_)
+            | HostEvent::Opened(_)
+            | HostEvent::NewTab { .. }
+            | HostEvent::Closed => {}
             HostEvent::Found(found) => {
                 if self.find.open {
                     self.find.found = Some(found.unwrap_or_default());

@@ -77,6 +77,9 @@ pub(super) fn evaluate(
         "awaitPromise": true,
         "returnByValue": true,
         "allowUnsafeEvalBlockedByCSP": false,
+        // A page opens a window only after a press, and Chromium does not take
+        // a script for one unless it is told to.
+        "userGesture": world == World::Press,
     });
     let generation = document.get();
     let run = move |page: &ICoreWebView2, context: Result<Option<i64>, String>| {

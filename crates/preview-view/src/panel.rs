@@ -2,7 +2,8 @@
 //! `PreviewPanel` and `PreviewView`: the address bar and its controls
 //! (`chrome`), the find bar (`find_bar`), the page, the local servers an
 //! empty tab offers (`servers`), and the page that says why a load failed
-//! (`unreachable`).
+//! (`unreachable`). A window the page opens, such as a sign-in's, has a panel of
+//! its own (`popup`).
 //!
 //! The page is the platform's web view, drawn where the tab paints
 //! [`surface`]. On macOS the window draws it beneath tern's own content, so
@@ -19,6 +20,7 @@ mod find_bar;
 mod first_page;
 mod idle;
 mod overlay;
+mod popup;
 mod servers;
 mod surface;
 mod unreachable;
@@ -52,6 +54,8 @@ use crate::text::t;
 
 pub use automation::TabState;
 pub use idle::AgentUse;
+#[cfg(target_os = "linux")]
+pub use popup::LinuxAppId;
 
 /// The key context of a browser tab, which keeps Cmd-F, Cmd-L, Cmd-R and
 /// Cmd-[ and Cmd-] for its page.
@@ -66,6 +70,14 @@ pub(crate) fn is_browser_chord(key: &Keystroke) -> bool {
         && !key.modifiers.alt
         && !key.modifiers.shift
         && matches!(key.key.as_str(), "f" | "l" | "r" | "[" | "]")
+}
+
+/// Closes a window a page opened, as it closes a browser's.
+pub(crate) fn is_close_chord(key: &Keystroke) -> bool {
+    tern_ui::shortcut::primary_only(key.modifiers)
+        && !key.modifiers.alt
+        && !key.modifiers.shift
+        && key.key == "w"
 }
 
 const WEBVIEW2_DOWNLOAD: &str =
@@ -134,6 +146,13 @@ pub struct Surroundings {
 pub enum PreviewPanelEvent {
     /// The page's title or address changed, which names the tab.
     Renamed,
+    /// The page asked for `target` in a tab of its own, behind this one when
+    /// `background` says so.
+    NewTab { target: Target, background: bool },
+    /// The windows its page opened changed, or what they show did.
+    Popups,
+    /// The page closed the window this is in.
+    Closed,
 }
 
 impl EventEmitter<PreviewPanelEvent> for PreviewPanel {}
@@ -184,6 +203,11 @@ pub struct PreviewPanel {
     locale: Locale,
     events: Option<Task<()>>,
     idle: idle::Idle,
+    /// The windows its page opened, and the number the last of them took.
+    popups: Vec<popup::Popup>,
+    last_popup: u64,
+    /// What it keeps when it is itself in such a window, not a tab.
+    inside: Option<popup::Inside>,
     /// Waits for the first page to show what it drew.
     first_paint: Option<Task<()>>,
     #[cfg(target_os = "linux")]
@@ -229,6 +253,18 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::build(view, page, receiver, None, window, cx)
+    }
+
+    /// `inside` makes it the page of a window rather than of a tab.
+    fn build(
+        view: Box<dyn tern_preview::host::WebView>,
+        page: Option<NativeView>,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
+        inside: Option<popup::Inside>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let locale = text::locale(cx);
         let strings = crate::text::text(locale);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(strings.address));
@@ -243,9 +279,14 @@ impl PreviewPanel {
             cx.on_blur(&focus, window, |this, _, _| {
                 this.session.borrow_mut().blur()
             }),
+            cx.on_release(Self::close_popups),
         ];
+        let mut session = Session::new(view);
+        if inside.is_some() {
+            session.adopt_page();
+        }
         let mut panel = Self {
-            session: Rc::new(RefCell::new(Session::new(view))),
+            session: Rc::new(RefCell::new(session)),
             focus,
             address,
             address_focused: false,
@@ -275,6 +316,9 @@ impl PreviewPanel {
             locale,
             events: None,
             idle: idle::Idle::default(),
+            popups: Vec::new(),
+            last_popup: 0,
+            inside,
             first_paint: None,
             #[cfg(target_os = "linux")]
             raster_subscriptions: Vec::new(),
@@ -501,10 +545,24 @@ impl PreviewPanel {
         if event == HostEvent::Committed {
             self.watch_edits();
         }
-        if let HostEvent::Files(request) = &event {
-            self.pick_files(request, cx);
+        match &event {
+            HostEvent::Files(request) => self.pick_files(request, cx),
+            HostEvent::Opened(asked) => self.open_popup(asked, window, cx),
+            HostEvent::NewTab { url, background } => {
+                let target = self.session.borrow().linked(url);
+                if let Some(target) = target {
+                    // An agent that presses a link leaves the user where they are.
+                    let background = *background || self.idle.users > 0;
+                    cx.emit(PreviewPanelEvent::NewTab { target, background });
+                }
+            }
+            // No page may close the tab a person opened.
+            HostEvent::Closed if self.is_popup() => cx.emit(PreviewPanelEvent::Closed),
+            _ => {}
         }
-        let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. });
+        // The address of a window changes only as its page comes.
+        let renamed = matches!(event, HostEvent::Navigation(_) | HostEvent::Failed { .. })
+            || self.is_popup() && event == HostEvent::Committed;
         let first = event == HostEvent::Committed && self.session.borrow().awaits_page();
         let elsewhere = self.session.borrow_mut().apply(event, &self.marks(cx));
         if first {
@@ -521,6 +579,9 @@ impl PreviewPanel {
                 .update(cx, |input, cx| input.set_value(shown, window, cx));
         }
         if renamed {
+            if self.is_popup() {
+                self.name_popup(window);
+            }
             cx.emit(PreviewPanelEvent::Renamed);
         }
         cx.notify();
@@ -653,6 +714,8 @@ impl PreviewPanel {
         if is_browser_chord(keystroke) {
             match keystroke.key.as_str() {
                 "f" => self.open_find(window, cx),
+                // A window's address is not there to type in.
+                "l" if self.is_popup() => return,
                 "l" => self.focus_address_bar(window, cx),
                 "r" => self.reload(window, cx),
                 "[" => self.travel(false),
@@ -660,6 +723,11 @@ impl PreviewPanel {
                 _ => return,
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.is_popup() && is_close_chord(keystroke) {
+            cx.stop_propagation();
+            cx.emit(PreviewPanelEvent::Closed);
             return;
         }
         if !modifiers.modified() && keystroke.key == "escape" && self.session.borrow().find().open {
@@ -823,7 +891,11 @@ impl Render for PreviewPanel {
         self.relocalize(window, cx);
         self.sync_appearance(cx);
         let find_open = self.session.borrow().find().open;
-        let chrome = self.render_chrome(window, cx);
+        let chrome = if self.is_popup() {
+            self.render_popup_bar(cx)
+        } else {
+            self.render_chrome(window, cx)
+        };
         let find_bar = find_open.then(|| self.render_find_bar(cx)).flatten();
         let floating_find_bar = find_open.then(|| self.floating_find_bar(cx)).flatten();
         let overrides = self.render_overrides(cx);

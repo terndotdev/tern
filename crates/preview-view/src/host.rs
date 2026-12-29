@@ -29,12 +29,13 @@ pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE;
 pub(crate) const REUSE_PAINTER: bool = !cfg!(windows);
 
 use gpui_kit::{App, NativeView, Window};
-use tern_preview::host::{HostEvents, WebView};
+use tern_preview::host::{HostEvent, HostEvents, WebView};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 /// For `tests/mac_web_view.rs`, which has web views of its own.
 #[cfg(target_os = "macos")]
 #[doc(hidden)]
-pub use mac::{page_delegate, page_view};
+pub use mac::{MacWebView, page_delegate, page_view};
 pub use unavailable::Unavailable;
 
 /// This platform has a web view tern can show, so the panel offers the
@@ -61,6 +62,58 @@ pub struct Host {
     pub page: Option<NativeView>,
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) raster: Option<raster::PendingPage>,
+}
+
+impl Host {
+    /// One that shows `web_view`, which places itself.
+    pub fn over(web_view: Box<dyn WebView>) -> Self {
+        Self {
+            web_view,
+            page: None,
+            #[cfg(any(target_os = "linux", windows))]
+            raster: None,
+        }
+    }
+}
+
+/// Makes a [`Host`] in a window, or none where the window gives it no place.
+type Attach = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Host>>;
+
+/// The web view of a window a page opened, in no window yet. The engine made it
+/// for the page that asked, so the two can hear each other. Its page loads
+/// already, and what it reports waits here.
+pub struct Opened {
+    attach: Attach,
+    events: UnboundedReceiver<HostEvent>,
+    /// Its window shows. One of a page out of sight stays out of sight.
+    pub shows: bool,
+}
+
+impl Opened {
+    pub fn new(
+        events: UnboundedReceiver<HostEvent>,
+        shows: bool,
+        attach: impl FnOnce(&mut Window, &mut App) -> Option<Host> + 'static,
+    ) -> Self {
+        Self {
+            attach: Box::new(attach),
+            events,
+            shows,
+        }
+    }
+
+    /// Puts it in `window`.
+    pub(crate) fn attach(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Host, UnboundedReceiver<HostEvent>) {
+        if let Some(host) = (self.attach)(window, cx) {
+            return (host, self.events);
+        }
+        let (sender, events) = unbounded_channel();
+        (Host::over(Box::new(Unavailable::new(sender))), events)
+    }
 }
 
 /// What a web view is for, which every platform's follows alike.
@@ -129,7 +182,6 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
     }
     #[cfg(windows)]
     let web_view: Box<dyn WebView> = {
-        use tern_preview::host::HostEvent;
         use windows::{OpenError, WindowsWebView};
 
         let event = match WindowsWebView::open(window, cx, events.clone(), shows) {
@@ -149,12 +201,7 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
     let _ = (window, cx, shows);
     #[cfg(not(windows))]
     let web_view = Box::new(Unavailable::new(events));
-    Host {
-        web_view,
-        page: None,
-        #[cfg(any(target_os = "linux", windows))]
-        raster: None,
-    }
+    Host::over(web_view)
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]

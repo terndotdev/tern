@@ -13,8 +13,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 
+/// `popup` says that the page is in a window a page opened.
 pub(super) fn attach(
     controller: &ICoreWebView2Controller,
+    popup: bool,
     window: &Window,
     cx: &App,
 ) -> webview2_com::Result<()> {
@@ -52,7 +54,8 @@ pub(super) fn attach(
                         let Some(key) = keystroke(vk, status.ScanCode, modifiers) else {
                             return false;
                         };
-                        if !handled_by_app(window, cx, &key) {
+                        let closes = popup && crate::panel::is_close_chord(&key);
+                        if !closes && !handled_by_app(window, cx, &key) {
                             return false;
                         }
                         let mut target = window.to_async(cx);

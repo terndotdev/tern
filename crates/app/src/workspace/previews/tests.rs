@@ -1,7 +1,7 @@
-//! A link to a page that is open in a browser tab brings that tab back. The
-//! tabs here are over fake web views, since a test window holds no real one.
+//! A link to a page that is open in a browser tab brings that tab back, and one
+//! that asks for a tab of its own gets it in the same thread. The tabs here are over fake web views, since a test window holds no real one.
 
-use gpui_kit::{AppContext as _, Entity, Subscription, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::Target;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
@@ -69,7 +69,7 @@ fn open_tab(workspace: &Entity<Workspace>, url: &str, cx: &mut VisualTestContext
         workspace.update(cx, |this, cx| {
             this.next_preview += 1;
             let tab = PanelTab::Preview(this.next_preview);
-            let events = Subscription::new(|| {});
+            let events = cx.subscribe_in(&panel, window, Workspace::preview_event);
             this.panel
                 .previews
                 .push((this.next_preview, panel.clone(), events));
@@ -261,4 +261,42 @@ fn served_in_scratch(cx: &mut TestAppContext) {
     first.arrive(&signed(3), cx);
     first.arrive(FIRST, cx);
     assert_eq!(served(&workspace, path, cx), None);
+}
+
+#[test]
+fn a_link_that_asks_for_a_tab_gets_it_in_its_own_thread() {
+    run("beside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn beside_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, first, second, cx) = open_tabs(cx);
+    let ask = |tab: &FakeTab, background, cx: &mut VisualTestContext| {
+        let url = "https://example.com/pull/3".into();
+        let asked = HostEvent::NewTab { url, background };
+        tab.events.send(asked).unwrap();
+        cx.run_until_parked();
+    };
+    ask(&second, true, cx);
+    assert_eq!(count(&workspace, cx), 3);
+    assert!(is_front(&workspace, &second, cx));
+
+    // The page that asks is behind another tab, as one an agent works in.
+    ask(&first, false, cx);
+    assert_eq!(count(&workspace, cx), 4);
+    assert!(is_front(&workspace, &second, cx));
+
+    ask(&second, false, cx);
+    assert_eq!(count(&workspace, cx), 5);
+    assert!(!is_front(&workspace, &second, cx));
+    // Neither page went anywhere itself.
+    assert!(first.loads().is_empty() && second.loads().is_empty());
+
+    // The user is on another thread by now, which gets nothing.
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("b".into())), cx));
+    ask(&second, false, cx);
+    assert_eq!(count(&workspace, cx), 0);
+    workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
+    assert_eq!(count(&workspace, cx), 6);
 }

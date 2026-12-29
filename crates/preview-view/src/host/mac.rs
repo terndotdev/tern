@@ -44,8 +44,8 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKOpenPanelParameters, WKSnapshotConfiguration, WKUIDelegate, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKNavigationDelegate, WKNavigationType, WKOpenPanelParameters, WKSnapshotConfiguration,
+    WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use tern_preview::address::Target;
 use tern_preview::automation::World;
@@ -56,10 +56,11 @@ use tern_preview::host::{
     PICTURE, Pointer, Still, WebView,
 };
 use tern_preview::navigation::{Decision, PAGE_URL, decide, decide_staying};
+use tern_preview::opening::{Asked, By, From, NewWindow, Opens};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
-use super::{Shows, Storage};
+use super::{Host, Opened, Shows, Storage};
 
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
@@ -93,6 +94,9 @@ pub struct MacWebView {
 
 struct State {
     events: HostEvents,
+    shows: Shows,
+    /// Whether it is a tab's page or that of a window a page opened.
+    from: From,
     /// The folder the file the tab loaded may read, none for a web page.
     file_root: RefCell<Option<PathBuf>>,
     /// The page is one an agent wrote, and stays.
@@ -155,16 +159,20 @@ define_class!(
             // SAFETY: `request` and `targetFrame` are WKNavigationAction
             // properties, read on the main thread WebKit calls this on.
             let (request, frame) = unsafe { (action.request(), action.targetFrame()) };
-            let url = url_string(request.URL().as_deref());
-            // A new window, from `target=_blank`, opens in the tab itself.
-            // SAFETY: `isMainFrame` is a WKFrameInfo property.
-            let main_frame = frame.is_none_or(|frame| unsafe { frame.isMainFrame() });
-            let root = self.ivars().file_root.borrow().clone();
-            let decision = if self.ivars().stays.get() {
-                decide_staying(&url, main_frame)
-            } else {
-                decide(&url, root.as_deref(), main_frame)
+            let Some(frame) = frame else {
+                // It goes to a window or tab that is not there yet, so WebKit
+                // asks for one next (`create_web_view`), which decides.
+                handler.call((WKNavigationActionPolicy::Allow,));
+                return;
             };
+            let url = url_string(request.URL().as_deref());
+            if self.opens_a_tab(&url, action) {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
+            // SAFETY: `isMainFrame` is a WKFrameInfo property.
+            let main_frame = unsafe { frame.isMainFrame() };
+            let decision = self.decision(&url, main_frame);
             let policy = match decision {
                 Decision::Allow => {
                     if main_frame
@@ -226,18 +234,16 @@ define_class!(
         fn create_web_view(
             &self,
             web_view: &WKWebView,
-            _configuration: &WKWebViewConfiguration,
+            configuration: &WKWebViewConfiguration,
             action: &WKNavigationAction,
-            _features: &WKWindowFeatures,
+            features: &WKWindowFeatures,
         ) -> Option<Retained<WKWebView>> {
-            // A page opens a window only as the tab: it loads there, past
-            // the same rules, and no second web view is made.
-            // SAFETY: `request` is a WKNavigationAction property, and
-            // `loadRequest:` a WKWebView method, both on the main thread.
-            unsafe {
-                web_view.loadRequest(&action.request());
-            }
-            None
+            self.open(web_view, configuration, action, features)
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn closed(&self, _web_view: &WKWebView) {
+            let _ = self.ivars().events.send(HostEvent::Closed);
         }
 
         #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
@@ -463,9 +469,11 @@ impl PageView {
 }
 
 impl Delegate {
-    fn new(events: HostEvents, mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(events: HostEvents, shows: Shows, from: From, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
+            shows,
+            from,
             file_root: RefCell::new(None),
             stays: Cell::new(false),
             dialog: RefCell::new(None),
@@ -473,6 +481,105 @@ impl Delegate {
         });
         // SAFETY: `init` is NSObject's initializer, which `Delegate` keeps.
         unsafe { msg_send![super(this), init] }
+    }
+
+    fn decision(&self, url: &str, main_frame: bool) -> Decision {
+        if self.ivars().stays.get() {
+            return decide_staying(url, main_frame);
+        }
+        let root = self.ivars().file_root.borrow();
+        decide(url, root.as_deref(), main_frame)
+    }
+
+    /// What becomes of `action`, by which the page asks for a window or a tab.
+    fn opens(&self, url: &str, action: &WKNavigationAction) -> Opens {
+        let from = if self.ivars().stays.get() {
+            From::AgentsPage
+        } else {
+            self.ivars().from
+        };
+        Asked {
+            url,
+            from,
+            by: asked_by(action),
+            // WebKit asks for none that nobody pressed for, since
+            // `configuration` says that scripts may not open windows by
+            // themselves.
+            pressed: true,
+            decision: self.decision(url, true),
+        }
+        .opens()
+    }
+
+    /// Whether a click on a plain link asks for a tab of its own, with Command
+    /// or the middle button, and it opened. WebKit follows such a link in place
+    /// unless it is told not to.
+    fn opens_a_tab(&self, url: &str, action: &WKNavigationAction) -> bool {
+        if !matches!(asked_by(action), By::Link { .. }) || !clicked_apart(action) {
+            return false;
+        }
+        let Opens::Tab { background } = self.opens(url, action) else {
+            return false;
+        };
+        let url = url.to_owned();
+        let _ = self
+            .ivars()
+            .events
+            .send(HostEvent::NewTab { url, background });
+        true
+    }
+
+    /// Opens what the page asked for. The web view of a window is made with the
+    /// configuration WebKit hands over, which ties it to the page: the two hear
+    /// each other and share cookies.
+    fn open(
+        &self,
+        web_view: &WKWebView,
+        configuration: &WKWebViewConfiguration,
+        action: &WKNavigationAction,
+        features: &WKWindowFeatures,
+    ) -> Option<Retained<WKWebView>> {
+        // SAFETY: a WKNavigationAction property, on the main thread.
+        let request = unsafe { action.request() };
+        let url = url_string(request.URL().as_deref());
+        let event = match self.opens(&url, action) {
+            Opens::Window => {
+                let shows = self.ivars().shows;
+                let (events, received) = tokio::sync::mpsc::unbounded_channel();
+                let made = MacWebView::new(
+                    configuration,
+                    events.clone(),
+                    shows,
+                    From::Window,
+                    self.mtm(),
+                );
+                let view = made.view.clone().into_super();
+                let opened = Opened::new(received, shows != Shows::Unseen, move |window, cx| {
+                    let page = made.page(window, cx)?;
+                    let _ = events.send(HostEvent::Ready);
+                    Some(Host {
+                        web_view: Box::new(made),
+                        page: Some(page),
+                    })
+                });
+                // SAFETY: WKWindowFeatures properties, on the main thread.
+                let size = unsafe { (features.width(), features.height()) };
+                let points = |side: Option<Retained<NSNumber>>| side.map(|side| side.floatValue());
+                let window = NewWindow::new((points(size.0), points(size.1)), opened);
+                let _ = self.ivars().events.send(HostEvent::Opened(Rc::new(window)));
+                return Some(view);
+            }
+            Opens::Here => {
+                // SAFETY: a WKWebView method, on the main thread.
+                unsafe { web_view.loadRequest(&request) };
+                return None;
+            }
+            Opens::Nothing => return None,
+            Opens::Tab { background } => HostEvent::NewTab { url, background },
+            Opens::Elsewhere => HostEvent::OpenElsewhere(url),
+        };
+        let _ = self.ivars().events.send(event);
+        None
     }
 
     fn ask(
@@ -533,11 +640,69 @@ impl Delegate {
     }
 }
 
+/// What on the page asks for `action`.
+fn asked_by(action: &WKNavigationAction) -> By {
+    // SAFETY: WKNavigationAction properties, read on the main thread.
+    let (kind, keys) = unsafe { (action.navigationType(), action.modifierFlags()) };
+    match kind {
+        WKNavigationType::FormSubmitted | WKNavigationType::FormResubmitted => By::Form,
+        WKNavigationType::LinkActivated => By::link(
+            keys.contains(NSEventModifierFlags::Command),
+            middle_button(action),
+            keys.contains(NSEventModifierFlags::Shift),
+        ),
+        // WebKit says nothing apart for `window.open` with a `popup` alone and
+        // with no features, so each is taken for a window.
+        _ => By::Script,
+    }
+}
+
+fn middle_button(action: &WKNavigationAction) -> bool {
+    // SAFETY: a WKNavigationAction property, read on the main thread. It is a
+    // mask as AppKit's `pressedMouseButtons` is.
+    unsafe { action.buttonNumber() & (1 << 2) != 0 }
+}
+
+/// Whether a link was clicked in a way that asks for a tab whatever its target.
+fn clicked_apart(action: &WKNavigationAction) -> bool {
+    // SAFETY: a WKNavigationAction property, read on the main thread.
+    let keys = unsafe { action.modifierFlags() };
+    keys.contains(NSEventModifierFlags::Command) || middle_button(action)
+}
+
+/// Where tern's scripts run, which no page sees.
+fn own_world(mtm: MainThreadMarker) -> Retained<WKContentWorld> {
+    // SAFETY: a WKContentWorld class method, on the main thread.
+    unsafe { WKContentWorld::worldWithName(&NSString::from_str("tern"), mtm) }
+}
+
+/// What a web view in no window needs to know for what it `shows`. A window its
+/// page opens gets the same from WebKit, with what watches the cookies.
+fn configuration(shows: Shows, mtm: MainThreadMarker) -> Retained<WKWebViewConfiguration> {
+    // SAFETY: a new configuration, on the main thread, which copies the name it
+    // is given and keeps the store.
+    let configuration = unsafe {
+        let configuration = WKWebViewConfiguration::new(mtm);
+        configuration
+            .setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
+        // Else a page opens windows and tabs that nobody pressed for.
+        configuration
+            .preferences()
+            .setJavaScriptCanOpenWindowsAutomatically(false);
+        if shows.storage() == Storage::None {
+            configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+        }
+        configuration
+    };
+    if shows == Shows::Tab {
+        cookies::watch(&configuration, &own_world(mtm), mtm);
+    }
+    configuration
+}
+
 /// The web view of a page for what it `shows`, in no window yet.
 pub fn page_view(shows: Shows, mtm: MainThreadMarker) -> Retained<WKWebView> {
-    // SAFETY: a new configuration, on the main thread.
-    let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-    PageView::new(&configuration, shows, mtm).into_super()
+    PageView::new(&configuration(shows, mtm), shows, mtm).into_super()
 }
 
 /// What answers a page as its tab does, reporting to `events`. A web view does
@@ -546,7 +711,7 @@ pub fn page_delegate(
     events: HostEvents,
     mtm: MainThreadMarker,
 ) -> Retained<ProtocolObject<dyn WKUIDelegate>> {
-    ProtocolObject::from_retained(Delegate::new(events, mtm))
+    ProtocolObject::from_retained(Delegate::new(events, Shows::Unseen, From::Tab, mtm))
 }
 
 impl MacWebView {
@@ -559,24 +724,28 @@ impl MacWebView {
         shows: Shows,
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
-        let delegate = Delegate::new(events.clone(), mtm);
-        // SAFETY: a WKContentWorld class method, on the main thread.
-        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str("tern"), mtm) };
-        // SAFETY: a new configuration, on the main thread, which copies the
-        // name it is given and keeps the store.
-        let configuration = unsafe {
-            let configuration = WKWebViewConfiguration::new(mtm);
-            configuration
-                .setApplicationNameForUserAgent(Some(&NSString::from_str(&application_name())));
-            if shows.storage() == Storage::None {
-                configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
-            }
-            configuration
-        };
-        if shows == Shows::Tab {
-            cookies::watch(&configuration, &world, mtm);
-        }
-        let view = PageView::new(&configuration, shows, mtm);
+        let made = Self::new(
+            &configuration(shows, mtm),
+            events.clone(),
+            shows,
+            From::Tab,
+            mtm,
+        );
+        let page = made.page(window, cx)?;
+        let _ = events.send(HostEvent::Ready);
+        Some((made, page))
+    }
+
+    /// A web view in no window yet, which reports to `events` already.
+    fn new(
+        configuration: &WKWebViewConfiguration,
+        events: HostEvents,
+        shows: Shows,
+        from: From,
+        mtm: MainThreadMarker,
+    ) -> Self {
+        let delegate = Delegate::new(events, shows, from, mtm);
+        let view = PageView::new(configuration, shows, mtm);
         // SAFETY: WKWebView methods taking the delegate, which `MacWebView`
         // keeps alive as long as the web view, and booleans. WebKit holds
         // its delegates weakly.
@@ -593,10 +762,6 @@ impl MacWebView {
             // BOOL.
             unsafe { view.setInspectable(true) };
         }
-        // SAFETY: `view` is a live NSView in no view hierarchy. GPUI retains
-        // it and decides its frame, whether it is hidden and its order from
-        // here on, which nothing here touches again.
-        let page = unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) }.ok()?;
         for key in OBSERVED {
             // SAFETY: the delegate observes the web view's KVO-compliant
             // properties with no context, and `Drop` removes each before
@@ -610,15 +775,29 @@ impl MacWebView {
                 );
             }
         }
-        let _ = events.send(HostEvent::Ready);
-        Some((
-            Self {
-                view,
-                delegate,
-                world,
-            },
-            page,
-        ))
+        Self {
+            view,
+            delegate,
+            world: own_world(mtm),
+        }
+    }
+
+    /// A tab's, for `tests/mac_web_view.rs`, which puts it in a window itself.
+    pub fn in_no_window(events: HostEvents, mtm: MainThreadMarker) -> Self {
+        let shows = Shows::Unseen;
+        Self::new(&configuration(shows, mtm), events, shows, From::Tab, mtm)
+    }
+
+    pub fn page_view(&self) -> &WKWebView {
+        &self.view
+    }
+
+    /// Puts it in `window`, once, which gives the handle that shows it there.
+    fn page(&self, window: &mut Window, cx: &mut App) -> Option<NativeView> {
+        // SAFETY: `view` is a live NSView in no view hierarchy. GPUI retains
+        // it and decides its frame, whether it is hidden and its order from
+        // here on, which nothing here touches again.
+        unsafe { NativeView::new(NonNull::from(&*self.view).cast(), window, cx) }.ok()
     }
 }
 
@@ -788,7 +967,8 @@ impl WebView for MacWebView {
         let world = match world {
             // SAFETY: a WKContentWorld class method, on the main thread.
             World::Page => unsafe { WKContentWorld::pageWorld(self.delegate.mtm()) },
-            World::Tern => self.world.clone(),
+            // WebKit takes every script of the app's for a press.
+            World::Tern | World::Press => self.world.clone(),
         };
         let answer = Cell::new(Some(answer));
         let answered = RcBlock::new(move |result: *mut AnyObject, error: *mut NSError| {

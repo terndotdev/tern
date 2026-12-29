@@ -235,8 +235,11 @@ impl PreviewPanel {
         if let Err(why) = self.has_page() {
             return Task::ready(Err(why));
         }
+        let action = Ask::Act {
+            action,
+            in_window: self.is_popup(),
+        };
         cx.spawn(async move |this, cx| {
-            let action = Ask::Act(action);
             loop {
                 let why = match read(&this, &action, deadline, cx).await {
                     Ok(answer) => match parse::<Acted>(&answer)? {
@@ -526,7 +529,7 @@ async fn read(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
-    run(this, &ask.script(), World::Tern, deadline, cx).await
+    run(this, &ask.script(), ask.world(), deadline, cx).await
 }
 
 async fn run(

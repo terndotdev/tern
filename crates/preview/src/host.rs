@@ -23,6 +23,7 @@ use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
 use crate::find::{Find, Found, Marks};
+use crate::opening::NewWindow;
 use crate::wheel::SharedWheel;
 use tern_protocol::preview_automation::{Dialog, Screenshot};
 
@@ -281,6 +282,13 @@ pub enum HostEvent {
     /// The page asked for a link only another app opens, such as
     /// `mailto:`, which the tab hands to the desktop.
     OpenElsewhere(String),
+    /// The page opened a window, and waits to hear from it.
+    Opened(Rc<NewWindow>),
+    /// The page asked for `url` in a tab of its own, behind it when
+    /// `background` says so.
+    NewTab { url: String, background: bool },
+    /// The page closed the window it is in.
+    Closed,
     /// The wheel turned this far over a page that left it, in points, down the
     /// page when negative.
     Wheel(f32),
