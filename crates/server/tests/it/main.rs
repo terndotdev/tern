@@ -42,6 +42,7 @@ mod own_thread_reads;
 mod own_thread_resources;
 mod own_threads;
 mod own_turn_failure;
+mod own_turn_panic;
 mod own_vcs;
 mod own_workflow_agents;
 mod own_workflows;
