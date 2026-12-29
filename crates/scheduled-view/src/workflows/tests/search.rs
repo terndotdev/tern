@@ -118,7 +118,7 @@ fn a_search_goes_with_the_list(cx: &mut TestAppContext) {
     let mut shown = Shown::new(1000., Some(library()), cx);
     shown.search("index");
     shown.fake.update(shown.cx, |fake, cx| {
-        fake.aside = true;
+        fake.list = ListPlace::Sidebar;
         cx.notify();
     });
     shown.resize(1000., 900.);

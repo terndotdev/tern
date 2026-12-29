@@ -50,7 +50,9 @@ use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, step_of};
 use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
-use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, planned_agent};
+use tern_scheduled_view::workflows::{
+    Host, ListPlace, Project, ServerChoice, WorkflowsPage, planned_agent,
+};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_ui::text::{self, ChosenLocale};
 
@@ -510,12 +512,15 @@ impl Host for ExampleHost {
         self.update(cx, |example, cx| example.connect(server, cx));
     }
 
-    fn is_aside(&self, cx: &App) -> bool {
-        let example = self.0.upgrade();
-        example.is_some_and(|example| {
+    fn list_place(&self, cx: &App) -> ListPlace {
+        self.0.upgrade().map_or(ListPlace::Page, |example| {
             let example = example.read(cx);
-            // Without a server there is no list for it.
-            !example.sidebar_hidden && example.workflows.is_some()
+            // Without a server there is no list for the sidebar.
+            match (example.workflows.is_some(), example.sidebar_hidden) {
+                (false, _) => ListPlace::Page,
+                (true, false) => ListPlace::Sidebar,
+                (true, true) => ListPlace::Hidden,
+            }
         })
     }
 

@@ -98,6 +98,15 @@ fn on(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
     })
 }
 
+/// Hides the sidebar or shows it.
+fn hide(hidden: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> On {
+    workspace.update(cx, |this, cx| {
+        this.sidebar_hidden = hidden;
+        cx.notify();
+    });
+    on(workspace, cx)
+}
+
 const PAGE: On = On {
     tab: Tab::Workflows,
     shown: Shown::Workflows,
@@ -156,11 +165,14 @@ fn offered_in_scratch(cx: &mut TestAppContext) {
     assert!(shows(RUN, cx) && !shows("sidebar-thread-a", cx));
     assert!(!shows(BACK, cx), "the buttons lead back");
 
-    // The page stays, with its list on itself and the footer's way back.
+    // The page stays, with its list on itself and the footer's way back. The list
+    // is there also while the sidebar is hidden, which has the threads.
     cx.update(|_, cx| turn_workflows(false, &workspace, cx));
     let list = Some("page");
     let tab = Tab::Threads;
-    assert_eq!(on(&workspace, cx), On { tab, list, ..PAGE });
+    let on_page = On { tab, list, ..PAGE };
+    assert_eq!(hide(true, &workspace, cx), on_page);
+    assert_eq!(hide(false, &workspace, cx), on_page);
     assert!(!shows(TAB, cx) && shows("sidebar-thread-a", cx));
     press(BACK, cx);
     assert_eq!(on(&workspace, cx), CONVERSATION);
@@ -324,7 +336,7 @@ fn alert_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
-fn without_the_sidebar_the_page_has_its_list() {
+fn the_list_goes_and_comes_back_with_the_sidebar() {
     run("hidden_in_scratch");
 }
 
@@ -333,17 +345,12 @@ fn without_the_sidebar_the_page_has_its_list() {
 fn hidden_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = turned_on(cx);
     press(TAB, cx);
-    let hide = |hidden: bool, cx: &mut VisualTestContext| {
-        workspace.update(cx, |this, cx| {
-            this.sidebar_hidden = hidden;
-            cx.notify();
-        });
-        on(&workspace, cx)
-    };
-    let list = Some("page");
-    assert_eq!(hide(true, cx), On { list, ..PAGE });
-    // The thread opens as it did, and the threads are listed once the sidebar is
-    // back.
+    assert_eq!(hide(true, &workspace, cx), On { list: None, ..PAGE });
+    assert_eq!(hide(false, &workspace, cx), PAGE);
+
+    // The thread of a step has the list beside it once the sidebar is back, as if
+    // that had never been hidden.
+    hide(true, &workspace, cx);
     let host = Workspace::workflows_host;
     cx.update(|window, cx| {
         let host = workspace.update(cx, |_, cx| host(cx));
@@ -353,7 +360,12 @@ fn hidden_in_scratch(cx: &mut TestAppContext) {
         };
         host.open_thread(thread, window, cx);
     });
-    assert_eq!(hide(false, cx), CONVERSATION);
+    let hidden = On {
+        list: None,
+        ..STEP_THREAD
+    };
+    assert_eq!(on(&workspace, cx), hidden);
+    assert_eq!(hide(false, &workspace, cx), STEP_THREAD);
 }
 
 #[test]
@@ -377,15 +389,9 @@ fn find_in_scratch(cx: &mut TestAppContext) {
     press(TAB, cx);
     assert_eq!(find(cx), "");
     assert!(shows(RUN, cx) && !shows("workflow-run-run-1", cx));
-    // The sidebar comes back where the page has no room for its list.
+    // The sidebar comes back with the list.
     press(RUN, cx);
-    workspace.update(cx, |this, cx| {
-        this.sidebar_hidden = true;
-        cx.notify();
-    });
-    cx.simulate_resize(gpui_kit::size(gpui_kit::px(700.), gpui_kit::px(800.)));
-    draw(cx);
-    assert!(!shows(RUN, cx));
+    assert_eq!(hide(true, &workspace, cx).list, None);
     find(cx);
     assert_eq!(on(&workspace, cx), PAGE);
     // Beside a conversation it is the threads' again.
