@@ -13,8 +13,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -87,6 +88,32 @@ fn lock_error() -> rusqlite::Error {
                 .into(),
         ),
     )
+}
+
+/// Runs `work` in one transaction, committed when it returns `Ok` and rolled back otherwise.
+///
+/// A panic in `work` rolls back too and goes on in the caller. The rollback leaves the connection
+/// as it was before `work`, so the lock is let go of unpoisoned: one panic must not end every
+/// later command until the server restarts. A connection that did not roll back stays poisoned.
+fn transact<T, E: From<rusqlite::Error>>(
+    mut connection: MutexGuard<'_, Connection>,
+    behavior: TransactionBehavior,
+    work: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    let transaction = connection.transaction_with_behavior(behavior)?;
+    match catch_unwind(AssertUnwindSafe(|| work(&transaction))) {
+        Ok(done) => {
+            let value = done?;
+            transaction.commit()?;
+            Ok(value)
+        }
+        Err(panic) => {
+            if transaction.rollback().is_ok() {
+                drop(connection);
+            }
+            resume_unwind(panic)
+        }
+    }
 }
 
 impl Database {
@@ -178,16 +205,14 @@ impl Database {
     }
 
     /// Runs `write` in one immediate transaction, committed when it returns
-    /// `Ok` and rolled back otherwise. It blocks, so call it off the async
-    /// threads.
+    /// `Ok` and rolled back otherwise, a panic included ([`transact`]). It
+    /// blocks, so call it off the async threads.
     pub fn write<T, E: From<rusqlite::Error>>(
         &self,
         write: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut connection = self.connection.lock().map_err(|_| lock_error())?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let value = write(&transaction)?;
-        transaction.commit()?;
+        let connection = self.connection.lock().map_err(|_| lock_error())?;
+        let value = transact(connection, TransactionBehavior::Immediate, write)?;
         self.changes.send_modify(|count| *count += 1);
         Ok(value)
     }
@@ -197,11 +222,8 @@ impl Database {
         &self,
         read: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut connection = self.connection.lock().map_err(|_| lock_error())?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
-        let value = read(&transaction)?;
-        transaction.commit()?;
-        Ok(value)
+        let connection = self.connection.lock().map_err(|_| lock_error())?;
+        transact(connection, TransactionBehavior::Deferred, read)
     }
 }
 
@@ -467,7 +489,9 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_writer_rolls_back_and_releases_the_connection() {
+    fn a_panicking_writer_rolls_back_and_the_next_write_goes_through() {
+        // One panic while a message was handed to an agent failed every later command of every
+        // thread until the server restarted, as it left the connection's lock poisoned.
         let dir = tempfile::tempdir().unwrap();
         let db = std::sync::Arc::new(Database::open(dir.path()).unwrap());
         db.write(|tx| tx.execute_batch("CREATE TABLE sample(n); INSERT INTO sample VALUES(7)"))
@@ -484,28 +508,43 @@ mod tests {
             .join()
             .is_err()
         );
-        assert!(
-            db.connection
-                .try_lock()
-                .is_err_and(|err| matches!(err, std::sync::TryLockError::Poisoned(_)))
-        );
-        assert!(
-            db.read(|tx| tx.execute_batch("SELECT 1"))
-                .unwrap_err()
-                .to_string()
-                .contains("Restart")
-        );
-        assert!(
-            db.write(|tx| tx.execute("UPDATE sample SET n=9", []))
-                .is_err()
-        );
         assert!(!changes.has_changed().unwrap());
-        drop(db);
-        let reopened = Database::open(dir.path()).unwrap();
-        let n: i64 = reopened
-            .read(|tx| tx.query_row("SELECT n FROM sample", [], |row| row.get(0)))
+        let stored = || -> i64 {
+            db.read(|tx| tx.query_row("SELECT n FROM sample", [], |row| row.get(0)))
+                .unwrap()
+        };
+        assert_eq!(stored(), 7);
+        let reader = db.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let _: rusqlite::Result<()> = reader.read(|_| panic!("interrupt read"));
+            })
+            .join()
+            .is_err()
+        );
+        db.write(|tx| tx.execute("UPDATE sample SET n=9", []))
             .unwrap();
-        assert_eq!(n, 7);
+        assert_eq!(stored(), 9);
+    }
+
+    #[test]
+    fn a_poisoned_connection_is_not_used_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path()).unwrap();
+        std::thread::scope(|scope| {
+            assert!(
+                scope
+                    .spawn(|| {
+                        let _connection = db.connection.lock().unwrap();
+                        panic!("interrupt the connection")
+                    })
+                    .join()
+                    .is_err()
+            );
+        });
+        let refused = db.read(|tx| tx.execute_batch("SELECT 1")).unwrap_err();
+        assert!(refused.to_string().contains("Restart"));
+        assert!(db.write(|tx| tx.execute_batch("SELECT 1")).is_err());
     }
 
     #[test]
