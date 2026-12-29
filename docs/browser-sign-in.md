@@ -1,6 +1,6 @@
 # CORS, cookies and sign-ins in the browser tab
 
-What tern's browser tab does with CORS, cookies, sign-ins, storage and questions, beside the browsers a person has. The tab uses each system's own web view, WebKit on macOS (`WKWebView`) and Linux (WebKitGTK) and Chromium on Windows (WebView2), so the same page can behave differently. The plan to close the gaps is #1695. Its first step (#1696) measured them, and its third (#1698) is about the [cookies of another site](#cookies-of-another-site).
+What tern's browser tab does with CORS, cookies, sign-ins, storage and questions, beside the browsers a person has. The tab uses each system's own web view, WebKit on macOS (`WKWebView`) and Linux (WebKitGTK) and Chromium on Windows (WebView2), so the same page can behave differently. The plan to close the gaps is #1695. Its first step (#1696) measured them, and the second (#1697) gave pages their windows and tabs ([Windows and tabs a page opens](#windows-and-tabs-a-page-opens)). The third (#1698) is about the [cookies of another site](#cookies-of-another-site).
 
 ## The test site
 
@@ -32,7 +32,7 @@ node scripts/measure-sign-ins.mjs --probe target/debug/examples/browser_probe
 - **HTTPS in the tab:** tern has no way past a certificate it does not trust, so the probe lets the site's own through by itself, once it saw that tern refuses it. On Windows a switch of WebView2 does, which goes in the machine's policy for as long as this runs: WebView2 takes no switch from its environment where an administrator runs it, as on a runner.
 - **Camera and microphone:** a runner has neither. Chromium and the tab on Linux get made-up ones, and ask or refuse as with real ones. Safari and GNOME Web, as a person starts them, have none to ask about. On macOS the tab gets none either: with a made-up one WebKit no longer looks whether the app may use a real one. There the probe runs from a bundle with tern's own `Info.plist` and hardened runtime, which say what tern may ask for, and on a runner `open` starts it as the Finder starts tern. Started by a shell it could use the camera and the microphone, since macOS lets a program do what the one that started it may.
 - **`--only`** takes the cases to try, by their ids, as a later step does before and after its change. What a case needs, such as a cookie an earlier one sets, is tried with it. `--json` keeps the results, and `--table` makes the tables of several such files. A cell where runs differ says each.
-- **A press** in the tab is made as an agent makes it (`preview_act`), which WebKit counts as a person's, after the page got the keys as a person's press gives them. WebView2 is not told that it is one (`crates/preview-view/src/host/windows/scripts.rs`), so on Windows the press goes through WebView2's DevTools as a person's. Where a browser does not count a press, the cell says so, and a failure after it is not judged.
+- **A press** in the tab is made as an agent makes it (`preview_act`), which WebKit counts as a person's, after the page got the keys as a person's press gives them. On Windows the press goes through WebView2's DevTools as a person's, so what a person gets is measured whatever tern tells WebView2 of an agent's (`crates/preview-view/src/host/windows/scripts.rs`). Where a browser does not count a press, the cell says so, and a failure after it is not judged.
 - **A closed tab:** tern's is closed before the next one opens, as when a person closes the last tab. Another browser ends with its last tab, so there the next one opens first.
 
 No CI job runs this. It takes a few minutes for each browser, and what it finds changes with the engine rather than with tern.
@@ -210,16 +210,27 @@ Each difference is the engine's own, or something tern can change with the API n
 
 ### Windows and tabs a page opens
 
-- **No sign-in in a window works in tern, on any system,** and all of them work in Safari, Edge, Chrome and GNOME Web. *Measured.* What happens instead differs:
-	- **macOS:** the window's address loads in the tab itself, so the page that asked is gone. With form POSTs the page opens an empty window first, so the tab goes to `about:blank` and stays there.
-	- **Windows:** it loads in the tab itself, with form POSTs too.
-	- **Linux:** `window.open` does nothing at all, since tern does not answer WebKitGTK's `create` signal. With form POSTs the form then loads in the tab itself.
-- **A link with `target="_blank"`** loads in the tab itself on every system. *Measured.*
-- **A window nobody pressed for** takes the tab with it on macOS and Windows. *Measured.* Safari, Edge and Chrome open none, and GNOME Web opens it.
-- **What changes it:** tern, on each system.
-	- macOS: `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed. *Measured* in a trial with a tab patched to do so: all four window sign-ins and the link worked, over HTTP and HTTPS. `WKPreferences.javaScriptCanOpenWindowsAutomatically` is about windows nobody pressed for.
-	- Linux: the `create` signal gives back a view made with `related-view`. `javascript-can-open-windows-automatically` is off, and nothing opened unasked.
-	- Windows: `NewWindowRequested`, as `NewWindowResponse::Create` in wry. Its `IsUserInitiated` tells the windows nobody pressed for, and wry does not hand it on.
+The tables above are from before #1697, when no sign-in in a window worked in tern on any system and all of them did in Safari, Edge, Chrome and GNOME Web. *Measured.* The window's address loaded in the tab itself on macOS and Windows, with the page that asked gone, and nothing opened on Linux. A link with `target="_blank"` loaded in the tab itself everywhere, and a window nobody pressed for took the tab with it on macOS and Windows.
+
+Since #1697, by the same cases:
+
+| | macOS, before | macOS, since |
+| --- | --- | --- |
+| In a window that answers with `postMessage` | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered |
+| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ answered |
+| In a window that closes itself | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in |
+| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ closed, and the page is signed in |
+| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone | ✓ opened in a tab of its own |
+| A window nobody pressed for | ✗ opened in the tab itself, so the page that asked is gone | ✓ no window opened |
+
+Measured on macOS 27.3.1, 2026-12-30: WebKit 22626.1.17.11.7, once before and three times since, over HTTP and HTTPS with the same results. Linux and Windows are not measured since.
+
+What opens is one rule for every system (`crates/preview/src/opening.rs`, [ui](ui.md)). What each engine adds is in its `host/`:
+
+- **macOS:** `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed, which ties the two pages together. `WKPreferences.javaScriptCanOpenWindowsAutomatically` is on for an app and tern turns it off, so WebKit asks only after a press. *Measured,* also for a link and a form that a script sends late. WebKit takes every script of the app's for a press, an agent's too.
+- **Linux:** the `create` signal gives back a view made with `related-view`, and `ready-to-show` says how large it should be. `javascript-can-open-windows-automatically` is off. The window is drawn as a tab is, from a display of tern's own.
+- **Windows:** `NewWindowRequested` waits while tern makes a web view from the same environment and hands it over with `SetNewWindow`. tern hears the event beside wry, which does not hand on `IsUserInitiated`. An agent's press runs with `userGesture`, without which WebView2 takes it for nobody's.
+- **What the engines do not say** is in [ui](ui.md): on Windows a sign-in that calls `window.open` with neither a name nor features gets a tab that cannot answer.
 
 ### Cookies of another site
 
