@@ -13,7 +13,7 @@ use tern_core::RpcError;
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ThreadShell, WorkflowOrigin};
 use tern_scheduled::testing;
-use tern_scheduled::workflows::sidebar::Folds;
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::Workflows;
 
 use super::{Host, Shown, runs};
@@ -51,7 +51,7 @@ impl Host for Fake {
     }
 
     fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.folds.set(run, open);
+        self.folds.set(Fold::Run(run), open);
         cx.notify();
     }
 

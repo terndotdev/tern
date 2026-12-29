@@ -42,7 +42,7 @@ use tern_protocol::workflow::{
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::launch::{Startable, Unready};
-use tern_scheduled::workflows::sidebar::Folds;
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
@@ -461,7 +461,7 @@ impl sidebar::Host for Example {
     }
 
     fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.folds.set(run, open);
+        self.folds.set(Fold::Run(run), open);
         cx.notify();
     }
 

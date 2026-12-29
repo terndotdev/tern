@@ -75,21 +75,48 @@ impl SidebarRun<'_> {
     /// Whether its threads show: as the user left it, else while it goes on or
     /// the thread on screen, `shown`, is one of them.
     pub fn is_open(&self, folds: &Folds, shown: Option<&ThreadId>) -> bool {
-        folds.0.get(self.id()).copied().unwrap_or_else(|| {
-            let mut threads = self.threads.iter();
-            self.group() != Group::Ended || threads.any(|row| Some(&row.thread.id) == shown)
-        })
+        folds
+            .left(&Fold::Run(self.id().clone()))
+            .unwrap_or_else(|| {
+                let mut threads = self.threads.iter();
+                self.group() != Group::Ended || threads.any(|row| Some(&row.thread.id) == shown)
+            })
     }
 }
 
-/// The runs whose threads the user showed or hid.
+/// A part of the list that the user folds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Fold {
+    /// What goes on in a project, by the key that the thread list has for it.
+    Project(String),
+    /// What goes on in none of its projects.
+    NoProject,
+    Schedules,
+    /// What ended.
+    Ended,
+    /// The threads of a run's steps.
+    Run(WorkflowRunId),
+}
+
+/// What of the list the user showed or hid.
 #[derive(Debug, Default)]
-pub struct Folds(HashMap<WorkflowRunId, bool>);
+pub struct Folds(HashMap<Fold, bool>);
 
 impl Folds {
-    /// Shows the threads of `run`, or hides them.
-    pub fn set(&mut self, run: WorkflowRunId, open: bool) {
-        self.0.insert(run, open);
+    /// Shows what is in `fold`, or hides it.
+    pub fn set(&mut self, fold: Fold, open: bool) {
+        self.0.insert(fold, open);
+    }
+
+    fn left(&self, fold: &Fold) -> Option<bool> {
+        self.0.get(fold).copied()
+    }
+
+    /// Whether what is in `fold` shows, but for a run's threads
+    /// ([`SidebarRun::is_open`]): as the user left it, else what goes on does.
+    pub fn is_open(&self, fold: &Fold) -> bool {
+        let goes_on = matches!(fold, Fold::Project(_) | Fold::NoProject);
+        self.left(fold).unwrap_or(goes_on)
     }
 }
 

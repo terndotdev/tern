@@ -203,8 +203,21 @@ fn a_run_shows_its_threads_while_it_goes_on_or_as_the_user_left_it() {
     assert!(!open("run-4", &folds, None));
     assert!(open("run-4", &folds, Some("run-4-first-answer")));
 
-    folds.set(id("run-2"), false);
-    folds.set(id("run-4"), true);
+    folds.set(Fold::Run(id("run-2")), false);
+    folds.set(Fold::Run(id("run-4")), true);
     assert!(!open("run-2", &folds, Some("run-2-first-answer")));
     assert!(open("run-4", &folds, None));
+}
+
+#[test]
+fn what_goes_on_shows_until_the_user_folds_it_and_the_rest_once_they_open_it() {
+    let mut folds = Folds::default();
+    let project = Fold::Project("garden".into());
+    let open = |folds: &Folds| {
+        [&project, &Fold::NoProject, &Fold::Schedules, &Fold::Ended].map(|fold| folds.is_open(fold))
+    };
+    assert_eq!(open(&folds), [true, true, false, false]);
+    folds.set(project.clone(), false);
+    folds.set(Fold::Ended, true);
+    assert_eq!(open(&folds), [false, true, false, true]);
 }

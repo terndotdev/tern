@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use tern_protocol::ids::WorkflowRunId;
 use tern_scheduled::workflows::server;
-use tern_scheduled::workflows::sidebar::{self as runs, Folds};
+use tern_scheduled::workflows::sidebar::{self as runs, Fold, Folds};
 use tern_scheduled_view::workflows::sidebar::{self as runs_view, Host};
 use tern_sidebar_view::tabs;
 
@@ -124,7 +124,7 @@ impl Host for Workspace {
     }
 
     fn unfold_run(&mut self, run: WorkflowRunId, open: bool, cx: &mut Context<Self>) {
-        self.sidebar_tabs.folds.set(run, open);
+        self.sidebar_tabs.folds.set(Fold::Run(run), open);
         cx.notify();
     }
 
