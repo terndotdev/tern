@@ -1,11 +1,13 @@
 // What scripts/benchmark-server.mjs times: a server's start on a large database, and the reads
 // tern's app makes of a running one. Every answer is checked against the database it was read
-// from, outside the timed region, and one that does not match fails the benchmark.
+// from, outside the timed region, and one that does not match fails the benchmark. Then the same
+// is asked of a server that counts what its database does (counts.mjs).
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
+import { count, during } from "./counts.mjs";
 import {
   LONG_THREAD, LONG_TURNS, MESSAGES_A_TURN, ROWS_A_TURN, counts, fill, readRecording,
 } from "./dataset.mjs";
@@ -27,10 +29,11 @@ const MISSED_THREAD_EVENTS = 120;
 const MISSED_SHELL_EVENTS = 500;
 
 /** Each benchmark's `version` goes up when it times its workloads another way, such as with
- * another number of samples (docs/performance.md, "What a target prints"). */
+ * another number of samples (docs/performance.md, "What a target prints"). `counted` is how many
+ * passes are counted, each of which takes a start of the server in `startup`. */
 export const BENCHMARKS = {
-  startup: { version: 1, warmUp: 2, samples: 15, measure: startup },
-  reads: { version: 1, warmUp: 5, samples: 30, measure: reads },
+  startup: { version: 1, warmUp: 2, samples: 15, counted: 5, measure: startup },
+  reads: { version: 1, warmUp: 5, samples: 30, counted: 10, measure: reads },
 };
 
 /** No provider starts, nothing is fetched, and no thread is settled for its age, which would
@@ -148,37 +151,77 @@ function lastEvents(database, count, which) {
   };
 }
 
+/** Starts a server on a copy of `base` that is gone afterwards, and gives it to `use`. */
+async function runOnCopy(setup, base, use) {
+  // Another name each time, since Windows may take a moment to let go of the last one.
+  const copy = fs.mkdtempSync(`${base}-`);
+  fs.cpSync(base, copy, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+  const result = await Server.run(setup, copy, use);
+  fs.rmSync(copy, REMOVE);
+  return result;
+}
+
 /** Starts a server again and again, each on a copy of its own, and times how soon a client with
  * the app's session gets an answer, and then its first list of the projects and threads. */
 async function startup(run) {
   const { setup, base, holds, projects, threads, shellEvents } = await prepare(run);
+  const list = async (server) => {
+    const { time, items } = await server.synchronize(SHELL, {});
+    const { snapshot } = snapshotIn(items);
+    expect("projects", projects, snapshot.projects.map((project) => project.id).sort());
+    expect("threads", threads, snapshot.threads.map((thread) => thread.id).sort());
+    expect("as the latest event", shellEvents.latest, snapshot.snapshotSequence);
+    return time;
+  };
+
   const ready = [];
   const shell = [];
   for (let round = 0; round < run.warmUp + run.samples; round += 1) {
-    const copy = path.join(run.scratch, `base-${round}`);
-    fs.cpSync(base, copy, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
-    await Server.run(setup, copy, async (server) => {
-      const { time, items } = await server.synchronize(SHELL, {});
-      const { snapshot } = snapshotIn(items);
-      expect("projects", projects, snapshot.projects.map((project) => project.id).sort());
-      expect("threads", threads, snapshot.threads.map((thread) => thread.id).sort());
-      expect("as the latest event", shellEvents.latest, snapshot.snapshotSequence);
+    await runOnCopy(setup, base, async (server) => {
+      const time = await list(server);
       if (round < run.warmUp) return;
       ready.push(server.ready);
       shell.push(time);
     });
-    fs.rmSync(copy, REMOVE);
   }
+
+  const starts = [];
+  const lists = await count(run.counted, () =>
+    runOnCopy({ ...setup, counting: true }, base, async (server) => {
+      // Its timers have their first round by now, and what they do is not the start's. So only
+      // what came before it listened tells whether some of the start is not counted.
+      starts.push({ ...(await server.done()), own: server.begun?.own });
+      await server.settle();
+      return during(server, () => list(server));
+    }),
+  );
+
   const listed = { projects: projects.length, threads: threads.length };
   return [
-    { id: "ready", version: 1, counts: holds, passes: 1, samples: ready },
-    { id: "first-shell", version: 1, counts: listed, passes: 1, samples: shell },
+    {
+      id: "ready", version: 1, counts: holds, passes: 1, samples: ready,
+      counted: { passes: starts.length, made: starts },
+    },
+    {
+      id: "first-shell", version: 1, counts: listed, passes: 1, samples: shell, counted: lists,
+    },
   ];
 }
 
 /** Makes each read of a running server again and again. */
 async function reads(run) {
   const { setup, base, ...data } = await prepare(run);
+  // Before the timed server changes the data as it stops.
+  const counted = await runOnCopy({ ...setup, counting: true }, base, async (server) => {
+    const found = new Map();
+    for (const { id, read } of await workloadsOf(server, data)) {
+      // The first answer lacks what the server looks up meanwhile, as the projects' repositories.
+      await read();
+      await server.settle();
+      found.set(id, await count(run.counted, () => during(server, read)));
+    }
+    return found;
+  });
   return Server.run(setup, base, async (server) => {
     const measured = [];
     for (const { read, ...workload } of await workloadsOf(server, data)) {
@@ -188,7 +231,7 @@ async function reads(run) {
         for (let pass = 0; pass < workload.passes; pass += 1) total += await read();
         if (index >= run.warmUp) samples.push(total);
       }
-      measured.push({ ...workload, samples });
+      measured.push({ ...workload, samples, counted: counted.get(workload.id) });
     }
     return measured;
   });

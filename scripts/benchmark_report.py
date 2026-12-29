@@ -46,6 +46,8 @@ WORK = ("version", "unit", "measure", "view", "counts", "passes", "fixture_sha25
 CHANGES = {
     "ns": ("**faster**", "**slower**"),
     "allocations": ("**fewer**", "**more**"),
+    "statements": ("**fewer**", "**more**"),
+    "steps": ("**fewer**", "**more**"),
     "bytes": ("**less**", "**more**"),
     "share": ("**less**", "**more**"),
 }

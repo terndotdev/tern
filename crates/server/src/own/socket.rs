@@ -36,6 +36,7 @@ use crate::auth::Verified;
 use crate::envelope::{self, RequestKey};
 use crate::orchestration::shell::stream;
 use crate::reads::{Outcome as ReadOutcome, Read};
+use tern_server_store::work::awaited;
 
 mod backup;
 mod coordination;
@@ -122,7 +123,8 @@ where
     {
         let (access, session) = (access.clone(), session.clone());
         let _ = tokio::task::spawn_blocking(move || {
-            access.mark_connected(&session, jiff::Timestamp::now().as_millisecond());
+            let now_ms = jiff::Timestamp::now().as_millisecond();
+            awaited(|| access.mark_connected(&session, now_ms));
         })
         .await;
     }
@@ -1547,7 +1549,7 @@ async fn stream_thread(
     let opening = {
         let reads = reads.clone();
         let input = input.clone();
-        tokio::task::spawn_blocking(move || reads.open(&input)).await
+        tokio::task::spawn_blocking(move || awaited(|| reads.open(&input))).await
     };
     let opening = match opening {
         Ok(Ok(opening)) => opening,

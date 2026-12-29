@@ -1,5 +1,6 @@
 // Times what a client waits for from a built tern-server: how soon a server with a large database
-// is ready, and the reads tern's app makes of it (docs/performance.md, "Server benchmarks").
+// is ready, and the reads tern's app makes of it (docs/performance.md, "Server benchmarks"). It also
+// counts what the database does for each, which shows a change the time is too noisy to show.
 //
 // It drives the program from outside, so a build from before this script is measured the same way
 // as today's. scripts/benchmark.py builds the program, runs this and keeps the result. By itself
@@ -33,6 +34,7 @@ if (major < NEEDED[0] || (major === NEEDED[0] && minor < NEEDED[1])) {
   stop(`This needs Node ${NEEDED.join(".")} or later, and this is ${process.version}.`, 1);
 }
 const { BENCHMARKS, REMOVE } = await import("./benchmark-server/workloads.mjs");
+const { countsOf } = await import("./benchmark-server/counts.mjs");
 const { FIXTURE } = await import("./benchmark-server/dataset.mjs");
 
 function argumentsGiven() {
@@ -51,7 +53,7 @@ function argumentsGiven() {
 }
 
 const { program, name, deadline } = argumentsGiven();
-const { version, warmUp, samples, measure } = BENCHMARKS[name];
+const { version, measure, ...rounds } = BENCHMARKS[name];
 // The real path, since macOS's temporary folder is behind a link.
 const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "tern-benchmark-server-")));
 // However this ends, the servers end first (benchmark-server/server.mjs) and then their files go.
@@ -66,14 +68,21 @@ process.on("SIGINT", () => process.exit(130));
 process.on("SIGTERM", () => process.exit(143));
 
 try {
-  const workloads = await measure({ program, scratch, deadline, warmUp, samples });
+  const workloads = [];
+  const invalid = [];
+  for (const measured of await measure({ program, scratch, deadline, ...rounds })) {
+    const { id, version, counts, passes, samples, counted } = measured;
+    const time = { id, version, counts, unit: "ns", warm_up: rounds.warmUp, passes, samples };
+    const beside = countsOf(measured, counted);
+    workloads.push(time, ...beside.workloads);
+    invalid.push(...beside.invalid);
+  }
   const document = {
     format: FORMAT,
     benchmark: `tern-server/${name}`,
     version,
-    workloads: workloads.map(({ id, version, counts, passes, samples }) => ({
-      id, version, fixture: FIXTURE, counts, unit: "ns", warm_up: warmUp, passes, samples,
-    })),
+    workloads: workloads.map((workload) => ({ ...workload, fixture: FIXTURE })),
+    ...(invalid.length > 0 ? { invalid } : {}),
   };
   console.log(JSON.stringify(document, null, 2));
 } catch (error) {

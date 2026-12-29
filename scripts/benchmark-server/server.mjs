@@ -9,10 +9,15 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const WINDOWS = process.platform === "win32";
 const SESSION = "tern-server session ";
 const LISTENING = "tern-server listening on http://";
+/** What comes before what the database has done: the statements a client waited for, the steps
+ * SQLite took for them, and the statements of the server's own work (`tell` in
+ * crates/server/src/main.rs). */
+const WORK = "tern-server database work ";
 /** The programs a person may have set up that the server would run: the agents, Git and GitHub's
  * CLI. With every provider off it still asks the first `codex` on its PATH for its version.
  *
@@ -33,6 +38,10 @@ const FRAME_END = 200;
 const REASON = 900;
 const LOG_TAIL = 1_000;
 const EXIT_AFTER_SOCKET = 1_000;
+/** How long a server has done nothing of its own before it counts as settled, and how often that
+ * is waited for. */
+const QUIET = 500;
+const QUIET_TRIES = 20;
 
 const running = new Set();
 process.on("exit", () => {
@@ -85,6 +94,12 @@ export function isolate(scratch) {
   };
 }
 
+/** What a line about the server's database says, without its first words. */
+function numbersIn(line) {
+  const [statements, steps, own] = line.split(" ").map(Number);
+  return { statements, steps, own };
+}
+
 /** Whether the frame starts or ends with `what`. A long one is not looked through, which would
  * take milliseconds while the clock runs. */
 function says(frame, what) {
@@ -101,6 +116,16 @@ export class Server {
   #log = "";
   #requests = 0;
   #receive = () => {};
+  /** Whether it was asked to count what its database does. */
+  #counting;
+  /** Takes what the server says that is. */
+  #tell;
+  /** The first of it, from before it listened. A server that does not count says nothing. */
+  begun;
+  /** The bytes of its answers so far, only added up while it counts. */
+  #answered = 0;
+  /** The scratch folder as an answer spells it. */
+  #folder;
   /** Rejects once the server or its socket is gone before `stop`. */
   #broken = Promise.withResolvers();
   #exited = Promise.withResolvers();
@@ -109,9 +134,13 @@ export class Server {
   /** Starts `program` on the base folder `base`, gives the server to `use` once it is ready,
    * stops it as the app's exit does and returns what `use` did.
    *
+   * With `counting`, the server counts what its database does (`done`). It then takes longer,
+   * so nothing is timed on it. A build from before #1704 does not know how.
+   *
    * No server is left however that goes, and an error comes with the end of the server's log. */
-  static async run({ program, env, deadline }, base, use = () => {}) {
-    const server = new Server(deadline);
+  static async run(setup, base, use = () => {}) {
+    const { program, env, deadline, counting = false } = setup;
+    const server = new Server(deadline, counting, path.dirname(env.HOME));
     try {
       await server.#start(program, base, env);
       const result = await use(server);
@@ -123,8 +152,13 @@ export class Server {
     }
   }
 
-  constructor(deadline) {
+  constructor(deadline, counting, scratch) {
     this.#deadline = deadline;
+    this.#counting = counting;
+    this.#tell = (line) => {
+      this.begun = numbersIn(line);
+    };
+    this.#folder = JSON.stringify(scratch).slice(1, -1);
     // Whoever waits next learns of it.
     this.#broken.promise.catch(() => {});
   }
@@ -133,7 +167,7 @@ export class Server {
    * authenticated call, in nanoseconds. */
   async #start(program, base, env) {
     const started = process.hrtime.bigint();
-    this.#spawn(program, base, env);
+    this.#spawn(program, base, this.#counting ? { ...env, TERN_DATABASE_WORK: "1" } : env);
     await this.#within(this.#connect(), "tern-server's start");
     await this.#call("server.probe", {});
     this.ready = Number(process.hrtime.bigint() - started);
@@ -176,14 +210,16 @@ export class Server {
   }
 
   async #connect() {
-    for await (const line of readline.createInterface({ input: this.#child.stdout })) {
-      if (line.startsWith(SESSION)) this.#token = line.slice(SESSION.length);
-      if (!line.startsWith(LISTENING)) continue;
-      this.#address = line.slice(LISTENING.length);
-      break;
-    }
-    this.#child.stdout.resume();
-    if (this.#address === undefined) return this.#broken.promise;
+    // One that exits before it listens never gets here, and its exit says why.
+    await new Promise((listening) => {
+      readline.createInterface({ input: this.#child.stdout }).on("line", (line) => {
+        if (line.startsWith(SESSION)) this.#token = line.slice(SESSION.length);
+        if (line.startsWith(WORK)) this.#tell(line.slice(WORK.length));
+        if (!line.startsWith(LISTENING)) return;
+        this.#address = line.slice(LISTENING.length);
+        listening();
+      });
+    });
     const socket = new WebSocket(`ws://${this.#address}/ws`, {
       headers: { authorization: `Bearer ${this.#token}` },
     });
@@ -228,9 +264,11 @@ export class Server {
   }
 
   async #call(tag, payload) {
-    const exit = await this.#request(tag, payload, (frame) =>
-      says(frame, EXIT) ? JSON.parse(frame).exit : undefined,
+    const answer = await this.#request(tag, payload, (frame) =>
+      says(frame, EXIT) ? frame : undefined,
     );
+    this.#measure([answer]);
+    const { exit } = JSON.parse(answer);
     if (exit._tag !== "Success") throw new Error(`${tag} failed: ${JSON.stringify(exit)}`);
     return exit.value;
   }
@@ -256,6 +294,7 @@ export class Server {
       throw new Error(`${tag} ended before it was synchronized: ${last}`);
     }
     await this.#interrupt(tag);
+    this.#measure(frames);
     return {
       time: Number(end - start),
       items: frames.flatMap((frame) => JSON.parse(frame).values),
@@ -286,7 +325,46 @@ export class Server {
     const [response, body] = await this.#within(read, "A page of history");
     const time = Number(process.hrtime.bigint() - start);
     if (!response.ok) throw new Error(`A page of history failed with ${response.status}: ${body}`);
+    this.#measure([body]);
     return { time, page: JSON.parse(body) };
+  }
+
+  /** Adds up the bytes of an answer, but for the two things in it whose length is the run's and
+   * not the answer's: the number of the request, and the scratch folder the projects are in.
+   * The times and ids the server made anew are as long each time. */
+  #measure(answer) {
+    if (!this.#counting) return;
+    const request = `"requestId":"${this.#requests}"`;
+    for (const text of answer) {
+      const same = text.replace(request, "").replaceAll(this.#folder, "");
+      this.#answered += Buffer.byteLength(same);
+    }
+  }
+
+  /** What the server and its database have done since it started: the `statements` its clients
+   * waited for and the `steps` of those, the statements of its `own` work, and the bytes of its
+   * `answers`. A server that does not count has the last one alone. */
+  async done() {
+    const answers = this.#answered;
+    if (this.begun === undefined) return { answers };
+    const told = new Promise((resolve) => {
+      this.#tell = resolve;
+    });
+    this.#child.stdin.write("\n");
+    const line = await this.#within(told, "Saying what its database did");
+    return { ...numbersIn(line), answers };
+  }
+
+  /** Waits a moment, and until the server's database is done with what it began by itself. One
+   * that never is goes on as it is, and what is counted then shows it. */
+  async settle() {
+    let { own } = await this.done();
+    for (let tries = 0; tries < QUIET_TRIES; tries += 1) {
+      await sleep(QUIET);
+      const now = await this.done();
+      if (now.own === own) return;
+      own = now.own;
+    }
   }
 
   /** Stops the server as the app's exit does, by closing its standard input. */

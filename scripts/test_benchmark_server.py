@@ -22,6 +22,8 @@ DRIVER = SCRIPTS / "benchmark-server.mjs"
 NODE = shutil.which("node")
 # Seconds a server has where the test waits for all of them. It still has to start in them.
 SHORT = "5"
+# What only a server that counts can say.
+COUNTS = ("statements", "steps")
 
 spec = importlib.util.spec_from_file_location("benchmark", SCRIPTS / "benchmark.py")
 benchmark = importlib.util.module_from_spec(spec)
@@ -91,7 +93,7 @@ class Driver(unittest.TestCase):
         printed, errors = self.finish(driver)
         self.assertEqual((driver.returncode, errors), (0, ""))
         result = benchmark.read(printed, "tern-server/startup")
-        ready, shell = result["workloads"]
+        ready, shell = (work for work in result["workloads"] if work["unit"] == "ns")
         self.assertEqual((ready["id"], shell["id"]), ("ready", "first-shell"))
         for workload in (ready, shell):
             self.assertEqual(len(workload["samples"]), 15)
@@ -110,8 +112,56 @@ class Driver(unittest.TestCase):
                 "events": 36_573,
             },
         )
-        # Two to make the data, two to warm up, and the samples.
-        self.assertEqual(len(self.starts()), 19)
+        # Two to make the data, two to warm up, the samples and the counted ones.
+        asked = [started["env"].get("TERN_DATABASE_WORK") for started in self.starts()]
+        self.assertEqual(asked, [None] * 19 + ["1"] * 5)
+        # This one is from before the counts, so it has the size of its answers alone.
+        lacking = {failed["workload"]: failed["reason"] for failed in result["invalid"]}
+        starts = [f"{name}/{count}" for name in ("ready", "first-shell") for count in COUNTS]
+        self.assertEqual(list(lacking), starts)
+        for reason in lacking.values():
+            self.assertIn("from before #1704", reason)
+        sizes = [work["id"] for work in result["workloads"] if work["unit"] != "ns"]
+        self.assertEqual(sizes, ["ready/answer-bytes", "first-shell/answer-bytes"])
+
+    def counted(self, mode):
+        """The samples of what the driver counts on such a server, and the reasons for what it
+        does not, by their workloads."""
+        driver = self.start(mode)
+        printed, errors = self.finish(driver)
+        self.assertEqual((driver.returncode, errors), (0, ""))
+        result = benchmark.read(printed, "tern-server/startup")
+        counted = {work["id"]: work["samples"] for work in result["workloads"]}
+        self.assertEqual((len(counted.pop("ready")), len(counted.pop("first-shell"))), (15, 15))
+        return counted, {
+            failed["workload"]: failed["reason"] for failed in result.get("invalid", [])
+        }
+
+    def test_what_the_database_did_for_a_client_is_counted_apart_from_the_times(self):
+        counted, missing = self.counted("counts")
+        self.assertEqual(missing, {})
+        sizes = {name: counted.pop(f"{name}/answer-bytes") for name in ("ready", "first-shell")}
+        self.assertEqual(
+            counted,
+            {
+                "ready/statements": [60] * 5,
+                "ready/steps": [2_000] * 5,
+                "first-shell/statements": [7] * 5,
+                "first-shell/steps": [500] * 5,
+            },
+        )
+        for samples in sizes.values():
+            self.assertEqual((len(samples), len(set(samples))), (5, 1))
+        self.assertGreater(sizes["first-shell"][0], sizes["ready"][0])
+
+    def test_what_a_server_did_beside_work_of_its_own_does_not_count(self):
+        counted, missing = self.counted("busy")
+        self.assertEqual(counted, {})
+        for name in ("ready", "first-shell"):
+            for count in (*COUNTS, "answer-bytes"):
+                reason = missing.pop(f"{name}/{count}")
+                self.assertIn("did work of its own during all but 0 of 15 passes", reason)
+        self.assertEqual(missing, {})
 
     def test_a_server_that_does_not_start_says_why_after_a_long_log(self):
         self.failed("exits", "tern-server exited with 3", "the stand-in cannot open its database")

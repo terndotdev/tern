@@ -20,6 +20,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{Map, Value};
 use tern_protocol::ORCHESTRATION_PROTOCOL_VERSION;
 use tern_server_auth::remote::Reach;
+use tern_server_store::work::awaited;
 
 use super::reads::PageError;
 use super::{Own, access, now_ms};
@@ -273,7 +274,7 @@ pub async fn history(
     let upgrade = Upgrade::read(request.headers(), &path_and_query);
     let access = own.access.clone();
     let verdict = tokio::task::spawn_blocking(move || {
-        let (verified, _) = access.authenticate_request(&upgrade, "GET", now_ms())?;
+        let (verified, _) = awaited(|| access.authenticate_request(&upgrade, "GET", now_ms()))?;
         reach.admit(verified).map_err(access::Error::Refused)
     })
     .await;
@@ -305,7 +306,8 @@ pub async fn history(
         return schema_error();
     };
     let reads = own.reads.clone();
-    let page = tokio::task::spawn_blocking(move || reads.history(&thread_id, &cursor)).await;
+    let page =
+        tokio::task::spawn_blocking(move || awaited(|| reads.history(&thread_id, &cursor))).await;
     match page {
         Ok(Ok(page)) => json(StatusCode::OK, &page),
         Ok(Err(PageError::InvalidCursor)) => error(

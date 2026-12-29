@@ -15,12 +15,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::baseline::{self, Mismatch};
+use crate::work::Work;
 use crate::{ReadError, Snapshot, Source};
 
 pub const FILE_NAME: &str = "statev2.sqlite";
@@ -71,6 +72,8 @@ pub struct Database {
     changes: tokio::sync::watch::Sender<u64>,
     /// The payload keys this process's recent events carried as `undefined`, by sequence.
     undefined: Mutex<BTreeMap<i64, Vec<&'static str>>>,
+    /// What its connections did, when a benchmark asks for it.
+    work: Option<Arc<Work>>,
 }
 
 /// The readers kept open between reads.
@@ -120,10 +123,17 @@ impl Database {
     /// Opens `statev2.sqlite` in `state_dir`, creating it from the recorded
     /// schema when the folder has none. Hold the owner lock first.
     pub fn open(state_dir: &Path) -> Result<Self, OpenError> {
+        Self::open_counting(state_dir, Work::asked_for())
+    }
+
+    fn open_counting(state_dir: &Path, work: Option<Arc<Work>>) -> Result<Self, OpenError> {
         let path = state_dir.join(FILE_NAME);
         let sqlite = |error| OpenError::Sqlite(path.clone(), error);
         std::fs::create_dir_all(state_dir).map_err(|error| OpenError::Io(path.clone(), error))?;
-        let connection = Connection::open(&path).map_err(sqlite)?;
+        let mut connection = Connection::open(&path).map_err(sqlite)?;
+        if let Some(work) = &work {
+            work.count(&mut connection).map_err(sqlite)?;
+        }
         configure(&connection).map_err(sqlite)?;
         if let Err(mismatch) = check(&connection).map_err(sqlite)? {
             return Err(OpenError::Mismatch(path, mismatch));
@@ -136,7 +146,13 @@ impl Database {
             readers: Mutex::new(Vec::new()),
             changes: tokio::sync::watch::Sender::new(0),
             undefined: Mutex::new(BTreeMap::new()),
+            work,
         })
+    }
+
+    /// What its connections have done, or `None` unless a benchmark asked for it (`work`).
+    pub fn work(&self) -> Option<&Arc<Work>> {
+        self.work.as_ref()
     }
 
     /// Wakes when a write commits; the value counts commits.
@@ -181,9 +197,13 @@ impl Database {
         let mut reader = match reader {
             Some(reader) => reader,
             None => {
-                let reader = Connection::open(&self.path)?;
+                let mut reader = Connection::open(&self.path)?;
                 reader.busy_timeout(BUSY_TIMEOUT)?;
                 reader.pragma_update(None, "query_only", true)?;
+                // Counted from here: how many readers there are depends on what else reads.
+                if let Some(work) = &self.work {
+                    work.count(&mut reader)?;
+                }
                 reader
             }
         };
@@ -322,6 +342,7 @@ fn refresh_statistics(connection: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work::awaited;
 
     #[test]
     fn a_new_folder_gets_the_baseline_schema_with_upstreams_pragmas() {
@@ -549,6 +570,62 @@ mod tests {
         let refused = db.read(|tx| tx.execute_batch("SELECT 1")).unwrap_err();
         assert!(refused.to_string().contains("Restart"));
         assert!(db.write(|tx| tx.execute_batch("SELECT 1")).is_err());
+    }
+
+    #[test]
+    fn reads_at_once_on_several_connections_are_all_counted_beside_the_servers_own() {
+        /// The statements awaited, their steps and the server's own statements so far.
+        fn counts(db: &Database) -> [u64; 3] {
+            let text = db.work().unwrap().to_string();
+            let numbers: Vec<u64> = text.split(' ').map(|n| n.parse().unwrap()).collect();
+            numbers.try_into().unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open_counting(dir.path(), Some(Arc::default())).unwrap();
+        let read = |tx: &Transaction<'_>| {
+            tx.prepare_cached("SELECT COUNT(*) FROM sqlite_schema")?
+                .query_row([], |row| row.get::<_, i64>(0))
+        };
+        let start = counts(&db);
+        awaited(|| db.snapshot(read)).unwrap();
+        let one = counts(&db);
+        // The read with the begin and the end of its transaction, and not what a new connection
+        // is set up with.
+        assert_eq!((one[0] - start[0], one[2] - start[2]), (3, 0));
+
+        // Each of the readers waits for the others inside its transaction, so none shares one.
+        let together = std::sync::Barrier::new(KEPT_READERS + 1);
+        std::thread::scope(|scope| {
+            for _ in 0..KEPT_READERS {
+                scope.spawn(|| {
+                    awaited(|| {
+                        db.snapshot(|tx| {
+                            together.wait();
+                            read(tx)
+                        })
+                    })
+                    .unwrap();
+                });
+            }
+            db.write(|tx| {
+                together.wait();
+                read(tx)
+            })
+            .unwrap();
+        });
+        let all = counts(&db);
+        let readers = KEPT_READERS as u64;
+        assert_eq!(all[0] - one[0], readers * (one[0] - start[0]));
+        assert_eq!(all[1] - one[1], readers * (one[1] - start[1]));
+        assert_eq!(all[2] - one[2], 3);
+    }
+
+    #[test]
+    fn a_database_counts_nothing_unless_it_is_asked_to() {
+        assert!(std::env::var_os("TERN_DATABASE_WORK").is_none());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Database::open(dir.path()).unwrap().work().is_none());
     }
 
     #[test]

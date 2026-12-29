@@ -684,16 +684,18 @@ class TwoCheckouts(StandIns):
 
     def test_a_build_that_starts_late_is_slower_than_the_one_before(self):
         programs = {"a": self.side.program, "b": self.made({"late": 0.4}).program}
-        built_in = []
+        built_in, anew = [], []
 
         def build(side, variables):
             built_in.append(side.target)
+            anew.append(side.anew)
             side.program = programs[os.path.basename(side.root)]
             side.facts = {"profile": {"name": "release"}}
             os.makedirs(os.path.join(side.folder, "bridge"))
 
-        def build_reader(root, target, *_):
+        def build_reader(root, target, *_, anew=False):
             built_in.append(target)
+            self.assertTrue(anew)
             return {"process_tree": (self.side.processes.program[0], {})}
 
         def describe(root):
@@ -722,8 +724,8 @@ class TwoCheckouts(StandIns):
             patched.enter_context(mock.patch.dict(os.environ, TERN_CARGO_SLOTS="0"))
             patched.enter_context(contextlib.redirect_stderr(io.StringIO()))
             self.assertEqual(desktop.main(), 0)
-        # Cargo would take what it built of one checkout for the other's.
-        self.assertEqual(len(set(built_in)), 3)
+        # Cargo would take what it built of one checkout for the other's, now or next time.
+        self.assertEqual((len(set(built_in)), anew), (3, [True, True]))
         sides = ("reference", "candidate", "candidate", "reference") * 2
         names = [f"{turn}-{side}.json" for turn, side in enumerate(sides, 1)]
         self.assertEqual(sorted(path.name for path in output.iterdir()), names)
@@ -866,15 +868,21 @@ class Builds(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
 
-    def build(self, printed, code=0):
+    def build(self, printed, code=0, **options):
+        """A side after its build, whose cargo ends with `code`. `ran` has what cargo did."""
+        self.ran = []
         target = self.folder / f"{printed}-target"
         target.mkdir()
         for name in ("tern", "tern-server"):
             (target / name).write_text(printed)
 
         def finish(command, seconds, **options):
-            if command[1:2] == ["build"]:
+            if command[1] in ("clean", "build"):
+                self.ran.append(command[1])
                 self.assertEqual(options["env"]["CARGO_TARGET_DIR"], str(target))
+            if command[1] == "clean":
+                return code, None, None
+            if command[1] == "build":
                 built = [
                     {
                         "reason": "compiler-artifact",
@@ -889,7 +897,7 @@ class Builds(unittest.TestCase):
             return 0, None, None
 
         with mock.patch.object(benchmark, "describe", lambda root: {}):
-            side = desktop.Side(".", str(self.folder / printed), str(target), {})
+            side = desktop.Side(".", str(self.folder / printed), str(target), {}, **options)
         with mock.patch.object(desktop.seed_target, "finish", finish):
             with contextlib.redirect_stderr(io.StringIO()):
                 side.build({})
@@ -903,6 +911,17 @@ class Builds(unittest.TestCase):
             self.assertTrue((Path(side.program).parent / "tern-server").exists())
             self.assertTrue((Path(side.program).parent / "bridge").is_dir())
             self.assertEqual(side.facts["profile"], {"name": "release", "opt_level": "3"})
+
+    def test_a_side_of_two_is_never_one_that_was_built_there_before(self):
+        self.assertIsNone(self.build("reference", anew=True).problem)
+        self.assertEqual(self.ran, ["clean", "build"])
+        # What is left there could be another checkout's, so it is not built on.
+        side = self.build("candidate", code=101, anew=True)
+        self.assertIn("cargo did not remove what is left", str(side.problem))
+        self.assertEqual(self.ran, ["clean"])
+        # One checkout builds where it always does.
+        self.build("this")
+        self.assertEqual(self.ran, ["build"])
 
     def test_a_side_that_does_not_build_has_no_number(self):
         side = self.build("reference", code=101)

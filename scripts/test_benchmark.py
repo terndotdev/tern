@@ -10,6 +10,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -106,7 +107,13 @@ class Results(unittest.TestCase):
         self.refused(result(workload(counts={"frames": 1, "items": 2.5})), "items is 2.5")
 
     def test_a_count_may_be_nothing_but_is_never_a_part(self):
-        for kind in ({"unit": "allocations"}, {"unit": "bytes", "measure": benchmark.ALLOCATED}):
+        for kind in (
+            {"unit": "allocations"},
+            {"unit": "statements"},
+            {"unit": "steps"},
+            {"unit": "bytes", "measure": benchmark.ALLOCATED},
+            {"unit": "bytes", "measure": benchmark.ANSWER},
+        ):
             with self.subTest(**kind):
                 nothing = result(workload(samples=[0, 0], **kind))
                 self.assertEqual(benchmark.read(json.dumps(nothing), NAME), nothing)
@@ -129,6 +136,22 @@ class Results(unittest.TestCase):
         self.assertEqual(benchmark.read(json.dumps(shares), NAME), shares)
         self.refused(result(workload(unit="share", samples=[1.2])), "not a share from 0 to 1")
         self.refused(result(workload(samples=[0])), "0, not a positive number")
+
+    def test_a_workload_without_a_number_is_named_with_the_reason(self):
+        named = result(invalid=[{"workload": "reads/steps", "reason": "it is too old"}])
+        self.assertEqual(benchmark.read(json.dumps(named), NAME), named)
+        for missing, reason in (
+            ("reads/steps", "invalid is 'reads/steps', not a list"),
+            (["reads/steps"], "names no workload without a number"),
+            ([{"workload": "reads/steps"}], "or not the reason"),
+            ([{"workload": "", "reason": "it is too old"}], "names no workload"),
+            (
+                [{"workload": "shell-stream/envelope", "reason": "it is too old"}],
+                "shell-stream/envelope has a number and is invalid",
+            ),
+        ):
+            with self.subTest(missing=missing):
+                self.refused(result(invalid=missing), reason)
 
 
 class Programs(unittest.TestCase):
@@ -220,6 +243,68 @@ class Environment(unittest.TestCase):
             self.assertEqual(env["CARGO_HOME"], os.path.join(private["HOME"], ".cargo"))
 
 
+class Checkouts(unittest.TestCase):
+    """Two checkouts of a small workspace, which cargo builds in one target folder."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        benchmark.cargo_path.ensure()
+
+    def checkout(self, name):
+        """A checkout whose benchmark prints `name`, which it has from another crate."""
+        root = self.folder / name
+        toolchain = Path(benchmark.ROOT, "rust-toolchain.toml").read_text(encoding="utf-8")
+        package = '[package]\nname = "{}"\nversion = "1.0.0"\nedition = "2024"\n'
+        bench = '[dependencies]\nlabel = { path = "../label" }\n[[bench]]\nname = "decode"\n'
+        files = {
+            "rust-toolchain.toml": toolchain,
+            "Cargo.toml": '[workspace]\nmembers = ["label", "protocol"]\nresolver = "3"\n',
+            "Cargo.lock": 'version = 4\n[[package]]\nname = "label"\nversion = "1.0.0"\n'
+            '[[package]]\nname = "tern-protocol"\nversion = "1.0.0"\ndependencies = ["label"]\n',
+            "label/Cargo.toml": package.format("label"),
+            "label/src/lib.rs": f'pub const NAME: &str = "{name}";\n',
+            "protocol/Cargo.toml": package.format("tern-protocol") + bench + "harness = false\n",
+            "protocol/src/lib.rs": "",
+            "protocol/benches/decode.rs": 'fn main() { println!("{}", label::NAME); }\n',
+        }
+        for path, text in files.items():
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        return str(root)
+
+    def test_a_side_measures_its_checkout_where_another_one_was_built_before(self):
+        # The source of both is older than any build, which is what cargo goes by.
+        roots = [self.checkout(name) for name in ("one", "two")]
+        said = []
+        with (
+            open(self.folder / "log", "w", encoding="utf-8") as log,
+            mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.folder / "target")}),
+            mock.patch.object(benchmark, "describe", lambda root: {}),
+            contextlib.redirect_stderr(log),
+        ):
+            for root in (*roots, roots[0]):
+                side = benchmark.Checkout(root, "reference")
+                side.build([NAME], {})
+                program, _ = side.programs[NAME]
+                said.append(subprocess.run([program], capture_output=True, text=True).stdout)
+        self.assertEqual(said, ["one\n", "two\n", "one\n"])
+
+    def test_a_folder_that_keeps_an_older_build_measures_nothing(self):
+        (self.folder / "target" / "benchmark-ab" / "reference").mkdir(parents=True)
+        with (
+            mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.folder / "target")}),
+            mock.patch.object(benchmark, "describe", lambda root: {}),
+            mock.patch.object(benchmark.seed_target, "finish", lambda *_, **__: (101, "", "")),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            side = benchmark.Checkout(self.checkout("one"), "reference")
+            side.build([NAME], {})
+        self.assertIn("cargo did not remove what is left", str(side.programs[NAME]))
+
+
 class Script(unittest.TestCase):
     """The whole script, with each benchmark's program a line of Python."""
 
@@ -268,6 +353,7 @@ class Script(unittest.TestCase):
             for holder, name, value in (
                 (benchmark.workspace_crates, "metadata", metadata),
                 (benchmark, "targets", targets),
+                (benchmark, "forget", lambda root, env: None),
                 (benchmark, "build", build),
                 (benchmark, "describe", self.describe),
                 (benchmark.seed_target, "finish", start),
@@ -339,6 +425,15 @@ class OneCheckout(Script):
         self.assertEqual((code, kept["benchmarks"]), (1, []))
         self.assertNotIn("| Workload |", printed)
         self.assertIn("- tern-protocol/decode: shell-stream/envelope: it has no samples", printed)
+
+    def test_a_workload_a_benchmark_has_no_number_for_does_not_take_the_others_along(self):
+        lacking = {"workload": "shell-stream/steps", "reason": "it does not count"}
+        code, printed, kept = self.run_script({NAME: self.printing(result(invalid=[lacking]))})
+        self.assertEqual(code, 1)
+        self.assertEqual(kept["invalid"], [{"benchmark": NAME, **lacking}])
+        self.assertNotIn("invalid", kept["benchmarks"][0])
+        self.assertIn("| shell-stream/envelope v1 |", printed)
+        self.assertIn(f"- {NAME} shell-stream/steps: it does not count", printed)
 
     def test_a_missing_fixture_is_invalid(self):
         gone = workload(fixture="crates/protocol/tests/fixtures/gone.jsonl")
@@ -506,6 +601,18 @@ class Table(unittest.TestCase):
         self.assertIn("| 1,005 | 251.250 | 1.005 | varies by 1.0% |", allocations)
         self.assertEqual(allocated.splitlines()[0], "Allocated bytes")
         self.assertIn("| 100.00 kB | 25.00 kB | 100.001 B | varies by less than 0.1% |", allocated)
+
+    def test_what_a_database_did_and_the_size_of_an_answer_are_counts(self):
+        for kind, title in (
+            ({"unit": "statements"}, "Statements"),
+            ({"unit": "steps"}, "Steps"),
+            ({"unit": "bytes", "measure": benchmark.ANSWER}, "Answer bytes"),
+        ):
+            with self.subTest(title=title):
+                found = workload(passes=1, samples=[430, 430], **kind)
+                self.assertTrue(benchmark.counted(found))
+                self.assertEqual(benchmark.title(found), title)
+                self.assertEqual(benchmark.measured([found]), [])
 
 
 if __name__ == "__main__":

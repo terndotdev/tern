@@ -17,7 +17,8 @@ valid result, is named under the tables, and the exit code is 1.
 
 With --ab it runs the benchmarks of two checkouts of tern, the reference (A) and
 the candidate (B), and prints no tables. Both are built first, each in a target
-folder of its own, and then run by turns, A B B A twice, so a machine that slows
+folder of its own where tern's own crates are always compiled anew (`forget`), and
+then run by turns, A B B A twice, so a machine that slows
 down or speeds up meanwhile does so for both. Each turn's result is a file of its
 own in the folder --output names, which scripts/benchmark_report.py compares.
 
@@ -66,11 +67,13 @@ Problem = seed_target.Problem
 
 # The shape of what a target prints and of what this script keeps.
 FORMAT = 1
-# Times in nanoseconds, how often memory was asked for, amounts of memory, whose
-# workloads say which measure of it, and a share of what a pass went through, from 0 to 1.
-UNITS = ("ns", "allocations", "bytes", "share")
-# The measure of the memory a workload asked for, which the benchmarks count.
-ALLOCATED = "allocated bytes"
+# Times in nanoseconds, how often memory was asked for, the SQL statements a database ran,
+# the steps SQLite's virtual machine took for them, bytes, whose workloads say what they are
+# of, and a share of what a pass went through, from 0 to 1.
+UNITS = ("ns", "allocations", "statements", "steps", "bytes", "share")
+# What bytes that are counted are of: the memory a workload asked for, and an answer. Any
+# other measure is of the memory a process holds.
+ALLOCATED, ANSWER = "allocated bytes", "answer bytes"
 # The counts the tables divide a pass by, with the heading of each.
 RATES = {"frames": "Per frame", "bytes": "Per byte"}
 
@@ -221,6 +224,29 @@ def built(messages, target):
     raise Invalid("cargo named no program for it")
 
 
+def forget(root, env):
+    """Removes what cargo built of tern's own crates in the target folder `env` names, so the
+    checkout at `root` compiles all of them there.
+
+    Cargo names a crate by its place in the workspace, whichever checkout that is, and takes a
+    source file older than its last build for unchanged. So where another checkout, or this one
+    with other files, was built before, its program can be the old one's. What cargo built of the
+    dependencies stays: it tells those apart by their version.
+    """
+    if not os.path.isdir(env["CARGO_TARGET_DIR"]):
+        return
+    command = [os.environ.get("CARGO") or "cargo", "clean", "--release", "--workspace"]
+    # What cargo says goes with its other messages, and not to the tables.
+    code, _, _ = seed_target.finish(
+        [*command, "--locked"], BUILD_SECONDS, cwd=root, env=env, stdout=sys.stderr
+    )
+    if code != 0:
+        raise Invalid(
+            "cargo did not remove what is left of an earlier build, which could be measured in "
+            "its place; cargo's errors are in the output of the run"
+        )
+
+
 def build(target, env, root):
     # Both optimize as a release does.
     asked = ["build", "--release", "--bin"] if target.script else ["bench", "--no-run", "--bench"]
@@ -286,8 +312,8 @@ class Checkout:
         self.target_folder = metadata["target_directory"]
         self.variables = {}
         if side is not None:
-            # Cargo names what it builds by the crate, not by the checkout, so two
-            # that share a target folder would take each other's programs away.
+            # Not one folder for both, where each build would take the other's programs
+            # away (`forget`).
             self.target_folder = os.path.join(self.target_folder, "benchmark-ab", side)
             self.variables["CARGO_TARGET_DIR"] = self.target_folder
         self.metadata = describe(root)
@@ -295,12 +321,17 @@ class Checkout:
 
     def build(self, names, variables):
         """Builds the benchmarks in `names` this checkout has."""
+        # With --ab the folder is there from the last comparison, of whichever checkouts.
+        anew = bool(self.variables)
         for name in filter(self.targets.__contains__, names):
             print(f"Building {name} in {self.root}", file=sys.stderr, flush=True)
             start = time.monotonic()
             try:
                 with measure_loop.scratch("tern-benchmark-") as scratch:
                     env = {**isolated(scratch), **variables, **self.variables}
+                    if anew:
+                        forget(self.root, env)
+                        anew = False
                     program, profile = build(self.targets[name], env, self.root)
             except (Invalid, Problem) as problem:
                 self.programs[name] = problem
@@ -319,9 +350,15 @@ class Checkout:
         }
         for name, built_as in self.programs.items():
             try:
-                report["benchmarks"].append(self.run_one(name, built_as, variables))
+                result = self.run_one(name, built_as, variables)
             except (Invalid, Problem) as problem:
                 report["invalid"].append({"benchmark": name, "reason": str(problem)})
+                continue
+            report["invalid"] += [
+                {"benchmark": name, "workload": failed["workload"], "reason": failed["reason"]}
+                for failed in result.pop("invalid", [])
+            ]
+            report["benchmarks"].append(result)
         return report
 
     def run_one(self, name, built_as, variables):
@@ -391,7 +428,21 @@ def validated(result, name):
             check(workload)
         except Invalid as problem:
             raise Invalid(f"{identity}: {problem}") from None
+    check_missing(result.get("invalid", []), seen)
     return result
+
+
+def check_missing(missing, measured):
+    """Refuses a list of the workloads without a number that does not say which and why."""
+    if not isinstance(missing, list):
+        raise Invalid(f"invalid is {missing!r}, not a list")
+    for failed in missing:
+        fields = failed if isinstance(failed, dict) else {}
+        about, reason = fields.get("workload"), fields.get("reason")
+        if not all(isinstance(text, str) and text for text in (about, reason)):
+            raise Invalid(f"{failed!r} names no workload without a number, or not the reason")
+        if about in measured:
+            raise Invalid(f"{about} has a number and is invalid")
 
 
 def check(workload):
@@ -430,7 +481,9 @@ def check(workload):
 def counted(workload):
     """Whether its samples count what the work did, which may be nothing. They differ
     only when the work does, whatever else the machine is doing."""
-    return workload["unit"] == "allocations" or workload.get("measure") == ALLOCATED
+    if workload["unit"] == "bytes":
+        return workload.get("measure") in (ALLOCATED, ANSWER)
+    return workload["unit"] in ("allocations", "statements", "steps")
 
 
 def check_whole(holder, field, least):
@@ -466,10 +519,12 @@ def amount(value, unit):
 
 def title(workload):
     """What the table of a workload's measure is called."""
-    if workload.get("measure") == ALLOCATED:
-        return "Allocated bytes"
-    titles = {"ns": "Time", "allocations": "Allocations", "bytes": "Memory", "share": "Share"}
-    return titles[workload["unit"]]
+    measure = workload.get("measure")
+    if measure in (ALLOCATED, ANSWER):
+        return measure.capitalize()
+    if workload["unit"] == "bytes":
+        return "Memory"
+    return "Time" if workload["unit"] == "ns" else workload["unit"].capitalize()
 
 
 def varies(samples):
@@ -543,7 +598,7 @@ def measured(workloads):
     were drawn on, or none without either."""
     workloads = list(workloads)
     lines = []
-    measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED})
+    measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED, ANSWER})
     if measures:
         lines += ["", f"Memory is the {' and the '.join(measures)} of each process."]
     views = [work["view"] for work in workloads if work.get("view")]

@@ -76,11 +76,14 @@ SEARCH_SECONDS = 2 * 60
 # --- The build --------------------------------------------------------------
 
 
-def cargo_build(root, target, variables, *asked):
-    """Builds as a release, and returns each program's path and profile by its name."""
+def cargo_build(root, target, variables, *asked, anew=False):
+    """Builds as a release, and returns each program's path and profile by its name. With
+    `anew`, nothing that was built of tern's own crates before is used (`benchmark.forget`)."""
     command = [os.environ.get("CARGO") or "cargo", "build", "--release", "--locked", *asked]
     command += ["--message-format", "json-render-diagnostics"]
     env = {**os.environ, **variables, "CARGO_TARGET_DIR": target}
+    if anew:
+        benchmark.forget(root, env)
     code, messages, _ = seed_target.finish(
         command, BUILD_SECONDS, cwd=root, env=env, stdout=subprocess.PIPE, encoding="utf-8"
     )
@@ -140,15 +143,16 @@ def writes_start_menu(root):
 class Side:
     """One checkout's tern, built once and measured as often as asked.
 
-    `folder` gets its programs, and cargo builds them in `target`. No other checkout may
-    build there: cargo names a crate by its place in the workspace and takes a source file
-    older than the last build for unchanged, so the second would get the first one's crates.
+    `folder` gets its programs, and cargo builds them in `target`. With `anew` it compiles
+    tern's own crates there whatever it built before, since another checkout may have been
+    built there (`benchmark.forget`).
     """
 
-    def __init__(self, root, folder, target, metadata):
+    def __init__(self, root, folder, target, metadata, anew=False):
         self.root = root
         self.folder = folder
         self.target = target
+        self.anew = anew
         self.metadata = {**benchmark.describe(root), **metadata}
         self.facts = {}
         self.problem = None
@@ -165,7 +169,7 @@ class Side:
                     "shortcut in your Start menu"
                 )
             asked = ("-p", "tern", "-p", "tern-server")
-            built = cargo_build(self.root, self.target, variables, *asked)
+            built = cargo_build(self.root, self.target, variables, *asked, anew=self.anew)
             shutil.rmtree(self.folder, ignore_errors=True)
             os.makedirs(self.folder)
             for name in ("tern", "tern-server"):
@@ -444,6 +448,7 @@ def measure(roots, names, output, window):
             # One checkout builds where it always does.
             os.path.join(folder, name, "target") if both else target,
             on,
+            anew=both,
         )
         for name, root in roots.items()
     }
@@ -455,7 +460,8 @@ def measure(roots, names, output, window):
         tools = os.path.join(folder, "tools")
         asked = ("-p", "tern-process-memory", "--example", "process_tree")
         try:
-            reader = cargo_build(benchmark.ROOT, tools, variables, *asked)["process_tree"][0]
+            built = cargo_build(benchmark.ROOT, tools, variables, *asked, anew=True)
+            reader = built["process_tree"][0]
         except (Invalid, KeyError):
             raise Problem("The program that reads the memory of processes did not build.") from None
         with measure_loop.scratch("tern-desktop-") as scratch:

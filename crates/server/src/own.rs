@@ -59,6 +59,7 @@ use tern_server_store::secrets;
 pub use tern_server_store::settings;
 use tern_server_store::settings::workflow_autonomy;
 pub use tern_server_store::settings_secrets;
+use tern_server_store::work::awaited;
 mod socket;
 pub use tern_server_terminals as terminals;
 pub use tern_server_text_generation as text_generation;
@@ -931,8 +932,10 @@ async fn upgrade_websocket(
         .to_owned();
     let upgrade = crate::auth::Upgrade::read(request.headers(), &path_and_query);
     let access = own.access.clone();
-    let verdict =
-        tokio::task::spawn_blocking(move || access.authenticate_upgrade(&upgrade, now_ms())).await;
+    let verdict = tokio::task::spawn_blocking(move || {
+        awaited(|| access.authenticate_upgrade(&upgrade, now_ms()))
+    })
+    .await;
     let admitted = verdict.map(|verdict| {
         verdict.and_then(|verified| reach.admit(verified).map_err(access::Error::Refused))
     });
