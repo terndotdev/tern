@@ -1,6 +1,6 @@
 # Notifications
 
-How tern tells the user that a thread finished or needs them, or that a workflow run waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
+How tern tells the user that a thread finished or needs them, or that a workflow run or the agent of one of its steps waits for them: an in-app alert, a desktop banner on macOS, Linux or Windows, a sound and a count on the macOS Dock, the Windows taskbar or a supported Linux launcher. The code is in `crates/notifications` (what to tell and how) and `crates/notifications-view` (delivery and its text).
 
 ## When a thread tells the user
 
@@ -23,8 +23,19 @@ A run tells the user when only they can move it on (`tern_notifications::workflo
 - A click opens the run on the Workflows page of its server, whichever server showed before.
 - The alert names the run's project, or its workflow when it is about none. It holds neither the run's title nor the question nor what an agent said: a title can be the prompt the run was started with, and others can read a banner.
 - It sounds, shows and counts as a thread's question does, by the same settings and by the same rules below, with the run in place of the thread. Its toast's button is **Open workflow**.
-- The agents of a run work in threads of its own that no list shows, so those tell nothing by themselves.
 - A run the user muted from its menu says nothing: no toast, no banner, no sound and no place in the count. What it told before goes away as it is muted. The lists still show that it needs the user. It is kept with the muted threads on this computer (`tern_notifications::mutes`), by the run's key, which starts the key of each question and pause.
+
+### What the agents of its steps ask
+
+The agent of a step works in a thread of its own, which no thread list has, and would wait for an answer nobody knows it needs. So it tells the user when it asks for an approval or an answer, and of nothing else (`tern_notifications::workflows::steps`). How the step ends is for the run to tell, which pauses when it needs the user. This is the rule of a coordinator's delegated worker, below, and both share its code (`asks`).
+
+- Each request tells once, also after a reconnect. What is open when tern first sees the server's threads and runs is not news.
+- The alert goes away once the agent asks for nothing any more, wherever it was answered, and when its run ends.
+- A click opens the step's thread, where the user answers, and the toast's button is **Open thread**. The list of the workflows stays in the sidebar if it was there. Only the thread shows what its agent asks, so the alert stays while the user is on the run's page.
+- It says that an approval or an answer is needed and names the run's project, or its workflow, as the run's own alerts do. It leaves out the thread's title, which has the run's in it.
+- Each thread counts once, beside what its run needs by itself: a question of the run and a request of one of its agents are two things to answer.
+- A run the user muted says nothing of its steps either. What came while it was muted is not told of afterwards.
+- A subagent of a step's agent names the run too. It tells its parent's view, not the user, and so does a side chat beside the step's thread.
 
 ## When a coordinator's worker tells the user
 
