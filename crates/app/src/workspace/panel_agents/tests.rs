@@ -1,6 +1,10 @@
 use gpui_kit::{Context, TestAppContext};
 use tern_backend::{Backend, Recorded};
+use tern_connections::servers::ServerThread;
+use tern_core::panel::owners::Owner;
 use tern_core::panel::{PanelTab, ToolTab};
+use tern_devices::mini_player::Source;
+use tern_devices_view::mini_player::Host as _;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
@@ -8,7 +12,9 @@ use tern_protocol::project::ReadFileResult;
 
 use super::Doing;
 use crate::prefs;
-use crate::workspace::test_support::{self, FOLDER, SERVER, open_window};
+use crate::workspace::test_support::{
+    self, FOLDER, SERVER, device, devices, open_window, tell_devices,
+};
 use crate::workspace::{ServerKey, Window, Workspace};
 
 fn run(test: &str) {
@@ -128,6 +134,125 @@ fn off_screen_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(search.read(cx).folder(), Some(FOLDER));
             assert!(this.panel.changes.is_some());
             assert_eq!(this.panel.files_tabs.len(), 1);
+        });
+    });
+}
+
+/// An agent that asked for the device tab took the simulator the user had
+/// floated into the panel.
+#[test]
+fn a_screen_the_user_put_elsewhere_stays_there_when_an_agent_asks_for_its_tab() {
+    run("apart_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn apart_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let phone = Source::Device(device("phone"));
+    let server = ServerKey(SERVER.into());
+    let phones = [("a", "phone"), ("b", "phone")];
+    workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
+    tell_devices(&workspace, devices(&[], &["phone", "tablet"]), cx);
+    tell_devices(&workspace, devices(&phones, &["tablet"]), cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            // On the card, of the thread on screen and of another.
+            for thread in ["a", "b"] {
+                let opened = open(this, thread, PanelTarget::Device, window, cx).unwrap();
+                assert!(opened.note.unwrap().contains("over the conversation"));
+                assert_eq!(opened.visible, thread == "a");
+                let key = ServerThread::new(server.clone(), id(thread));
+                assert!(this.floating.players.floats(&key, &phone), "{thread}");
+                let panel = this.panel_of(&Owner::Thread(id(thread)));
+                assert!(panel.is_none_or(|panel| panel.tabs.is_empty()), "{thread}");
+            }
+            // In a window of its own, with its tab put away.
+            this.player_to_panel(&phone, cx);
+            this.toggle_window(phone.clone(), cx);
+            this.toggle_right_panel(window, cx);
+            this.floating.players.close(&this.thread_key().unwrap());
+            let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
+            assert!(opened.note.unwrap().contains("window of its own"));
+            assert!(this.in_window(&phone));
+            assert!(!this.panel.tabs.is_shown());
+            this.toggle_window(phone.clone(), cx);
+            // Without a place of its own it shows in the panel.
+            let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
+            assert_eq!(opened.note, None);
+            let tab = PanelTab::Tool(ToolTab::Device);
+            assert!(this.panel.tabs.is_active(&tab));
+
+            // Another device of the thread can show in the panel meanwhile.
+            this.float(phone.clone(), cx);
+        });
+    });
+    let both = [("a", "phone"), ("a", "tablet")];
+    tell_devices(&workspace, devices(&both, &[]), cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
+            assert_eq!(opened.note, None);
+            assert_eq!(this.tab_device(), Some(device("tablet")));
+            assert!(this.floats_now(&phone));
+        });
+    });
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_mac_apps_window_stays_where_the_user_put_it_too() {
+    run("mac_app_apart_in_scratch");
+}
+
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn mac_app_apart_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    workspace.update(cx, |this, cx| {
+        this.select(Some(id("a")), cx);
+        let thread = this.thread_key().unwrap();
+        this.floating.players.open(thread, Source::MacApp);
+    });
+    // An agent's device does not take its card.
+    tell_devices(&workspace, devices(&[], &["phone"]), cx);
+    tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let opened = open(this, "a", PanelTarget::MacApp, window, cx).unwrap();
+            assert!(opened.note.unwrap().contains("Mac app"));
+            assert!(this.floats_now(&Source::MacApp));
+            assert!(!this.panel.tabs.contains(&PanelTab::MacApp));
+            assert!(!this.panel.tabs.is_shown());
+        });
+    });
+}
+
+/// The user put the panel away, which floated its device. The agent opened a
+/// tab beside the device's and closed it, and the device was in the panel.
+#[test]
+fn a_tab_an_agent_opens_and_closes_leaves_the_floating_device() {
+    run("beside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn beside_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let phone = Source::Device(device("phone"));
+    workspace.update(cx, |this, cx| this.select(Some(id("a")), cx));
+    tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.show_devices(cx);
+            this.toggle_right_panel(window, cx);
+            assert!(this.floats_now(&phone));
+            open(this, "a", PanelTarget::Changes, window, cx).unwrap();
+            this.close_panel_tab(&PanelTab::Tool(ToolTab::Changes), cx);
+            assert!(this.floats_now(&phone));
+            assert_eq!(this.panel_source(), None);
+            assert!(!this.panel.tabs.is_shown());
         });
     });
 }

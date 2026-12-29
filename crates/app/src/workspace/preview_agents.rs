@@ -342,7 +342,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
         let mut opened = None;
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+        self.on_agents_panel(thread, cx, |this, cx| {
             let tab = kept.unwrap_or_else(|| this.add_preview(window, cx));
             let in_panel = PanelTab::Preview(tab);
             if show {
