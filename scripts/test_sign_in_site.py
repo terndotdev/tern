@@ -19,11 +19,11 @@ MEASURE = SCRIPTS / "measure-sign-ins.mjs"
 NODE = shutil.which("node")
 
 
-def run(*arguments):
+def run(*arguments, **env):
     """Runs Node as on a person's computer, which sets no CI."""
-    env = {name: value for name, value in os.environ.items() if name != "CI"}
+    own = {name: value for name, value in os.environ.items() if name not in ("CI", "GITHUB_ACTIONS")}
     return subprocess.run(
-        [NODE, *map(str, arguments)], cwd=SCRIPTS, env=env, capture_output=True, text=True, timeout=60
+        [NODE, *map(str, arguments)], cwd=SCRIPTS, env={**own, **env}, capture_output=True, text=True, timeout=60
     )
 
 
@@ -85,20 +85,70 @@ class Site(unittest.TestCase):
         """)
         self.assertEqual(sorted(listed), sorted(done))
 
-    def test_a_persons_browsers_and_data_are_left_alone(self):
-        for asked in (["--browsers", "safari"], ["--browsers", "chrome"], ["--probe", "tab", "--google"]):
-            with self.subTest(asked=asked):
-                refused = run(MEASURE, *asked)
-                self.assertEqual((refused.returncode, refused.stdout), (2, ""))
-                self.assertIn("--disposable", refused.stderr)
+    def test_a_case_never_runs_without_what_it_needs(self):
+        needed, ordered = self.answer("""
+            import { CASES, triedOn, withNeeds } from "./sign-in-site/page/cases.mjs";
+            const at = (id) => CASES.findIndex((it) => it.id === id);
+            const before = ({ id, needs }) => at(needs) >= 0 && at(needs) < at(id);
+            const beside = (it) => ["http", "https"].every((scheme) => !triedOn(it, scheme) || triedOn(CASES[at(it.needs)], scheme));
+            const needing = CASES.filter((it) => it.needs);
+            say([withNeeds(["frame", "kept-restart", "agent"]).sort(), needing.every((it) => before(it) && beside(it))]);
+        """)
+        self.assertEqual(needed, ["agent", "cookies-visit", "frame", "kept-restart", "store"])
+        self.assertTrue(ordered)
 
-    @unittest.skipUnless(sys.platform == "darwin", "elsewhere a person's computer measures nothing")
+    def test_cookies_an_earlier_start_left_are_not_taken_for_its_own(self):
+        own, earlier = self.answer("""
+            import { startSite } from "./sign-in-site/site.mjs";
+            const [first, second] = [await startSite(), await startSite()];
+            const set = await fetch(`${first.origins.http.other}/api/set?prefix=own`);
+            const cookie = set.headers.getSetCookie().map((line) => line.split(";")[0]).join("; ");
+            const arrived = async ({ origins }) =>
+              (await (await fetch(`${origins.http.other}/api/cookies?prefix=own`, { headers: { cookie } })).json()).arrived;
+            say([await arrived(first), await arrived(second)]);
+            first.close();
+            second.close();
+        """)
+        self.assertEqual(own, ["unmarked", "Lax", "Strict", "None", "Partitioned"])
+        self.assertEqual(earlier, [])
+
+    def test_a_failure_after_a_press_no_one_counted_is_not_judged(self):
+        results = self.answer("""
+            import { startSite } from "./sign-in-site/site.mjs";
+            const site = await startSite();
+            const post = (path, body) => fetch(site.origins.http.app + path, { method: "POST", body: body && JSON.stringify(body) });
+            for (const [key, ok] of [["failed", false], ["worked", true]]) {
+              await post(`/begin?run=x&key=${key}&unfelt=1`);
+              await post(`/record?run=x&key=${key}`, { ok, said: key });
+            }
+            await post("/record?run=x&key=pressed", { ok: false, said: "refused" });
+            say(site.results("x"));
+            site.close();
+        """)
+        note = "after a press the browser did not count as a person's"
+        self.assertEqual(results["failed"], {"ok": None, "said": f"failed, {note}"})
+        self.assertEqual(results["worked"], {"ok": True, "said": f"worked, {note}"})
+        self.assertEqual(results["pressed"], {"ok": False, "said": "refused"})
+
+    def test_a_persons_browsers_and_data_are_left_alone(self):
+        asks = [["--browsers", "safari"], ["--browsers", "chrome"], ["--probe", "tab", "--google"]]
+        if sys.platform != "darwin":
+            # Its tab always stores, so there is nothing to measure.
+            asks.append(["--probe", "tab"])
+        for asked in asks:
+            for ci in ({}, {"CI": "false"}):
+                with self.subTest(asked=asked, ci=ci):
+                    refused = run(MEASURE, *asked, **ci)
+                    self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+                    self.assertIn("--disposable", refused.stderr)
+
+    @unittest.skipIf(os.name == "nt", "the stand-ins are shell scripts")
     def test_a_tab_on_a_persons_mac_keeps_and_asks_nothing(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        probe, log = Path(folder.name) / "probe", Path(folder.name) / "log"
-        # Says how it was started and what it was asked, and does nothing of it.
-        script = Path(folder.name) / "probe.mjs"
+        folder = Path(folder.name)
+        log, script = folder / "log", folder / "probe.mjs"
+        # Says how it was started and what it was asked, and tells the site that each case went well.
         script.write_text(
             """
             import fs from "node:fs";
@@ -110,24 +160,44 @@ class Site(unittest.TestCase):
             for await (const line of readline.createInterface({ input: process.stdin })) {
               const { id, ...asked } = JSON.parse(line);
               note(asked);
-              console.log(JSON.stringify({ id, ok: asked.do === "state" ? { url: null } : null }));
+              const { origin, protocol, searchParams } = new URL(asked.url ?? "http://localhost");
+              for (const it of searchParams.get("cases")?.split(",") ?? []) {
+                const at = new URLSearchParams({ run: searchParams.get("run"), key: `${protocol}${it}` });
+                await fetch(`${origin}/record?${at}`, { method: "POST", body: '{"ok":true,"said":"done"}' });
+              }
+              console.log(JSON.stringify({ id, ok: null }));
             }
             """,
             encoding="utf-8",
         )
-        probe.write_text(f'#!/bin/sh\nexec "{NODE}" "{script}" "{log}" "$@"\n', encoding="utf-8")
-        probe.chmod(0o755)
-        done = run(MEASURE, "--probe", probe, "--only", "kept-restart,camera,clipboard-write,certificate")
+        # Other systems take themselves for a Mac here, so their CI checks this as well.
+        for name, does in (
+            ("probe", f'NODE_TLS_REJECT_UNAUTHORIZED=0 exec "{NODE}" --no-warnings "{script}" "{log}" "$@"'),
+            ("sw_vers", "echo 99.0"),
+            ("codesign", ":"),
+        ):
+            (folder / name).write_text(f"#!/bin/sh\n{does}\n", encoding="utf-8")
+            (folder / name).chmod(0o755)
+        done = run(
+            "--import", 'data:text/javascript,Object.defineProperty(process, "platform", { value: "darwin" })',
+            MEASURE, "--probe", folder / "probe", "--only", "kept-tab,camera,clipboard-write,certificate",
+            PATH=f"{folder}{os.pathsep}{os.environ['PATH']}", CLAUDE_CONFIG_DIR="/person/.claude",
+        )
         self.assertEqual(done.returncode, 0, done.stderr)
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         starts = [line for line in lines if "args" in line]
+        self.assertGreater(len(starts), 0)
         for start in starts:
             self.assertNotIn("--keep", start["args"])
             self.assertIn("tern-sign-ins-", start["home"])
             self.assertIsNone(start["claude"])
-        self.assertEqual([line["do"] for line in lines if "do" in line], ["open"])
-        for title in ("There after a restart", "Camera", "Writing the clipboard"):
-            self.assertIn(f"| {title} | – not measured |", done.stdout)
+        # The page that stores is opened where nothing is kept, and never looked for after.
+        opened = [line["url"] for line in lines if line.get("do") == "open"]
+        self.assertFalse([url for url in opened if "kept-tab" in url or "camera" in url])
+        self.assertFalse([line for line in lines if line.get("do") in ("press", "close", "newTab")])
+        self.assertIn("| Stored by the page | ✓ done |", done.stdout)
+        for title in ("There after the tab was closed", "Camera", "Writing the clipboard"):
+            self.assertIn(f"| {title} | – not measured: it takes a computer to throw away |", done.stdout)
 
     def test_the_table_says_where_runs_and_schemes_differ(self):
         def measured(name, **said):

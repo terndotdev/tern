@@ -18,10 +18,12 @@ const cell = (tag, ...content) => {
 const titled = (title) => title.split("`").map((text, index) => (index % 2 ? cell("code", text) : text));
 
 const keyOf = (id) => `${scheme}:${id}`;
-const site = (path, id) => call(`${path}?${new URLSearchParams({ run, key: keyOf(id) })}`, { method: "POST" });
+const begin = (id, more) => call(`/begin?${new URLSearchParams({ run, key: keyOf(id), ...more })}`, { method: "POST", keepalive: true });
+const resultsNow = () => call(`/results?${new URLSearchParams({ run })}`);
+const known = new Map(CASES.map((it) => [it.id, it]));
 
 async function show() {
-  const results = await call(`/results?${new URLSearchParams({ run })}`);
+  const results = await resultsNow();
   for (const [id, { mark, said }] of rows) {
     const found = results[keyOf(id)];
     mark.textContent = found ? (found.ok === null ? "–" : found.ok ? "✓" : "✗") : "";
@@ -30,24 +32,31 @@ async function show() {
   }
 }
 
-/// Does the case `id`. A step that leaves the page never ends here: the page it leads to says what
+/// What to do before a case that needs the case `needs`, when that was not done.
+async function missing(needs) {
+  if ((await resultsNow())[keyOf(needs)]) return undefined;
+  return { ok: null, said: `not tried: it needs "${known.get(needs).title}" first` };
+}
+
+/// Does the case `it`. A step that leaves the page never ends here: the page it leads to says what
 /// came of it, and comes back to do `rest`.
-async function start({ id, press }, rest = []) {
-  const begun = site("/begin", id);
+async function start(it, rest = []) {
+  const { id, press } = it;
   const unfelt = press && navigator.userActivation?.isActive === false;
+  const begun = begin(id, unfelt && { unfelt: 1 });
   // A press is good for a window only while it is fresh.
   if (!press) await begun;
   const back = new URL(app);
   back.search = new URLSearchParams({ run, ...(rest.length > 0 && { cases: rest.join() }) });
   let outcome;
   try {
-    outcome = await STEPS[id]({ id, key: keyOf(id), back: back.href });
+    // A step with nothing to look up first starts at once, while the press still counts.
+    outcome = it.needs && (await missing(it.needs));
+    outcome ??= await STEPS[id]({ id, key: keyOf(id), back: back.href });
     await begun;
   } catch (error) {
-    outcome = { ok: false, said: "failed", detail: `${error.name}: ${error.message}` };
-  }
-  if (unfelt) {
-    outcome.detail = [outcome.detail, "the browser did not count the press as a person's"].filter(Boolean).join("; ");
+    // The step broke, which says nothing of what the browser allows.
+    outcome = { ok: null, said: "failed", detail: `${error.name}: ${error.message}` };
   }
   await fetch(`/record?${new URLSearchParams({ run, key: keyOf(id) })}`, { method: "POST", body: JSON.stringify(outcome) });
   await show();
@@ -81,7 +90,7 @@ document.getElementById("all").addEventListener("click", () => {
   location.search = new URLSearchParams({ run, cases: cases.join() });
 });
 document.getElementById("forget").addEventListener("click", async () => {
-  for (const { id } of tried) await site("/begin", id);
+  for (const { id } of tried) await begin(id);
   await show();
 });
 
@@ -89,4 +98,4 @@ await show();
 const left = (query.get("cases") ?? "").split(",").filter((id) => id in STEPS);
 // What is left goes on after a reload by hand only when asked again.
 if (left.length > 0) history.replaceState(null, "", `/?${new URLSearchParams({ run })}`);
-while (left.length > 0) await start({ id: left.shift() }, left);
+while (left.length > 0) await start(known.get(left.shift()), left);

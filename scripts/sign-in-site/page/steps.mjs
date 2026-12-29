@@ -27,13 +27,18 @@ export async function call(url, options = {}) {
 /// Read ahead, so a step that a press starts opens its window at once.
 export const origins = await call("/origins");
 const { port, other } = origins[scheme];
+/// What the page stores, so what an earlier page left is not taken for it.
+const MARK = `${origins.token}-${scheme}`;
+
+/// A request that failed was refused, unless it only took too long.
+const failed = (error) => (error.name === "TimeoutError" ? unknown("no answer", why(error)) : no("refused", why(error)));
 
 async function reads(url, options) {
   try {
     await call(url, options);
     return yes("read");
   } catch (error) {
-    return no(error.name === "TimeoutError" ? "no answer" : "refused", why(error));
+    return failed(error);
   }
 }
 
@@ -169,14 +174,14 @@ async function kept(hoped = ["cookie", "localStorage", "IndexedDB", "service wor
   const there = {
     cookie: cookies.cookie,
     "session cookie": cookies.session,
-    localStorage: await tries(() => localStorage.getItem("kept") === "1"),
+    localStorage: await tries(() => localStorage.getItem("kept") === MARK),
     IndexedDB: await tries(async () => {
       const db = await database();
       const value = await done(db.transaction("kept").objectStore("kept").get("kept"));
       db.close();
-      return value === "1";
+      return value === MARK;
     }),
-    "service worker": await tries(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active)),
+    "service worker": await tries(works),
   };
   const names = Object.keys(there).filter((name) => there[name]);
   const missing = Object.keys(there).filter((name) => !there[name]);
@@ -185,6 +190,12 @@ async function kept(hoped = ["cookie", "localStorage", "IndexedDB", "service wor
     said: names.join(", ") || "nothing",
     detail: missing.length > 0 ? `not there: ${missing.join(", ")}` : undefined,
   };
+}
+
+/// Whether the service worker there is the one this page's store registered.
+async function works() {
+  const registration = await navigator.serviceWorker.getRegistration();
+  return Boolean(registration?.active?.scriptURL.endsWith(MARK));
 }
 
 async function tries(what) {
@@ -197,26 +208,27 @@ async function tries(what) {
 
 async function store() {
   await call("/keep", { method: "POST" });
-  const failed = [];
+  const refused = [];
   const keep = async (name, what) => {
     try {
       await what();
     } catch (error) {
-      failed.push(`${name}: ${why(error)}`);
+      refused.push(`${name}: ${why(error)}`);
     }
   };
-  await keep("localStorage", () => localStorage.setItem("kept", "1"));
+  await keep("localStorage", () => localStorage.setItem("kept", MARK));
   await keep("IndexedDB", async () => {
     const db = await database();
-    await done(db.transaction("kept", "readwrite").objectStore("kept").put("1", "kept"));
+    await done(db.transaction("kept", "readwrite").objectStore("kept").put(MARK, "kept"));
     db.close();
   });
   await keep("service worker", async () => {
-    await navigator.serviceWorker.register("/worker.js");
-    await Promise.race([navigator.serviceWorker.ready, pause(LIMIT)]);
+    await navigator.serviceWorker.register(`/worker.js?${MARK}`);
+    const end = performance.now() + LIMIT;
+    while (!(await works()) && performance.now() < end) await pause(100);
   });
   const outcome = await kept();
-  return { ...outcome, detail: failed.join("; ") || outcome.detail };
+  return { ...outcome, detail: refused.join("; ") || outcome.detail };
 }
 
 /// What came of `question`, an answer in a few words, or that none came: the question may be on
@@ -233,8 +245,9 @@ const position = () =>
   new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       () => resolve(yes("allowed")),
-      (error) => resolve(error.code === 1 ? no("refused", error.message) : unknown("allowed, but there is no position", error.message)),
-      { timeout: QUESTION },
+      (error) => resolve(error.code === 1 ? no("refused", error.message) : unknown("not refused, but no position came", error.message)),
+      // It counts from the yes on, so it ends before the wait for one does.
+      { timeout: LIMIT },
     );
   });
 
@@ -260,7 +273,8 @@ async function makePasskey() {
       rp: { name: "Sign-in test site" },
       user: { id: bytes(16), name: "ada", displayName: "Ada, who is made up" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
-      timeout: QUESTION,
+      // Longer than the wait for an answer, since a browser says "refused" when this ends.
+      timeout: QUESTION * 2,
     },
     signal: AbortSignal.timeout(QUESTION + 1000),
   });
@@ -294,12 +308,13 @@ export const STEPS = {
       const { preflight } = await call(url, { method: "PUT", headers: { "x-sign-in-site": "1" } });
       return preflight ? yes("read") : no("read, with no preflight");
     } catch (error) {
-      return no("refused", why(error));
+      return failed(error);
     }
   },
   "cors-credentials": () => reads(`${other}/api/open`, WITH),
   "cors-closed": async () => {
     const outcome = await reads(`${other}/api/closed`);
+    if (outcome.ok === null) return outcome;
     return { ...outcome, ok: !outcome.ok };
   },
 

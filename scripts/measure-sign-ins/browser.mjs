@@ -2,10 +2,9 @@
 // (https://www.w3.org/TR/webdriver2/), which is JSON over HTTP, so it needs no package. A browser
 // that WebDriver starts apart from its usual self, as Safari and GNOME Web do, is also started as a
 // person starts it (`Launched`), where the site's page works by itself.
-import { execFileSync } from "node:child_process";
-import * as net from "node:net";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as path from "node:path";
-import { finish, start, strangerTo, until } from "./program.mjs";
+import { finish, freePort, start, strangerTo, until } from "./program.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
@@ -36,7 +35,14 @@ const BROWSERS = {
     label: "Safari", browserName: "Safari", driver: "safaridriver",
     capabilities: ({ trusted }) => (trusted ? { acceptInsecureCerts: true } : {}),
     launch: (url) => execFileSync("open", ["-a", "Safari", url]),
-    leave: () => execFileSync("osascript", ["-e", 'tell application "Safari" to quit'], { timeout: 30_000 }),
+    // Until it is gone, or the next start finds the one before and nothing was restarted.
+    async leave() {
+      const gone = () => spawnSync("pgrep", ["-x", "Safari"]).status !== 0;
+      const quit = spawnSync("osascript", ["-e", 'tell application "Safari" to quit'], { timeout: 30_000 });
+      // A question on the screen can keep it from quitting, or macOS the script from asking.
+      if (quit.status !== 0) spawnSync("pkill", ["-x", "Safari"]);
+      await until(gone, 30_000, "Safari did not quit.");
+    },
   },
   "gnome-web": {
     label: "GNOME Web", driver: "WebKitWebDriver",
@@ -58,17 +64,8 @@ export function browser(name, options) {
   return { name: about.label, person: launched, worked: driven };
 }
 
-async function freePort() {
-  const server = net.createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
 class Driven {
   presses = true;
-  trusts = true;
 
   constructor(about, { scratch, certificate }) {
     this.about = about;
@@ -128,6 +125,7 @@ class Driven {
     await this.ask("POST", `/element/${found[ELEMENT]}/click`);
   }
 
+  /// The new tab comes first, since a browser ends with its last one.
   async newTab() {
     const { handle } = await this.ask("POST", "/window/new", { type: "tab" });
     await this.ask("DELETE", "/window");
@@ -147,8 +145,13 @@ class Driven {
   async tidy() {
     for (const handle of await this.ask("GET", "/window/handles")) {
       if (handle === this.tab) continue;
-      await this.ask("POST", "/window", { handle });
-      await this.ask("DELETE", "/window");
+      try {
+        await this.ask("POST", "/window", { handle });
+        await this.ask("DELETE", "/window");
+      } catch (error) {
+        // It closed by itself meanwhile, as a sign-in's window does.
+        if (!error.message.startsWith("no such window")) throw error;
+      }
     }
     await this.ask("POST", "/window", { handle: this.tab });
   }
@@ -166,7 +169,6 @@ class Driven {
 
 class Launched {
   presses = false;
-  trusts = false;
 
   constructor(about, { scratch }) {
     this.about = about;

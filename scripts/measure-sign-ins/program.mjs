@@ -1,6 +1,7 @@
 // Starting and stopping the programs the measurement works, and what they may see.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 
@@ -54,6 +55,15 @@ export async function finish(child, limit = 20_000) {
     child.kill("SIGKILL");
     await child.ended;
   }
+}
+
+/// A port of loopback that nothing listens on now.
+export async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 /// Tries `what` until it gives something, for `limit` milliseconds.

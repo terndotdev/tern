@@ -1,17 +1,42 @@
 // tern's browser tab, worked through the probe (`crates/preview-view/examples/browser_probe`), which reads a
 // request a line and answers each.
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { finish, start, strangerTo, until } from "./program.mjs";
+import { finish, freePort, start, strangerTo, until } from "./program.mjs";
+
+/// The probe in a bundle like tern's, with tern's own `Info.plist` under another identifier, signed
+/// as tern is. WebKit reads there what the app may ask for, such as the camera.
+function bundled(program, scratch) {
+  const script = fs.readFileSync(new URL("../bundle-macos.sh", import.meta.url), "utf8");
+  let plist = /<<PLIST\n([^]*?\n)PLIST\n/.exec(script)?.[1] ?? "";
+  const set = (key, value) => {
+    const entry = new RegExp(`(<key>${key}</key>\\s*<string>)[^<]*`);
+    // Under tern's own identifier the probe would use what the person's tern keeps.
+    if (!entry.test(plist)) throw new Error(`scripts/bundle-macos.sh writes no ${key} that this can find, so the probe has no bundle like tern's.`);
+    plist = plist.replace(entry, `$1${value}`);
+  };
+  set("CFBundleIdentifier", "io.github.terndotdev.browser-probe");
+  set("CFBundleName", "browser_probe");
+  set("CFBundleExecutable", "browser_probe");
+  set("CFBundleShortVersionString", "0");
+  set("CFBundleVersion", "0");
+  const app = path.join(scratch, "browser_probe.app");
+  const own = path.join(app, "Contents/MacOS/browser_probe");
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.copyFileSync(program, own, fs.constants.COPYFILE_FICLONE);
+  fs.writeFileSync(path.join(app, "Contents/Info.plist"), plist);
+  execFileSync("codesign", ["--force", "--options", "runtime", "--sign", "-", app], { stdio: "ignore" });
+  return own;
+}
 
 export class Tab {
   presses = true;
-  trusts = true;
 
   /// `keep` lets its pages store something, and shows its window.
   constructor(program, { scratch, certificate, keep }) {
-    this.program = program;
+    this.program = process.platform === "darwin" ? bundled(program, scratch) : program;
     this.scratch = scratch;
     this.certificate = certificate;
     this.keep = keep;
@@ -21,8 +46,12 @@ export class Tab {
     const args = [];
     if (this.keep) args.push("--keep");
     // WebView2 is Chromium, so it takes Chromium's switches. The made-up camera and microphone are
-    // for a runner that has none. The probe does the same for the other engines.
+    // for a runner that has none. The probe makes up WebKitGTK's.
     const switches = ["--use-fake-device-for-media-stream"];
+    if (process.platform === "win32") {
+      this.devTools = await freePort();
+      switches.push(`--remote-debugging-port=${this.devTools}`);
+    }
     if (trusted) {
       const file = path.join(this.scratch, "certificate.pem");
       fs.writeFileSync(file, this.certificate.cert);
@@ -75,12 +104,26 @@ export class Tab {
     return this.ask({ do: "open", url });
   }
 
+  /// Presses as an agent does, which WebKit takes for a person's press. WebView2 does not, so
+  /// there its DevTools press as a person: what a person gets is what is measured.
   press(selector) {
+    if (this.devTools) return pressInDevTools(this.devTools, selector);
     return this.ask({ do: "press", locator: selector });
   }
 
-  newTab() {
+  /// Closes the tab, and opens another once nothing is left of it.
+  async newTab() {
+    await this.ask({ do: "close" });
+    // WebView2 can end with its last tab, and with it what it keeps in memory alone. When it stays,
+    // so it does for a person who opens a tab again.
+    await this.ended(10_000).catch(() => {});
     return this.ask({ do: "newTab" });
+  }
+
+  /// Waits until WebView2's own processes are gone. Chromium holds this file as long as it runs.
+  ended(limit) {
+    const lock = path.join(this.scratch, "local/tern/preview/EBWebView/lockfile");
+    return until(() => !fs.existsSync(lock), limit, "WebView2 did not end with the tab.");
   }
 
   evaluate(script) {
@@ -99,8 +142,32 @@ export class Tab {
     this.child.stdin.end();
     await finish(this.child);
     // WebView2's own processes stay a little longer, and another start with other switches fails
-    // until they are gone. Chromium holds this file as long as it runs.
-    const lock = path.join(this.scratch, "local/tern/preview/EBWebView/lockfile");
-    await until(() => !fs.existsSync(lock), 30_000, "WebView2 did not end with the tab.");
+    // until they are gone.
+    await this.ended(30_000);
+  }
+}
+
+/// Presses what `selector` finds in the one page of the Chromium that listens on `port`, by its
+/// DevTools protocol, as a person's press.
+async function pressInDevTools(port, selector) {
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const page = targets.find(({ type }) => type === "page");
+  if (!page) throw new Error("WebView2's DevTools have no page.");
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  try {
+    const answer = new Promise((resolve, reject) => {
+      socket.onmessage = ({ data }) => resolve(JSON.parse(data));
+      socket.onerror = () => reject(new Error("WebView2's DevTools did not take the press."));
+      setTimeout(reject, 10_000, new Error("WebView2's DevTools did not answer in 10 s.")).unref();
+    });
+    socket.onopen = () => {
+      const expression = `document.querySelector(${JSON.stringify(selector)}).click()`;
+      socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, userGesture: true } }));
+    };
+    const { error, result } = await answer;
+    const why = error?.message ?? result.exceptionDetails?.exception?.description;
+    if (why) throw new Error(`WebView2's DevTools could not press: ${why}`);
+  } finally {
+    socket.close();
   }
 }

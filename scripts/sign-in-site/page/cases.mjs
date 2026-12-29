@@ -7,6 +7,7 @@
 // - `once`: it does not depend on HTTPS, so it is tried on http://localhost alone.
 // - `https`: it means something only on an HTTPS page.
 // - `by: "browser"`: it needs the tab closed or the browser started again, which no page can do.
+// - `needs`: the case that leaves what this one looks for, without which it would only seem to fail.
 export const CASES = [
   { group: "CORS", id: "cors-port", title: "An API on another port of `localhost`" },
   { group: "CORS", id: "cors-loopback", title: "An API on `127.0.0.1`" },
@@ -17,10 +18,10 @@ export const CASES = [
   { group: "CORS", id: "cors-closed", title: "An API that does not allow the page" },
 
   { group: "Cookies", id: "cookies-own", title: "Set and read by the page's own site" },
-  { group: "Cookies", id: "cookies-port", title: "The same, read on another port of `localhost`" },
+  { group: "Cookies", id: "cookies-port", title: "The same, read on another port of `localhost`", needs: "cookies-own" },
   { group: "Cookies", id: "cookies-visit", title: "Set and read by another site, open as the page" },
-  { group: "Cookies", id: "cookies-fetch", title: "That site's, sent with a request to it" },
-  { group: "Cookies", id: "cookies-frame", title: "That site's, sent with an `<iframe>` of it" },
+  { group: "Cookies", id: "cookies-fetch", title: "That site's, sent with a request to it", needs: "cookies-visit" },
+  { group: "Cookies", id: "cookies-frame", title: "That site's, sent with an `<iframe>` of it", needs: "cookies-visit" },
   { group: "Cookies", id: "cookies-fetch-set", title: "Set by another site's answer to a request" },
   { group: "Cookies", id: "cookies-frame-set", title: "Set by another site in an `<iframe>`" },
 
@@ -30,15 +31,15 @@ export const CASES = [
   { group: "Sign-ins", id: "message-post", title: "The same, with form POSTs", press: true },
   { group: "Sign-ins", id: "close", title: "In a window that closes itself", press: true },
   { group: "Sign-ins", id: "close-post", title: "The same, with form POSTs", press: true },
-  { group: "Sign-ins", id: "frame", title: "In an `<iframe>`" },
-  { group: "Sign-ins", id: "frame-post", title: "The same, with form POSTs" },
+  { group: "Sign-ins", id: "frame", title: "In an `<iframe>`", needs: "cookies-visit" },
+  { group: "Sign-ins", id: "frame-post", title: "The same, with form POSTs", needs: "cookies-visit" },
   { group: "Sign-ins", id: "link", title: "A link with `target=\"_blank\"`", press: true, once: true },
   { group: "Sign-ins", id: "unasked", title: "A window nobody pressed for", once: true },
 
   { group: "Kept", id: "store", title: "Stored by the page" },
-  { group: "Kept", id: "kept-reload", title: "There after a reload" },
-  { group: "Kept", id: "kept-tab", title: "There after the tab was closed", by: "browser" },
-  { group: "Kept", id: "kept-restart", title: "There after a restart", by: "browser" },
+  { group: "Kept", id: "kept-reload", title: "There after a reload", needs: "store" },
+  { group: "Kept", id: "kept-tab", title: "There after the tab was closed", by: "browser", needs: "store" },
+  { group: "Kept", id: "kept-restart", title: "There after a restart", by: "browser", needs: "store" },
 
   { group: "Questions", id: "location", title: "Location", asks: true, once: true },
   { group: "Questions", id: "camera", title: "Camera", asks: true, once: true },
@@ -51,6 +52,9 @@ export const CASES = [
 
   { group: "Names itself", id: "agent", title: "User agent", once: true },
 ];
+
+/// `ids` and the cases they need.
+export const withNeeds = (ids) => [...new Set(ids.flatMap((id) => [id, ...CASES.filter((it) => it.id === id && it.needs).map((it) => it.needs)]))];
 
 /// Whether a page of `scheme` ("http" or "https") tries `it`.
 export const triedOn = (it, scheme) => (scheme === "https" ? !it.once : !it.https);

@@ -26,7 +26,7 @@ import { parseArgs } from "node:util";
 import { NAMES, browser } from "./measure-sign-ins/browser.mjs";
 import { Tab } from "./measure-sign-ins/tab.mjs";
 import { OUTSIDE, table } from "./measure-sign-ins/table.mjs";
-import { CASES, triedOn } from "./sign-in-site/page/cases.mjs";
+import { CASES, triedOn, withNeeds } from "./sign-in-site/page/cases.mjs";
 import { startSite } from "./sign-in-site/site.mjs";
 
 /// How long one case may take: the longest waits 11 s for a question, and a page may load twice.
@@ -43,6 +43,10 @@ function stop(message) {
   process.exit(2);
 }
 
+/// Whether this runs on a CI runner, which is thrown away after. `CI` alone can be set by hand to say
+/// that it is not one.
+const onRunner = () => process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true";
+
 function argumentsGiven() {
   const list = (text) => text?.split(",").filter(Boolean);
   let given;
@@ -51,7 +55,7 @@ function argumentsGiven() {
       allowPositionals: true,
       options: {
         probe: { type: "string" }, browsers: { type: "string", default: "" }, only: { type: "string" },
-        disposable: { type: "boolean", default: Boolean(process.env.CI) }, lan: { type: "string" }, port: { type: "string" },
+        disposable: { type: "boolean", default: onRunner() }, lan: { type: "string" }, port: { type: "string" },
         google: { type: "boolean", default: false }, json: { type: "string" }, table: { type: "boolean", default: false },
       },
     });
@@ -73,7 +77,7 @@ function argumentsGiven() {
   }
   const first = Number(values.port ?? 0);
   if (!Number.isInteger(first) || first < 0 || first > 65_532) stop(`${values.port} is not a port with three more after it.`);
-  return { ...values, browsers, only, ports: [0, 1, 2, 3].map((next) => first && first + next) };
+  return { ...values, browsers, only: only && withNeeds(only), ports: [0, 1, 2, 3].map((next) => first && first + next) };
 }
 
 function system() {
@@ -103,8 +107,10 @@ async function measure(subject, { site, disposable, only, google }) {
   /// when the browser is not there any more, and then the rest is not measured.
   async function settle(driver, scheme, id, error) {
     if (await site.result(name, key(scheme, id), LIMIT)) return true;
-    const at = await driver.where();
-    note(scheme, id, false, `nothing came back, with the tab at ${readable(at)}`, error);
+    const at = readable(await driver.where());
+    // A page that did not open or was not pressed did nothing, whatever the browser would allow.
+    if (error && at === "the app") note(scheme, id, null, "not measured: the page did not start", error);
+    else note(scheme, id, false, `nothing came back, with the tab at ${at}`, error);
     return false;
   }
 
@@ -151,23 +157,24 @@ async function measure(subject, { site, disposable, only, google }) {
         await driver.start(started);
         await alone(driver, scheme, ["kept-restart"]);
       }
-      if (presses) await questions(driver, scheme);
+      if (presses) await pressed(driver, scheme, wanted(scheme, (it) => it.press));
+      // In the browser as a person starts it: WebDriver answers for the camera and the microphone.
+      // Each on a page of its own, since one that still waits would hold up the next.
+      for (const id of wanted(scheme, (it) => it.asks && !it.press)) await alone(driver, scheme, [id]);
     } finally {
       await driver.quit();
     }
-  }
-
-  async function questions(driver, scheme) {
-    await pressed(driver, scheme, wanted(scheme, (it) => it.press));
-    // Each on a page of its own, since one that still waits would hold up the next.
-    for (const id of wanted(scheme, (it) => it.asks && !it.press)) await alone(driver, scheme, [id]);
   }
 
   /// A page the browser cannot trust, and Google's, neither of which is the site's to judge.
   async function outside(driver) {
     if (wants("certificate")) {
       const error = await driver.open(site.page("https", name)).then(() => undefined, (failure) => failure.message);
-      note("https", "certificate", !error, error ? "refused" : "opened", error);
+      // A browser can show its warning as a page like any other, so look which one is there.
+      const title = error ? undefined : await driver.evaluate("document.title").catch(() => undefined);
+      if (title === "Sign-in test site") note("https", "certificate", true, "opened");
+      else if (/certificate/i.test(error)) note("https", "certificate", false, "refused", error);
+      else note("https", "certificate", null, "something else came", error ?? `a page named "${title}"`);
     }
     if (google && wants("google")) {
       const error = await driver.open(GOOGLE).then(() => undefined, (failure) => failure.message);
@@ -179,12 +186,12 @@ async function measure(subject, { site, disposable, only, google }) {
     }
   }
 
-  const failures = {};
+  const failures = { http: [], https: [] };
   const part = async (scheme, what) => {
     try {
       await what();
     } catch (error) {
-      failures[scheme] = error.message;
+      failures[scheme].push(error.message);
       console.error(`${name}, ${scheme}: ${error.message}`);
     }
   };
@@ -193,7 +200,7 @@ async function measure(subject, { site, disposable, only, google }) {
   await part("http", async () => {
     try {
       await worked.start({ trusted: false });
-      if (!same) await questions(worked, "http");
+      if (!same) await pressed(worked, "http", wanted("http", (it) => it.press));
       await outside(worked);
     } finally {
       await worked.quit();
@@ -201,10 +208,18 @@ async function measure(subject, { site, disposable, only, google }) {
   });
   await part("https", () => through(worked, "https", { trusted: true, presses: true, stays: disposable && same }));
 
+  function reason(it, scheme) {
+    if (!disposable && (it.asks || it.by)) return "it takes a computer to throw away";
+    if (failures[scheme].length > 0) return "the browser did not start, or stopped before it";
+    if (it.by && scheme === "https") return "under WebDriver it starts with nothing kept";
+    return "no program closes a tab of it as a person has it";
+  }
   for (const scheme of ["http", "https"]) {
     for (const it of [...CASES, ...OUTSIDE]) {
       if (!triedOn(it, scheme) || !wants(it.id) || results[key(scheme, it.id)]) continue;
-      note(scheme, it.id, null, "not measured", failures[scheme]);
+      // Nobody asked for it, and another run may have it.
+      if (it.id === "google" && !google) continue;
+      note(scheme, it.id, null, `not measured: ${reason(it, scheme)}`, failures[scheme].join("; ") || undefined);
     }
   }
   return { name, version: person.version ?? worked.version, results };
