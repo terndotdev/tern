@@ -3,8 +3,10 @@
 //! `worktrees` has the steps that work in worktrees of their run's own, and `second_opinion`,
 //! `implement_review` and `compare_implementations` tern's templates of those names.
 //! `changed_agents` has the steps a person gives another agent, `returns` those whose agent returns
-//! data beside its words, and `fan_out` those that work through a list one agent returned.
+//! data beside its words, `fan_out` those that work through a list one agent returned, and
+//! `background_work` those whose agent waits for work it left running.
 
+mod background_work;
 mod changed_agents;
 mod compare_implementations;
 mod fan_out;
@@ -88,14 +90,28 @@ struct Server {
 
 impl Server {
     fn open(root: &Path, base: &Path) -> TestResult<Self> {
+        Self::open_on(root, base, fake_provider::controlled)
+    }
+
+    /// The server on the provider that `attach` runs its turns on, which returns the turns the
+    /// test ends itself.
+    fn open_on(
+        root: &Path,
+        base: &Path,
+        attach: impl FnOnce(&Own) -> UnboundedReceiver<Turn>,
+    ) -> TestResult<Self> {
         let own = Own::open_with(base, base, scratch_tools(&root.join("home")))?;
         let state = base.join("userdata");
         let environment = move || environment_id(&state).map_err(|error| error.to_string());
-        Self::with_steps(own, Arc::new(environment))
+        let turns = attach(&own);
+        Self::with_steps(own, Arc::new(environment), turns)
     }
 
-    fn with_steps(own: Arc<Own>, environment: EnvironmentId) -> TestResult<Self> {
-        let turns = fake_provider::controlled(&own);
+    fn with_steps(
+        own: Arc<Own>,
+        environment: EnvironmentId,
+        turns: UnboundedReceiver<Turn>,
+    ) -> TestResult<Self> {
         let store = WorkflowStore::new(own.db.clone());
         let worktrees = Workspaces::new(own.threads.clone(), store.clone());
         let steps = AgentSteps::new(
@@ -130,11 +146,7 @@ impl Server {
     /// A new server with project `p`, whose workflows were never on, so nothing looks at a run
     /// the test records by hand.
     async fn off(root: &Path, settings: Value) -> TestResult<Self> {
-        let base = root.join("own");
-        std::fs::create_dir_all(root.join("home"))?;
-        std::fs::create_dir_all(root.join("project"))?;
-        std::fs::create_dir_all(base.join("userdata"))?;
-        std::fs::write(base.join("userdata/settings.json"), settings.to_string())?;
+        let base = folders(root, settings)?;
         Self::open(root, &base)?.with_project(root).await
     }
 
@@ -172,11 +184,15 @@ impl Server {
     }
 
     async fn restarted(root: &Path, base: &Path) -> TestResult<Self> {
-        let server = Self::open(root, base)?;
-        server.own.recover(Trigger::Startup).await;
-        server.engine.run();
-        server.engine.set_enabled(true);
-        Ok(server)
+        Ok(Self::open(root, base)?.recovered().await)
+    }
+
+    /// The server once it has gone on with what a restart left, with its workflows on.
+    async fn recovered(self) -> Self {
+        self.own.recover(Trigger::Startup).await;
+        self.engine.run();
+        self.engine.set_enabled(true);
+        self
     }
 
     async fn run(&self, input: Value) -> TestResult<String> {
@@ -383,6 +399,16 @@ impl Server {
                 .await,
         );
     }
+}
+
+/// The folders of a new server and its project in `root`, with `settings`; the server's own.
+fn folders(root: &Path, settings: Value) -> TestResult<PathBuf> {
+    let base = root.join("own");
+    std::fs::create_dir_all(root.join("home"))?;
+    std::fs::create_dir_all(root.join("project"))?;
+    std::fs::create_dir_all(base.join("userdata"))?;
+    std::fs::write(base.join("userdata/settings.json"), settings.to_string())?;
+    Ok(base)
 }
 
 fn prompt(turn: &Turn) -> TestResult<String> {
@@ -657,7 +683,7 @@ async fn a_turn_that_takes_too_long_is_stopped() -> TestResult {
     let turn = server.turn().await?;
     let detail = server.held(&run).await?;
     assert!(
-        detail.contains("the agent did not finish in 1 minute, so tern stopped its turn."),
+        detail.contains("the agent did not finish in 1 minute, so tern stopped it."),
         "{detail}"
     );
     server.runs_are(&turn.thread, &["interrupted"]).await?;
@@ -713,7 +739,8 @@ async fn a_run_cancelled_as_its_thread_starts_stops_the_turn_it_got() -> TestRes
             .map_err(|error| error.to_string())?;
         Ok("env".to_owned())
     };
-    let server = Server::with_steps(own, Arc::new(environment))?
+    let turns = fake_provider::controlled(&own);
+    let server = Server::with_steps(own, Arc::new(environment), turns)?
         .with_project(dir.path())
         .await?;
     server.engine.set_enabled(true);

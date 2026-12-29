@@ -5,7 +5,7 @@ use tern_server_scheduled::workflows::definitions::{compiled, format};
 
 use super::*;
 
-const WORKFLOW: &str = "count";
+pub(super) const WORKFLOW: &str = "count";
 
 /// One agent counts and says whether that is all, and another goes on with the count.
 pub(super) fn template() -> TestResult<Template> {

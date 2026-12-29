@@ -250,9 +250,10 @@ fn check(connection: &Connection) -> rusqlite::Result<Result<(), Mismatch>> {
 /// tern's additions, installed after the baseline check so its recorded ledger stays intact: a
 /// project's defaults, a workflow step's checkpoint (`server-scheduled`'s `workflows::store`),
 /// what a workflow's schedule starts and when (`workflows::triggers`), the agents a person gave a
-/// run's steps (`workflows::agents`), the definition a run keeps (`workflows::definitions`), and
-/// the title a person gave a run and when they pinned it (`workflows::store`).
-const TERN_COLUMNS: [(&str, &str); 8] = [
+/// run's steps (`workflows::agents`), the definition a run keeps (`workflows::definitions`), the
+/// title a person gave a run and when they pinned it, and the turns after which a step's agent
+/// waited for its background work (`workflows::store`).
+const TERN_COLUMNS: [(&str, &str); 9] = [
     ("projection_projects", "tern_fallback_model_selection_json"),
     ("projection_projects", "tern_default_runtime_mode"),
     ("workflow_steps", "tern_checkpoint_json"),
@@ -261,6 +262,7 @@ const TERN_COLUMNS: [(&str, &str); 8] = [
     ("workflow_runs", "tern_definition_json"),
     ("workflow_runs", "tern_title"),
     ("workflow_runs", "tern_pinned_at"),
+    ("workflow_steps", "tern_waits_json"),
 ];
 
 fn ensure_tern_columns(connection: &Connection) -> rusqlite::Result<()> {
@@ -375,7 +377,8 @@ mod tests {
     fn tern_columns_are_added_to_older_files_and_keep_their_data() {
         // A file from before tern's columns, one from before the workflow checkpoint, one from
         // before workflow schedules, one from before a run's steps could take other agents, one
-        // from before a run kept a definition, and one from before a run could be renamed.
+        // from before a run kept a definition, one from before a run could be renamed, and one
+        // from before a step kept when its agent waited.
         for installed in [
             &TERN_COLUMNS[..0],
             &TERN_COLUMNS[..2],
@@ -383,6 +386,7 @@ mod tests {
             &TERN_COLUMNS[..4],
             &TERN_COLUMNS[..5],
             &TERN_COLUMNS[..6],
+            &TERN_COLUMNS[..8],
         ] {
             let dir = tempfile::tempdir().unwrap();
             older_database(dir.path(), installed);

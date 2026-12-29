@@ -1,5 +1,5 @@
 //! Agent steps: each is one turn of an agent in a regular thread of its own, which the step links
-//! to (`WorkflowEngine.ts`'s agent activity).
+//! to (`WorkflowEngine.ts`'s agent activity), with the turns its background work starts.
 //!
 //! - The step names a project, a provider instance and its model, the modes and a prompt
 //!   ([`AgentStep`]). Its thread starts through the same launch as a person's
@@ -19,6 +19,9 @@
 //! - A step can go on in the thread of an earlier one ([`continuing`]), as the same agent with all
 //!   it did there. Once a person gave one of the two another agent, it starts a thread of its own
 //!   instead, in the same worktree ([`super::agents`]).
+//! - An agent can end its turn to wait for background work it started, such as a build. The step
+//!   goes on, through each turn that the end of such work starts, until its agent waits for nothing
+//!   more. Work the agent does not wait for, such as a dev server, keeps no step open.
 //! - The step's output is what the agent said last, with the thread, the run and the model it
 //!   came from. A provider's failure, a usage limit, a turn that takes too long or one a person
 //!   stops fails the step, which pauses the run and says why. The step stays with its provider,
@@ -29,8 +32,9 @@
 //!   earlier agent's turn has stopped.
 //! - A step works in the project's own folder, or in a worktree the run owns when it names one
 //!   ([`StepWorktree`], [`super::workspace`]), which is made or checked before the thread is asked.
-//! - Stopping a step stops the turn it asked for and nothing else of the thread, also when a
-//!   restart cut that turn and another continues it.
+//! - Stopping a step stops the turn it asked for, also when a restart cut that turn and another
+//!   continues it, or the background work its agent waits for. It leaves every other turn of the
+//!   thread alone.
 
 mod turn;
 
@@ -47,7 +51,7 @@ use tern_server_threads::turns::selection::selections_equal;
 use tern_server_workflow_model::github::Unread;
 use tern_server_workflow_model::pull_request::{Seen, Watch};
 
-use self::turn::{End, Turn};
+use self::turn::{End, Turn, Waits};
 use super::engine::{Boxed, Executor, Recovery, StepCall, StepOutcome};
 use super::plan::{InputKind, PlanStep, Source, WORKERS};
 use super::returns::{RETURNS, Returns};
@@ -80,7 +84,8 @@ pub(super) const QUOTED_LIMIT: usize = 45_000;
 const STOP_WAIT: Duration = Duration::from_secs(10);
 /// How long a turn being stopped is seen to its end, such as one a restart is yet to continue.
 const STOP_FOLLOWED: Duration = Duration::from_secs(10 * 60);
-/// How long to leave what was refused or could not be read before trying again.
+/// How long to leave what was refused, could not be read or is about to go on by itself before
+/// looking again.
 const TRY_AGAIN_AFTER: Duration = Duration::from_secs(1);
 
 const STOPPED: &str = "The workflow stopped this step.";
@@ -95,7 +100,8 @@ pub struct AgentStep {
     pub runtime_mode: Source,
     pub interaction_mode: Source,
     pub prompt: Source,
-    /// How long the agent may take, in minutes, waiting for its turn included; a day when `None`.
+    /// How long the agent may take, in minutes, waiting for its turn and for its background work
+    /// included; a day when `None`.
     /// Counted anew when a restarted server follows the turn on.
     pub timeout_minutes: Option<Source>,
     /// Where the agent works; `None` for the project's own folder.
@@ -339,9 +345,12 @@ fn command_id(call: &StepCall) -> String {
     )
 }
 
+/// What the id of every message a step sends starts with.
+const STEP_MESSAGE: &str = "message:workflow-step:";
+
 fn message_id(call: &StepCall) -> String {
     format!(
-        "message:workflow-step:{}:{}:{}",
+        "{STEP_MESSAGE}{}:{}:{}",
         call.run_id, call.step, call.attempt
     )
 }
@@ -351,6 +360,14 @@ enum Finished {
     Ended(StepOutcome),
     /// The agent never got the prompt, and why.
     Unsent(&'static str),
+}
+
+/// What a stop finds left of a step's turn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Left {
+    Turn(String),
+    /// The background work its agent waits for past the end of this run.
+    Background(String),
 }
 
 /// Reads this server's environment id, which a step's thread names as where its run is.
@@ -430,8 +447,8 @@ impl AgentSteps {
         let (timeout, returns) = (asked.timeout, asked.returns.clone());
         // The engine drops a step whose run is cancelled. Sending goes on, so it either finds the
         // run cancelled before it sends or stops the turn it got.
-        let steps = self.clone();
-        let sent = tokio::spawn(async move { steps.send(&call, &asked).await }).await;
+        let (steps, at) = (self.clone(), call.clone());
+        let sent = tokio::spawn(async move { steps.send(&at, &asked).await }).await;
         let own = match sent {
             Ok(Ok(own)) => own,
             Ok(Err(reason)) => return StepOutcome::Failed(reason),
@@ -442,7 +459,7 @@ impl AgentSteps {
                 );
             }
         };
-        match self.follow(&own, timeout, returns.as_ref()).await {
+        match self.follow(&call, &own, timeout, returns.as_ref()).await {
             Finished::Ended(outcome) => outcome,
             Finished::Unsent(reason) => StepOutcome::Failed(reason.to_owned()),
         }
@@ -465,7 +482,7 @@ impl AgentSteps {
             _ => return Recovery::NotStarted,
         };
         let returns = asked.returns.as_ref();
-        match self.follow(&own, asked.timeout, returns).await {
+        match self.follow(&call, &own, asked.timeout, returns).await {
             Finished::Ended(outcome) => Recovery::Ended(outcome),
             Finished::Unsent(_) => Recovery::NotStarted,
         }
@@ -547,7 +564,7 @@ impl AgentSteps {
             message_id,
         };
         self.stop_soon(left.clone()).await;
-        match self.read(&left).await {
+        match self.read(&left, &Waits::new()).await {
             Ok(Turn::Absent | Turn::Ended(_)) => Ok(()),
             Ok(_) => Err(
                 "the agent that worked on it before is still stopping. Wait until it has stopped \
@@ -565,7 +582,7 @@ impl AgentSteps {
     /// again to where it was before when it has no turn of its own to link to.
     async fn take_back(&self, call: &StepCall, own: &OwnTurn) {
         self.stop_soon(own.clone()).await;
-        if !matches!(self.read(own).await, Ok(Turn::Absent)) {
+        if !matches!(self.read(own, &Waits::new()).await, Ok(Turn::Absent)) {
             return;
         }
         let at = call.clone();
@@ -749,40 +766,100 @@ impl AgentSteps {
         })
     }
 
-    /// Waits for the turn to end, for as long as it may take. One that takes longer is stopped.
+    /// Waits for the turn to end, and for the background work its agent waits for, for as long as
+    /// the two may take. What takes longer is stopped.
     async fn follow(
         &self,
+        call: &StepCall,
         own: &OwnTurn,
         timeout: Duration,
         returns: Option<&Returns>,
     ) -> Finished {
-        let Ok(finished) = tokio::time::timeout(timeout, self.end(own, returns)).await else {
+        let mut waits = self.waits(call).await;
+        let end = self.end(call, own, returns, &mut waits);
+        let Ok(finished) = tokio::time::timeout(timeout, end).await else {
             self.stop_soon(own.clone()).await;
             // It may have answered just in time.
-            if let Ok(Turn::Ended(End::Answered(answer))) = self.read(own).await {
+            if let Ok(Turn::Ended(End::Answered(answer))) = self.read(own, &waits).await
+                && !waits.contains(&answer.run_id)
+            {
                 return Finished::Ended(done(own, &answer, returns));
             }
             let minutes = timeout.as_secs().div_ceil(60);
             let unit = if minutes == 1 { "minute" } else { "minutes" };
             return Finished::Ended(StepOutcome::Failed(format!(
-                "the agent did not finish in {minutes} {unit}, so tern stopped its turn."
+                "the agent did not finish in {minutes} {unit}, so tern stopped it."
             )));
         };
         finished
     }
 
-    async fn end(&self, own: &OwnTurn, returns: Option<&Returns>) -> Finished {
+    /// The turns after which the step's agent waited, as an earlier server saw it too.
+    async fn waits(&self, call: &StepCall) -> Waits {
+        let (run_id, step) = (call.run_id.clone(), call.step.clone());
+        let waits = self
+            .store
+            .blocking(move |store| store.step_waits(&run_id, &step))
+            .await;
+        waits.unwrap_or_else(|error| {
+            tracing::warn!(%error, run = call.run_id, "could not read when a workflow step waited");
+            Waits::new()
+        })
+    }
+
+    /// Records in `waits` and with the step that its agent waits for background work after `turn`.
+    async fn waited(&self, call: &StepCall, waits: &mut Waits, turn: String) {
+        waits.insert(turn.clone());
+        let at = call.clone();
+        let recorded = self
+            .store
+            .blocking(move |store| store.step_waited(&at.run_id, &at.step, at.attempt, &turn))
+            .await;
+        // This server knows it all the same, and only the next one would not.
+        if let Err(error) = recorded {
+            tracing::warn!(%error, run = call.run_id, "could not record that a workflow step waits");
+        }
+    }
+
+    async fn end(
+        &self,
+        call: &StepCall,
+        own: &OwnTurn,
+        returns: Option<&Returns>,
+        waits: &mut Waits,
+    ) -> Finished {
+        // The turn that was given time to go on once its background work had ended.
+        let mut given_time = None;
         loop {
-            let (thread_id, message_id) = (own.thread_id.clone(), own.message_id.clone());
+            let (at, waited) = (own.clone(), waits.clone());
             let turn = outcome::read_until(self.threads.db(), move |transaction| {
-                Ok(match turn::read(transaction, &thread_id, &message_id)? {
+                let turn = turn::read(transaction, &at.thread_id, &at.message_id, &waited)?;
+                Ok(match turn {
                     Turn::Working { .. } | Turn::Continuing => None,
+                    Turn::Waiting { run, .. } if waited.contains(&run) => None,
                     turn => Some(turn),
                 })
             })
             .await;
             match turn {
+                Ok(Some(Turn::Waiting { run, .. })) => self.waited(call, waits, run).await,
                 Ok(Some(Turn::Ended(End::Answered(answer)))) => {
+                    let waited = waits.contains(&answer.run_id) || answer.outlived;
+                    // The end of a subagent is recorded just before the turn it starts.
+                    if waited && given_time.as_ref() != Some(&answer.run_id) {
+                        given_time = Some(answer.run_id);
+                        tokio::time::sleep(TRY_AGAIN_AFTER).await;
+                        continue;
+                    }
+                    // What it returns shows that it had finished. Words alone, such as that it
+                    // will report later, do not.
+                    if waited && returns.is_none() {
+                        return Finished::Ended(StepOutcome::Failed(
+                            "the background work its agent waited for ended, and the agent did \
+                             not go on after it."
+                                .to_owned(),
+                        ));
+                    }
                     return Finished::Ended(done(own, &answer, returns));
                 }
                 Ok(Some(Turn::Ended(End::Unsent(reason)))) => return Finished::Unsent(reason),
@@ -794,21 +871,21 @@ impl AgentSteps {
                     ));
                 }
                 // A turn that a restart cut and that could not start again is queued once more
-                // just after it failed, in a write of its own.
+                // just after it failed, in a write of its own. So is the turn that reports a
+                // subagent's end, after one that said nothing.
                 Ok(Some(Turn::Ended(End::Failed(reason)))) => {
                     tokio::time::sleep(TRY_AGAIN_AFTER).await;
-                    let goes_on = matches!(
-                        self.read(own).await,
-                        Ok(Turn::Working { .. } | Turn::Continuing)
-                    );
-                    if !goes_on {
+                    let failed =
+                        matches!(self.read(own, waits).await, Ok(Turn::Ended(End::Failed(_))));
+                    if failed {
                         return Finished::Ended(StepOutcome::Failed(reason));
                     }
                 }
                 // Left there, it would be sent whenever a person lets the queue go on, long after
                 // the run paused. It may have been let go on just now.
-                Ok(Some(Turn::Held { run })) => {
-                    if self.withdraw(own, &run).await {
+                Ok(Some(Turn::Held { run, asked })) => {
+                    // One its background work started is cancelled so, which fails the step.
+                    if self.withdraw(own, &run).await && asked {
                         return Finished::Unsent(
                             "its thread's queue was stopped before the agent got the prompt. \
                              Let the queue go on in the thread first.",
@@ -832,11 +909,12 @@ impl AgentSteps {
         }
     }
 
-    /// Where the turn stands now.
-    async fn read(&self, own: &OwnTurn) -> Result<Turn, String> {
-        let (db, own) = (self.threads.db().clone(), own.clone());
+    /// Where the turn stands now ([`turn::read`]). To stop it, `waits` is empty: a turn someone
+    /// else asked for is then none of the step's.
+    async fn read(&self, own: &OwnTurn, waits: &Waits) -> Result<Turn, String> {
+        let (db, own, waits) = (self.threads.db().clone(), own.clone(), waits.clone());
         tokio::task::spawn_blocking(move || {
-            db.read(|transaction| turn::read(transaction, &own.thread_id, &own.message_id))
+            db.read(|transaction| turn::read(transaction, &own.thread_id, &own.message_id, &waits))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -875,32 +953,35 @@ impl AgentSteps {
     }
 
     /// Stops the turn wherever it stands, until nothing of it is left: a turn a restart cut is
-    /// stopped again once it is continued. Nothing else of the thread stops.
+    /// stopped again once it is continued, and the background work its agent waits for ends as
+    /// Stop ends it. Nothing else of the thread stops.
     async fn stop_turn(&self, own: &OwnTurn) {
         let mut changes = self.threads.db().changes();
         let mut asked = HashSet::new();
         loop {
             changes.borrow_and_update();
-            let run = match self.read(own).await {
+            let left = match self.read(own, &Waits::new()).await {
                 Ok(Turn::Absent | Turn::Ended(_)) => return,
-                Ok(Turn::Continuing) => None,
-                Ok(Turn::Held { run } | Turn::Working { run }) => Some(run),
+                // The work runs in the process of the other turn, so it ends after that turn.
+                Ok(Turn::Continuing | Turn::Waiting { beside: true, .. }) => None,
+                Ok(Turn::Held { run, .. } | Turn::Working { run }) => Some(Left::Turn(run)),
+                Ok(Turn::Waiting { run, .. }) => Some(Left::Background(run)),
                 Err(error) => {
                     unread(own, &error);
                     tokio::time::sleep(TRY_AGAIN_AFTER).await;
                     continue;
                 }
             };
-            if let Some(run) = run
-                && !asked.contains(&run)
+            if let Some(left) = left
+                && !asked.contains(&left)
             {
-                match self.interrupt(own, &run).await {
+                match self.interrupt(own, &left).await {
                     Ok(()) => {
-                        asked.insert(run);
+                        asked.insert(left);
                     }
                     // As while its thread's folder is being made ready.
                     Err(reason) => {
-                        tracing::debug!(%reason, run, "could not stop a workflow step's turn yet");
+                        tracing::debug!(%reason, ?left, "could not stop a workflow step's turn yet");
                         tokio::time::sleep(TRY_AGAIN_AFTER).await;
                     }
                 }
@@ -912,16 +993,21 @@ impl AgentSteps {
         }
     }
 
-    /// Stops one run, or takes it out of the queue; never the one that runs in its place.
-    async fn interrupt(&self, own: &OwnTurn, run: &str) -> Result<(), String> {
+    /// Stops one run, or takes it out of the queue, never the one that runs in its place; or stops
+    /// the thread, in which nothing runs, for the background work it has left.
+    async fn interrupt(&self, own: &OwnTurn, left: &Left) -> Result<(), String> {
+        let (run, stop) = match left {
+            Left::Turn(run) => (Some(run.clone()), false),
+            Left::Background(_) => (None, true),
+        };
         accepted(
             self.threads
                 .interrupt_thread(
                     &own.thread_id,
                     format!("command:workflow-step-stopped:{}", uuid::Uuid::new_v4()),
-                    Some(run.to_owned()),
+                    run,
                     STOPPED.to_owned(),
-                    false,
+                    stop,
                     Limit {
                         runtime_mode: "full-access".to_owned(),
                         interaction_mode: "default".to_owned(),
@@ -1115,6 +1201,7 @@ mod tests {
             instance_id: "codex".to_owned(),
             model: "gpt-5.4".to_owned(),
             notice: notice.map(str::to_owned),
+            outlived: false,
         }
     }
 
