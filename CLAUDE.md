@@ -17,7 +17,8 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 
 ## Code
 
-- Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, tell the user plainly what went wrong and what to do next, and keep the code easy to follow. Take the extra time rather than cutting corners.
+- Write code that is kind to the people who use it and read it, leaving no loose ends: handle every failure and edge case, and tell the user plainly what went wrong and what to do next. Someone who opens the code for the first time a year from now should understand it from the code and its comments alone. Take the extra time rather than cutting corners.
+- A change that works is not finished. Before you push it, read the whole diff once as if someone else wrote it, and refine it. How to refine, and what comments and test names say, is in `docs/rust.md`.
 - Keep OS-specific APIs (AppKit and WKWebView, GTK and WebKitGTK, Win32 and WebView2, Keychain, Secret Service and Credential Manager, Unix process groups and sockets) in a platform module behind `cfg(target_os = ...)`, `cfg(unix)` or `cfg(windows)`, so shared logic and the UI crates build on every platform, and give the platforms without one a fallback that says plainly what is missing.
 - Keep features, UX, and UI behavior consistent across platforms: never implement or guard a shared feature, UX rule, or bug fix (such as shortcut remapping, input fallbacks, focus, or layout behavior) behind `cfg!(target_os = ...)` / `#[cfg(target_os = ...)]` for only one OS unless there is a genuine OS or engine limitation. Abstract only the platform-specific value or adapter (such as `cmd-enter` vs. `ctrl-enter` or native window chrome) and run the shared behavior identically on every supported OS.
 - Put a module in `<module>.rs` beside its folder, never in `<module>/mod.rs`. Clippy's `mod_module_files` lint enforces it.

@@ -20,6 +20,21 @@ The rules every Rust change in tern follows, for people and agents. `CLAUDE.md` 
 - Do not silence lints with `#[allow(...)]` or `#[expect(...)]`. The only exceptions are the documented `unsafe_code` allowance, the single-lint `#[expect(..., reason = "...")]` for a proven invariant above, `clippy::disallowed_methods` in `crates/app` as [Window state](state.md#checks-and-migration) says, and a single-lint `#[allow(..., reason = "...")]` on a public item of `tern-state` when the lint fires in only one of [the app's two checks](ci.md#the-apps-second-check). Do not loosen lint or test settings, delete tests or mark them `#[ignore]`.
 - Do not delete or change existing features or a person's data unless the issue asks for it.
 
+## Comments
+
+- Say why the code is the way it is, and what breaks if someone changes it.
+- If a comment has to explain what the code does, make the name or the structure clearer first. A doc comment (`///`, `//!`) is different: it says what the item or module is for.
+
+## Refine before you push
+
+Once the change works and its checks pass, read the whole diff once, as someone who sees it for the first time.
+
+- Refine names, structure, duplication and comments. Keep the logic, unless the new one gives exactly the same results and clearly takes less time or memory.
+- Refine only what this change touched, and report what you see elsewhere. The same bug in another place is not refinement: fix it with the change.
+- Do not add an abstraction for code used in one place. A design system component is different: it belongs in `tern-ui` even when one view uses it ([Budgets](crates.md#budgets)).
+- Do it once per pull request, then run the checks again.
+- Fold it into the commit that wrote the code. A refactor the change needs first still goes ahead of it ([Git](git.md)).
+
 ## What is enforced today
 
 - `[workspace.lints]` in `Cargo.toml` denies `unsafe_code` and `mod_module_files` and warns on `clippy::all`. Every crate takes it with `[lints] workspace = true`.
@@ -35,6 +50,8 @@ Run, fix every error and warning, and run again (`CLAUDE.md`, "Commands"):
 - `cargo build --release` only when the change touches the build, the release or the bundle: it is slow, and CI builds the bundle.
 
 Tests cover what tern decides, and the error and edge cases of it.
+
+A test's name says the behavior it keeps, as a sentence. A test for a fixed bug also says in a comment what the user met, so whoever breaks it knows what comes back.
 
 ## Report
 

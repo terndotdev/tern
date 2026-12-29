@@ -164,7 +164,7 @@ Split commits into logical steps, refactors first. Each commit builds and passes
 
 ### Flow
 
-1. Commit locally in logical steps and run the checks below locally. Do not push after each commit: every push to an open pull request runs CI again on Linux and Windows, and on macOS when it changes code only macOS builds.
+1. Commit locally in logical steps and run the checks below locally. Before the first push, refine the whole diff once ([Rust rules](docs/rust.md#refine-before-you-push)). Do not push after each commit: every push to an open pull request runs CI again on Linux and Windows, and on macOS when it changes code only macOS builds.
 2. Push once and open the pull request as a draft: `gh pr create --draft --assignee @me`.
 3. When `check` passes and the base is `main`, run `gh pr ready`. This starts the first Codex review.
 4. Fix every finding together locally, re-run the checks, and push once.
