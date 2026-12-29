@@ -30,7 +30,7 @@ use tern_scheduled::workflows::state::library::Browsing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 
-use super::{CONTEXT, CloseWorkflows, Host, Project, ServerChoice, WorkflowsPage};
+use super::{CONTEXT, CloseWorkflows, Host, ListPlace, Project, ServerChoice, WorkflowsPage};
 
 mod agents;
 mod aside;
@@ -71,8 +71,8 @@ pub(super) struct Fake {
     /// The runs the user muted, and the threads that go with one they deleted.
     muted: HashSet<WorkflowRunId>,
     pub(super) dropped: Vec<ThreadId>,
-    /// Whether the app's sidebar shows, which then has the page's list.
-    aside: bool,
+    /// The app's sidebar shows only while it has the page's list.
+    list: ListPlace,
     folds: Folds,
     /// The thread under the page.
     thread: Option<ThreadId>,
@@ -100,7 +100,7 @@ impl Fake {
             fails: None,
             muted: HashSet::new(),
             dropped: Vec::new(),
-            aside: false,
+            list: ListPlace::Page,
             folds: Folds::default(),
             thread: None,
         }
@@ -162,8 +162,8 @@ impl Host for FakeHost {
 
     fn show_server(&self, _: &str, _: &mut Window, _: &mut App) {}
 
-    fn is_aside(&self, cx: &App) -> bool {
-        self.0.read(cx).aside
+    fn list_place(&self, cx: &App) -> ListPlace {
+        self.0.read(cx).list
     }
 
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
@@ -417,7 +417,8 @@ impl Render for Beside {
                 page.render_inspector(workflows, coordination, window, cx)
             })
         });
-        let aside = self.1.read(cx).aside.then(|| {
+        let in_sidebar = self.1.read(cx).list == ListPlace::Sidebar;
+        let aside = in_sidebar.then(|| {
             let aside = div().h_full().flex_none().w(px(SIDEBAR)).border_r_1();
             aside.child(WorkflowsPage::aside(&self.0))
         });
@@ -509,8 +510,11 @@ impl<'a> Shown<'a> {
 
     /// Gives the page another size.
     fn resize(&mut self, width: f32, height: f32) {
-        let aside = self.fake.read_with(self.cx, |fake, _| fake.aside);
-        let beside = PANEL + if aside { SIDEBAR } else { 0. };
+        let list = self.fake.read_with(self.cx, |fake, _| fake.list);
+        let beside = match list {
+            ListPlace::Sidebar => PANEL + SIDEBAR,
+            ListPlace::Page | ListPlace::Hidden => PANEL,
+        };
         self.cx
             .simulate_resize(size(px(width + beside), px(height)));
         self.draw();

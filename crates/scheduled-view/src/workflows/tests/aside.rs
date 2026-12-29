@@ -11,6 +11,7 @@ use super::*;
 const LARGEST_TEXT: f32 = 20.;
 
 const RUN: &str = "workflow-run-run-1";
+const LIST: &str = "workflow-list";
 const STEP: &str = "sidebar-step-thread-first-answer";
 
 /// Runs on a server that keeps definitions, so that it has a library and
@@ -23,15 +24,14 @@ impl<'a> Shown<'a> {
     /// The page `width` wide beside the app's sidebar.
     fn beside_sidebar(width: f32, workflows: Workflows, cx: &'a mut TestAppContext) -> Self {
         let mut shown = Self::new(width, Some(workflows), cx);
-        shown.toggle_sidebar(width);
+        shown.put_list(ListPlace::Sidebar, width);
         shown
     }
 
-    /// Shows the app's sidebar, or hides it, beside a page that is `width` wide
-    /// then.
-    fn toggle_sidebar(&mut self, width: f32) {
+    /// Has the app put the list in `place`, with the page `width` wide then.
+    fn put_list(&mut self, place: ListPlace, width: f32) {
         self.fake.update(self.cx, |fake, cx| {
-            fake.aside = !fake.aside;
+            fake.list = place;
             cx.notify();
         });
         self.resize(width, 900.);
@@ -45,7 +45,9 @@ impl<'a> Shown<'a> {
 }
 
 #[gpui_kit::test]
-fn the_list_is_in_the_sidebar_or_on_the_page_and_never_in_both(cx: &mut TestAppContext) {
+fn the_list_is_in_the_sidebar_or_on_the_page_and_goes_with_a_hidden_sidebar(
+    cx: &mut TestAppContext,
+) {
     let mut shown = Shown::beside_sidebar(500., library(), cx);
     assert!(shown.is_aside(RUN) && shown.is_aside("workflow-launch"));
     // The page has room for what is open, however narrow it is.
@@ -56,14 +58,80 @@ fn the_list_is_in_the_sidebar_or_on_the_page_and_never_in_both(cx: &mut TestAppC
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);
 
-    // Without the sidebar the run takes the list's place, until the user goes back.
-    shown.toggle_sidebar(500.);
+    // Hidden, the sidebar takes the list along, however much room there is. The run
+    // has the whole page, and the keys do as they did.
+    for width in [500., 1000.] {
+        shown.put_list(ListPlace::Hidden, width);
+        assert!(!shown.shows(LIST) && !shown.shows("workflow-run-back"));
+        assert_eq!(shown.place("workflow-flow").size.width, px(width));
+        shown.press("escape");
+        assert_eq!(shown.asked(), ["close"]);
+    }
+    shown.put_list(ListPlace::Sidebar, 500.);
+    assert!(shown.is_aside(RUN) && shown.shows("workflow-run-title"));
+
+    // Where the sidebar has no place for the list, the run has that on the page
+    // until the user goes back.
+    shown.put_list(ListPlace::Page, 500.);
     assert!(!shown.shows(RUN) && shown.shows("workflow-run-back"));
     shown.press("escape");
     assert!(shown.shows(RUN) && !shown.is_aside(RUN) && shown.asked().is_empty());
     assert!(shown.shows(STEP));
-    shown.toggle_sidebar(500.);
+    shown.put_list(ListPlace::Sidebar, 500.);
     assert!(shown.is_aside(RUN) && shown.is_aside(STEP));
+}
+
+#[gpui_kit::test]
+fn the_page_is_never_empty_while_the_list_is_hidden(cx: &mut TestAppContext) {
+    let mut shown = Shown::beside_sidebar(500., library(), cx);
+    shown.click("workflow-launch");
+    shown.pick("Manage");
+    shown.put_list(ListPlace::Hidden, 500.);
+    assert!(shown.shows("workflow-library") && !shown.shows("workflow-back"));
+    // The library has a list of its own, and Esc leads from it to the runs.
+    assert_eq!(shown.asked(), ["definitions"]);
+    shown.press("escape");
+    assert!(!shown.shows("workflow-library") && !shown.shows(LIST));
+    assert!(shown.shows("workflows-pick") && shown.asked().is_empty());
+
+    // What the list says in place of the runs, the page says without it.
+    shown.change(|workflows| *workflows = Workflows::default());
+    let gone = ConnectionStatus::Disconnected("The network went.".into());
+    shown.change(|workflows| workflows.status(&gone));
+    assert!(shown.shows("workflows-state") && !shown.shows("workflows-pick"));
+
+    // And why the runs from before are not up to date, also in place of one that
+    // cannot come. An open run says so itself.
+    shown.change(|workflows| *workflows = library());
+    shown.change(|workflows| workflows.status(&gone));
+    assert!(shown.shows("workflows-notice") && shown.shows("workflows-pick"));
+    for (run, comes) in [("gone", false), ("run-1", true)] {
+        shown.change(|workflows| {
+            let run = Some(WorkflowRunId(run.into()));
+            testing::open_workflow_run(workflows, run, Timestamp::now());
+        });
+        assert_eq!(shown.shows("workflow-run-title"), comes);
+        assert_eq!(shown.shows("workflows-notice"), !comes);
+    }
+}
+
+#[gpui_kit::test]
+fn the_keys_go_to_the_steps_while_the_list_is_hidden(cx: &mut TestAppContext) {
+    let mut shown = Shown::beside_sidebar(1000., loaded().unwrap(), cx);
+    shown.click(RUN);
+    shown.put_list(ListPlace::Hidden, 1000.);
+    shown.press("down enter");
+    assert_eq!(shown.open_run().as_deref(), Some("run-1"));
+    assert!(shown.picked().is_some());
+
+    // With nothing open they lead to nothing, not to what was on screen before,
+    // and the page still has them.
+    shown.change(|workflows| testing::open_workflow_run(workflows, None, Timestamp::now()));
+    shown.press("down enter up enter");
+    assert_eq!(shown.open_run(), None);
+    let page = shown.page.clone();
+    let on_page = |window: &mut Window, cx: &mut App| page.read(cx).focus.is_focused(window);
+    assert!(shown.cx.update(on_page));
 }
 
 #[gpui_kit::test]
@@ -130,12 +198,15 @@ fn the_keys_go_from_the_page_through_the_runs_and_their_threads(cx: &mut TestApp
 #[gpui_kit::test]
 fn the_keys_stay_with_the_page_when_the_sidebar_goes(cx: &mut TestAppContext) {
     let mut shown = Shown::beside_sidebar(1000., loaded().unwrap(), cx);
-    shown.click(ENDED);
-    shown.toggle_sidebar(1000.);
+    for place in [ListPlace::Hidden, ListPlace::Page] {
+        shown.put_list(ListPlace::Sidebar, 1000.);
+        shown.click(ENDED);
+        shown.put_list(place, 1000.);
+        shown.press("escape");
+        assert_eq!(shown.asked(), ["close"], "{place:?}");
+    }
     shown.press("down enter");
     assert_eq!(shown.open_run().as_deref(), Some("run-1"));
-    shown.press("escape");
-    assert_eq!(shown.asked(), ["close"]);
 }
 
 #[gpui_kit::test]

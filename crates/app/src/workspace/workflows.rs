@@ -3,7 +3,8 @@
 //! started, the library of workflows it has to start and the schedules that
 //! start them. It opens from the button over the sidebar, the Go menu, the command
 //! palette, from the thread of a run's step, and from an alert about a run. Its
-//! list is in the sidebar while that shows ([`Workspace::lists_workflows`]).
+//! list is in the sidebar and hidden with it, or on the page
+//! ([`Workspace::workflow_list_place`]).
 
 use std::rc::Rc;
 
@@ -22,7 +23,9 @@ use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, names, server, step_of};
-use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, failure_note};
+use tern_scheduled_view::workflows::{
+    Host, ListPlace, Project, ServerChoice, WorkflowsPage, failure_note,
+};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_sidebar_view::footer::Shown;
 
@@ -102,10 +105,8 @@ impl Workspace {
             return;
         }
         self.leave_workflows();
-        match self.focus_before_workflows.take() {
-            Some(before) => before.focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
+        let before = self.focus_before_workflows.take();
+        self.give_focus_back(before, window, cx);
         cx.notify();
     }
 
@@ -598,9 +599,11 @@ impl Host for WorkspaceHost {
         });
     }
 
-    fn is_aside(&self, cx: &App) -> bool {
+    fn list_place(&self, cx: &App) -> ListPlace {
         let workspace = self.0.upgrade();
-        workspace.is_some_and(|workspace| workspace.read(cx).lists_workflows(cx))
+        workspace.map_or(ListPlace::Page, |workspace| {
+            workspace.read(cx).workflow_list_place(cx)
+        })
     }
 
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {

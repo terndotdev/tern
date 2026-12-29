@@ -40,10 +40,8 @@ impl Workspace {
             return;
         }
         self.usage_reset = None;
-        match self.focus_before_usage.take() {
-            Some(before) => before.focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
+        let before = self.focus_before_usage.take();
+        self.give_focus_back(before, window, cx);
         cx.notify();
     }
 

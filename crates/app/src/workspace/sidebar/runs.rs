@@ -8,19 +8,21 @@ use std::rc::Rc;
 
 use tern_scheduled::workflows::sidebar::{self as runs, Fold, Folds};
 use tern_scheduled::workflows::step_of;
-use tern_scheduled_view::workflows::{Project, WorkflowsPage};
+use tern_scheduled_view::workflows::{ListPlace, Project, WorkflowsPage};
 use tern_sidebar::groups;
 use tern_sidebar_view::card::{Badge, project_badge};
 use tern_sidebar_view::tabs;
 
 use super::*;
 
-/// What the sidebar keeps of the workflows, while the window is open.
+/// What the sidebar keeps while the window is open.
 #[derive(Default)]
 pub(in crate::workspace) struct Tabs {
     /// The page whose place the thread of a step has, which its list led to.
     behind: Option<Entity<WorkflowsPage>>,
     folds: Folds,
+    /// Set as a page that closes gives the focus back while the sidebar is hidden.
+    pub(super) given_back: bool,
 }
 
 impl Workspace {
@@ -61,14 +63,24 @@ impl Workspace {
         self.sidebar_tabs.behind.take()
     }
 
-    /// Whether the sidebar has the list of the Workflows page. Hidden, or on a
-    /// server that runs no workflows, it has not, and the page has it itself.
+    /// Whether the sidebar lists the workflows in the threads' place. It does also
+    /// while it is hidden: their list goes and comes back with it.
     pub(in crate::workspace) fn lists_workflows(&self, cx: &App) -> bool {
-        !self.sidebar_hidden && self.sidebar_tab(cx) == Tab::Workflows
+        self.sidebar_tab(cx) == Tab::Workflows
     }
 
-    /// Moves focus to the search of the workflows. While what is open covers
-    /// their list, the sidebar shows it.
+    /// Where the list of the Workflows page is. On a server that runs no workflows
+    /// the sidebar keeps the threads, and the page has its list itself.
+    pub(in crate::workspace) fn workflow_list_place(&self, cx: &App) -> ListPlace {
+        match (self.lists_workflows(cx), self.sidebar_hidden) {
+            (false, _) => ListPlace::Page,
+            (true, false) => ListPlace::Sidebar,
+            (true, true) => ListPlace::Hidden,
+        }
+    }
+
+    /// Moves focus to the search of the workflows, and brings the sidebar back
+    /// where it is hidden with their list.
     pub(in crate::workspace) fn focus_workflow_search(
         &mut self,
         window: &mut Window,
@@ -77,12 +89,11 @@ impl Workspace {
         let Some(page) = self.workflows_page().cloned() else {
             return;
         };
-        if !page.read(cx).has_list() {
-            // The sidebar lists them only on a server that runs some.
-            if !workflows::are_on(cx) {
-                return;
-            }
+        if self.lists_workflows(cx) {
             self.sidebar_hidden = false;
+        } else if !page.read(cx).has_list() {
+            // What is open has the list's place on the page.
+            return;
         }
         page.update(cx, |page, cx| page.focus_search(window, cx));
         cx.notify();

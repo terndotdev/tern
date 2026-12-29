@@ -14,7 +14,9 @@ impl<'a> Shown<'a> {
     pub(super) fn library(width: f32, cx: &'a mut TestAppContext) -> Self {
         let workflows = testing::workflow_library(Timestamp::now());
         let mut shown = Self::new(width, Some(workflows), cx);
-        shown.fake.update(shown.cx, |fake, _| fake.aside = true);
+        shown
+            .fake
+            .update(shown.cx, |fake, _| fake.list = ListPlace::Sidebar);
         // Tall, so that all of a workflow is in view.
         shown.resize(width, 1600.);
         shown.manage();

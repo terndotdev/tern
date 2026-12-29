@@ -128,10 +128,8 @@ impl Workspace {
             return;
         }
         self.reset_listing_panel();
-        match self.focus_before_listing.take() {
-            Some(before) => before.focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
+        let before = self.focus_before_listing.take();
+        self.give_focus_back(before, window, cx);
         cx.notify();
     }
 

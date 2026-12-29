@@ -4,7 +4,8 @@
 //! there is nothing to show is here too.
 //!
 //! It is in the app's sidebar in place of the threads, whether the page is open
-//! or a conversation that it led to, and on the page while the sidebar is hidden.
+//! or a conversation that it led to, and is hidden with the sidebar. It is on the
+//! page where the sidebar has no place for it.
 
 use std::collections::HashMap;
 use std::rc::Rc;

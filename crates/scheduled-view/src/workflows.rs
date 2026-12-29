@@ -14,9 +14,10 @@
 //! [`coordination`] draws the one that is open with its workers.
 //!
 //! What there is to open is in [`list`], which has the shape of the thread list.
-//! It is in the app's sidebar while that shows, and the page has what is open of
-//! it. Without the sidebar the two stand side by side here. Where there is no room
-//! for both, what is open takes the list's place until the user goes back.
+//! It is in the app's sidebar where that has a place for it, and the page has what
+//! is open of it, also while the sidebar is hidden. Else the two stand side by side
+//! here ([`ListPlace`]), and where there is no room for both, what is open takes the
+//! list's place until the user goes back.
 //!
 //! What is open is as large as the page and does not scroll: it is a flow under
 //! its heading. The rest of what there is to know, [`inspector`] has for the
@@ -55,7 +56,7 @@ use library::LibraryPane;
 use list::{Branch, Cover, LineId};
 use question::Decisions;
 pub use question::failure_note;
-use rows::{Move, Rows};
+use rows::{Move, Place, Rows};
 use said::Said;
 use schedules::SchedulesPane;
 use stops::Stops;
@@ -127,6 +128,18 @@ pub struct Project {
     pub ids: Vec<ProjectId>,
 }
 
+/// Where the page's list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPlace {
+    /// On the page, beside what is open: the app's sidebar has no place for it.
+    Page,
+    /// In the app's sidebar ([`WorkflowsPage::aside`]).
+    Sidebar,
+    /// Nowhere until the user shows the app's sidebar again, which it is hidden
+    /// with. What is open has the whole page.
+    Hidden,
+}
+
 /// What the page reads from the app and asks of it. The app draws the page
 /// again after each change. None of it runs while the page updates, so the
 /// app may reach the page.
@@ -149,9 +162,8 @@ pub trait Host {
     fn servers(&self, cx: &App) -> Vec<ServerChoice>;
     /// Makes a server the active one.
     fn show_server(&self, key: &str, window: &mut Window, cx: &mut App);
-    /// Whether the app's sidebar has the page's list ([`WorkflowsPage::aside`]).
-    /// The page has it itself while it has not.
-    fn is_aside(&self, cx: &App) -> bool;
+    /// Where the page's list is.
+    fn list_place(&self, cx: &App) -> ListPlace;
     /// What of the list the user folded, which outlasts the page.
     fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds>;
     /// Shows what is in `fold` of the list, or hides it.
@@ -609,9 +621,18 @@ impl WorkflowsPage {
     }
 
     /// Whether there is no room for the page's list beside what is open of it. It
-    /// needs none while that is in the app's sidebar.
+    /// needs none where that is the app's sidebar's, hidden or not.
     fn is_narrow(&self, cx: &App) -> bool {
-        is_narrow(self.bounds) && !self.app.is_aside(cx)
+        is_narrow(self.bounds) && self.app.list_place(cx) == ListPlace::Page
+    }
+
+    /// Whether the list is on screen, for the keys to go to.
+    fn shows_list(&self, workflows: &Workflows, cx: &App) -> bool {
+        match self.app.list_place(cx) {
+            ListPlace::Page => !(self.is_narrow(cx) && self.has_open(workflows, cx)),
+            ListPlace::Sidebar => true,
+            ListPlace::Hidden => false,
+        }
     }
 
     /// Up, down, Home and End move among the lines of the list, or among the
@@ -649,10 +670,10 @@ impl WorkflowsPage {
                 .library
                 .update(cx, |library, cx| library.key_down(key, window, cx));
         }
-        let covered = self.is_narrow(cx) && self.has_open(workflows, cx);
+        let shows_list = self.shows_list(workflows, cx);
         if !in_list && section == Section::Schedules {
             let held = self.schedules.read(cx).has_focus(window, cx);
-            if covered || held {
+            if !shows_list || held {
                 return self
                     .schedules
                     .update(cx, |schedules, cx| schedules.key_down(key, cx));
@@ -670,7 +691,7 @@ impl WorkflowsPage {
         let coordination = app.coordination(cx);
         let open = workflows.open_run();
         let graph = coordination.and_then(Coordination::open_graph);
-        let on_list = in_list || (!self.steps.has_focus(window) && !covered);
+        let on_list = in_list || (!self.steps.has_focus(window) && shows_list);
         let step = open.and_then(|open| open.step().map(str::to_owned));
         if let Some(to) = Move::of(key) {
             if on_list {
@@ -760,7 +781,7 @@ impl WorkflowsPage {
     }
 
     /// What the page shows in its `room`: what is open, with the list beside it
-    /// while the sidebar has not that.
+    /// where the sidebar has no place for that.
     fn render_body(
         &mut self,
         room: Bounds<Pixels>,
@@ -789,12 +810,20 @@ impl WorkflowsPage {
                 open.then(|| open_pane(self.schedules.clone(), back, cx))
             }
         };
-        let covered = narrow && open.is_some();
-        let has_list = !covered && !app.is_aside(cx);
-        self.lists = has_list || app.is_aside(cx);
+        if open.is_none() {
+            // None of what was open are left for the keys to go to.
+            self.steps.draw(Vec::new(), Place::Flow, None, window, cx);
+        }
+        let place = app.list_place(cx);
+        let has_list = place == ListPlace::Page && !(narrow && open.is_some());
+        self.lists = has_list || place == ListPlace::Sidebar;
         let list = has_list.then(|| self.render_list(workflows, window, cx));
-        // The list says why there is nothing to pick.
-        let pick = list::state(workflows, &app, cx).is_none().then(|| {
+        // The list says why there is nothing to pick, or why it is not up to date.
+        // While it is hidden the page does, with nothing open that says so itself.
+        let instead = place == ListPlace::Hidden && open.is_none();
+        let notice = instead.then(|| list::notice(workflows, &app, cx)).flatten();
+        let state = list::state(workflows, &app, cx);
+        let pick = state.is_none().then(|| {
             let graphs = app.coordination(cx);
             let text = match graphs.is_some_and(|graphs| graphs.graphs().next().is_some()) {
                 true => coordination::text::t(cx).pick,
@@ -802,9 +831,11 @@ impl WorkflowsPage {
             };
             (Lucide::Workflow, text)
         });
+        let open = open.or(state.filter(|_| instead));
         self.show_hidden(window, cx);
         v_flex()
             .size_full()
+            .children(notice)
             .child(side_by_side(list, open, pick, narrow, cx))
     }
 
@@ -826,7 +857,8 @@ impl WorkflowsPage {
             Standing::Unsupported | Standing::Disconnected
         );
         if open.detail().is_none() && nothing_to_come {
-            return list::state(workflows, &app, cx).filter(|_| app.is_aside(cx));
+            let in_sidebar = app.list_place(cx) == ListPlace::Sidebar;
+            return list::state(workflows, &app, cx).filter(|_| in_sidebar);
         }
         Some(self.render_run(narrow, cx))
     }
@@ -859,6 +891,7 @@ fn side_by_side(
     let hint = pick.filter(|_| open.is_none() && !narrow);
     let hint = hint.map(|(icon, pick)| {
         look::empty_state(icon, pick, None, cx)
+            .debug_selector(|| "workflows-pick".into())
             .flex_1()
             .into_any_element()
     });
@@ -1004,8 +1037,9 @@ impl Render for WorkflowsPage {
         self.stops.start_frame();
         let scroll = self.inspector.scroll();
         self.stops.follow_focus(scroll, scroll.bounds(), window, cx);
-        if self.aside.contains_focused(window, cx) && !app.is_aside(cx) {
-            // The list went from the sidebar with the focus in it.
+        let in_sidebar = app.list_place(cx) == ListPlace::Sidebar;
+        if self.aside.contains_focused(window, cx) && !in_sidebar {
+            // The list went from the sidebar, or with it, with the focus in it.
             self.focus.focus(window, cx);
         }
         if let Some(workflows) = app.workflows(cx) {
