@@ -7,18 +7,21 @@
 //! `tern_server_threads_model`'s `turns::start`.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value, json};
 
 use super::batch::Batch;
+use super::broken;
 use super::ids;
 use super::run::{self, Run};
 use super::schemas;
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::{self, iso};
+use crate::unwind::{Panicked, blocking, caught, caught_blocking};
 use tern_server_provider::failure::{
     ProviderFailureInput, make_provider_failure, terminal_failure,
 };
@@ -82,21 +85,27 @@ fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> &'a str {
     payload.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// The run's records, when it is still starting.
-fn read(
+/// What a run still starting is settled from, which is less than its start reads: a run whose
+/// start could not be read must still settle.
+struct Records {
+    run: Map<String, Value>,
+    attempt: Map<String, Value>,
+    root_node: Map<String, Value>,
+    /// The stored provider thread, decoded with its defaults.
+    provider_thread: Map<String, Value>,
+}
+
+fn records(
     transaction: &Transaction<'_>,
     thread_id: &str,
     run_id: &str,
-) -> rusqlite::Result<Option<Context>> {
+) -> rusqlite::Result<Option<Records>> {
     let Some(run) = payload(transaction, "runs", "run_id", run_id)? else {
         return Ok(None);
     };
     if !startable(&run, thread_id) {
         return Ok(None);
     }
-    let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
-        return Ok(None);
-    };
     let Some(attempt) = payload(
         transaction,
         "run_attempts",
@@ -110,17 +119,42 @@ fn read(
     else {
         return Ok(None);
     };
-    let provider_thread_id = text(&run, "providerThreadId").to_owned();
     let Some(provider_thread) = payload(
         transaction,
         "provider_threads",
         "provider_thread_id",
-        &provider_thread_id,
+        text(&run, "providerThreadId"),
     )?
     else {
         return Ok(None);
     };
     let provider_thread = schemas::provider_thread(&provider_thread).unwrap_or(provider_thread);
+    Ok(Some(Records {
+        run,
+        attempt,
+        root_node,
+        provider_thread,
+    }))
+}
+
+/// The run's records, when it is still starting.
+fn read(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Option<Context>> {
+    let Some(Records {
+        run,
+        attempt,
+        root_node,
+        provider_thread,
+    }) = records(transaction, thread_id, run_id)?
+    else {
+        return Ok(None);
+    };
+    let Some(Ok(thread)) = thread::read(transaction, thread_id)? else {
+        return Ok(None);
+    };
     let scope_id = text(&root_node, "checkpointScopeId").to_owned();
     let Some(scope) = payload(transaction, "checkpoint_scopes", "scope_id", &scope_id)? else {
         return Ok(None);
@@ -139,7 +173,7 @@ fn read(
             "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM orchestration_v2_projection_provider_turns \
              WHERE provider_thread_id = ?1",
         )?
-        .query_row([&provider_thread_id], |row| row.get(0))?;
+        .query_row([text(&run, "providerThreadId")], |row| row.get(0))?;
     let restart_note = restart_note_for_turn(transaction, thread_id, &run)?;
     let manual = manual_resume(&run, &attempt);
     let provider_message = match manual {
@@ -266,44 +300,52 @@ impl Turns {
     }
 
     /// The `provider-turn.start` effect. `Err` says why the turn did not start; the run is then
-    /// settled as failed.
+    /// settled as failed. A panic is a failure to start too.
     pub async fn start(self: &Arc<Self>, thread_id: &str, run_id: &str) -> Result<(), String> {
         let db = self.db.clone();
         let (thread, run) = (thread_id.to_owned(), run_id.to_owned());
-        let context = tokio::task::spawn_blocking(move || {
+        let context = caught(blocking(move || {
             db.read(|transaction| read(transaction, &thread, &run))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
-        let Some(context) = context else {
-            return Ok(());
+                .map_err(|error: rusqlite::Error| error.to_string())
+        }));
+        let context = match context.await {
+            Ok(Ok(Ok(Some(context)))) => context,
+            Ok(Ok(Ok(None))) => return Ok(()),
+            Ok(Ok(Err(error)) | Err(error)) => {
+                return self.not_started(thread_id, run_id, error.into()).await;
+            }
+            Err(Panicked) => {
+                return self
+                    .not_started(thread_id, run_id, broken::not_started())
+                    .await;
+            }
         };
-        match self.start_run(context).await {
-            Ok(true) => Ok(()),
-            Ok(false) => {
+        let instance_id = text(&context.run, "providerInstanceId");
+        let session_id = session_id(&context.provider_thread, instance_id, thread_id);
+        let ingested = AtomicBool::new(false);
+        let started = self
+            .on_session(
+                &session_id,
+                broken::STARTING,
+                self.start_run(context, &ingested),
+            )
+            .await;
+        match started {
+            // The run's stream ends with the session let go of, and settles the run.
+            Err(message) if ingested.load(Ordering::SeqCst) => Err(message),
+            Err(_) => {
+                self.not_started(thread_id, run_id, broken::not_started())
+                    .await
+            }
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => {
                 self.idle_without_turn(thread_id).await;
                 Ok(())
             }
-            Err(Failure::BeforeRunning(not_started)) => {
-                self.idle_without_turn(thread_id).await;
-                let message = not_started.message.clone();
-                self.settle_start_failure(thread_id, run_id, not_started)
-                    .await;
-                self.retry_continuation_start(thread_id, run_id);
-                let options = super::queue::Options {
-                    failed_run_id: Some(run_id.to_owned()),
-                    ended_run_id: Some(run_id.to_owned()),
-                    ..Default::default()
-                };
-                let (turns, thread) = (self.clone(), thread_id.to_owned());
-                let _ = tokio::task::spawn_blocking(move || turns.start_queued(&thread, &options))
-                    .await;
-                Err(message)
+            Ok(Err(Failure::BeforeRunning(not_started))) => {
+                self.not_started(thread_id, run_id, not_started).await
             }
-            // The run's stream settles it and lets the session go idle.
-            Err(Failure::Running(message)) => Err(message),
-            Err(Failure::Settled { failed }) => {
+            Ok(Err(Failure::Settled { failed })) => {
                 self.idle_without_turn(thread_id).await;
                 let options = super::queue::Options {
                     failed_run_id: failed.then(|| run_id.to_owned()),
@@ -318,7 +360,31 @@ impl Turns {
         }
     }
 
-    /// A session that was kept for a turn that did not start goes idle again.
+    /// Settles a run whose turn did not start as failed, then starts the thread's next queued one.
+    /// Always `Err`, with why it did not.
+    pub(super) async fn not_started(
+        self: &Arc<Self>,
+        thread_id: &str,
+        run_id: &str,
+        not_started: NotStarted,
+    ) -> Result<(), String> {
+        self.idle_without_turn(thread_id).await;
+        let message = not_started.message.clone();
+        self.settle_start_failure(thread_id, run_id, not_started)
+            .await;
+        self.retry_continuation_start(thread_id, run_id);
+        let options = super::queue::Options {
+            failed_run_id: Some(run_id.to_owned()),
+            ended_run_id: Some(run_id.to_owned()),
+            ..Default::default()
+        };
+        let (turns, thread) = (self.clone(), thread_id.to_owned());
+        let _ = tokio::task::spawn_blocking(move || turns.start_queued(&thread, &options)).await;
+        Err(message)
+    }
+
+    /// A session that was kept for a turn that did not start goes idle again. One an earlier
+    /// turn still runs on stays busy until that turn has been read to its end.
     async fn idle_without_turn(self: &Arc<Self>, thread_id: &str) {
         let kept: Vec<_> = self
             .sessions
@@ -327,7 +393,8 @@ impl Turns {
             .values()
             .filter(|session| {
                 session.thread_id == thread_id
-                    && session.busy.load(std::sync::atomic::Ordering::SeqCst)
+                    && session.busy.load(Ordering::SeqCst)
+                    && session.consumers.load(Ordering::SeqCst) == 0
             })
             .cloned()
             .collect();
@@ -336,8 +403,13 @@ impl Turns {
         }
     }
 
-    /// Starts the run's turn; whether its events are ingested, which settles it.
-    async fn start_run(self: &Arc<Self>, context: Context) -> Result<bool, Failure> {
+    /// Starts the run's turn; whether its events are ingested, which settles it. `ingested` says
+    /// so as soon as they are, for a start that panics after.
+    async fn start_run(
+        self: &Arc<Self>,
+        context: Context,
+        ingested: &AtomicBool,
+    ) -> Result<bool, Failure> {
         if !self.adapters_attached() {
             return Err(Failure::from(super::NOT_ATTACHED.to_owned()));
         }
@@ -691,6 +763,9 @@ impl Turns {
             (thread_id.clone(), run_id.clone(), attempt_id.clone());
         let provider_thread_for_turns = provider_thread_id.clone();
         let native_for_turns = native_thread_id.clone();
+        // From this write until its events are ingested nothing settles the run, so what could
+        // panic is done before it.
+        let streaming = self.streaming_mode(text(&context.thread, "projectId"));
         // Effects run on a blocking thread, so the writes here block it.
         let written = db
             .write(|transaction| {
@@ -730,7 +805,6 @@ impl Turns {
         };
 
         // Ingest the session's events, then start the turn.
-        let project_id = text(&context.thread, "projectId").to_owned();
         let run = Run {
             thread_id: thread_id.clone(),
             run: running_run,
@@ -745,12 +819,20 @@ impl Turns {
             related_threads,
             related_provider_threads,
         };
-        run::execute(
-            self.clone(),
-            session.clone(),
-            run,
-            self.streaming_mode(&project_id),
-        );
+        run::execute(self.clone(), session.clone(), run, streaming);
+        ingested.store(true, Ordering::SeqCst);
+        // The run is running: a turn that fails now ends through its stream, the failure written
+        // when the run settles. The effect that started it succeeded.
+        let fail = |failure: Value, abandoned: bool| {
+            session.hub.publish(&failed_start_terminal(
+                &session.driver,
+                &provider_thread_id,
+                &ids::failed_provider_turn(&session.driver, &context.attempt),
+                context.provider_turn_ordinal,
+                failure,
+                abandoned,
+            ));
+        };
 
         // The turn starts once the baseline is captured.
         let _ = baseline.await;
@@ -765,12 +847,19 @@ impl Turns {
         let budget_text = budget_text(&user_text, restart_note);
         let mut delivered_context = String::new();
         let mut delivered = Vec::new();
-        let (mut handoffs, delivered_items) = self
-            .db
-            .read(|transaction| {
-                super::handoff::pending(transaction, &thread_id, &context.run, &running_thread)
-            })
-            .map_err(|error| Failure::Running(error.to_string()))?;
+        let pending = self.db.read(|transaction| {
+            super::handoff::pending(transaction, &thread_id, &context.run, &running_thread)
+        });
+        let (mut handoffs, delivered_items) = match pending {
+            Ok(pending) => pending,
+            Err(error) => {
+                fail(
+                    failure(&error.to_string()),
+                    abandons_conversation(None, recovery.is_some()),
+                );
+                return Ok(true);
+            }
+        };
         let mut attachments = attachments;
         // Missed images ride on the prompt, which a native resume does not send.
         let mut carried_missed = false;
@@ -886,17 +975,7 @@ impl Turns {
             Err(unsupported) => Err((failure(unsupported), false)),
         };
         if let Err((failure, abandoned)) = started {
-            // The run is running: end it through its stream, as a turn that failed, the failure
-            // written when the run settles. The effect that started it succeeded.
-            let terminal = failed_start_terminal(
-                &session.driver,
-                &provider_thread_id,
-                &ids::failed_provider_turn(&session.driver, &context.attempt),
-                context.provider_turn_ordinal,
-                failure,
-                abandoned,
-            );
-            session.hub.publish(&terminal);
+            fail(failure, abandoned);
             return Ok(true);
         }
         // After the provider accepted the turn, the handed over conversation is delivered, and
@@ -1012,10 +1091,7 @@ impl Turns {
             self.mcp.touch(&thread_id);
             return Ok((session.clone(), false));
         }
-        let session_id = held_id.map_or_else(
-            || ids::provider_session(instance_id, &thread_id),
-            str::to_owned,
-        );
+        let session_id = session_id(provider_thread, instance_id, &thread_id);
         let adapter = self
             .adapter(instance_id)
             .ok_or_else(|| NotStarted::from(super::NOT_ATTACHED.to_owned()))?;
@@ -1078,15 +1154,18 @@ impl Turns {
                 "tools": tools,
             });
         }
-        let opened = adapter.open_session(instance_id, input).await;
-        let runtime = match opened {
-            Ok(opened) => opened,
-            Err(error) => {
+        let opened = caught(async { adapter.open_session(instance_id, input).await });
+        let runtime = match opened.await {
+            Ok(Ok(opened)) => opened,
+            failed => {
                 self.unroute(&session_id);
                 if let Some(credential) = &credential {
                     self.mcp.release(&thread_id, credential);
                 }
-                return Err(NotStarted::of("open a provider session", &error));
+                return Err(match failed {
+                    Ok(Err(error)) => NotStarted::of("open a provider session", &error),
+                    _ => broken::not_started(),
+                });
             }
         };
         let provider_session = runtime.opened().provider_session.clone();
@@ -1100,6 +1179,7 @@ impl Turns {
             ends_work_with_process: runtime.opened().background_tasks_end_with_process,
             _agent_guard: self.track_agent(),
             runtime,
+            broken: Default::default(),
             loaded: Default::default(),
             hub,
             consumers: Default::default(),
@@ -1124,14 +1204,21 @@ impl Turns {
             event_command_id: None,
             provider_session_id: Some(&session_id),
         }];
-        self.db
-            .write(|transaction| {
-                let mut batch = Batch::default();
-                write_events(transaction, &mut batch, &mut attached, &writer)?;
-                batch.finish(transaction)
-            })
-            .map_err(|error: rusqlite::Error| error.to_string())?;
-        self.mark_busy(&session)?;
+        let kept = caught_blocking(|| -> Result<(), NotStarted> {
+            self.db
+                .write(|transaction| {
+                    let mut batch = Batch::default();
+                    write_events(transaction, &mut batch, &mut attached, &writer)?;
+                    batch.finish(transaction)
+                })
+                .map_err(|error: rusqlite::Error| error.to_string())?;
+            Ok(self.mark_busy(&session)?)
+        });
+        if let Err(not_started) = kept.unwrap_or_else(|_| Err(broken::not_started())) {
+            // Nothing else holds the session yet, so its agent would run on unseen.
+            self.close(&session).await;
+            return Err(not_started);
+        }
         sessions.insert(session_id, session.clone());
         Ok((session, true))
     }
@@ -1176,7 +1263,7 @@ impl Turns {
         let (thread_id, run_id) = (thread_id.to_owned(), run_id.to_owned());
         let settled = tokio::task::spawn_blocking(move || {
             db.write(|transaction| {
-                let Some(context) = read(transaction, &thread_id, &run_id)? else {
+                let Some(records) = records(transaction, &thread_id, &run_id)? else {
                     return Ok::<_, rusqlite::Error>(());
                 };
                 let now = iso(Timestamp::now().as_millisecond());
@@ -1192,10 +1279,10 @@ impl Turns {
                         item_id: &item_id,
                         thread_id: &thread_id,
                         run_id: &run_id,
-                        run: &context.run,
-                        attempt: &context.attempt,
-                        root_node: &context.root_node,
-                        provider_thread: &context.provider_thread,
+                        run: &records.run,
+                        attempt: &records.attempt,
+                        root_node: &records.root_node,
+                        provider_thread: &records.provider_thread,
                         ordinal,
                         now: &now,
                     },
@@ -1222,6 +1309,19 @@ impl Turns {
             tracing::warn!("a run that could not start was not settled");
         }
     }
+}
+
+/// The provider session a run opens or finds: the one its provider thread names, or the thread's
+/// on the instance.
+pub(super) fn session_id(
+    provider_thread: &Map<String, Value>,
+    instance_id: &str,
+    thread_id: &str,
+) -> String {
+    provider_thread["providerSessionId"].as_str().map_or_else(
+        || ids::provider_session(instance_id, thread_id),
+        str::to_owned,
+    )
 }
 
 /// `makeProviderFailure` for a turn that did not start, from a failure the adapter did not
@@ -1405,11 +1505,9 @@ impl Turns {
     }
 }
 
-/// How a start failed: before the running transition, which settles the run here, or after,
-/// which its stream settles.
+/// How a start failed before the running transition. After it, the run's stream settles it.
 pub(super) enum Failure {
     BeforeRunning(NotStarted),
-    Running(String),
     /// Settled before it started, by the server: with whether it failed.
     Settled {
         failed: bool,
@@ -2752,5 +2850,43 @@ mod tests {
         assert_eq!(pt["status"], "idle");
         assert_eq!(pt["nativeThreadRef"]["nativeId"], "old-native");
         assert_eq!(stored_run_status(&harness.db), "failed");
+    }
+
+    /// The run stayed `running`, or failed as the provider's would and held its queue, while the
+    /// agent went on with a turn nobody read.
+    #[tokio::test]
+    async fn a_panic_over_what_the_agent_reports_ends_the_turn_and_its_session() {
+        let message = json!({
+            "id": "answer", "threadId": "t-1", "runId": "run-2", "nodeId": "node-2",
+            "role": "assistant", "text": "Working", "attachments": [], "streaming": false,
+            "createdBy": "agent", "creationSource": "provider", "createdAt": AT, "updatedAt": AT,
+        });
+        let turn = json!({
+            "type": "provider_turn.updated", "driver": "codex", "threadId": "t-1",
+            "providerTurn": {
+                "id": "turn-2", "providerThreadId": "pt-1", "runAttemptId": "att-2",
+                "nodeId": "node-2", "ordinal": 1, "status": "running",
+            },
+        });
+        // A snapshot goes through the batcher, any other event is written alone.
+        for event in [
+            json!({ "type": "message.updated", "driver": "codex", "message": message }),
+            turn.clone(),
+        ] {
+            let harness = setup_on("codex", "idle", Faults::default());
+            harness.turns.start("t-1", "run-2").await.unwrap();
+            assert!(harness.turns.live_session("s-1").await.is_some());
+
+            let mut panicking = event;
+            panicking["panics"] = json!(true);
+            harness.route(panicking).await;
+            // The run learns how its snapshots were stored at the next other event.
+            harness.route(turn.clone()).await;
+
+            let failure = harness.failed("run-2").await;
+            assert_eq!(failure["message"], broken::REPORTING);
+            assert_eq!(failure, broken::failure(broken::REPORTING));
+            assert!(harness.turns.live_session("s-1").await.is_none());
+        }
     }
 }

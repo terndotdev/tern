@@ -44,10 +44,12 @@ use tern_server_threads_model::turns::rollback::{
 
 use super::Turns;
 use super::batch::Batch;
-use super::start::write_events;
+use super::broken;
+use super::start::{session_id, write_events};
 use super::write::Writer;
 use crate::threads::decide::{Plan, Refusal, load, not_applied};
 use crate::threads::thread::{Thread, iso};
+use crate::unwind::{Panicked, blocking, caught};
 
 pub use tern_server_threads_model::turns::rollback::{Failed, ROLLBACK_FAILED_MESSAGE};
 
@@ -730,7 +732,7 @@ fn read(
 
 impl Turns {
     /// The `provider-thread.rollback` effect (`CheckpointRollbackService.execute`). `Err` says
-    /// why the rollback did not happen.
+    /// why the rollback did not happen, or that one that panicked may have happened in part.
     pub async fn rollback(
         self: &Arc<Self>,
         thread_id: &str,
@@ -739,15 +741,34 @@ impl Turns {
     ) -> Result<(), Failed> {
         let db = self.db.clone();
         let (thread, input) = (thread_id.to_owned(), request.clone());
-        let context = tokio::task::spawn_blocking(move || {
+        let panicked = |_: Panicked| Failed::panicked(broken::ROLLING_BACK);
+        let context = caught(blocking(move || {
             db.read(|transaction| read(transaction, &thread, &input))
-        })
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())??;
-        let Some(mut context) = context else {
+        }));
+        let context = context
+            .await
+            .map_err(panicked)??
+            .map_err(|error| error.to_string())??;
+        let Some(context) = context else {
             return Ok(());
         };
+        let session = session_id(&context.provider_thread, &context.instance_id, thread_id);
+        self.on_session(
+            &session,
+            broken::ROLLING_BACK,
+            self.roll_back(thread_id, context, request_id),
+        )
+        .await
+        .unwrap_or_else(|why| Err(Failed::panicked(&why)))
+    }
+
+    /// Rolls the thread back to the checkpoint, as `context` was read and checked.
+    async fn roll_back(
+        self: &Arc<Self>,
+        thread_id: &str,
+        mut context: Context,
+        request_id: &str,
+    ) -> Result<(), Failed> {
         let thread_ref =
             crate::vcs::checkpoints::folders::ThreadRef::from_value(&context.stores["thread"]);
         let thread_stores =
@@ -758,11 +779,9 @@ impl Turns {
             let scope = context.scope.clone();
             let thread = thread_ref.clone();
             let stores = thread_stores.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                checkpoints.repository_scopes(&scope, thread.as_ref(), &stores)
-            })
-            .await
-            .map_err(|error| error.to_string())?;
+            let read =
+                blocking(move || checkpoints.repository_scopes(&scope, thread.as_ref(), &stores))
+                    .await?;
             // Unknown repositories are not "none": the rewind would leave their changes unmentioned.
             let Some(read) = read else {
                 return Err(String::from("The thread's repositories could not be read.").into());
@@ -887,7 +906,7 @@ impl Turns {
         );
         let db = self.db.clone();
         let (thread_id, request_id) = (thread_id.to_owned(), request_id.to_owned());
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             db.write(|transaction| {
                 // First, so a client that sees the runs rolled back already knows what was left.
                 if !unrestorable.is_empty()
@@ -903,8 +922,7 @@ impl Turns {
                 batch.finish(transaction)
             })
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map_err(|error: rusqlite::Error| error.to_string().into())
     }
 }

@@ -6,6 +6,7 @@
 //! turn, the request and the message is `tern-server-threads-model`'s `turns::control`.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
@@ -15,8 +16,10 @@ use tern_server_threads_model::turns::control::{
     answerable, interrupt_input, steer_failure, steer_input, steer_message, steerable,
 };
 
+use super::broken;
 use super::stale::attempt_under_way;
 use super::{Session, Turns, queue, schemas};
+use crate::unwind::{blocking, caught};
 use tern_server_provider::Operation;
 use tern_server_provider::error::STEER_DECLINED;
 
@@ -28,10 +31,28 @@ pub use model::SteerFailed;
 impl Turns {
     /// The `provider-turn.steer` effect: hands the steer's message to the running turn
     /// (`steerTurn`). A steer for a session no adapter holds any more is dropped, as upstream's.
+    /// One that panics ends the turn, which shows why, unless the turn had completed first.
     pub async fn steer(&self, thread_id: &str, request: &Value) -> Result<(), SteerFailed> {
         let reference = Reference::of(request);
+        if let Ok(handed) = caught(self.hand_steer(thread_id, request, &reference)).await {
+            return handed;
+        }
+        // Read before the session goes, which ends the turn.
+        let now = caught(self.control_target(thread_id, &reference)).await;
+        let now = now.ok().and_then(Result::ok).flatten();
+        self.end_broken_session(&reference.session_id, broken::STEERING)
+            .await;
+        Err(steer_failure(now.as_ref(), broken::STEERING.to_owned()))
+    }
+
+    async fn hand_steer(
+        &self,
+        thread_id: &str,
+        request: &Value,
+        reference: &Reference,
+    ) -> Result<(), SteerFailed> {
         let target = self
-            .control_target(thread_id, &reference)
+            .control_target(thread_id, reference)
             .await
             .map_err(SteerFailed::Other)?;
         let target = steerable(target, &reference.session_id)?;
@@ -43,11 +64,11 @@ impl Turns {
             thread_id.to_owned(),
             request["messageId"].as_str().unwrap_or_default().to_owned(),
         );
-        let message = tokio::task::spawn_blocking(move || {
+        let message = blocking(move || {
             db.read(|transaction| crate::threads::control::message(transaction, &thread, &id))
         })
         .await
-        .map_err(|error| SteerFailed::Other(error.to_string()))?
+        .map_err(SteerFailed::Other)?
         .map_err(|error| SteerFailed::Other(error.to_string()))?;
         let message = steer_message(message)?;
         let input = steer_input(
@@ -65,7 +86,7 @@ impl Turns {
             return Err(SteerFailed::Declined);
         }
         let now = self
-            .control_target(thread_id, &reference)
+            .control_target(thread_id, reference)
             .await
             .ok()
             .flatten();
@@ -82,7 +103,7 @@ impl Turns {
             .collect()
     }
 
-    pub(crate) async fn live_session(&self, id: &str) -> Option<std::sync::Arc<Session>> {
+    pub(crate) async fn live_session(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions
             .lock()
             .await
@@ -137,16 +158,27 @@ impl Turns {
     }
 
     /// The `runtime-request.respond` effect: the answer the command recorded, to the session
-    /// whose turn asked.
+    /// whose turn asked. One that panics ends the turn, which would wait for the answer forever.
     pub async fn respond(&self, thread_id: &str, request: &Value) -> Result<(), String> {
+        let session_id = request["providerSessionId"].as_str().unwrap_or_default();
+        self.on_session(
+            session_id,
+            broken::ANSWERING,
+            self.hand_answer(thread_id, request, session_id),
+        )
+        .await?
+    }
+
+    async fn hand_answer(
+        &self,
+        thread_id: &str,
+        request: &Value,
+        session_id: &str,
+    ) -> Result<(), String> {
         let request_id = request["requestId"].as_str().unwrap_or_default().to_owned();
-        let session_id = request["providerSessionId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
         let db = self.db.clone();
         let (thread, id) = (thread_id.to_owned(), request_id.clone());
-        let stored = tokio::task::spawn_blocking(move || {
+        let stored = blocking(move || {
             db.read(|transaction| {
                 transaction
                     .prepare_cached(
@@ -165,11 +197,10 @@ impl Turns {
                     .optional()
             })
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map_err(|error| error.to_string())?;
-        answerable(stored.as_ref(), &session_id, &request_id, thread_id)?;
-        let Some(session) = self.live_session(&session_id).await else {
+        answerable(stored.as_ref(), session_id, &request_id, thread_id)?;
+        let Some(session) = self.live_session(session_id).await else {
             return Err(format!("Provider session {session_id} is not active."));
         };
         session
@@ -183,17 +214,64 @@ impl Turns {
             .map_err(|error| error.to_string())
     }
 
-    /// The `provider-turn.interrupt` effect, and the interrupt of `provider-turn.restart`
-    /// (`interruptAndAwaitTerminal`), which asks for no runtime restart.
-    pub async fn interrupt(
+    /// The `provider-turn.interrupt` effect. One that panics ends the turn by closing its
+    /// session, since the provider may not have been asked to stop it.
+    pub async fn interrupt(&self, thread_id: &str, request: &Value) -> Result<(), String> {
+        let reference = Reference::of(request);
+        self.on_session(
+            &reference.session_id,
+            broken::STOPPING,
+            self.stop_turn(thread_id, request, &reference, true),
+        )
+        .await?
+    }
+
+    /// The `provider-turn.restart` effect, a steer's restart: stops the running turn, waits for
+    /// it to settle and starts the run's new attempt. The run is `starting` since the steer was
+    /// sent, so one whose turn was not stopped settles as a run that did not start.
+    pub async fn restart(
+        self: &Arc<Self>,
+        thread_id: &str,
+        run_id: &str,
+        request: &Value,
+    ) -> Result<(), String> {
+        let reference = Reference::of(request);
+        let stopped = self
+            .on_session(
+                &reference.session_id,
+                broken::STARTING,
+                self.stop_turn(thread_id, request, &reference, false),
+            )
+            .await;
+        let not_stopped = match stopped {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => {
+                // The turn may go on, and no run reads it any more.
+                self.release_session(&reference.session_id).await;
+                Some(error.into())
+            }
+            Err(_) => Some(broken::not_started()),
+        };
+        if let Some(not_stopped) = not_stopped {
+            return self.not_started(thread_id, run_id, not_stopped).await;
+        }
+        // The interrupted turn's run lets its session go idle once it has settled; the new
+        // attempt starts after that.
+        self.await_turn_end(thread_id).await;
+        self.start(thread_id, run_id).await
+    }
+
+    /// Stops the turn and waits for its terminal to be ingested (`interruptAndAwaitTerminal`).
+    /// A restart asks for no runtime restart.
+    async fn stop_turn(
         &self,
         thread_id: &str,
         request: &Value,
+        reference: &Reference,
         restart_runtime: bool,
     ) -> Result<(), String> {
-        let reference = Reference::of(request);
         let Some(target) = self
-            .control_target(thread_id, &reference)
+            .control_target(thread_id, reference)
             .await?
             .filter(|target| target.held_by(&reference.session_id))
         else {
@@ -209,11 +287,10 @@ impl Turns {
                     .unwrap_or_default()
                     .to_owned(),
             );
-            let active = tokio::task::spawn_blocking(move || {
+            let active = blocking(move || {
                 db.read(|transaction| attempt_under_way(transaction, &run, &attempt))
             })
-            .await
-            .map_err(|error| error.to_string())?
+            .await?
             .map_err(|error: rusqlite::Error| error.to_string())?;
             if !active {
                 return Ok(());
@@ -245,7 +322,7 @@ impl Turns {
             // Let the terminal be ingested before Stop's follow-up looks at the run.
             let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
             while tokio::time::Instant::now() < deadline {
-                match self.control_target(thread_id, &reference).await? {
+                match self.control_target(thread_id, reference).await? {
                     Some(target) if !target.settled() => {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
@@ -287,7 +364,7 @@ impl Turns {
             reference.provider_thread_id.clone(),
             reference.provider_turn_id.clone(),
         );
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             db.read(|transaction| {
                 let provider_thread: Option<String> = transaction
                     .prepare_cached(
@@ -323,8 +400,7 @@ impl Turns {
                 })
             })
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map_err(|error| error.to_string())
     }
 }

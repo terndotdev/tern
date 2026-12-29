@@ -47,6 +47,14 @@ impl Failed {
             message: message.unwrap_or_else(|| ROLLBACK_FAILED_MESSAGE.to_owned()),
         }
     }
+
+    /// A rollback the server itself broke off, which `why` tells the user.
+    pub fn panicked(why: &str) -> Self {
+        Self {
+            cause: why.to_owned(),
+            message: why.to_owned(),
+        }
+    }
 }
 
 impl From<String> for Failed {

@@ -38,6 +38,7 @@ use tern_server_threads_model::turns::run::{
 };
 
 use super::batch::{Batch, Outcome, Priority};
+use super::broken;
 use super::children::{self, Children, Routing};
 use super::ids;
 use super::ingest;
@@ -47,6 +48,7 @@ use super::stream::{Filter, Mode};
 use super::write::{self, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
+use crate::unwind::{Panicked, caught, unfinished};
 
 pub(super) use tern_server_threads_model::turns::run::Run;
 
@@ -206,7 +208,7 @@ async fn consume(
         delegated: run.delegated,
     }));
     let mut pending: VecDeque<oneshot::Receiver<Outcome>> = VecDeque::new();
-    let ingestion: Result<(), String> = async {
+    let ingestion: Result<Result<(), String>, Panicked> = caught(async {
         loop {
             let flush_at = {
                 let state = lock(&state).map_err(|error| error.to_string())?;
@@ -333,10 +335,18 @@ async fn consume(
             }
         }
         Ok(())
-    }
+    })
     .await;
     drop(stream);
     drop(events);
+    // A panic over an event leaves the state poisoned. The agent goes on with a turn nobody reads
+    // any more, so its session is let go of, unless the turn had ended before.
+    if (ingestion.is_err() || state.is_poisoned()) && under_way(&turns, &run).await {
+        turns
+            .end_broken_session(&session.id, broken::REPORTING)
+            .await;
+    }
+    let unprocessed = !matches!(ingestion, Ok(Ok(())));
     let lost = session.lost.load(std::sync::atomic::Ordering::SeqCst);
     let (state, ended, finalized, broken, poisoned) = match lock(&state) {
         Ok(mut held) => {
@@ -374,11 +384,18 @@ async fn consume(
             tracing::warn!(run = run.id(), %error, "work lost with the provider was not ended");
         }
     }
-    if ended || ingestion.is_err() {
+    if ended || unprocessed {
         // A lost session or a failed write: the run would never settle.
-        let message = ended_early_message(ingestion.is_err() || poisoned);
+        // Or the server let go of the session, and said why.
+        let broken = session.broken.get();
+        let message = broken
+            .copied()
+            .unwrap_or_else(|| ended_early_message(unprocessed || poisoned));
         tracing::warn!(run = run.id(), message, "a run's ingestion ended early");
-        let terminal = ended_early(&run, message);
+        let mut terminal = ended_early(&run, message);
+        if let Some(why) = broken {
+            terminal["failure"] = broken::failure(why);
+        }
         let written = control(
             &turns,
             &run,
@@ -463,6 +480,23 @@ async fn sleep_until(at: Option<i64>) {
     }
 }
 
+/// Whether the run is still running, as stored.
+async fn under_way(turns: &Arc<Turns>, run: &Arc<Run>) -> bool {
+    let (db, run) = (turns.db.clone(), run.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        db.read(|transaction| {
+            run_current(
+                transaction,
+                &run.thread_id,
+                run.id(),
+                run.attempt_id(),
+                "running",
+            )
+        })
+    });
+    matches!(read.await, Ok(Ok(true)))
+}
+
 /// Waits for up to `count` queued snapshots, in order.
 async fn settle(
     pending: &mut VecDeque<oneshot::Receiver<Outcome>>,
@@ -503,7 +537,7 @@ async fn control(
         })
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(unfinished)?
     .map_err(|error| error.to_string())
 }
 
@@ -525,6 +559,8 @@ fn process(
     state: &mut State,
     event: &Value,
 ) -> rusqlite::Result<()> {
+    #[cfg(test)]
+    assert!(event["panics"] != true, "synthetic panic");
     let event = decide::with_status(event);
     // Once its turn ended, `ingest_delivered` checks that the run still has the thread.
     let event = if state.root_terminal_seen {

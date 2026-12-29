@@ -215,6 +215,15 @@ pub fn reads_failure(latest: Option<&Record>, failed: Option<&str>) -> bool {
     matches!((latest, failed), (Some(latest), Some(failed)) if text(latest, "id") == Some(failed))
 }
 
+/// The `code` of the failure of a run the server broke off itself, by a panic of its own.
+pub const SERVER_FAILED: &str = "server_internal_error";
+
+/// The class of a root failure that may hold the queue. One of the server's own says nothing of
+/// the provider, so the messages behind it go out.
+pub fn holding_class(failure: &Record) -> Option<&str> {
+    text(failure, "class").filter(|_| text(failure, "code") != Some(SERVER_FAILED))
+}
+
 /// Whether a failure holds the queue: a provider that failed other than on the request's shape
 /// would fail every waiting message on the same instance too.
 pub fn holds(failure_class: Option<&str>, latest: Option<&Record>, instance: &str) -> bool {

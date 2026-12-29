@@ -1,7 +1,7 @@
 //! `startNextQueuedRun`: once nothing runs, the next queued run that is not held starts, as the
 //! server's own write (no command id), with its `provider-turn.start` effect. A queue whose last
 //! run failed at the provider is held instead, so the failure does not consume every waiting
-//! message.
+//! message. A run the server broke off by a panic of its own (`broken`) holds nothing.
 //!
 //! It runs where upstream's does: before a message is decided (`latestRunEnded`), after
 //! `queue.resume` and `queued-run.start` (`userStarted`), and after a run ends: a completed run
@@ -37,10 +37,11 @@ use serde_json::{Map, Value, json};
 use tern_server_threads_model::turns::intake::pending_provider_thread;
 use tern_server_threads_model::turns::queue::{
     Selection, Start, Starting, agent_message, command_id, continues, delivery_ended_run,
-    drops_fork, effects, events, failed_run, held, held_events, holds, item, model_selection,
-    moved, newer_runs, next, provider_thread as chosen_provider_thread, provider_thread_refusal,
-    reads_failure, refusal, released, released_sessions, releases, reserves, reusable, run_ordinal,
-    selection, starting_run, starting_thread, stranded, system_event, unattended,
+    drops_fork, effects, events, failed_run, held, held_events, holding_class, holds, item,
+    model_selection, moved, newer_runs, next, provider_thread as chosen_provider_thread,
+    provider_thread_refusal, reads_failure, refusal, released, released_sessions, releases,
+    reserves, reusable, run_ordinal, selection, starting_run, starting_thread, stranded,
+    system_event, unattended,
 };
 
 use super::batch::Batch;
@@ -48,9 +49,7 @@ use super::ids;
 use super::intake;
 use super::start::write_events;
 use super::write::{Domain, Writer};
-use crate::threads::control::{
-    self, is_active, latest_executed, root_failure_class, usage_limited,
-};
+use crate::threads::control::{self, is_active, latest_executed, usage_limited};
 use crate::threads::thread::{self, iso};
 
 pub use tern_server_threads_model::turns::queue::{Options, PreparedSelection};
@@ -255,13 +254,14 @@ fn start(
     // A provider that failed would fail every waiting message too.
     let latest = latest_executed(&runs);
     let failed_run_id = failed_run(latest, options);
-    let failure_class = match latest {
+    let failure = match latest {
         Some(latest) if reads_failure(Some(latest), failed_run_id.as_deref()) => {
-            root_failure_class(transaction, latest)?
+            control::root_failure(transaction, latest)?
         }
         _ => None,
     };
-    if holds(failure_class.as_deref(), latest, &instance) {
+    let failure_class = failure.as_ref().and_then(holding_class);
+    if holds(failure_class, latest, &instance) {
         write_system(transaction, &mut held_events(&runs, thread_id, &now))?;
         return Ok(true);
     }

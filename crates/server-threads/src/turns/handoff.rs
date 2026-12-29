@@ -38,6 +38,7 @@ use super::start::{NotStarted, run_current, write_events};
 use super::write::{self, Domain, Writer};
 use super::{Session, Turns};
 use crate::threads::thread::iso;
+use crate::unwind::blocking;
 
 /// `handoffTokenCapConfig`: reads `TERN_CONTEXT_HANDOFF_TOKEN_CAP`, defaulting to 16,000 and
 /// clamping to `[1024, 64000]`.
@@ -315,11 +316,10 @@ impl Turns {
         // `prepareRecoveryHandoff`.
         let db = self.db.clone();
         let read_thread = thread_id.clone();
-        let (runs, boundary, items) = tokio::task::spawn_blocking(move || {
+        let (runs, boundary, items) = blocking(move || {
             db.read(|transaction| history(transaction, &read_thread, run_ordinal))
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         let created_at = iso(Timestamp::now().as_millisecond());
         let provider_thread_id = text(provider_thread, "id").unwrap_or_default().to_owned();
@@ -363,7 +363,7 @@ impl Turns {
         // The summary takes the run's first slot, ahead of its message.
         let db = self.db.clone();
         let (position_thread, position_item) = (thread_id.clone(), item_id.clone());
-        let ordinal = tokio::task::spawn_blocking(move || {
+        let ordinal = blocking(move || {
             db.write(|transaction| {
                 write::allocate_run_start(
                     transaction,
@@ -373,8 +373,7 @@ impl Turns {
                 )
             })
         })
-        .await
-        .map_err(|error| error.to_string())?
+        .await?
         .map_err(|error: rusqlite::Error| error.to_string())?;
         item.insert("ordinal".into(), json!(ordinal));
         if !self.write_if_starting(&thread_id, &run_id, &attempt_id, &mut events)? {
