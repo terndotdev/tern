@@ -189,6 +189,37 @@ impl Pages {
             .map(|(_, picture)| picture)
     }
 
+    /// The picture that shows in the place of `page`: none while it shows a web
+    /// view of its own, or a placeholder.
+    pub fn shown_picture(&self, page: &str, cx: &App) -> Option<&Picture> {
+        let row = self.row(page).filter(|_| self.live(page).is_none())?;
+        let place = size(self.width.get()?, px(self.height(page, row.height)));
+        (self.picture(page, cx)).filter(|picture| picture.fits_size(place))
+    }
+
+    /// Why [`Self::shown_picture`] has none for `page`, for a log.
+    pub fn picture_waits_for(&self, page: &str, cx: &App) -> String {
+        match (self.loads.get(page), self.live(page)) {
+            (Some(Load::Failed), _) => "it did not load".into(),
+            (Some(Load::Loading) | None, _) => "it is still loading".into(),
+            (_, Some(live)) => match live.frame.read(cx).failure() {
+                Some(why) => format!("its web view failed: {why}"),
+                None => "it has a web view of its own".into(),
+            },
+            _ if self.painting().is_some_and(|painting| painting == page) => {
+                "it is being drawn".into()
+            }
+            _ => "it waits to be drawn, or its picture does not fit".into(),
+        }
+    }
+
+    /// Whether every page shows its picture as it settled.
+    pub fn are_pictured(&self, cx: &App) -> bool {
+        self.painting().is_none()
+            && self.unsettled.is_empty()
+            && (self.rows.iter()).all(|row| self.shown_picture(&row.attachment, cx).is_some())
+    }
+
     fn is_moving(&self) -> bool {
         self.resting.is_some()
     }

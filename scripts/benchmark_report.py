@@ -41,12 +41,13 @@ MACHINE = ("os", "arch", "cpu", "cores", "runner_image")
 GRAPHICS = ("display", "gpu")
 # What has to be the same for the comparison to say something about the code.
 BUILD = ("version", "profile")
-WORK = ("version", "unit", "measure", "counts", "passes", "fixture_sha256")
+WORK = ("version", "unit", "measure", "view", "counts", "passes", "fixture_sha256")
 # What a change that counts is called, when it is less and when it is more.
 CHANGES = {
     "ns": ("**faster**", "**slower**"),
     "allocations": ("**fewer**", "**more**"),
     "bytes": ("**less**", "**more**"),
+    "share": ("**less**", "**more**"),
 }
 SYSTEMS = {"Darwin": "macOS"}
 
@@ -165,7 +166,7 @@ class Change:
 
     def __init__(self, name, workload, reference, candidate):
         self.benchmark, self.workload = name, workload["id"]
-        self.unit, self.measure = workload["unit"], workload.get("measure")
+        self.work, self.unit = workload, workload["unit"]
         self.table = benchmark.title(workload)
         self.counted = benchmark.counted(workload)
         self.reference, self.candidate = reference, candidate
@@ -174,6 +175,8 @@ class Change:
 
     def assessment(self):
         before, after = self.reference.medians, self.candidate.medians
+        if not self.work.get("assessed", True):
+            return "not assessed"
         if min(len(before), len(after)) < 2:
             # One run does not show how far two runs of one build differ.
             return "needs a second run"
@@ -184,20 +187,24 @@ class Change:
             return "within noise"
         return CHANGES[self.unit][self.change > 0]
 
+    def of_reference(self, value, form):
+        """The value against the reference's, which may be nothing: a workload may have allocated
+        none before, and no frame may have been late."""
+        return format(value / self.reference.median, form) if self.reference.median else "-"
+
     def row(self):
         before, sign = self.reference.median, "-" if self.change < 0 else "+"
         if self.counted:
             noise = benchmark.varies(self.noisier.samples)
         else:
-            noise = f"{self.noisier.noise / before:.1%}"
+            noise = self.of_reference(self.noisier.noise, ".1%")
         cells = [
             self.benchmark,
             self.workload,
             benchmark.amount(before, self.unit),
             benchmark.amount(self.candidate.median, self.unit),
             f"{sign}{benchmark.amount(abs(self.change), self.unit)}",
-            # A workload may have allocated nothing before.
-            f"{self.change / before:+.1%}" if before else "-",
+            self.of_reference(self.change, "+.1%"),
             noise,
             f"{len(self.reference.samples)} + {len(self.candidate.samples)}",
             self.assessment(),
@@ -321,7 +328,7 @@ def report(reference, candidate, changes, refused):
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
             *found,
         ]
-    lines += benchmark.measured({"measure": change.measure} for change in changes)
+    lines += benchmark.measured(change.work for change in changes)
     if refused:
         lines += ["", "Not compared, so these have no numbers:", ""]
         lines += [f"- {name}: {' '.join(reason.split())}" for name, reason in refused]

@@ -15,7 +15,7 @@ scripts/benchmark.py --output before.json    # keep the result in this file
 The script works the same way on macOS, Linux and Windows (`python scripts/benchmark.py` there). It finds every `[[bench]]` target of the workspace, builds it with `cargo bench`, which optimizes as a release does, runs it, and prints a table for each of three measures: the time, the allocations and the [allocated bytes](#what-it-allocates). The [server benchmarks](#server-benchmarks) are not such targets, and have only times: for them it builds `tern-server` as it ships and runs a script that drives it, which needs Node 22.13 or later on `PATH` or named by `TERN_NODE`.
 
 - **One pass** is the work the numbers are for.
-- **Median** is the median sample divided by its passes, so the time of one pass or what it allocates, or the memory of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
+- **Median** is the median sample divided by its passes, so the time of one pass or what it allocates, or the memory or the share of frames of a [desktop benchmark](#desktop-benchmarks). **Per frame** and **Per byte** divide it by what the pass went through.
 - **Spread** is how far apart the middle half of the samples is, against the median. A change smaller than the spread, or than the difference between two runs of the same build, says nothing. For a count it is `none`, or how far it varies.
 
 The tables are a view of the result, which the script keeps with every raw sample in `benchmarks/<time>.json` in the target folder, or where `--output` says. Put numbers in the issue or pull request they are for, not in the repository.
@@ -42,9 +42,9 @@ git worktree remove --force ../tern-before    # with what was built in it
 
 `scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table for each measure:
 
-- **Reference** and **Candidate** are the time of one pass, what it allocates or the memory a process holds: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
+- **Reference** and **Candidate** are the time of one pass, what it allocates, the memory a process holds or a share of frames: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
 - **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count has none unless [the work itself varies](#what-it-allocates), and then it is how far apart any two passes of a side are.
-- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** memory, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
+- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** of a memory or a share, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ. A number that rests on too little for a verdict, such as [the slowest frames](#long-conversations), is `not assessed`.
 
 What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the tables with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
 
@@ -179,8 +179,11 @@ One document on standard output, and nothing else there:
 | `workloads[].version` | The workload's version. It goes up when its input, its counts or its passes change, also when that input comes from a file several targets share, such as the build log. |
 | `workloads[].fixture` | The file it reads, or makes its input from, from the repository's root with `/`. A workload that makes all of its own input has none. |
 | `workloads[].counts` | What one pass works through, as whole numbers by name. The tables divide a pass by the ones named `frames` and `bytes`. |
-| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, or `bytes`, memory. |
+| `workloads[].unit` | The unit of the samples: `ns`, nanoseconds, `allocations`, `bytes`, memory, or `share`, a part of what the pass went through, from 0 to 1. |
 | `workloads[].measure` | For `bytes`, which measure of memory they are: `allocated bytes`, or how a process's memory was measured. |
+| `workloads[].view` | For the frames of a window, what they were drawn on: the `width` and `height` of the conversation in points, the `scale`, the `refresh` in milliseconds, and `refresh_assumed` when the display names none. |
+| `workloads[].frames` | Every frame behind the samples, in nanoseconds, a list for each sample. |
+| `workloads[].assessed` | `false` where the samples rest on too little to call a change of them faster or slower. A comparison then gives the change and its noise alone. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
 | `workloads[].passes` | How many passes one sample adds up. It is fixed, not fitted to the machine, so A and B do the same work. |
 | `workloads[].samples` | Every measured sample, in the order it was taken. |
@@ -196,7 +199,7 @@ One document on standard output, and nothing else there:
 
 ### Invalid results
 
-A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a time that is not a positive number, a count of allocations that is not a whole one, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
+A run that crashes, does not end within 10 minutes, decodes something other than what it should or prints anything but a valid document is invalid: no samples, a time that is not a positive number, a count of allocations that is not a whole one, a share that is not from 0 to 1, a missing version or a count that is not a whole number are all refused. The script names the benchmark with the reason, goes on with the others and exits with 1. An invalid or missing measurement is never an improvement.
 
 ## Comparing two results
 
@@ -205,15 +208,15 @@ A run that crashes, does not end within 10 minutes, decodes something other than
 - Compare A and B only from the same OS, machine and runner image, one right after the other. No OS is the reference, and numbers from two OSes are never compared with each other. A tool that exists on one OS only is a limit of that tool, not a reason to measure on that OS alone.
 - Compare a workload only with itself: the same `format`, `benchmark`, both `version`s, `id`, `unit`, `measure`, `counts`, `passes` and `fixture_sha256`, and the same `profile` and `compiler_flags`. A script's own time is part of what it measures of a program, so the server benchmarks need the same `node` too. A benchmark or workload only one side has, or that is invalid in any run, has no comparison.
 - Take the difference seriously only when it shows again in a second run of both.
-- For a [desktop benchmark](#desktop-benchmarks) the display and the GPU have to be the same too, and for memory the `measure`.
+- For a [desktop benchmark](#desktop-benchmarks) the display and the GPU have to be the same too, for memory the `measure`, and for frames the `view`.
 
 ## Desktop benchmarks
 
-These start the app itself and measure how soon it can be used and how much memory it holds. `scripts/benchmark-desktop.py` runs them, apart from `scripts/benchmark.py`, since they open tern's window again and again, which takes the keyboard's focus: leave the computer alone meanwhile. It works the same way on macOS, Linux and Windows, and nothing is clicked.
+These start the app itself and measure how soon it can be used, how much memory it holds, and how long conversations open and scroll. `scripts/benchmark-desktop.py` runs them, apart from `scripts/benchmark.py`, since they open tern's window again and again, which takes the keyboard's focus: leave the computer alone meanwhile. It works the same way on macOS, Linux and Windows, and nothing is clicked.
 
 ```sh
-scripts/benchmark-desktop.py                                          # both, of this checkout
-scripts/benchmark-desktop.py startup                                  # only this one, or memory
+scripts/benchmark-desktop.py                                          # all, of this checkout
+scripts/benchmark-desktop.py startup                                  # only this one, or memory or scrolling
 scripts/benchmark-desktop.py --ab ../tern-before . --output "$results"  # two builds by turns
 scripts/benchmark-desktop.py --display <id>                           # on this display
 ```
@@ -226,6 +229,11 @@ It builds `tern` and `tern-server` with `cargo build --release`, packs the Claud
 | | `<profile>/thread-list` | until the first frame with the server's projects and threads |
 | | `<profile>/conversation` | until the first frame with the thread that is opened as soon as the list is there |
 | `tern/memory` | `<moment>/<process>` | the memory of a tern on an `existing` profile |
+| `tern/scrolling` | `<conversation>/first-view` | from the request for a conversation until the first frame in which every row in view shows all it holds |
+| | `messages/older-page` | from tern asking for a page of older messages until the first frame with them |
+| | `<conversation>/frame-median`, `.../frame-p95`, `.../frame-p99` | how long tern takes to draw a frame while the conversation scrolls |
+| | `<conversation>/frames-over-refresh` | the share of frames that took longer than the display shows one |
+| | `<conversation>/frames-late` | the share that came more than one and a half refreshes after the frame before |
 
 **The profiles.** `fresh` is an empty home, where tern makes its folders and its server the database. `existing` holds 10 projects and 200 threads, as this build left it when it was last closed, copied anew for each start. `restart` starts tern on it once more, right after it was closed. The files a start reads are in the system's cache by then, so none of them is a cold start.
 
@@ -236,7 +244,7 @@ It builds `tern` and `tern-server` with `cargo build --release`, packs the Claud
 **The times.** The script takes the time as each line of tern's frame log arrives (`TERN_FRAME_LOG=1`, `crates/app/src/perf.rs`), counted from just before it starts the process, so they hold loading the program too. Without that variable tern times and prints nothing.
 
 - A frame is noted at the end of its drawing, right before it goes to the GPU. When it is on the screen is not measured. The frame after a milestone is the one that counts, such as the first after the threads arrived.
-- `conversation` is the first frame with the rows of the thread. All the text of this thread is drawn with it, since tern parses an answer of up to 4 kB on the spot. How a thread with longer ones fills and scrolls is [#1214](https://github.com/terndotdev/tern/issues/1214).
+- `conversation` is the first frame with the rows of the thread. All the text of this thread is drawn with it, since tern parses an answer of up to 4 kB on the spot. How conversations with longer ones fill and scroll is `tern/scrolling`, [below](#long-conversations).
 - The thread is opened by a line on tern's standard input, `open <thread>`, which it reads only with the frame log on, and `close` goes back to the start screen. So `conversation` holds the trip of that line too, the same in both builds.
 
 **The memory.** It is read ten times in five seconds, ten seconds after the thread list shows (`idle`), after the thread does (`loaded`) and after the start screen is back (`retained`), and the median of the ten is a sample. `app` is tern, `server` its `tern-server`, `helpers` every other process under them, such as the Claude adapter, and `all` the sum. What processes share can be in the sum more than once.
@@ -251,7 +259,7 @@ Each system has its own measure of the memory a process owns. It is the one tern
 
 **What counts.** A run is invalid when tern lists another number of threads than there are, shows fewer rows of the thread than its turns have or not the same number each time, runs without its server, ends by itself, or leaves a process behind. The script asks tern to end, with a signal, or by closing its window on Windows. It waits for the server and the adapter to end too, and ends what is left when something fails.
 
-A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) reads no requests. Its `conversation`, `loaded` and `retained` workloads are reported as invalid with that reason, and the others are measured. It does not say how many threads it lists either, so **that one check is left out for it**: its `thread-list` and `idle` count 200 threads because the profile holds them, and a list that came up short would go unnoticed.
+A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) reads no requests, and one from before [#1214](https://github.com/terndotdev/tern/issues/1214) scrolls nothing, so `tern/scrolling` as a whole is reported as invalid with that reason. The former's `conversation`, `loaded` and `retained` workloads are reported as invalid with that reason, and the others are measured. It does not say how many threads it lists either, so **that one check is left out for it**: its `thread-list` and `idle` count 200 threads because the profile holds them, and a list that came up short would go unnoticed.
 
 **The display.** The windows open beside the main display when there is another one, so the main one stays free, and on it otherwise. `--display` names one, and an id that is none of them stops the script before anything is built and prints those there are. On Linux tern cannot choose: an X11 screen spans all displays, and a Wayland desktop places the windows. Before it builds, the script also asks the system for its displays and GPU, and the `metadata` of the result names both as `display` and `gpu`, `null` when the system does not. A Linux without a display gets a virtual one (Xvfb with openbox, 1600x1000). Without a GPU, tern draws in software where the system has a renderer for it: Mesa's Vulkan device on Linux, which has to be installed (`mesa-vulkan-drivers`), and the one that comes with Windows. macOS has none. Where tern draws no frame, for want of a display or a renderer, the run is invalid, with what tern printed last.
 
@@ -261,7 +269,49 @@ A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) read
 - The system's notifications are left alone with `TERN_NOTIFICATIONS=off` ([Notifications](notifications.md#permission)). On Windows they need a shortcut in your Start menu, and Windows names that folder whatever the environment says. A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) does not know the switch, so on Windows the script does not start one, and says so as the reason its benchmarks are invalid.
 - macOS keeps a program's settings in your `~/Library/Preferences` whatever its home is. GPUI looks for one there as it starts, `NSAutoFillHeuristicControllerEnabled`, and saves it when there is none. The script answers it with an argument to tern, which holds for that launch alone, so nothing is saved.
 
-Each turn starts tern 20 times: six rounds of the three profiles, the first of which does not count, and two starts for the memory, which take a minute and a half in all, most of it to let it settle. Both benchmarks run the same build, so only the first in a result has its `build_seconds`, and the other 0.
+Each turn starts tern 26 times: six rounds of the three profiles, the first of which does not count, two starts for the memory, which take a minute and a half in all, most of it to let it settle, and two for each long conversation, which take over two minutes at 60 Hz. The benchmarks run the same build, so only the first in a result has its `build_seconds`, and the others 0.
+
+### Long conversations
+
+`tern/scrolling` opens three threads that are added to an `existing` profile, each in a new tern, and scrolls them (`scripts/desktop_threads.py`, `scripts/desktop_scroll.py`):
+
+| Conversation | What it is made of | How it is scrolled |
+| --- | --- | --- |
+| `messages` | 1,000 messages of text and Markdown, in English and Korean. Every 25th answer is over 4 kB, the newest among them | up to the first message, which reads the 490 turns tern does not load at first, 20 at a time. Then, timed, 60,000 pixels down and back |
+| `work` | ten turns of 60 commands with 60 lines of colored output, 30 changed files, 30 files read, and answers with code in three languages. Every turn and step is opened first, as a press on each does, since tern folds them | 60,000 pixels up from its end and back |
+| `pages` | two pages in one turn, each 2,504 CSS pixels tall with eight screenshots, two side by side, as in [#1088](https://github.com/terndotdev/tern/issues/1088) and [#1136](https://github.com/terndotdev/tern/issues/1136) | 4,800 pixels up, to the top of the first page, and back, 13 times |
+
+Their rows are copies of a recorded turn, and their texts, outputs and pictures are made by the script, the same each time.
+
+**On Linux `pages` has no numbers for now**, and the desktop benchmarks end as failed there. tern takes an agent's word for the height of a page up to 2,000 pixels, and lays a taller one out again once it has measured it. On Linux it can picture the page before WebKitGTK drew it at its new height, and the end then stays blank, below 2,000 pixels here. The check refuses that: so it did in all 12 turns of builds that were not broken on purpose, on a runner on 2026-12-29. It is a fault of tern's, not of the benchmark's, and the other two conversations are measured.
+
+**The scroll.** The script asks tern for it on standard input, `scroll <pixels> <frames>`. Before each frame tern hands its window two wheel events of 60 pixels each, the way GPUI hands it a person's, so all of tern's own code runs: the list, the pages that load near the top, the pictures of the agents' pages. 1,000 frames are timed in each conversation, and 1,040 of `pages`.
+
+- Every frame goes 120 pixels, however long the last one took, so both builds draw the same rows. A person's scroll goes on by the clock, and jumps further after a slow frame.
+- What the system does before GPUI is not in it: how a trackpad's or a wheel's events come, how they speed up and run out.
+- The real pointer stays where it is. Once a thread is asked for, tern takes it to be outside its window, and beside the rows while it scrolls. So no row shows what it does under a pointer, and no agent's page gets a web view of its own. A wheel over such a page goes another way (`crates/preview/src/wheel.rs`), which is not measured.
+
+**The times.** They are tern's own, from its log.
+
+- `frame-*` is from the first of the frame's two wheel events to the end of its drawing, right before it goes to the GPU. `frames-over-refresh` is the share of these over one refresh of the display.
+- `frame-p99` rests on the ten slowest frames of a pass, those in which a large row comes into view. That is too few for a verdict, so a comparison gives its change and noise, and calls it `not assessed`: in a trial with a single pass a turn, a build made 1.5 ms slower a frame was slower in the median and the p95 of `work`, and 10% faster in its p99.
+- `frames-late` counts from the end of one frame's drawing to the end of the next. So it also holds what tern did in between, such as handing the frame to the GPU, and the wait for the display. When a frame shows on the screen is in neither.
+- Where the display does not say how often it refreshes, as an X11 one never does and a virtual one may not, 60 Hz are assumed. The line under the table then says so, and so does the `view` of the result.
+- `older-page` is the median of the 25 pages, and is in no frame's time: tern reads ahead, and when the reader still gets to the top first, the wheel stands still until the page is there.
+- `first-view` of `messages` waits for its newest answer to be parsed, and that of `pages` for the page in view to be drawn by the web view that pictures it.
+
+**What counts.** After each scroll the script asks tern what it has loaded and what it shows, and holds it against what the conversation is made of. A conversation has no numbers in a turn, and the reason instead, when
+
+- a message, a step or a page is missing or out of its order anywhere in what is loaded, which is all of the conversation once it is timed,
+- a text does not end as it was written, or a step does not show its output or its change once it is opened,
+- there is a gap between two rows in view, or one is less tall than its lines,
+- a page in view shows as something else, is less tall than it is, or has a picture that lacks a color anywhere down the page, as one that is cut off does,
+- any frame went another distance than the wheel turned, or had a row in view that did not show all it holds, such as a page whose picture was not drawn in it, or
+- the conversation did not come back to where the scroll started, or had other rows than in the pass before.
+
+How many rows there are is among the `counts`, and for `older-page` how many pages they came in, so a build that loads the conversation another way is not compared with one that does not. tern has ten minutes for all it does in one start.
+
+Only the pixels of a page's picture are looked at, as tern hands them to the GPU. For the rest it is what tern says it drew.
 
 ## Isolation
 

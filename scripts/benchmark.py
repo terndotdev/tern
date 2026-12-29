@@ -66,9 +66,9 @@ Problem = seed_target.Problem
 
 # The shape of what a target prints and of what this script keeps.
 FORMAT = 1
-# Times in nanoseconds, how often memory was asked for, and amounts of memory, whose
-# workloads say which measure of it.
-UNITS = ("ns", "allocations", "bytes")
+# Times in nanoseconds, how often memory was asked for, amounts of memory, whose
+# workloads say which measure of it, and a share of what a pass went through, from 0 to 1.
+UNITS = ("ns", "allocations", "bytes", "share")
 # The measure of the memory a workload asked for, which the benchmarks count.
 ALLOCATED = "allocated bytes"
 # The counts the tables divide a pass by, with the heading of each.
@@ -412,11 +412,18 @@ def check(workload):
     samples = workload.get("samples")
     if not isinstance(samples, list) or not samples:
         raise Invalid("it has no samples")
+    share = workload["unit"] == "share"
     for sample in samples:
         if counted(workload):
             if type(sample) is not int or sample < 0:
                 raise Invalid(f"a sample is {sample!r}, not a whole number from 0 up")
-        elif type(sample) not in (int, float) or not math.isfinite(sample) or sample <= 0:
+            continue
+        if type(sample) not in (int, float) or not math.isfinite(sample):
+            raise Invalid(f"a sample is {sample!r}, not a number")
+        if share and not 0 <= sample <= 1:
+            raise Invalid(f"a sample is {sample!r}, not a share from 0 to 1")
+        # None of something is a share, but no work takes no time.
+        if not share and sample <= 0:
             raise Invalid(f"a sample is {sample!r}, not a positive number")
 
 
@@ -444,9 +451,11 @@ def duration(nanoseconds):
 
 
 def amount(value, unit):
-    """A time, a count or an amount of memory as a person reads it."""
+    """A time, a count, an amount of memory or a share as a person reads it."""
     if unit == "ns":
         return duration(value)
+    if unit == "share":
+        return f"{value:.2%}"
     if unit == "bytes":
         for name, size in (("MB", 1e6), ("kB", 1e3)):
             if value >= size:
@@ -459,7 +468,8 @@ def title(workload):
     """What the table of a workload's measure is called."""
     if workload.get("measure") == ALLOCATED:
         return "Allocated bytes"
-    return {"ns": "Time", "allocations": "Allocations", "bytes": "Memory"}[workload["unit"]]
+    titles = {"ns": "Time", "allocations": "Allocations", "bytes": "Memory", "share": "Share"}
+    return titles[workload["unit"]]
 
 
 def varies(samples):
@@ -476,7 +486,7 @@ def spread(samples):
     if len(samples) < 2:
         return "-"
     low, middle, high = statistics.quantiles(samples, n=4, method="inclusive")
-    return f"{(high - low) / middle:.1%}"
+    return f"{(high - low) / middle:.1%}" if middle else "-"
 
 
 def row(benchmark, workload):
@@ -529,9 +539,29 @@ def table(report):
 
 
 def measured(workloads):
-    """The line that says what the memory of processes is, or none without any."""
+    """The lines under the tables that say what the memory of processes is and what the frames
+    were drawn on, or none without either."""
+    workloads = list(workloads)
+    lines = []
     measures = sorted({work.get("measure") for work in workloads} - {None, ALLOCATED})
-    return ["", f"Memory is the {' and the '.join(measures)} of each process."] if measures else []
+    if measures:
+        lines += ["", f"Memory is the {' and the '.join(measures)} of each process."]
+    views = [work["view"] for work in workloads if work.get("view")]
+    for number, view in enumerate(views):
+        if view in views[:number]:
+            continue
+        rate = f"{1000 / view['refresh']:.0f} Hz"
+        lines += [
+            "",
+            f"Frames are of a conversation {view['width']:.0f}x{view['height']:.0f} points large, "
+            f"at {view['scale']:g} pixels to a point. A refresh is at "
+            + (
+                f"{rate}, which is assumed: the display names no rate."
+                if view["refresh_assumed"]
+                else f"the display's {rate}."
+            ),
+        ]
+    return lines
 
 
 def name_of(failed):

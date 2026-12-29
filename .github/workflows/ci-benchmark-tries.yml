@@ -25,7 +25,7 @@ on:
         type: string
         required: true
       desktop:
-        description: Whether to compare how tern starts and the memory it holds, in place of the other benchmarks.
+        description: Whether to compare how tern starts and scrolls and the memory it holds, in place of the other benchmarks.
         type: boolean
         default: false
 
@@ -88,7 +88,13 @@ jobs:
         run: |
           tools/scripts/ci-gpui-packages.sh start run
           tools/scripts/ci-gpui-packages.sh wait
+          # WebKitGTK draws an agent's page in bubblewrap, which needs a user
+          # namespace of its own. The image's AppArmor allows it none.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build both and measure them by turns
+        # 20 minutes less than the job's, whose end would skip the steps below:
+        # they compare and keep the turns that ended by then.
+        timeout-minutes: ${{ inputs.desktop && 160 || 100 }}
         run: |
           ${{ inputs.system == 'Windows' && 'python' || 'python3' }} \
             tools/scripts/${{ inputs.desktop && 'benchmark-desktop.py' || 'benchmark.py' }} \

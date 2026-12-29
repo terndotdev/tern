@@ -12,7 +12,7 @@ mod cover;
 mod press;
 pub mod viewer;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -85,6 +85,8 @@ pub struct Picture {
     place: Bounds<Pixels>,
     image: Arc<RenderImage>,
     theme: Theme,
+    /// Where [`Self::element`] drew it last, in the window.
+    drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl std::fmt::Debug for Picture {
@@ -109,6 +111,36 @@ impl Picture {
         self.place.size.width
     }
 
+    /// How tall the page was, as laid out.
+    pub fn height(&self) -> Pixels {
+        self.place.size.height
+    }
+
+    /// Where a window drew it last, which is where it is now only when it is
+    /// drawn in every frame, as the picture of a page in view has to be.
+    pub fn drawn_at(&self) -> Option<Bounds<Pixels>> {
+        self.drawn.get()
+    }
+
+    /// The colors it holds down the page, `every` CSS pixels from the middle of
+    /// the first on, `across` of the way from its left to its right: red, green,
+    /// blue and alpha, from the highest byte down.
+    pub fn colors(&self, across: f32, every: f32) -> Vec<u32> {
+        let size = self.image.size(0);
+        let (width, height) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+        let Some(pixels) = self.image.as_bytes(0).filter(|_| width > 0) else {
+            return Vec::new();
+        };
+        let x = ((width as f32 * across) as usize).min(width - 1);
+        let step = every.max(1.) * height as f32 / f32::from(self.place.size.height).max(1.);
+        (0..)
+            .map(|at| ((at as f32 + 0.5) * step) as usize)
+            .take_while(|y| *y < height)
+            .filter_map(|y| pixels.get((y * width + x) * 4..)?.first_chunk())
+            .map(|[blue, green, red, alpha]| u32::from_be_bytes([*red, *green, *blue, *alpha]))
+            .collect()
+    }
+
     /// How much memory it holds.
     pub fn bytes(&self) -> usize {
         bytes(&self.image)
@@ -129,12 +161,13 @@ impl Picture {
     /// was: a picture of the page at another height would leave the place
     /// blank below it, or run past it.
     pub fn element(&self) -> impl IntoElement + use<> {
-        let (place, image) = (self.place, self.image.clone());
+        let (place, image, drawn) = (self.place, self.image.clone(), self.drawn.clone());
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
                 if fits(place.size, bounds.size) {
                     paint(place + bounds.origin, image, window, cx);
+                    drawn.set(Some(place + bounds.origin));
                 }
             },
         )
@@ -152,6 +185,7 @@ impl Picture {
             place: Bounds::new(Point::default(), size),
             image,
             theme: theme(cx),
+            drawn: Rc::default(),
         }
     }
 }
@@ -345,6 +379,14 @@ impl PageFrame {
         self.wheel.borrow_mut().scrolled(Instant::now());
     }
 
+    /// Why the page shows no more, if it does not.
+    pub fn failure(&self) -> Option<&SharedString> {
+        match &self.state {
+            State::Failed { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
     /// Whether the page shows.
     pub fn is_shown(&self) -> bool {
         matches!(self.state, State::Shown)
@@ -434,6 +476,7 @@ impl PageFrame {
                             place,
                             image,
                             theme,
+                            drawn: Rc::default(),
                         };
                         this.pictured(Some(picture), cx);
                     }
@@ -522,6 +565,7 @@ impl PageFrame {
             place,
             image,
             theme: self.theme.clone(),
+            drawn: Rc::default(),
         })
     }
 
@@ -999,8 +1043,10 @@ fn paint(place: Bounds<Pixels>, image: Arc<RenderImage>, window: &mut Window, cx
 
 #[cfg(test)]
 mod tests {
-    use super::{SHORTEST, TALLEST, fits, height_at, holds};
-    use gpui_kit::{px, size};
+    use std::sync::Arc;
+
+    use super::{Picture, SHORTEST, TALLEST, fits, height_at, holds};
+    use gpui_kit::{RenderImage, TestAppContext, px, size};
     use tern_preview::host::{Frame, Still};
     use tern_preview::page::{Measured, Room};
 
@@ -1109,6 +1155,33 @@ mod tests {
             ..WHOLE
         };
         assert!(holds(part, &still(part), &room(80., 25.), 80.));
+    }
+
+    /// #1136: a page showed its top, and nothing below it.
+    #[gpui_kit::test]
+    fn the_colors_of_a_picture_tell_a_page_cut_off_from_a_whole_one(cx: &mut TestAppContext) {
+        // Two pixels to a point, and a page 40 points tall: red over blue, left of
+        // a white half. The pixels are blue, green, red and alpha.
+        let page = |blue: [u8; 4]| {
+            let pixels = image::RgbaImage::from_fn(20, 80, |x, y| {
+                image::Rgba(match (x < 10, y < 40) {
+                    (true, true) => [0, 0, 255, 255],
+                    (true, false) => blue,
+                    (false, _) => [255, 255, 255, 255],
+                })
+            });
+            Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+        };
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            let place = size(px(10.), px(40.));
+            let whole = Picture::test(page([255, 0, 0, 255]), place, cx);
+            let (red, blue) = (0xff0000ff, 0x0000ffff);
+            assert_eq!(whole.colors(0.25, 10.), [red, red, blue, blue]);
+            assert_eq!(whole.colors(0.75, 10.), [0xffffffff; 4]);
+            let cut = Picture::test(page([0; 4]), place, cx);
+            assert_eq!(cut.colors(0.25, 10.), [red, red, 0, 0]);
+        });
     }
 
     #[test]

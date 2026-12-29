@@ -124,6 +124,12 @@ class Results(unittest.TestCase):
         held = workload(unit="bytes", measure="physical footprint", samples=[0])
         self.refused(result(held), "a sample is 0")
 
+    def test_a_share_can_be_none_or_all_of_it_and_a_time_not_nothing(self):
+        shares = result(workload(unit="share", samples=[0, 0.5, 1]))
+        self.assertEqual(benchmark.read(json.dumps(shares), NAME), shares)
+        self.refused(result(workload(unit="share", samples=[1.2])), "not a share from 0 to 1")
+        self.refused(result(workload(samples=[0])), "0, not a positive number")
+
 
 class Programs(unittest.TestCase):
     def test_the_program_is_the_one_cargo_built_for_the_target(self):

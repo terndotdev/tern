@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Measures how soon tern can be used once it is started, and how much memory it
-holds, and prints both as a Markdown table (docs/performance.md, "Desktop benchmarks").
+"""Measures how soon tern can be used once it is started, how much memory it holds, and
+how long conversations open and scroll, and prints it as a Markdown table
+(docs/performance.md, "Desktop benchmarks").
 
 It opens tern's window again and again, which takes the keyboard's focus, so leave
 the computer alone meanwhile. tern is built as it ships, with its server and the
 packed Claude adapter, and runs on scratch profiles with made-up threads and
-stand-ins for the agents. Nothing is clicked.
+stand-ins for the agents. Nothing is clicked, and the pointer stays where it is.
 
 The result has the shape scripts/benchmark.py keeps, with every sample and what it
 ran on. It goes to benchmarks/<time>-desktop.json in the target folder, or where
@@ -16,9 +17,9 @@ compares. What could not be measured is named with the reason, and the exit code
 
 On Linux without a display it runs in a virtual one (Xvfb).
 
-usage: scripts/benchmark-desktop.py [--output <file>] [startup|memory]
+usage: scripts/benchmark-desktop.py [--output <file>] [startup|memory|scrolling]...
        scripts/benchmark-desktop.py --ab <reference> <candidate> [--output <folder>]
-                                    [startup|memory]
+                                    [startup|memory|scrolling]...
 """
 
 import argparse
@@ -42,6 +43,8 @@ import cargo_slot  # noqa: E402
 import desktop_app  # noqa: E402
 import desktop_display  # noqa: E402
 import desktop_profile  # noqa: E402
+import desktop_scroll  # noqa: E402
+import desktop_threads  # noqa: E402
 import workspace_crates  # noqa: E402
 
 Invalid, Problem = benchmark.Invalid, benchmark.Problem
@@ -61,6 +64,9 @@ WARM_UP = 1
 MEMORY_STARTS = 2
 SETTLE_SECONDS = 10
 READINGS, BETWEEN_READINGS = 10, 500
+
+# How often each turn opens each long conversation, in a new tern, and scrolls it.
+PASSES = 2
 
 BUILD_SECONDS = 2 * 60 * 60
 PACK_SECONDS = 10 * 60
@@ -146,7 +152,7 @@ class Side:
         self.metadata = {**benchmark.describe(root), **metadata}
         self.facts = {}
         self.problem = None
-        self.profile = self.processes = None
+        self.profile = self.processes = self.conversations = None
 
     def build(self, variables):
         """Builds the programs, and puts them beside its packed adapter."""
@@ -194,6 +200,17 @@ class Side:
         except (Invalid, OSError) as problem:
             self.show_log()
             self.problem = problem
+
+    def converse(self):
+        """Adds the long conversations to the profile once, and keeps it as another."""
+        if self.conversations is None:
+            made = [make() for make in desktop_threads.CONVERSATIONS]
+            self.profile.restore()
+            self.profile.converse(made)
+            self.start_once(desktop_profile.THREADS + len(made))
+            self.profile.keep("conversations")
+            self.conversations = made
+        return self.conversations
 
     def start(self):
         return desktop_app.App(self.program, self.profile, self.processes)
@@ -344,7 +361,45 @@ def memory(side):
     return workloads, missing
 
 
-BENCHMARKS = {"tern/startup": startup, "tern/memory": memory}
+def scrolling(side):
+    """Opens each long conversation and scrolls it, and times how soon it is there and how
+    long its frames take."""
+    conversations = side.converse()
+    threads = HOLDS["threads"] + len(conversations)
+    workloads, missing = [], {}
+    for conversation in conversations:
+        passes = []
+        try:
+            for _ in range(PASSES):
+                side.profile.restore("conversations")
+                with side.start() as app:
+                    app.thread_list(threads)
+                    passes.append(desktop_scroll.Pass(app, conversation))
+                    app.stop()
+            same = [taken.same for taken in passes]
+            if same.count(same[0]) != PASSES:
+                raise Invalid(
+                    "tern's window, its rows or the pages of older messages were not the same "
+                    f"each time: {same}"
+                )
+        except desktop_app.Unsupported as problem:
+            raise Invalid(str(problem)) from None  # So are the others.
+        except Invalid as problem:
+            side.show_log()
+            missing.update(dict.fromkeys(desktop_scroll.workloads(conversation), str(problem)))
+            continue
+        view, rows, older_pages = same[0]
+        for identity, taken in desktop_scroll.measured(conversation, passes).items():
+            counts = {"threads": threads, **conversation.counts(), "rows": rows}
+            if identity.endswith("/older-page"):
+                counts["older_pages"] = older_pages
+            workloads.append(workload(identity, counts, view=view, **taken))
+    if not workloads:
+        raise Invalid(next(iter(missing.values())))
+    return workloads, missing
+
+
+BENCHMARKS = {"tern/startup": startup, "tern/memory": memory, "tern/scrolling": scrolling}
 
 
 # --- The run ----------------------------------------------------------------
@@ -422,8 +477,8 @@ def main():
     parser.add_argument(
         "benchmarks",
         nargs="*",
-        metavar="startup|memory",
-        help="run only this one (default: both)",
+        metavar="startup|memory|scrolling",
+        help="run only these (default: all)",
     )
     parser.add_argument(
         "--ab",

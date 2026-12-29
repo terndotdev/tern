@@ -297,6 +297,36 @@ fn holds(image: &RenderImage, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui_kit::test]
+fn a_page_is_pictured_once_its_settled_picture_fits_its_row(cx: &mut TestAppContext) {
+    let (view, cx) = window(&["one"], cx);
+    let shown = |view: &View, cx: &gpui_kit::App| {
+        let picture = view.pages.shown_picture("one", cx);
+        (picture.is_some(), view.pages.are_pictured(cx))
+    };
+    assert_eq!(view.read_with(cx, shown), (false, false));
+    let why = view.read_with(cx, |view, cx| view.pages.picture_waits_for("one", cx));
+    assert!(why.contains("waits to be drawn"), "{why}");
+    keep_picture(&view, cx);
+    assert_eq!(view.read_with(cx, shown), (true, true));
+    // Drawn where its row is: under the other thread, at the bottom.
+    let drawn = |view: &View, cx: &gpui_kit::App| {
+        let bounds = view.pages.shown_picture("one", cx).unwrap().drawn_at();
+        (bounds, view.pages.scroller.read(cx).item_bounds(0))
+    };
+    let (drawn, row) = view.read_with(cx, drawn);
+    assert_eq!(drawn.unwrap().top(), row.unwrap().top() + px(8.));
+    // Its scripts still draw it.
+    view.update(cx, |view, _| view.pages.unsettled.insert("one".into()));
+    assert_eq!(view.read_with(cx, shown), (true, false));
+    // It grew: the row shows a placeholder until the page is pictured again.
+    view.update(cx, |view, cx| {
+        view.pages.unsettled.clear();
+        view.pages.page_resized(&"one".into(), 500., cx);
+    });
+    assert_eq!(view.read_with(cx, shown), (false, false));
+}
+
+#[gpui_kit::test]
 fn a_click_on_another_thread_frees_the_pictures_of_this_one(cx: &mut TestAppContext) {
     let (_, image, cx) = pictured(cx);
     cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());

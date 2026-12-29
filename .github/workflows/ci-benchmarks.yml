@@ -31,7 +31,7 @@ on:
         type: string
         required: false
       desktop:
-        description: Whether to compare how tern starts and the memory it holds too, which builds tern twice and takes one to two hours.
+        description: Whether to compare how tern starts and scrolls and the memory it holds too, which builds tern twice and takes one to two hours.
         type: choice
         options: [with, without, only]
         default: with
@@ -119,9 +119,9 @@ jobs:
       reference: ${{ needs.revisions.outputs.reference }}
       candidate: ${{ needs.revisions.outputs.candidate }}
 
-  # How soon tern can be used and the memory it holds (docs/performance.md,
-  # "Desktop benchmarks"), which open its window. A job of its own, since it
-  # builds tern twice as it ships.
+  # How soon tern can be used, the memory it holds and how conversations scroll
+  # (docs/performance.md, "Desktop benchmarks"), which open its window. A job of
+  # its own, since it builds tern twice as it ships.
   desktop:
     needs: revisions
     if: inputs.desktop != 'without'

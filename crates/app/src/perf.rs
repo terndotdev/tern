@@ -6,7 +6,8 @@
 //! line per stretch of work done between frames (`tern-span <at> <what>
 //! <ms>`), such as applying a stream item. It also takes requests on standard
 //! input ([`requests`]), so `scripts/benchmark-desktop.py` can open a thread
-//! without a click (docs/performance.md, "Desktop benchmarks").
+//! and scroll it without a click (docs/performance.md, "Desktop benchmarks"),
+//! and answers them with lines of their own ([`step`], [`answer`]).
 //! GPUI's own `ZED_MEASUREMENTS=1` adds the whole draw and present of each
 //! frame, without the time.
 
@@ -35,8 +36,13 @@ fn since(start: Instant, at: Instant) -> f64 {
 
 /// Notes a milestone, such as the first frame or the sidebar filling.
 pub fn mark(what: &str) {
+    mark_at(Instant::now(), what);
+}
+
+/// Notes a milestone reached at `at`.
+pub fn mark_at(at: Instant, what: &str) {
     if let Some(start) = start() {
-        eprintln!("tern-mark {:.1} {what}", since(start, Instant::now()));
+        eprintln!("tern-mark {:.1} {what}", since(start, at));
     }
 }
 
@@ -75,6 +81,30 @@ pub fn requests() -> Option<UnboundedReceiver<String>> {
     Some(requests)
 }
 
+/// Notes a frame of a scroll a benchmark asked for, whose paint ended at
+/// `ended`: `tern-step <at> <ms> <moved> <missing>`, with the time since
+/// `turned`, when the wheel turned for it, how far the conversation went up in
+/// it, and how many rows in view showed less than they hold.
+pub fn step(turned: Instant, ended: Instant, moved: Pixels, missing: usize) {
+    if let Some(start) = start() {
+        eprintln!(
+            "tern-step {:.3} {:.3} {:.2} {missing}",
+            since(start, ended),
+            since(turned, ended),
+            f32::from(moved)
+        );
+    }
+}
+
+/// Answers a request with a line of JSON: `tern-<what> <answer>`. It is written
+/// in one piece, so nothing else that prints there lands within a long one.
+pub fn answer(what: &str, answer: &serde_json::Value) {
+    if start().is_some() {
+        let line = format!("tern-{what} {answer}\n");
+        eprint!("{line}");
+    }
+}
+
 /// Times work done between frames while the log is on, noting it when the
 /// span drops.
 pub struct Span(Option<(Instant, Instant, &'static str)>);
@@ -96,15 +126,18 @@ impl Drop for Span {
     }
 }
 
-/// When the log is on, an empty element that notes the frame when it paints.
-/// Put it last in the root view, so it paints after the rest.
-pub fn frame_probe() -> Option<impl IntoElement> {
+/// When the log is on, an empty element that notes the frame when it paints,
+/// and hands that time to `then` once the frame went to the GPU. Put it last
+/// in the root view, so it paints after the rest.
+pub fn frame_probe(
+    then: impl FnOnce(Instant, &mut Window, &mut App) + 'static,
+) -> Option<impl IntoElement> {
     let start = start()?;
     let rendered = Instant::now();
     Some(
         canvas(
             |_, _, _| {},
-            move |_, _, _, _| {
+            move |_, _, window, cx| {
                 static FIRST: OnceLock<()> = OnceLock::new();
                 mark_once(&FIRST, || "first frame".to_owned());
                 let now = Instant::now();
@@ -113,6 +146,7 @@ pub fn frame_probe() -> Option<impl IntoElement> {
                     since(start, now),
                     since(rendered, now)
                 );
+                window.defer(cx, move |window, cx| then(now, window, cx));
             },
         )
         .absolute()
@@ -137,6 +171,6 @@ mod tests {
         assert!(flag.get().is_none());
         assert!(span("work").0.is_none());
         assert!(requests().is_none());
-        assert!(frame_probe().is_none());
+        assert!(frame_probe(|_, _, _| unreachable!("followed a frame")).is_none());
     }
 }

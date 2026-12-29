@@ -232,6 +232,11 @@ impl Conversation {
         changed
     }
 
+    /// Whether the step or message `id` is open.
+    pub fn is_expanded(&self, id: &SharedString) -> bool {
+        self.expanded.contains(id)
+    }
+
     /// The parsed text of the answer or plan in the row `id`.
     pub fn kept_text(&self, id: &SharedString) -> Option<Entity<TextViewState>> {
         self.texts.get(id)
