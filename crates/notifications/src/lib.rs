@@ -12,6 +12,7 @@
 //! its completion is held back. The run that work wakes tells in its place, or
 //! the held one does when the work ends without waking any.
 
+mod asks;
 pub mod badge;
 pub mod coordination;
 pub mod mode;
