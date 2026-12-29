@@ -568,7 +568,7 @@
   {
     "name": "preview_evaluate",
     "title": "Evaluate JavaScript in preview",
-    "description": "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB of JSON. Page tools write only on user request.",
+    "description": "Run JavaScript in the page, but not in a window with `openedBy`. It can change page state. Returns `{value}`, up to 64 KB of JSON. Page tools write only on user request.",
     "inputSchema": {
       "type": "object",
       "properties": {

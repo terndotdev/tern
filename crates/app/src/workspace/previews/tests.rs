@@ -1,8 +1,10 @@
 //! A link to a page that is open in a browser tab brings that tab back, one that
 //! asks for a tab of its own gets it in the same thread, and an agent reaches the
-//! windows a page opens. The tabs here are over fake web views, since a test window holds no real one.
+//! windows a page opens. The tabs here are over fake web views, since a test
+//! window holds no real one.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use tern_core::panel::{PanelTab, owners::Owner};
@@ -16,6 +18,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::preview_automation::{Address, Operation, Readiness, Status};
 
 use crate::workspace::Workspace;
+use crate::workspace::preview_agents::Asked;
 use crate::workspace::test_support::{self, open_window};
 
 const FIRST: &str = "https://example.com/pull/1";
@@ -315,13 +318,19 @@ fn ask_as_agent(
     operation: Operation,
     cx: &mut VisualTestContext,
 ) -> Result<(), String> {
+    let asked = Asked {
+        thread: &ThreadId("a".into()),
+        tab,
+        served: None,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
     let started = cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
-            this.agent_request(&ThreadId("a".into()), tab, operation, window, cx)
+            this.start_preview_request(asked, operation, window, cx)
         })
     });
     cx.run_until_parked();
-    started
+    started.map(drop)
 }
 
 #[test]
@@ -345,18 +354,14 @@ fn window_in_scratch(cx: &mut TestAppContext) {
     events.send(HostEvent::Ready).unwrap();
     let opened = Opened::new(receiver, true, |_, _| Some(Host::over(Box::new(view))));
     let window = NewWindow::new((None, None), opened);
-    first
-        .events
-        .send(HostEvent::Opened(Rc::new(window)))
-        .unwrap();
+    let opened = HostEvent::Opened(Rc::new(window));
+    first.events.send(opened).unwrap();
     cx.run_until_parked();
 
     // The window comes after the tab whose page opened it.
     let tabs = status(cx).tabs;
-    assert_eq!(tabs.len(), 3);
-    assert_eq!(tabs[0].opened_by, None);
-    assert_eq!(tabs[1].opened_by.as_ref(), Some(&tabs[0].tab_id));
-    assert_eq!(tabs[2].opened_by, None);
+    let openers: Vec<_> = tabs.iter().map(|tab| tab.opened_by.as_ref()).collect();
+    assert_eq!(openers, [None, Some(&tabs[0].tab_id), None]);
     let (tab, window) = (tabs[0].tab_id.as_str(), tabs[1].tab_id.as_str());
 
     // Its page is waited for, so it goes nowhere else.
@@ -364,7 +369,14 @@ fn window_in_scratch(cx: &mut TestAppContext) {
         address: Address::Url { url: SECOND.into() },
         readiness: Readiness::None,
     };
-    assert!(ask_as_agent(&workspace, Some(window), navigate, cx).is_err());
+    // A script could lead it elsewhere too, or type a password.
+    let evaluate = Operation::Evaluate {
+        expression: "location.href = '/'".into(),
+        await_promise: true,
+    };
+    for refused in [navigate, evaluate] {
+        assert!(ask_as_agent(&workspace, Some(window), refused, cx).is_err());
+    }
     let look = |cx: &mut VisualTestContext| {
         let snapshot = Operation::Snapshot {
             picture: tern_protocol::preview_automation::Picture::None,
@@ -375,13 +387,9 @@ fn window_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(status(cx).tab_id.as_deref(), Some(window));
 
     // The agent goes on in the tab once the window is gone.
-    assert_eq!(
-        ask_as_agent(&workspace, Some(window), Operation::Close, cx),
-        Ok(())
-    );
+    let closed = ask_as_agent(&workspace, Some(window), Operation::Close, cx);
+    assert_eq!(closed, Ok(()));
     assert_eq!(Rc::strong_count(&calls), 1, "its web view is gone");
-    let after = status(cx);
-    assert_eq!(after.tab_id.as_deref(), Some(tab));
-    assert_eq!(after.tabs.len(), 2);
+    assert_eq!(status(cx).tab_id.as_deref(), Some(tab));
     assert!(look(cx).is_err());
 }

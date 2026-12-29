@@ -24,7 +24,7 @@ pub(super) const OTHER_SERVER: &str = "tern's window is on another server now, s
 pub(super) const NO_THREAD: &str = "tern's window does not list this thread, so it has no panel to open a tab in. Ask the user to open the thread in tern.";
 pub(super) const GONE: &str = "tern's window closed before this finished.";
 const NO_TAB: &str = "This thread has no browser tab open. Open one with preview_open.";
-const A_WINDOW: &str = "A page opened this window and may be waiting for it, so it goes only where its own page leads. Use preview_act in it, or navigate the tab it came from.";
+const A_WINDOW: &str = "A page opened this window and may be waiting for it, so it goes only where its own page leads, and no script of yours runs in it. Read it with preview_snapshot and use preview_act in it, or go on in the tab it came from.";
 const UNSUPPORTED: &str =
     "This platform has no web view tern can show, so there is no preview browser here.";
 
@@ -33,7 +33,7 @@ const UNSUPPORTED: &str =
 pub(super) struct Reported(Option<(ServerKey, ReportInput)>);
 
 /// What a request came to, before the tab's state is read for the answer.
-enum Done {
+pub(super) enum Done {
     /// The tab's state says it all.
     Seen,
     /// What is selected now, beside the state.
@@ -44,7 +44,7 @@ enum Done {
     Value(Value),
 }
 
-type Doing = Task<Result<Done, String>>;
+pub(super) type Doing = Task<Result<Done, String>>;
 
 /// A page an agent works in: a browser tab's, or that of a window the tab's page
 /// opened, such as a sign-in's.
@@ -63,18 +63,18 @@ impl AgentsPage {
 
 /// Keep the browser through the final status read, including when another
 /// request for the same tab finishes first.
-type Started = (Option<AgentsPage>, Doing, Option<AgentUse>);
+pub(super) type Started = (Option<AgentsPage>, Doing, Option<AgentUse>);
 
 /// The browser tab a request is about, and what it has to work with.
 #[derive(Clone, Copy)]
-struct Asked<'a> {
-    thread: &'a ThreadId,
+pub(super) struct Asked<'a> {
+    pub(super) thread: &'a ThreadId,
     /// The tab it names, or none for the one the agent works in.
-    tab: Option<&'a str>,
+    pub(super) tab: Option<&'a str>,
     /// The file the request opens, by its path on the server's computer, and
     /// where the server serves it, when that is another computer.
-    served: Option<(&'a str, &'a str)>,
-    deadline: Instant,
+    pub(super) served: Option<(&'a str, &'a str)>,
+    pub(super) deadline: Instant,
 }
 
 impl Workspace {
@@ -233,7 +233,7 @@ impl Workspace {
 
     /// Starts `operation` on the browser tab `asked` names. Answers the tab it
     /// is on, and the work, which answers something only for a snapshot.
-    fn start_preview_request(
+    pub(super) fn start_preview_request(
         &mut self,
         asked: Asked<'_>,
         operation: Operation,
@@ -322,6 +322,10 @@ impl Workspace {
             }
             operation => {
                 let tab = found.ok_or(NO_TAB)?;
+                // A script could type a password there, or lead it elsewhere.
+                if tab.popup.is_some() && matches!(operation, Operation::Evaluate { .. }) {
+                    return Err(A_WINDOW.to_owned());
+                }
                 self.note_agents_tab(thread, Some(tab));
                 let panel = self.thread_preview(thread, tab, cx).ok_or(NO_TAB)?;
                 let (doing, activity) = panel.update(cx, |panel, cx| {
@@ -344,26 +348,6 @@ impl Workspace {
         });
         let doing = cx.background_spawn(async move { loaded.await.map(|()| Done::Seen) });
         Ok((Some(tab), doing, Some(activity)))
-    }
-
-    /// Starts `operation` as a request of `thread`'s agent does, for tests.
-    #[cfg(test)]
-    pub(super) fn agent_request(
-        &mut self,
-        thread: &ThreadId,
-        tab: Option<&str>,
-        operation: Operation,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let asked = Asked {
-            thread,
-            tab,
-            served: None,
-            deadline: Instant::now() + Duration::from_secs(1),
-        };
-        self.start_preview_request(asked, operation, window, cx)
-            .map(drop)
     }
 
     /// What `address` opens here, for `thread` of the server on screen. A
