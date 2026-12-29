@@ -193,7 +193,7 @@ A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) read
 
 - Windows keeps `PATH` in the registry too, and `tern-server` looks there after the one it is given (`crates/server-paths/src/programs/windows.rs`). So on a computer with the real `claude`, `codex` or `agy` they are on its `PATH`, behind the stand-ins, which are the ones that run.
 - The system's notifications are left alone with `TERN_NOTIFICATIONS=off` ([Notifications](notifications.md#permission)). On Windows they need a shortcut in your Start menu, and Windows names that folder whatever the environment says. A build from before [#1213](https://github.com/terndotdev/tern/issues/1213) does not know the switch, so on Windows the script does not start one, and says so as the reason its benchmarks are invalid.
-- macOS keeps what AppKit remembers of a program's windows in your `~/Library/Preferences`, here as `tern.plist`. The installed tern has another file, named by its bundle.
+- macOS keeps a program's settings in your `~/Library/Preferences` whatever its home is. GPUI looks for one there as it starts, `NSAutoFillHeuristicControllerEnabled`, and saves it when there is none. The script answers it with an argument to tern, which holds for that launch alone, so nothing is saved.
 
 Each turn starts tern 20 times: six rounds of the three profiles, the first of which does not count, and two starts for the memory, which take a minute and a half in all, most of it to let it settle. Both benchmarks run the same build, so only the first in a result has its `build_seconds`, and the other 0.
 

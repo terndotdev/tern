@@ -64,6 +64,7 @@ READINGS, BETWEEN_READINGS = 10, 500
 
 BUILD_SECONDS = 2 * 60 * 60
 PACK_SECONDS = 10 * 60
+SEARCH_SECONDS = 2 * 60
 
 
 # --- The build --------------------------------------------------------------
@@ -122,7 +123,12 @@ def writes_start_menu(root):
     whatever home it is given: every one from before #1213 does, which knows no
     TERN_NOTIFICATIONS=off."""
     asked = ["git", "grep", "-q", "TERN_NOTIFICATIONS", "--", "crates"]
-    return subprocess.run(asked, cwd=root, capture_output=True).returncode != 0
+    code, _, errors = seed_target.finish(
+        asked, SEARCH_SECONDS, cwd=root, stderr=subprocess.PIPE, text=True
+    )
+    if code not in (0, 1):
+        raise Invalid(f"git could not search its source: {errors.strip()}")
+    return code == 1
 
 
 class Side:

@@ -14,6 +14,7 @@ import re
 import signal
 import statistics
 import subprocess
+import sys
 import threading
 import time
 
@@ -35,6 +36,11 @@ CLOSED = re.compile(MARK + "asked to close$")
 SNAPSHOT = re.compile(MARK + r"thread snapshot, (\d+) rows$")
 
 LOG_LINES = 15
+
+# GPUI looks for this setting as it starts, and saves one in the person's own Preferences
+# when there is none, since macOS keeps those apart from HOME. An argument answers it for
+# the one launch, and nothing is saved.
+ARGUMENTS = ["-NSAutoFillHeuristicControllerEnabled", "NO"] if sys.platform == "darwin" else []
 
 # Whose memory is told apart: tern's, its server's, that of what else runs under them,
 # such as the Claude adapter, and the sum of all.
@@ -93,7 +99,7 @@ class App:
         started = time.perf_counter_ns()
         try:
             self.child = subprocess.Popen(
-                [program],
+                [program, *ARGUMENTS],
                 cwd=profile.home,
                 env=profile.env,
                 stdin=subprocess.PIPE,

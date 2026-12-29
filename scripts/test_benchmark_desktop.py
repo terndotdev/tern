@@ -484,7 +484,15 @@ class Builds(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 with mock.patch.object(desktop.os, "name", "nt"):
                     side.build({})
-        self.assertIn("in your Start menu", str(side.problem))
+                    self.assertIn("in your Start menu", str(side.problem))
+                    # Git that fails or hangs says nothing of the build.
+                    (self.folder / ".git" / "HEAD").write_text("")
+                    side.build({})
+                    self.assertIn("git could not search its source", str(side.problem))
+                    stalled = benchmark.Problem("git did not end")
+                    with mock.patch.object(desktop.seed_target, "finish", side_effect=stalled):
+                        side.build({})
+                    self.assertIs(side.problem, stalled)
 
 
 class Displays(unittest.TestCase):
