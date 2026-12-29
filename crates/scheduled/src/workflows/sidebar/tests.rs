@@ -7,7 +7,7 @@ use tern_protocol::shell::RelationshipToParent;
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowRunsSnapshot};
 
 use super::*;
-use crate::testing::{step_thread, step_threads, workflow_runs};
+use crate::testing::{step_thread, step_threads, subagent_thread, workflow_runs};
 
 fn now() -> Timestamp {
     "2026-12-23T09:00:00Z".parse().unwrap()
@@ -121,6 +121,24 @@ fn nothing_goes_on_once_every_run_ended_or_the_server_is_gone() {
     }
     let workflows = server(runs);
     assert_eq!(live(&workflows, &threads), Live::default());
+}
+
+#[test]
+fn a_run_can_be_deleted_with_the_threads_of_its_steps_and_their_subagents() {
+    let workflows = server(workflow_runs(now()));
+    let first = step_thread("first", "run-2", "first-answer", 6, now());
+    let second = step_thread("second", "run-2", "second-answer", 4, now());
+    let mut subagent = subagent_thread("subagent", &first);
+    subagent.created_at = (now() - jiff::Span::new().minutes(5)).to_string();
+    let mut archived = subagent_thread("archived", &first);
+    archived.archived_at = Some("2026-12-23T08:59:00Z".into());
+    let mut elsewhere = subagent_thread("elsewhere", &first);
+    elsewhere.workflow_run.as_mut().unwrap().environment_id = "away".into();
+    let other = step_thread("other", "run-4", "first-answer", 3, now());
+    let threads = [second, subagent, archived, elsewhere, other, first];
+    let deletable = deletable_threads(&workflows, &id("run-2"), &threads);
+    let deletable: Vec<_> = deletable.iter().map(ThreadId::as_str).collect();
+    assert_eq!(deletable, ["first", "subagent", "second"]);
 }
 
 /// The ids of [`current_threads`], sorted.

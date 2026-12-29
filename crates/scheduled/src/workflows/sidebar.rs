@@ -195,6 +195,24 @@ pub fn threads_of<'a>(
     in_order(of_run.map(|(_, thread)| thread).collect())
 }
 
+/// The threads among `threads` that can be deleted with `run`: those of its steps
+/// and of their agents' subagents, the first made first. A subagent's is in no
+/// list and is not deleted with the thread it works for, so nothing would lead
+/// to one that is left.
+pub fn deletable_threads(
+    workflows: &Workflows,
+    run: &WorkflowRunId,
+    threads: &[ThreadShell],
+) -> Vec<ThreadId> {
+    let threads = run_threads(workflows, threads);
+    let mut of_run: Vec<_> = threads
+        .filter(|(origin, _)| origin.run_id == *run)
+        .map(|(_, thread)| thread)
+        .collect();
+    of_run.sort_by(|one, other| one.created_at.cmp(&other.created_at));
+    of_run.into_iter().map(|thread| thread.id.clone()).collect()
+}
+
 /// The threads that say how the agents of the runs that go on stand, as on the
 /// row of an issue they work on. Nobody can settle one, so none is here for good:
 /// it goes once its run has ended, and a failure once the run is past it. Of a
@@ -223,6 +241,22 @@ fn step_threads<'a>(
     workflows: &Workflows,
     threads: &'a [ThreadShell],
 ) -> impl Iterator<Item = (&'a WorkflowOrigin, StepThread<'a>)> {
+    run_threads(workflows, threads).map(|(origin, thread)| {
+        let step = StepThread {
+            thread,
+            step: &origin.step,
+            state: state(thread),
+        };
+        (origin, step)
+    })
+}
+
+/// Those of `threads` that name a run of this server, each with the run: the
+/// threads of its steps and of their agents' subagents.
+fn run_threads<'a>(
+    workflows: &Workflows,
+    threads: &'a [ThreadShell],
+) -> impl Iterator<Item = (&'a WorkflowOrigin, &'a ThreadShell)> {
     let here = |origin: &WorkflowOrigin| {
         let environment = workflows.environment();
         environment.is_none_or(|here| here == origin.environment_id)
@@ -230,16 +264,7 @@ fn step_threads<'a>(
     threads.iter().filter_map(move |thread| {
         let origin = thread.workflow_run.as_ref().filter(|origin| here(origin))?;
         let gone = thread.archived_at.is_some() || thread.deleted_at.is_some();
-        let state = state(thread);
-        let step = origin.step.as_str();
-        (!gone).then_some((
-            origin,
-            StepThread {
-                thread,
-                step,
-                state,
-            },
-        ))
+        (!gone).then_some((origin, thread))
     })
 }
 

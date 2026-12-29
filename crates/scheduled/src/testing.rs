@@ -43,7 +43,7 @@ pub use schedules::{take_schedule_command, workflow_schedules};
 pub use shapes::{
     WORKER, branching_run, joined_run, rounds_run, sequential_run, split, split_run, splitting_run,
 };
-pub use threads::{step_thread, step_threads};
+pub use threads::{step_thread, step_threads, subagent_thread};
 
 /// A run of each shape.
 fn shapes(now: Timestamp) -> [WorkflowRunDetail; 6] {
