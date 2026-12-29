@@ -222,6 +222,7 @@ fn closing(text: &str, open: char, close: char) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::excerpt;
+    use crate::markdown::UNREADABLE;
 
     /// `source` cut after each of its characters from the first of `open` on.
     fn cuts<'a>(source: &'a str, open: &str) -> impl Iterator<Item = &'a str> {
@@ -264,8 +265,9 @@ mod tests {
             assert_eq!(excerpt(source, false), source);
         }
         // And one the parser cannot read.
-        let source = "1. ```\n- one";
-        assert_eq!(excerpt(source, false), source);
+        for source in UNREADABLE {
+            assert_eq!(excerpt(source, false), source);
+        }
     }
 
     #[test]

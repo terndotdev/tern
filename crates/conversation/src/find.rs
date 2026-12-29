@@ -501,6 +501,26 @@ mod tests {
         assert_eq!(found.len(), 3);
     }
 
+    // Such an answer showed whole with its marks, not as Markdown, while the
+    // parser panicked on it (wooorm/markdown-rs#267). Find has to read it as it
+    // shows, or it marks the wrong words.
+    #[test]
+    fn a_list_after_an_item_whose_code_never_closes_is_searched_as_one() {
+        let source = "1. Run:\n   ```sh\n   cargo test\n- Write the test down";
+        let segments = markdown_segments(source, true);
+        assert_eq!(
+            texts(&segments),
+            ["Run:", "cargo test", "Write the test down"]
+        );
+        let found = find_in(&segments, "test");
+        let code = source.find("```").unwrap();
+        assert_eq!(
+            found.iter().map(|found| found.place).collect::<Vec<_>>(),
+            [Place::Code(code), Place::Text]
+        );
+        assert_eq!(found[1].range.start, source.rfind("test").unwrap());
+    }
+
     #[test]
     fn a_text_the_parser_panics_on_is_searched_as_it_is_written() {
         for source in UNREADABLE {

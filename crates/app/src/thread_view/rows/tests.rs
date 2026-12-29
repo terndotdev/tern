@@ -577,7 +577,7 @@ fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
 // Reading either for its links once ended tern as the thread opened.
 #[gpui_kit::test]
 fn a_thread_opens_with_texts_the_markdown_parser_panics_on(cx: &mut TestAppContext) {
-    let steps = "1. Run:\n   ```sh\n   cargo test\n- Write down what it says";
+    let notes = "[docs]: https://x.dev\n===\nNotes\n---";
     // 한글, decomposed.
     let name = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.pdf";
     let rows = vec![
@@ -586,7 +586,7 @@ fn a_thread_opens_with_texts_the_markdown_parser_panics_on(cx: &mut TestAppConte
             "u1",
             json!({
                 "type": "user_message", "messageId": "u1", "inputIntent": "turn_start",
-                "text": format!("Go on with [the notes](tern-thread://v1/notes).\n\n{steps}")
+                "text": format!("Go on with [the notes](tern-thread://v1/notes).\n\n{notes}")
             }),
         ),
         item(
@@ -594,7 +594,7 @@ fn a_thread_opens_with_texts_the_markdown_parser_panics_on(cx: &mut TestAppConte
             "a1",
             json!({
                 "type": "assistant_message", "messageId": "a1",
-                "text": format!("See [{name}](/w/{name}).\n\n{steps}")
+                "text": format!("See [{name}](/w/{name}).\n\n{notes}")
             }),
         ),
     ];

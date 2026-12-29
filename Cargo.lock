@@ -5332,7 +5332,7 @@ dependencies = [
 [[package]]
 name = "markdown"
 version = "1.0.0"
-source = "git+https://github.com/terndotdev/markdown-rs?rev=718f14a64dfcdce8802a8ee76dd3416d7e11fc4f#718f14a64dfcdce8802a8ee76dd3416d7e11fc4f"
+source = "git+https://github.com/terndotdev/markdown-rs?rev=3e119c198ba8a32252498b7ffa5b8aaa94a630b3#3e119c198ba8a32252498b7ffa5b8aaa94a630b3"
 dependencies = [
  "serde",
  "unicode-id",
