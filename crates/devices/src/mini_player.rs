@@ -14,7 +14,7 @@ use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
 use crate::DeviceKey;
-use crate::seat::Seat;
+use crate::seat::{Identity, Seat};
 
 /// The space kept between the player and the edges of its area.
 pub const EDGE_GAP: f32 = 12.;
@@ -170,6 +170,11 @@ impl Player {
     /// restart.
     pub fn is_waiting(&self) -> bool {
         self.seat.is_waiting()
+    }
+
+    /// What tells its device from others.
+    pub(crate) fn identity(&self) -> &Identity {
+        self.seat.identity()
     }
 }
 

@@ -7,6 +7,7 @@ use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
 use crate::DeviceKey;
+use crate::mini_player::Player;
 use crate::seat::Identity;
 
 /// The tab of the list to pick a device from. A panel has one at most.
@@ -124,12 +125,26 @@ impl DeviceTabs {
         thread: &ThreadId,
         state: &DeviceServiceState,
     ) {
-        self.forget(device);
         let mut known = Known {
             device: device.clone(),
             identity: Identity::default(),
         };
         known.follow(thread, state);
+        self.want(known, for_list);
+    }
+
+    /// Notes that the user brought `device` to the panel off its `card` while
+    /// it restarts. The list stands in for it until it is back.
+    pub fn wait_for(&mut self, device: &DeviceKey, card: &Player) {
+        let known = Known {
+            device: device.clone(),
+            identity: card.identity().clone(),
+        };
+        self.want(known, true);
+    }
+
+    fn want(&mut self, known: Known, for_list: bool) {
+        self.forget(&known.device);
         self.wanted.push(known.clone());
         self.coming = Some(Coming {
             known,

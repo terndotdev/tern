@@ -585,6 +585,52 @@ fn put_away_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(places(&workspace, cx), back);
 }
 
+/// The user brought a card to the panel as an agent restarted its device, which
+/// had no tab yet. It was back on the card.
+#[test]
+fn a_card_brought_to_the_panel_while_its_device_restarts_comes_back_there() {
+    run("restarting_card_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn restarting_card_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    // An emulator is listed by its name while it is off, and can be back with
+    // another id.
+    for (thread, before, off, after) in [
+        ("a", "phone", "phone", "phone"),
+        ("b", "emulator-5554", "Pixel", "emulator-5556"),
+    ] {
+        let running = |id: &str| {
+            let mut state = devices(&[(thread, id)], &[]);
+            state.devices[0].name = off.into();
+            state
+        };
+        select(&workspace, thread, cx);
+        tell_devices(&workspace, devices(&[], &[off]), cx);
+        for _ in 0..2 {
+            tell_devices(&workspace, running(before), cx);
+        }
+        tell_devices(&workspace, devices(&[], &[off]), cx);
+        assert!(places(&workspace, cx).card.is_some(), "{before}");
+        workspace.update(cx, |this, cx| {
+            this.player_to_panel(&Source::Device(device(before)), cx)
+        });
+        let waiting = places(&workspace, cx);
+        assert_eq!((waiting.card, waiting.active), (None, Some(LIST)));
+        tell_devices(&workspace, running(after), cx);
+        let back = places(&workspace, cx);
+        assert_eq!(back.card, None, "{before}");
+        assert_eq!(back.active, Some(device(after).tab()), "{before}");
+        assert_eq!(
+            back.tabs,
+            tabs_of(&[after]),
+            "{before}: in the list's place"
+        );
+    }
+}
+
 /// The panel's ✕ on the tab of a device that is in the window too, while an
 /// agent restarts it, hung tern. So did the list in the ⋯ menu.
 #[test]

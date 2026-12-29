@@ -126,19 +126,27 @@ impl Workspace {
     }
 
     /// Brings `device` forward in the panel on screen, at the user's wish,
-    /// also off the card. Shows the list instead of one that is not open.
+    /// also off the card. Shows the list instead of one that is not open,
+    /// until it is back if it restarts on the card.
     pub(super) fn show_device(&mut self, device: &DeviceKey, cx: &mut Context<Self>) {
         let Some(thread) = self.thread_key() else {
             return;
         };
         let players = &mut self.floating.players;
+        let source = Source::Device(device.clone());
+        let card = players.get(&thread).filter(|card| card.source == source);
+        let restarting = card.filter(|card| card.is_waiting()).cloned();
         players.unfloat(device, |floated| *floated == thread);
-        let state = active_devices(&self.servers);
         let tabs = &mut self.panel.device_tabs;
-        tabs.ask_for(device, false, &thread.id, state);
+        match &restarting {
+            Some(card) => tabs.wait_for(device, card),
+            None => tabs.ask_for(device, false, &thread.id, active_devices(&self.servers)),
+        }
         self.follow_devices(cx);
         if !self.panel.tabs.activate(&device.tab()) {
-            self.panel.device_tabs.forget(device);
+            if restarting.is_none() {
+                self.panel.device_tabs.forget(device);
+            }
             self.show_device_list(cx);
         }
     }

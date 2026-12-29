@@ -101,6 +101,11 @@ impl Seat {
         self.standing != Standing::Gone
     }
 
+    /// What tells its device from others.
+    pub(crate) fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
     /// Whether the place shows the last of a device that may restart.
     pub fn is_waiting(&self) -> bool {
         self.shows() && !self.is_open()
