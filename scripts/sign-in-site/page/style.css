@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+body { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+h1 { font-size: 18px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-top: 1px solid #8884; padding: 4px 8px; text-align: left; vertical-align: top; }
+th { padding-top: 20px; }
+td:nth-child(2) { width: 24px; }
+td:nth-child(3) { width: 45%; overflow-wrap: anywhere; }
+small { opacity: .7; }
+iframe { border: 1px solid #8884; height: 120px; width: 100%; }

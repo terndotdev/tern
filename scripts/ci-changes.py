@@ -165,6 +165,9 @@ RULES = [
             "scripts/benchmark_report.py",
             "scripts/benchmark-server*",
             "scripts/ci-benchmarks-retry.py",
+            # Try a browser on a test site of tern's own, which no job does either.
+            "scripts/sign-in-site*",
+            "scripts/measure-sign-ins*",
             ".claude/*",
         ),
         (LINT,),

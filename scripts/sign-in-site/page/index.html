@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Sign-in test site</title>
+<link rel="stylesheet" href="/style.css">
+<h1>Sign-in test site</h1>
+<p>What this browser does with CORS, cookies, sign-ins, storage and questions. The app is <b id="app"></b>,
+  its API <b id="port"></b>, and the other site, which is also the made-up sign-in provider, <b id="other"></b>.
+  Nothing here takes a password.</p>
+<p>
+  <button id="all">Try all that need no press</button>
+  <button id="forget">Forget the results</button>
+  <a id="scheme"></a>
+</p>
+<p>✓ is what a page hopes for, ✗ is not, and – cannot be judged. For what is kept, press Stored by the
+  page, then close this tab or quit the browser, open the page again and press the row.</p>
+<div id="stage"></div>
+<table id="cases"></table>
+<script type="module" src="/main.mjs"></script>
