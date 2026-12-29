@@ -13,12 +13,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
-use tern_protocol::ids::{ProjectId, WorkflowTriggerId};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowTriggerId};
 use tern_protocol::workflow::WorkflowTrigger;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::{self, Entry, EntryId, Listing};
 use tern_scheduled::workflows::older::Older;
-use tern_scheduled::workflows::sidebar::{Fold, Folds};
+use tern_scheduled::workflows::sidebar::{Fold, Folds, StepThread};
 use tern_scheduled::workflows::state::{Standing, Workflows};
 use tern_scheduled::workflows::{Failure, Filter};
 use tern_ui::look::{self, Lucide, SkeletonShape::*};
@@ -301,6 +301,8 @@ pub(super) enum LineId {
     /// Over what is in it, which it shows or hides.
     Heading(Fold),
     Entry(EntryId),
+    /// A thread that a step of the run over it works in.
+    Thread(ThreadId),
     Schedule(WorkflowTriggerId),
 }
 
@@ -315,7 +317,9 @@ pub(super) struct Branch {
 
 enum Line<'a> {
     Heading(Heading),
-    Entry(&'a Entry<'a>, Spot),
+    /// With whether the threads under it show, if it has some.
+    Entry(&'a Entry<'a>, Option<bool>, Spot),
+    Thread(&'a StepThread<'a>, bool),
     Schedule(&'a WorkflowTrigger),
 }
 
@@ -329,6 +333,8 @@ enum Child<'a> {
 /// The list as it comes together.
 struct Lines<'a> {
     folds: &'a Folds,
+    /// The thread on screen, or under the page.
+    thread: Option<&'a ThreadId>,
     children: Vec<Child<'a>>,
     branches: HashMap<LineId, Branch>,
 }
@@ -370,20 +376,40 @@ impl<'a> Lines<'a> {
         open
     }
 
-    /// Adds what is in `fold`, each where `spot` says.
+    /// Adds what is in `fold`, each where `spot` says and each run with the
+    /// threads of its steps while they show.
     fn entries(
         &mut self,
         entries: &'a [Entry<'a>],
         fold: &Fold,
         spot: impl Fn(&Entry<'_>) -> Spot,
     ) {
+        let in_project = *fold != Fold::Ended;
         for entry in entries {
+            let id = LineId::Entry(entry.id());
+            let (threads, folds) = match entry {
+                Entry::Run(run) if !run.threads.is_empty() => {
+                    let open = run.is_open(self.folds, self.thread);
+                    let folds = Some((Fold::Run(run.id().clone()), open));
+                    (if open { &run.threads[..] } else { &[] }, folds)
+                }
+                _ => (&[][..], None),
+            };
+            let unfolded = folds.as_ref().map(|(_, open)| *open);
             let branch = Branch {
-                fold: None,
+                fold: folds,
                 under: Some(LineId::Heading(fold.clone())),
             };
-            let line = Line::Entry(entry, spot(entry));
-            self.line(LineId::Entry(entry.id()), line, branch);
+            let line = Line::Entry(entry, unfolded, spot(entry));
+            self.line(id.clone(), line, branch);
+            for row in threads {
+                let branch = Branch {
+                    fold: None,
+                    under: Some(id.clone()),
+                };
+                let thread = LineId::Thread(row.thread.id.clone());
+                self.line(thread, Line::Thread(row, in_project), branch);
+            }
         }
     }
 }
@@ -453,6 +479,7 @@ impl WorkflowsPage {
         let folds = app.folds(cx).unwrap_or(&untouched);
         let mut lines = Lines {
             folds,
+            thread: app.shown_thread(cx),
             children: Vec::new(),
             branches: HashMap::new(),
         };
@@ -472,15 +499,17 @@ impl WorkflowsPage {
                 None => Fold::NoProject,
             };
             kept.push((fold.clone(), &project.entries));
-            let (name, badge) = match group {
-                Some(group) => {
-                    let badge = group.badge.as_ref().map(|badge| badge(cx));
-                    (group.name.clone(), badge)
-                }
-                None => (text.elsewhere.into(), None),
+            let (name, badge, first) = match group {
+                Some(group) => (
+                    group.name.clone(),
+                    group.badge.as_ref().map(|badge| badge(cx)),
+                    group.ids.first().cloned(),
+                ),
+                None => (text.elsewhere.into(), None, None),
             };
+            let action = first.and_then(|project| self.start_in(workflows, project, cx));
             let count = Some(project.entries.len().to_string());
-            if lines.heading(&fold, name, badge, count, None) {
+            if lines.heading(&fold, name, badge, count, action) {
                 lines.entries(&project.entries, &fold, |_| match fold {
                     Fold::NoProject => Spot::Elsewhere,
                     _ => Spot::Project,
@@ -539,6 +568,8 @@ impl WorkflowsPage {
             self.bring = hidden.is_some();
             self.hidden = hidden;
         }
+        let nothing_open = current.is_none() && self.section(Some(workflows)) == Section::Runs;
+        let shown_thread = lines.thread.filter(|_| nothing_open);
         let children = lines.children.into_iter().map(|child| match child {
             Child::Note(note) => note,
             Child::Line(id, line) => {
@@ -547,8 +578,13 @@ impl WorkflowsPage {
                 let picked = current.as_ref() == Some(&id);
                 match line {
                     Line::Heading(heading) => heading.render(&app, &focus, cx),
-                    Line::Entry(entry, spot) => {
-                        self.render_entry(workflows, entry, spot, (picked, &focus), cx)
+                    Line::Entry(entry, threads, spot) => {
+                        self.render_entry(workflows, entry, threads, spot, (picked, &focus), cx)
+                    }
+                    Line::Thread(row, in_project) => {
+                        // The run that is open covers it, and is picked in its place.
+                        let picked = shown_thread == Some(&row.thread.id);
+                        self.render_step_thread(row, in_project, (picked, &focus), cx)
                     }
                     Line::Schedule(trigger) => {
                         let open = self.opens(Go::Schedule(trigger.trigger_id.clone()), cx);
@@ -712,7 +748,7 @@ impl WorkflowsPage {
                 .tooltip(text.launch)
                 .accessibility_label(text.launch)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                    menus::to_start(menu, &app, &pane, cx)
+                    menus::to_start(menu, &app, None, &pane, cx)
                 })
         });
         (server.is_some() || start.is_some()).then(|| {
@@ -727,6 +763,20 @@ impl WorkflowsPage {
                 .child(server)
                 .children(start)
         })
+    }
+
+    /// The button at the end of a project that starts a workflow in it.
+    fn start_in(&self, workflows: &Workflows, project: ProjectId, cx: &App) -> Option<AnyElement> {
+        workflows.library()?;
+        let (app, pane) = (self.app.clone(), self.library.downgrade());
+        let id = SharedString::from(format!("workflow-launch-{}", project.0));
+        let selector = id.to_string();
+        let button = look::row_icon_button(id, IconName::Plus, t(cx).start_here)
+            .debug_selector(move || selector)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                menus::to_start(menu, &app, Some(&project), &pane, cx)
+            });
+        Some(button.into_any_element())
     }
 
     /// The end of the whole list while the server has older runs: a button,

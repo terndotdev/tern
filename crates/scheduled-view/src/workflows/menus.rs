@@ -15,7 +15,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_core::menus::thread_folder;
-use tern_protocol::ids::{ThreadId, WorkflowRunId, WorkflowTriggerId};
+use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId, WorkflowTriggerId};
 use tern_protocol::thread_links::ThreadLink;
 use tern_protocol::workflow::{WorkflowStartKind, WorkflowThread};
 use tern_scheduled::workflows::names::thread_title;
@@ -288,7 +288,7 @@ pub(super) fn of_workflow<P: EventEmitter<Go>>(
         let start = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let (app, pane) = (app.clone(), pane.clone());
             let (workflow, title) = (workflow.clone(), title.clone());
-            launcher::open(app, workflow, title, Purpose::Start, pane, window, cx);
+            launcher::open(app, workflow, title, Purpose::Start(None), pane, window, cx);
         };
         item(library::text::t(cx).start, &server, start).disabled(!ready)
     });
@@ -305,11 +305,13 @@ pub(super) fn of_workflow<P: EventEmitter<Go>>(
         })
 }
 
-/// The menu of what there is to start. One that waits for its approval opens in
-/// the library, where the last item leads too. What is started opens from `pane`.
+/// The menu of what there is to start, in `project` at first. One that waits for
+/// its approval opens in the library, where the last item leads too. What is
+/// started opens from `pane`.
 pub(super) fn to_start<P: EventEmitter<Go>>(
     menu: PopupMenu,
     app: &Rc<dyn Host>,
+    project: Option<&ProjectId>,
     pane: &WeakEntity<P>,
     cx: &App,
 ) -> PopupMenu {
@@ -350,13 +352,14 @@ pub(super) fn to_start<P: EventEmitter<Go>>(
             let item = PopupMenuItem::element(row);
             return Some(item.on_click(only_on(&server, leads(Go::Workflow(workflow)))));
         };
-        let (app, pane) = (app.clone(), pane.clone());
+        let (app, pane, project) = (app.clone(), pane.clone(), project.cloned());
         let start = {
             let title = title.clone();
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let (app, pane) = (app.clone(), pane.clone());
                 let (workflow, title) = (workflow.clone(), title.clone());
-                launcher::open(app, workflow, title, Purpose::Start, pane, window, cx);
+                let purpose = Purpose::Start(project.clone());
+                launcher::open(app, workflow, title, purpose, pane, window, cx);
             }
         };
         let item = PopupMenuItem::new(title).on_click(only_on(&server, start));

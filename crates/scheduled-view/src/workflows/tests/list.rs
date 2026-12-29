@@ -5,6 +5,7 @@ use gpui_kit::{ScrollDelta, ScrollEvent, point};
 use super::*;
 
 const RUN: &str = "workflow-run-run-1";
+const STEP: &str = "sidebar-step-thread-first-answer";
 
 /// Runs on a server that keeps definitions, so that it has a library and
 /// schedules too.
@@ -54,11 +55,16 @@ fn a_schedule_opens_from_its_shelf(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_keys_go_from_the_page_through_the_runs(cx: &mut TestAppContext) {
+fn the_keys_go_from_the_page_through_the_runs_and_their_threads(cx: &mut TestAppContext) {
     let mut shown = Shown::new(1000., loaded(), cx);
     // The page has the focus, and the first is the run that asks something.
     shown.press("down enter");
     assert_eq!(shown.open_run().as_deref(), Some("run-1"));
+    shown.press("down enter");
+    assert_eq!(shown.asked(), ["thread-first-answer"]);
+    // Tab stops at one row, and at the button that hides its threads.
+    shown.press("up tab enter");
+    assert!(!shown.shows(STEP));
     shown.press("down enter");
     assert_eq!(shown.open_run().as_deref(), Some("run-3"));
     // The line over the first run folds its project.
@@ -66,6 +72,19 @@ fn the_keys_go_from_the_page_through_the_runs(cx: &mut TestAppContext) {
     assert!(shown.listed().is_empty());
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);
+}
+
+#[gpui_kit::test]
+fn a_thread_shows_the_step_it_works_for(cx: &mut TestAppContext) {
+    let mut shown = Shown::new(1000., loaded(), cx);
+    menus::right_click("sidebar-step-run-2-first-answer", shown.cx);
+    shown.pick("Show in Run");
+    assert_eq!(shown.open_run().as_deref(), Some("run-2"));
+    assert_eq!(shown.picked().as_deref(), Some("first-answer"));
+    assert!(shown.shows("workflow-picked-step"));
+    // The step has the keys.
+    shown.press("enter");
+    assert_eq!(shown.picked(), None);
 }
 
 #[gpui_kit::test]

@@ -54,7 +54,8 @@ const KINDS: &[Kind] = &[Kind::Fixed, Kind::Interval];
 /// What the dialog is there for.
 #[derive(Clone)]
 pub(super) enum Purpose {
-    Start,
+    /// A run now, in the project given at first.
+    Start(Option<ProjectId>),
     /// A new schedule.
     Schedule,
     Edit(Box<WorkflowTrigger>),
@@ -81,9 +82,13 @@ pub(super) fn open<P: EventEmitter<Go>>(
         }
     });
     let launcher = cx.new(|cx| {
+        let given = match &purpose {
+            Purpose::Start(project) => project.clone(),
+            _ => None,
+        };
         let mut launcher = Launcher {
             server: host::active_server(cx),
-            current: app.current_project(cx),
+            current: given.or_else(|| app.current_project(cx)),
             app,
             offer: Offer::default(),
             workflow,
@@ -105,7 +110,7 @@ pub(super) fn open<P: EventEmitter<Go>>(
         let state = launcher.read(cx);
         let send = launcher.clone();
         let (title, confirm) = match &state.purpose {
-            Purpose::Start => (state.title.clone(), text.start),
+            Purpose::Start(_) => (state.title.clone(), text.start),
             Purpose::Schedule => (text.new_schedule.into(), text.create),
             Purpose::Edit(_) => (text.edit_schedule.into(), text.save),
         };
@@ -127,7 +132,7 @@ struct Launcher {
     app: Rc<dyn Host>,
     /// The server that is to run the workflow or keep the schedule.
     server: Option<ServerId>,
-    /// The project of it that the user came from.
+    /// The project of it that the user started from, or came from.
     current: Option<ProjectId>,
     offer: Offer,
     workflow: String,
@@ -240,7 +245,7 @@ impl Form {
             };
             written.push((input.name.clone(), field));
         }
-        let schedule = (!matches!(launcher.purpose, Purpose::Start)).then(|| {
+        let schedule = (!matches!(launcher.purpose, Purpose::Start(_))).then(|| {
             let title = match edited {
                 Some(trigger) => trigger.title.clone().into(),
                 None => launcher.title.clone(),
@@ -334,7 +339,7 @@ impl Launcher {
             // Closed, the dialog has nothing to show it in.
             let _ = this.update_in(cx, |this, window, cx| {
                 let startable = match this.purpose {
-                    Purpose::Start => answer,
+                    Purpose::Start(_) => answer,
                     _ => answer.and_then(|startable| startable.on_schedule(autonomy)),
                 };
                 let form = startable.map(|startable| Form::new(startable, this, zone, window, cx));
@@ -383,7 +388,7 @@ impl Launcher {
     }
 
     fn is_scheduled(&self) -> bool {
-        !matches!(self.purpose, Purpose::Start)
+        !matches!(self.purpose, Purpose::Start(_))
     }
 
     fn is_connected(&self, cx: &App) -> bool {
@@ -587,7 +592,7 @@ impl Launcher {
         let text = t(cx);
         let version = template.version;
         match &self.purpose {
-            Purpose::Start => {
+            Purpose::Start(_) => {
                 let about = template.description.clone();
                 let about = about.or_else(|| {
                     let names = names(&self.workflow, cx);

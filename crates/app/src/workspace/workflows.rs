@@ -609,6 +609,10 @@ impl Host for WorkspaceHost {
         workspace.map_or_else(Vec::new, |workspace| workspace.read(cx).listed_projects(cx))
     }
 
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
+        self.0.upgrade()?.read(cx).selected.as_ref()
+    }
+
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
         let server = self.0.upgrade()?.read(cx).servers.active()?;
         Some(&server.coordination)

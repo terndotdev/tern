@@ -31,8 +31,10 @@ pub struct Text {
     pub palette_open: &'static str,
     pub close: &'static str,
     pub palette_keywords: &'static str,
-    /// The button that starts a workflow or leads to the library.
+    /// The button that starts a workflow or leads to the library, and the one that
+    /// starts one in a project.
     pub(super) launch: &'static str,
+    pub(super) start_here: &'static str,
     /// What goes on in no project of the thread list.
     pub(super) elsewhere: &'static str,
     /// The runs that ended.
@@ -49,6 +51,7 @@ pub struct Text {
     pub(super) confirms: fn(ConfirmPublishing) -> &'static str,
     /// The headings of the runs in the sidebar.
     pub(super) filter: fn(Filter) -> &'static str,
+    pub(super) recent: &'static str,
     pub(super) nothing: &'static str,
     pub(crate) state: fn(State) -> &'static str,
     pub(crate) step_state: fn(StepState) -> &'static str,
@@ -136,8 +139,6 @@ pub struct Text {
     pub(super) show_all_of: fn(&str) -> String,
     pub(super) show_less_of: fn(&str) -> String,
     pub(crate) step_here: fn(&str) -> String,
-    /// The sidebar's heading over the runs that ended last.
-    pub(super) recent: &'static str,
     /// The threads that a run's steps work in, and the button that shows them.
     pub(crate) step_threads: &'static str,
     pub(super) show_threads: &'static str,
@@ -223,6 +224,7 @@ static EN: Text = Text {
     close: "Close Workflows",
     palette_keywords: "workflow workflows run runs step steps agents automation needs review",
     launch: "Start and manage workflows",
+    start_here: "Start in this project",
     elsewhere: "Other",
     past: "Ended",
     schedules: "Schedules",
@@ -255,6 +257,7 @@ static EN: Text = Text {
         Filter::Running => "Running",
         Filter::All => "All",
     },
+    recent: "Recent",
     nothing: "Nothing is running.",
     state: |state| match state {
         State::NeedsYou => "Needs review",
@@ -391,7 +394,6 @@ static EN: Text = Text {
     show_all_of: |step| format!("Show all of {step}"),
     show_less_of: |step| format!("Show less of {step}"),
     step_here: |step| format!("Step {step}"),
-    recent: "Recent",
     step_threads: "Step threads",
     show_threads: "Show step threads",
     hide_threads: "Hide step threads",
@@ -408,6 +410,7 @@ static KO: Text = Text {
     close: "워크플로우 닫기",
     palette_keywords: "워크플로우 현황 실행 단계 에이전트 확인 필요 workflow workflows runs",
     launch: "워크플로우 시작과 관리",
+    start_here: "이 프로젝트에서 시작",
     elsewhere: "그 외",
     past: "완료됨",
     schedules: "예약",
@@ -440,6 +443,7 @@ static KO: Text = Text {
         Filter::Running => "진행 중",
         Filter::All => "전체",
     },
+    recent: "최근",
     nothing: "진행 중인 워크플로우가 없어요.",
     state: |state| match state {
         State::NeedsYou => "확인 필요",
@@ -571,7 +575,6 @@ static KO: Text = Text {
     show_all_of: |step| format!("{step} 결과 모두 보기"),
     show_less_of: |step| format!("{step} 결과 접기"),
     step_here: |step| format!("{step} 단계"),
-    recent: "최근",
     step_threads: "단계별 스레드",
     show_threads: "단계별 스레드 보기",
     hide_threads: "단계별 스레드 숨기기",

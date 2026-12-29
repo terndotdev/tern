@@ -70,6 +70,8 @@ pub(super) struct Fake {
     muted: HashSet<WorkflowRunId>,
     pub(super) dropped: Vec<ThreadId>,
     folds: Folds,
+    /// The thread under the page.
+    thread: Option<ThreadId>,
 }
 
 impl Fake {
@@ -95,6 +97,7 @@ impl Fake {
             muted: HashSet::new(),
             dropped: Vec::new(),
             folds: Folds::default(),
+            thread: None,
         }
     }
 
@@ -169,6 +172,10 @@ impl Host for FakeHost {
             badge: None,
             ids: vec![ProjectId(testing::PROJECT.into())],
         }]
+    }
+
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
+        self.0.read(cx).thread.as_ref()
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
@@ -505,6 +512,12 @@ impl<'a> Shown<'a> {
                 _ => "ws://home",
             };
         });
+        self.fake.update(self.cx, |fake, _| {
+            for thread in &mut fake.shell.threads {
+                let of_run = thread.workflow_run.as_mut().unwrap();
+                of_run.environment_id = next.environment().unwrap().into();
+            }
+        });
         self.change(|workflows| std::mem::swap(workflows, &mut next));
         self.away = Some(next);
     }
@@ -659,10 +672,18 @@ fn what_goes_on_is_under_its_project_and_what_ended_is_folded(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn left_and_right_fold_what_is_under_a_line(cx: &mut TestAppContext) {
+    const THREAD: &str = "sidebar-step-thread-first-answer";
     let mut shown = Shown::new(1000., loaded(), cx);
-    // From the first run to its project, which folds.
+    shown.resize(1000., 1200.);
+    // The first run, whose threads show.
     shown.press("down left");
+    assert!(!shown.shows(THREAD) && shown.shows("workflow-run-run-1"));
+    shown.press("right");
+    assert!(shown.shows(THREAD));
+    // From a thread to its run, and from there to the project, which folds.
+    shown.press("down left left left");
     assert_eq!(shown.listed(), [1, 2, 3]);
+    assert!(!shown.shows(THREAD));
     shown.press("left");
     assert!(shown.listed().is_empty());
     shown.press("right down enter");
@@ -672,7 +693,8 @@ fn left_and_right_fold_what_is_under_a_line(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_arrows_move_through_the_runs_and_enter_opens_one(cx: &mut TestAppContext) {
     let mut shown = Shown::new(1000., loaded(), cx);
-    shown.press("down down");
+    // Past the threads of the first run's steps.
+    shown.press("down left down");
     assert_eq!(shown.open_run(), None);
     shown.press("enter");
     assert_eq!(shown.open_run().as_deref(), Some("run-3"));

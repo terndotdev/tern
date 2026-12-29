@@ -33,6 +33,7 @@ use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
 use tern_protocol::server::WorkflowAutonomy;
+use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::entries::EntryId;
@@ -155,6 +156,8 @@ pub trait Host {
     /// The projects of the active server as the thread list has them, in its
     /// order.
     fn projects(&self, cx: &App) -> Vec<Project>;
+    /// The thread under the page.
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId>;
     /// The active server's coordinators with their workers. `None` without a
     /// server.
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination>;
@@ -547,6 +550,18 @@ impl WorkflowsPage {
             Go::Library => app.follow_definitions(cx),
             Go::Workflow(workflow) => app.browse(Browsing::Open(workflow), cx),
             Go::Schedule(_) => {}
+        });
+    }
+
+    /// Opens the run that a thread works for at its step.
+    fn open_step(&mut self, step: WorkflowOrigin, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.open(Go::Run(step.run_id), window, cx);
+        let (app, page) = (self.app.clone(), cx.weak_entity());
+        window.defer(cx, move |_, cx| {
+            app.pick_step(Some(step.step), cx);
+            // The page can have gone.
+            let _ = page.update(cx, Self::arrive);
         });
     }
 

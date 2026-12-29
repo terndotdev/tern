@@ -555,6 +555,10 @@ impl Host for ExampleHost {
         }]
     }
 
+    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
+        self.0.upgrade()?.read(cx).thread.as_ref()
+    }
+
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
         let example = self.0.upgrade()?.read(cx);
         example.workflows.is_some().then_some(&example.coordination)

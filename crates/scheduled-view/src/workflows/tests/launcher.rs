@@ -124,6 +124,34 @@ fn a_definition_starts_as_it_shows_and_its_run_opens(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_workflow_started_from_a_project_starts_in_it(cx: &mut TestAppContext) {
+    let mut choices = choices();
+    // Another one is the first there is to choose.
+    choices.projects.push(project(testing::PROJECT));
+    cx.update(|cx| offer(choices, cx));
+    let workflows = testing::workflow_library(Timestamp::now());
+    let mut shown = Shown::new(1100., Some(workflows), cx);
+    for (button, starts_in) in [
+        ("workflow-launch", "app"),
+        ("workflow-launch-project-1", testing::PROJECT),
+    ] {
+        // The button of a project is there under the pointer.
+        let heading = shown.cx.debug_bounds(PROJECT).unwrap().center();
+        shown
+            .cx
+            .simulate_mouse_move(heading, None, Modifiers::default());
+        shown.draw();
+        shown.click(button);
+        shown.pick("Release notes");
+        shown.write("Fix the cache");
+        shown.click("launcher-send");
+        let start = shown.started().pop().unwrap();
+        assert_eq!(start.input["project"], starts_in);
+        shown.wait();
+    }
+}
+
+#[gpui_kit::test]
 fn a_start_that_failed_stays_to_be_sent_again(cx: &mut TestAppContext) {
     let mut shown = Shown::starting(RELEASE, choices(), cx);
     shown.write("Fix the cache");

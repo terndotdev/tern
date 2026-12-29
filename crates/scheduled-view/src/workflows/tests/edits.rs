@@ -166,8 +166,9 @@ fn the_rename_key_is_for_the_open_run_and_not_for_what_is_in_it(cx: &mut TestApp
     assert_eq!(shown.selected(), None);
     shown.click(RUN_1);
     assert_eq!(shown.selected().as_deref(), Some("run-1"));
-    // Return opens the row that the arrows came to.
-    shown.press("down");
+    // Return opens the row that the arrows came to, past the threads of the
+    // first run's steps.
+    shown.press("left down");
     assert_eq!(shown.selected(), None);
     shown.press("enter");
     assert_eq!(shown.selected().as_deref(), Some("run-3"));

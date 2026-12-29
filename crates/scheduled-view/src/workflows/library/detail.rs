@@ -420,7 +420,7 @@ impl LibraryPane {
         let text = t(cx);
         let workflow = entry.workflow().to_owned();
         let (id, label, start) = match purpose {
-            Purpose::Start => ("workflow-start", text.start, WorkflowStartKind::Manual),
+            Purpose::Start(_) => ("workflow-start", text.start, WorkflowStartKind::Manual),
             _ => (
                 "workflow-schedule",
                 text.schedule,
@@ -676,7 +676,7 @@ impl LibraryPane {
                 ((icon, text.built_in, muted), None)
             }
         };
-        let launch = [Purpose::Start, Purpose::Schedule]
+        let launch = [Purpose::Start(None), Purpose::Schedule]
             .into_iter()
             .filter_map(|purpose| self.launch_button(workflows, &entry, purpose, cx));
         let title = ("workflow-definition-title", title(&entry, cx));
