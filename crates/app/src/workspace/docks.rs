@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use tern_core::panel::owners::Owner;
 use tern_panel_view::docks::{self, Docks, Host, Layout, Shown};
-use tern_panel_view::placement::sizes::{Beside, Page};
+use tern_panel_view::placement::sizes::{Beside, Page, SizedBy};
 use tern_panel_view::placement::{PanelLayouts, PanelMode};
 use tern_protocol::ids::ThreadId;
 
@@ -53,8 +53,8 @@ impl Workspace {
         } else {
             self.sidebar_width(window, cx)
         };
-        let beside = self.beside();
-        let panels = prefs::panels_beside(&beside, cx);
+        let sized_by = self.sized_by();
+        let panels = prefs::panels_sized_by(&sized_by, cx);
         let shown = Shown {
             tools,
             terminal,
@@ -62,7 +62,7 @@ impl Workspace {
                 (Some(_), _) => Some(docks::LISTING_WIDTH),
                 (None, workflows) => workflows.as_ref().map(|_| docks::MAIN_WIDTH),
             },
-            beside,
+            sized_by,
         };
         self.docks.arrange(shown, sidebar, panels, window, cx)
     }
@@ -130,19 +130,20 @@ impl Host for Workspace {
         &mut self.docks
     }
 
-    fn beside(&self) -> Beside {
-        match (&self.listing, &self.workflows) {
+    fn sized_by(&self) -> SizedBy {
+        let beside = match (&self.listing, &self.workflows) {
             (Some(listing), _) => Beside::Page(match listing.kind() {
                 listings::ListingKind::Pulls => Page::PullRequests,
                 listings::ListingKind::Issues => Page::Issues,
             }),
             (None, Some(_)) => Beside::Page(Page::Workflows),
             (None, None) => self.beside_thread(),
-        }
+        };
+        SizedBy::new(beside, None)
     }
 
     fn panel_layouts(&self, cx: &App) -> PanelLayouts {
-        prefs::panels_beside(&self.beside(), cx)
+        prefs::panels_sized_by(&self.sized_by(), cx)
     }
 
     fn change_panel_layouts(
@@ -150,6 +151,6 @@ impl Host for Workspace {
         change: impl FnOnce(&mut PanelLayouts),
         cx: &mut Context<Self>,
     ) {
-        prefs::update_panels_beside(&self.beside(), change, cx);
+        prefs::update_panels_sized_by(&self.sized_by(), change, cx);
     }
 }

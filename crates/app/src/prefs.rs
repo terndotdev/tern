@@ -25,7 +25,7 @@ use tern_l10n::Locale;
 use tern_listings::opening::OpenOn;
 use tern_notifications::mode::NotificationMode;
 use tern_panel_view::placement::PanelLayouts;
-use tern_panel_view::placement::sizes::{Beside, PanelSizes};
+use tern_panel_view::placement::sizes::{PanelSizes, SizedBy};
 use tern_preview::links::OpenLinksWith;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
@@ -856,26 +856,26 @@ pub fn set_text_size(choice: TextSize, cx: &mut App) {
     apply_text_size(cx);
 }
 
-/// The panel and drawer layout, with the panel's size beside `beside`.
-pub fn panels_beside(beside: &Beside, cx: &App) -> PanelLayouts {
+/// The panel and drawer layout where the panel's size goes by `by`.
+pub fn panels_sized_by(by: &SizedBy, cx: &App) -> PanelLayouts {
     cx.try_global::<Prefs>()
-        .map(|prefs| prefs.panel_sizes.layouts(prefs.panels, beside))
+        .map(|prefs| prefs.panel_sizes.layouts(prefs.panels, by))
         .unwrap_or_default()
 }
 
 /// Keeps the panel and drawer layout for the next launch. What it changes
 /// holds beside every thread and page, so a new size of the panel goes to
-/// [`update_panels_beside`].
+/// [`update_panels_sized_by`].
 pub fn update_panels(change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
-    update_panels_beside(&Beside::Nothing, change, cx);
+    update_panels_sized_by(&SizedBy::default(), change, cx);
 }
 
 /// Keeps the panel and drawer layout for the next launch, and a size it gives
-/// the panel only for beside `beside`.
-pub fn update_panels_beside(beside: &Beside, change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
+/// the panel only for where its size goes by `by`.
+pub fn update_panels_sized_by(by: &SizedBy, change: impl FnOnce(&mut PanelLayouts), cx: &mut App) {
     let current = get(cx);
     let (mut panels, mut sizes) = (current.panels, current.panel_sizes.clone());
-    sizes.change(&mut panels, beside, change);
+    sizes.change(&mut panels, by, change);
     if panels != current.panels || sizes != current.panel_sizes {
         update(cx, |prefs| {
             prefs.panels = panels;

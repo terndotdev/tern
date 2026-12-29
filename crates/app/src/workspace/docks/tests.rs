@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
 use tern_panel_view::docks::Host as _;
-use tern_panel_view::placement::sizes::Beside;
+use tern_panel_view::placement::sizes::{Beside, SizedBy};
 use tern_panel_view::placement::{Dock, PanelLayouts, Surface};
 use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
@@ -118,7 +118,7 @@ fn kept(prefs: &prefs::Prefs, server: &str, id: &str) -> f32 {
         thread: ThreadId(id.into()),
         opened_from: None,
     };
-    let there = prefs.panel_sizes.layouts(prefs.panels, &beside);
+    let there = (prefs.panel_sizes).layouts(prefs.panels, &SizedBy::new(beside, None));
     there.tools.extent(Dock::Right)
 }
 
@@ -212,7 +212,7 @@ fn reset_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_wide(cx);
     // The width with no thread on screen, which no thread starts from.
     let wide = |panels: &mut PanelLayouts| panels.resize(Surface::Tools, Dock::Right, 700.);
-    cx.update(|_, cx| prefs::update_panels_beside(&Beside::Nothing, wide, cx));
+    cx.update(|_, cx| prefs::update_panels_sized_by(&SizedBy::default(), wide, cx));
     show(&workspace, "a", cx);
     assert_eq!(width(&workspace, cx), px(360.));
     widen(&workspace, px(540.), cx);

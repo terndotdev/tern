@@ -2,7 +2,7 @@
 //! sidebar: which docks where, how wide or high it is, and which fills the
 //! whole of it.
 
-use crate::placement::sizes::Beside;
+use crate::placement::sizes::SizedBy;
 use crate::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use gpui_kit::{Pixels, Point, Size, px};
 use tern_ui::look;
@@ -93,8 +93,8 @@ pub(super) struct Split {
 #[derive(Clone)]
 pub struct DockResize {
     pub(super) split: Split,
-    /// What the tool panel showed beside as the drag began.
-    pub(super) beside: Beside,
+    /// What the tool panel's size went by as the drag began.
+    pub(super) sized_by: SizedBy,
 }
 
 /// How wide or high a dock is while its edge is dragged.
@@ -106,11 +106,11 @@ pub(super) struct DraggedExtent {
 }
 
 impl DockResize {
-    /// Whether the drag still resizes what shows, now that the panel is
-    /// beside `beside`. The drawer has one size, while the panel's is only
-    /// for where the drag began.
-    pub(super) fn is_for(&self, beside: &Beside) -> bool {
-        self.split.surface == Surface::Terminal || self.beside.is_same(beside)
+    /// Whether the drag still resizes what shows, now that the panel's size
+    /// goes by `by`. The drawer has one size, while the panel's is only for
+    /// where the drag began.
+    pub(super) fn is_for(&self, by: &SizedBy) -> bool {
+        self.split.surface == Surface::Terminal || self.sized_by.is_same(by)
     }
 
     /// The extent the dock has with its edge dragged to `position`.
@@ -246,7 +246,7 @@ mod tests {
     use gpui_kit::{point, px, size};
     use tern_ui::look;
 
-    use super::{Beside, Dock, DockResize, Layout, PanelLayouts, PanelMode, Surface};
+    use super::{Dock, DockResize, Layout, PanelLayouts, PanelMode, SizedBy, Surface};
 
     fn split_layout(width: f32, height: f32, prefs: PanelLayouts) -> Layout {
         Layout::new(
@@ -362,7 +362,7 @@ mod tests {
         let drawer = layout.split(Surface::Terminal).unwrap();
         let drag = DockResize {
             split: drawer,
-            beside: Beside::Nothing,
+            sized_by: SizedBy::default(),
         };
         let end = drag.at(point(px(800.), px(600.)));
         assert_eq!(end.surface, Surface::Terminal);
