@@ -126,6 +126,26 @@ pub struct Step {
     pub retry: Option<StepRetry>,
 }
 
+impl Step {
+    /// Whether it has more to show than its line.
+    pub fn opens(&self) -> bool {
+        self.detail.is_some() || self.fetch
+    }
+
+    /// What opening it asks of the server.
+    pub fn need(&self) -> Need {
+        if self.fetch {
+            Need::Fetch
+        } else if self.status == WorkStatus::InProgress
+            && matches!(self.detail, Some(StepDetail::Command { .. }))
+        {
+            Need::Follow
+        } else {
+            Need::Nothing
+        }
+    }
+}
+
 /// The run a restart notice's Retry continues, and whether a retry of it
 /// went out.
 #[derive(Debug, Clone, PartialEq)]
@@ -530,16 +550,8 @@ fn render_step<V: Host>(
                 .map(|retry| restart_retry_action(row, retry, view, cx)),
             |this, action| this.child(action),
         )
-        .when(step.detail.is_some() || step.fetch, |this| {
-            let need = if step.fetch {
-                Need::Fetch
-            } else if step.status == WorkStatus::InProgress
-                && matches!(step.detail, Some(StepDetail::Command { .. }))
-            {
-                Need::Follow
-            } else {
-                Need::Nothing
-            };
+        .when(step.opens(), |this| {
+            let need = step.need();
             let (view, id) = (view.clone(), step.id.clone());
             let foreground = theme.foreground;
             this.cursor_pointer()
