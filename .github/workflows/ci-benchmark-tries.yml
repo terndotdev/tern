@@ -91,14 +91,15 @@ jobs:
             results.md
           if-no-files-found: error
 
-  # Whether GitHub had a runner for the try. `needs` calls a job that never got
-  # one abandoned, which GitHub's documentation does not name, so the job reads
-  # why from the run itself. It may, since it takes nothing of the two revisions:
-  # the script is the one of the branch the run was started on.
+  # Whether GitHub had a runner for the try. `needs` has called a job that never
+  # got one abandoned, which GitHub's documentation does not name. So the script
+  # looks at every end but a plain one, and reads why from the run itself. The job
+  # may, since it takes nothing of the two revisions: the script is the one of the
+  # branch the run was started on.
   why-1:
-    name: Why try 1 was cancelled
+    name: Why try 1 has no result
     needs: try-1
-    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-1.result) }}
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-1.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: &read-the-run
@@ -131,9 +132,9 @@ jobs:
     steps: *steps
 
   why-2:
-    name: Why try 2 was cancelled
+    name: Why try 2 has no result
     needs: try-2
-    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-2.result) }}
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-2.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *read-the-run
@@ -154,9 +155,9 @@ jobs:
 
   # It says so when GitHub had no runner for this one either.
   why-3:
-    name: Why try 3 was cancelled
+    name: Why try 3 has no result
     needs: try-3
-    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.try-3.result) }}
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "failure", "skipped"]'), needs.try-3.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *read-the-run

@@ -14,6 +14,7 @@ import re
 import runpy
 import tempfile
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest import mock
 from urllib.error import HTTPError
@@ -105,7 +106,7 @@ class Decisions(unittest.TestCase):
         return summary
 
     def test_a_try_that_got_no_runner_starts_again_until_the_third(self):
-        jobs = [{"name": "revisions"}, {"name": "compare / Why try 1 was cancelled"}]
+        jobs = [{"name": "revisions"}, {"name": "compare / Why try 1 has no result"}]
         for number in (1, 2, 3):
             jobs.append(job(number))
             answers = {JOBS: {"jobs": jobs}, annotations(number): reasons(NOT_ACQUIRED)}
@@ -143,6 +144,7 @@ class Decisions(unittest.TestCase):
         for answers, said in (
             ({JOBS: gone}, "Bad Gateway"),
             ({JOBS: {"jobs": [job(1)]}, annotations(1): gone}, "Bad Gateway"),
+            ({JOBS: IncompleteRead(b"{")}, "IncompleteRead"),
             ({JOBS: {"message": "Not Found"}}, "KeyError"),
             ({JOBS: {"jobs": [job(2)]}}, "the run has 0 jobs named / macOS, try 1"),
             ({JOBS: {"jobs": [job(1), job(1)]}}, "the run has 2 jobs named / macOS, try 1"),
@@ -173,7 +175,8 @@ class Workflows(unittest.TestCase):
                 tried, why = jobs[f"try-{number}"], jobs[f"why-{number}"]
                 self.assertIn(f"    name: ${{{{ inputs.system }}}}, try {number}\n", tried)
                 self.assertIn(f"    needs: try-{number}\n", why)
-                self.assertIn(f"""'["abandoned", "cancelled"]'), needs.try-{number}.result)""", why)
+                plain = f"""fromJSON('["success", "failure", "skipped"]'), needs.try-{number}.result"""
+                self.assertIn(f"    if: ${{{{ !cancelled() && !contains({plain}) }}}}\n", why)
                 self.assertIn(f"      TRY: {number}\n", why)
                 self.assertIn(f"    steps: {'&' if number == 1 else '*'}why\n", why)
                 if number > 1:

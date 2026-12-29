@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decides whether a try of CI: Benchmarks that GitHub cancelled starts again.
+"""Decides whether a try of CI: Benchmarks that has no result starts again.
 
 It does when GitHub had no runner for it, up to three tries in all (docs/ci.md,
 "CI: Benchmarks"). A benchmark that failed, a job out of time, a run a person
@@ -11,6 +11,7 @@ exits with 1. The run's summary says which, and why.
 usage: SYSTEM=<macOS|Linux|Windows> TRY=<1|2|3> scripts/ci-benchmarks-retry.py
 """
 
+import http.client
 import os
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ def main():
         get = missing_runner.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
         missed = had_no_runner(get, env)
         doubt = "GitHub does not say that it had no runner for it"
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
         missed = False
         doubt = f"why could not be read from GitHub ({error!r})"
 
@@ -66,7 +67,7 @@ def main():
         )
     else:
         said = (
-            f"Try {number} on {system} was cancelled and is not started again, since {doubt}. "
+            f"Try {number} on {system} has no result and is not started again, since {doubt}. "
             "Its job says what ended it, such as its time limit."
         )
 
