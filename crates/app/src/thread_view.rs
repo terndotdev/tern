@@ -57,6 +57,7 @@ mod image_host;
 mod limit_recovery;
 mod menus;
 mod pages;
+pub(crate) mod perf;
 mod queue;
 mod requests;
 mod rewind;

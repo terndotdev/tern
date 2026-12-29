@@ -156,7 +156,7 @@ impl Workspace {
             .bg(cx.theme().background)
             .child(title_bar)
             .child(div().flex_1().min_h_0().child(shown))
-            .children(crate::perf::frame_probe())
+            .children(crate::perf::frame_probe(|_, _, _| {}))
             .into_any_element()
     }
 }

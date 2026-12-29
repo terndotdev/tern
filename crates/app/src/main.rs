@@ -774,7 +774,7 @@ fn main() -> std::process::ExitCode {
                 let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
                 workspace.update(cx, |workspace, cx| {
                     window_state::track(window, cx);
-                    workspace.follow_requests(cx);
+                    workspace.follow_requests(window, cx);
                 });
                 cx.set_global(workspace::Links(workspace.downgrade()));
                 crash_reports::follow(&workspace, cx);

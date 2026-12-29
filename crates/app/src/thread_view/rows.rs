@@ -93,6 +93,7 @@ impl ThreadView {
         }
         let _span = crate::perf::span("older page");
         conversation::older_page(self, cursor, result, cx);
+        crate::perf::mark_with(|| format!("older page, {} rows", self.conversation.rows().len()));
     }
 
     /// Adds a frame of a running command's output.
@@ -147,6 +148,7 @@ impl conversation::Host for ThreadView {
 
     fn fetch_older(&mut self, cursor: String, cx: &mut Context<Self>) {
         if let Some(thread) = self.open.clone() {
+            crate::perf::mark("older page asked for");
             cx.emit(ThreadViewEvent::LoadOlder(thread, cursor));
         }
     }
