@@ -68,6 +68,7 @@ impl Workspace {
                     server.usage_prompt = None;
                     server.limits_timer = None;
                     server.notifier.pause();
+                    server.workflow_notifier.threads_sent(false);
                     server.notifier_timer = None;
                 }
                 // The Usage page shows how each server's connection stands.
@@ -111,6 +112,9 @@ impl Workspace {
                         | ShellStreamItem::ProjectUpdated { .. }
                         | ShellStreamItem::ProjectRemoved { .. }
                 );
+                if matches!(item, ShellStreamItem::Synchronized) {
+                    server.workflow_notifier.threads_sent(true);
+                }
                 let changed = server.shell.apply(item);
                 if project_change {
                     server.name_no_project(self.state.locale());
@@ -134,6 +138,7 @@ impl Workspace {
                 self.sidebar_epoch += 1;
                 // Any server's thread can notify, as its row changes.
                 self.tell_of_threads(from, Timestamp::now(), cx);
+                self.tell_of_steps(from, cx);
                 self.claude_runs_changed(from, cx);
                 if let Some(present) = &present {
                     self.drop_players_of_gone_threads(from, present);

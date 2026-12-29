@@ -372,6 +372,15 @@ impl Workspace {
         Some(ServerRun::new(server, run.clone()))
     }
 
+    /// Mutes `run` of the active server or unmutes it. What the agents of its
+    /// steps ask goes by their threads' keys, not by the run's.
+    pub(super) fn toggle_run_mute(&mut self, run: &WorkflowRunId, cx: &mut App) {
+        if let Some(run) = self.scoped_run(run) {
+            mutes::toggle(run.key(), cx);
+            self.tell_of_steps(&run.server, cx);
+        }
+    }
+
     /// Says over the window that `command`, sent to the server at `key`, came to
     /// nothing, if it did. Not when the page is on what it was about, which tells
     /// of it there, nor there later once it was said.
@@ -733,10 +742,7 @@ impl Host for WorkspaceHost {
     }
 
     fn toggle_mute(&self, run: &WorkflowRunId, cx: &mut App) {
-        let workspace = self.0.upgrade();
-        if let Some(run) = workspace.and_then(|workspace| workspace.read(cx).scoped_run(run)) {
-            mutes::toggle(run.key(), cx);
-        }
+        self.update(cx, |workspace, cx| workspace.toggle_run_mute(run, cx));
     }
 
     fn edit_agent(&self, editing: AgentEditing, cx: &mut App) {

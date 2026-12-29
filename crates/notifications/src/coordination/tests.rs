@@ -1,6 +1,8 @@
 use serde_json::json;
+use tern_protocol::ids::ThreadId;
 
 use super::*;
+use crate::About;
 
 /// A thread that asks for each of `asks`, by its id and kind.
 fn thread(id: &str, origin: &str, asks: &[(&str, &str)]) -> CoordinationThread {

@@ -5,8 +5,7 @@
 //!   it should know of another's work is in its prompt, so two agents who answer the same question
 //!   cannot read each other's answer.
 //! - In approval-required mode it only reads: a tool that changes or sends something is refused.
-//!   Its thread is in no list, so no one watches what it asks for, and Claude runs tern's tools
-//!   there without asking.
+//!   Claude runs tern's tools there without asking, so no person would have a say in it.
 //! - In any other mode it can also check its own work in a preview, on a device or in the Mac app.
 //!   It never starts other work or sends anything, such as an issue or a message to a thread: what
 //!   comes of a step is for its plan to say, and what leaves this computer for a person.
