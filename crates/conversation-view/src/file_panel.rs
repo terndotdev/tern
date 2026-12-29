@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::input::{self, Editor, EditorState, InputEvent, Position};
+use gpui_kit::component::input::{self, Editor, EditorState, InputEvent, Position, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::*;
@@ -15,14 +15,17 @@ use tern_conversation::file_preview::{self, Preview, Unavailable};
 use tern_conversation::file_save::SaveTarget;
 use tern_conversation::html_images;
 use tern_conversation::open_in::{self, FILE_MANAGER, LaunchError};
-use tern_core::RpcError;
 use tern_core::label_text::composed;
 use tern_core::paths;
+use tern_core::{RpcError, Unique};
 use tern_l10n::by_platform;
 use tern_ui::code_block;
 use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
+
+#[cfg(test)]
+mod tests;
 
 gpui_kit::actions!(
     file_panel,
@@ -54,6 +57,9 @@ gpui_kit::actions!(
         OverwriteFile,
         /// Shows the file as it is on disk now, letting the edits go.
         ReloadFile,
+        /// Reads the file again, as a browser tab's refresh loads its page
+        /// again, and keeps the edits not saved.
+        RefreshFile,
     ]
 );
 
@@ -103,6 +109,24 @@ pub struct FileSource {
     pub cwd: String,
 }
 
+/// Where a file was read, and so where a refresh reads it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Server(FileSource),
+    /// This computer, on which tern reads the files its server does not.
+    ThisComputer,
+}
+
+/// A refresh of a file, from the press until what it read shows.
+#[derive(Debug, Clone, Copy)]
+struct Refresh {
+    /// The one all the panels of the file share.
+    id: Unique,
+    /// It was asked for again meanwhile. The read on its way may be from
+    /// before the change the user is after, so another one follows it.
+    again: bool,
+}
+
 /// What a file panel shows: the file as the server read it, and the line the
 /// link pointed at.
 pub struct FilePanel {
@@ -118,6 +142,9 @@ pub struct FilePanel {
     preview: Preview,
     /// The SVG to draw, when the file is one the panel can draw.
     picture: Option<SvgSource>,
+    /// The SVG that `picture` took the place of, which shows until the new
+    /// one is drawn.
+    replaced_picture: Option<SvgSource>,
     /// Whether the picture shows rather than its code.
     showing_picture: bool,
     /// Whether the file is markdown the panel can show rendered.
@@ -133,8 +160,13 @@ pub struct FilePanel {
     /// Whether the file changed on disk after the edits not saved yet, so
     /// the user chooses which to keep.
     changed_on_disk: bool,
-    /// Where the file was read, to open it in an editor there.
-    source: Option<FileSource>,
+    /// Where the file was read, or none for one that a message carries,
+    /// which never changes.
+    origin: Option<Origin>,
+    /// The refresh under way.
+    refresh: Option<Refresh>,
+    /// Why the last refresh could not read the file, until one does.
+    refresh_failure: Option<String>,
     /// The markdown last shown rendered, as it was and as the text view
     /// reads it in the dark theme or not, so it is not prepared again for
     /// every frame.
@@ -156,6 +188,7 @@ impl FilePanel {
             shared: Rc::default(),
             preview,
             picture,
+            replaced_picture: None,
             // A link to a line opens on that line of the code.
             showing_picture: line.is_none(),
             markdown,
@@ -164,21 +197,45 @@ impl FilePanel {
             save: None,
             save_failure: None,
             changed_on_disk: false,
-            source: None,
+            origin: None,
+            refresh: None,
+            refresh_failure: None,
             prepared: None,
             _changes: None,
         }
     }
 
-    /// Notes that `source` read the file.
-    pub fn read_from(mut self, source: FileSource) -> Self {
-        self.source = Some(source);
+    /// Notes where the file was read.
+    pub fn read_from(mut self, origin: Origin) -> Self {
+        self.origin = Some(origin);
         self
+    }
+
+    /// Where the file was read, when it can be read again.
+    pub fn origin(&self) -> Option<&Origin> {
+        self.origin.as_ref()
     }
 
     /// The server that read the file and the folder it read it in.
     pub fn source(&self) -> Option<&FileSource> {
-        self.source.as_ref()
+        match self.origin.as_ref()? {
+            Origin::Server(source) => Some(source),
+            Origin::ThisComputer => None,
+        }
+    }
+
+    /// Where the file is: where it was read and its whole path there. Two
+    /// panels can name one file by its whole path and by the one from the
+    /// folder it was read in.
+    pub fn place(&self) -> Option<(Origin, String)> {
+        let origin = self.origin.clone()?;
+        let path = match &origin {
+            Origin::Server(source) if !paths::is_absolute(&self.path) => {
+                paths::join(&source.cwd, &self.path)
+            }
+            Origin::Server(_) | Origin::ThisComputer => self.path.to_string(),
+        };
+        Some((origin, path))
     }
 
     /// Lets the user edit the file, each edit going to `saver` for
@@ -208,8 +265,105 @@ impl FilePanel {
     pub fn take_editor(&mut self, newer: &FilePanel) {
         self.contents.clone_from(&newer.contents);
         self.shared = newer.shared.clone();
+        self.preview = newer.preview;
+        self.picture.clone_from(&newer.picture);
+        self.refresh_failure = None;
+        self.leave_editor();
+    }
+
+    /// Has the next render take the editor from `shared` and hear its edits
+    /// anew.
+    fn leave_editor(&mut self) {
         self.editor = None;
         self._changes = None;
+    }
+
+    /// Starts the refresh `id`, which reads the file again.
+    pub fn start_refresh(&mut self, id: Unique) {
+        self.refresh = Some(Refresh { id, again: false });
+    }
+
+    /// The refresh under way.
+    pub fn refreshing(&self) -> Option<Unique> {
+        self.refresh.map(|refresh| refresh.id)
+    }
+
+    /// Has the file read once more after the read under way.
+    pub fn refresh_again(&mut self) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.again = true;
+        }
+    }
+
+    /// Whether the file is to be read once more, and no more after that.
+    pub fn take_refresh_again(&mut self) -> bool {
+        self.refresh
+            .as_mut()
+            .is_some_and(|refresh| std::mem::take(&mut refresh.again))
+    }
+
+    /// Ends the refresh, with why it could not read the file when it could
+    /// not.
+    pub fn end_refresh(&mut self, failure: Option<String>) {
+        self.refresh = None;
+        self.refresh_failure = failure;
+    }
+
+    /// Says no more why the last refresh could not read the file.
+    pub fn forget_refresh_failure(&mut self) {
+        self.refresh_failure = None;
+    }
+
+    /// Shows `text`, the file as it is now, where the panel is: scrolled to
+    /// the same place, with the cursor on the same line and column, as its
+    /// code or as it looks, and with its lines wrapped or not. `save` says
+    /// where an edit goes when the user may edit the file, which can change
+    /// with its size.
+    pub fn show_text(
+        &mut self,
+        text: String,
+        truncated: bool,
+        save: Option<(SaveTarget, Saver)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.refresh_failure = None;
+        self.truncated = truncated;
+        self.preview = file_preview::preview(&self.path, text.len(), truncated);
+        let picture = (self.preview == Preview::Picture).then(|| SvgSource::new(&text));
+        if picture.as_ref().map(|svg| svg.key) != self.picture.as_ref().map(|svg| svg.key) {
+            self.replaced_picture = std::mem::replace(&mut self.picture, picture);
+        }
+        self.markdown = !truncated && file_preview::is_markdown(&self.path);
+        self.showing_markdown &= self.markdown;
+        if self.save_target() != save.as_ref().map(|(target, _)| target) {
+            self.leave_editor();
+        }
+        self.save = save;
+        let shared = self.shared.borrow().clone();
+        match shared {
+            Some(editor) => replace_text(&editor, text, window, cx),
+            None => self.contents = Some(text),
+        }
+    }
+
+    /// Shows the editor of `other`, another panel that [`Self::show_text`]
+    /// gave the same text, unless it does already.
+    pub fn share_refreshed(&mut self, other: &FilePanel) {
+        if !Rc::ptr_eq(&self.shared, &other.shared) {
+            self.take_editor(other);
+        }
+    }
+
+    /// Whether the user is composing a character in the file, as in Korean,
+    /// which is in its text and not yet an edit.
+    pub fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        let editor = self.shared.borrow().clone();
+        editor.is_some_and(|editor| {
+            editor.update(cx, |editor, cx| {
+                editor.marked_text_range(window, cx).is_some()
+            })
+        })
     }
 
     /// Says why the last edit could not be saved, or that it was.
@@ -412,10 +566,9 @@ impl FilePanel {
     }
 
     /// The file's pieces, for a surface that lays them out itself: what
-    /// goes at the end of its header, the line on why a picture cannot
-    /// show, and the file. The actions go through `focus`, which the caller
-    /// tracks on an element it draws with them, below the one that handles
-    /// them.
+    /// goes at the end of its header, the lines under it on what went wrong,
+    /// and the file. The actions go through `focus`, which the caller tracks
+    /// on an element it draws with them, below the one that handles them.
     pub fn render_parts(
         &mut self,
         mut file_menu: FileMenu,
@@ -430,14 +583,16 @@ impl FilePanel {
             .map(|open_in| open_in_control(open_in, focus, cx));
         // The picture as drawn, `None` while it is drawn, or why it cannot be.
         let drawn = match &self.picture {
-            Some(svg) if self.showing_picture => {
-                let bytes = svg.bytes.clone();
-                let picture = drawing(svg.key, window, cx, move || Some(bytes.to_vec()));
-                match picture.decoded() {
-                    None if picture.failed => Some(Err(Unavailable::Broken)),
-                    drawn => drawn.map(Ok),
+            Some(svg) if self.showing_picture => match svg.drawn(window, cx) {
+                Some(drawn) => {
+                    self.replaced_picture = None;
+                    Some(drawn)
                 }
-            }
+                None => self
+                    .replaced_picture
+                    .as_ref()
+                    .and_then(|svg| svg.drawn(window, cx)),
+            },
             _ => None,
         };
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
@@ -448,6 +603,18 @@ impl FilePanel {
         };
         let picture = self.showing_picture && self.picture.is_some() && unavailable.is_none();
         let editor = self.editor(window, cx);
+        let refresh = self.origin.is_some().then(|| {
+            let reading = self.refresh.is_some();
+            let tooltip = if reading {
+                t.refreshing_file
+            } else {
+                t.refresh_file
+            };
+            let icon = Icon::new(IconName::RotateCw);
+            file_action("file-refresh", icon, tooltip, RefreshFile, focus)
+                .loading(reading)
+                .into_any_element()
+        });
         let toggle = if self.markdown {
             let (icon, tooltip) = if self.showing_markdown {
                 ("icons/code-xml.svg", t.show_markdown_source)
@@ -538,8 +705,9 @@ impl FilePanel {
             }
             _ => None,
         };
-        let notice_line = |text: String, color: Hsla| {
+        let notice_line = |name: &'static str, text: String, color: Hsla| {
             div()
+                .debug_selector(move || name.into())
                 .flex_none()
                 .px_3()
                 .py_1p5()
@@ -553,10 +721,12 @@ impl FilePanel {
         let notice = match (&self.save_failure, unavailable) {
             _ if self.changed_on_disk => Some(changed_on_disk_line(&self.name(), focus, cx)),
             (Some(why), _) => Some(notice_line(
+                "file-save-failure",
                 (t.could_not_save_changes)(&self.name(), why),
                 cx.theme().danger,
             )),
             (None, Some(why)) => Some(notice_line(
+                "file-picture-unavailable",
                 match why {
                     Unavailable::CutShort => t.picture_cut_short,
                     Unavailable::TooLarge => t.picture_too_large,
@@ -567,6 +737,13 @@ impl FilePanel {
             )),
             (None, None) => None,
         };
+        let not_refreshed = self.refresh_failure.as_ref().map(|why| {
+            let line = (t.could_not_refresh_file)(&self.name(), why);
+            notice_line("file-refresh-failure", line, cx.theme().danger)
+        });
+        let lines: Vec<AnyElement> = notice.into_iter().chain(not_refreshed).collect();
+        let notice =
+            (!lines.is_empty()).then(|| v_flex().flex_none().children(lines).into_any_element());
         let body = if picture {
             match drawn {
                 Some(Ok(drawn)) => picture_view(drawn),
@@ -609,6 +786,7 @@ impl FilePanel {
         FileParts {
             actions: size
                 .into_iter()
+                .chain(refresh)
                 .chain(open_in)
                 .chain(browser_tab)
                 .chain(toggle)
@@ -646,7 +824,11 @@ fn changed_on_disk_line(name: &str, focus: &FocusHandle, cx: &App) -> AnyElement
                 .text_color(cx.theme().warning)
                 .child((t.changed_on_disk)(name)),
         )
-        .child(choice("file-reload", t.reload_file).on_click(dispatch_from(focus, ReloadFile)))
+        .child(
+            choice("file-reload", t.reload_file)
+                .tooltip(t.reload_file_help)
+                .on_click(dispatch_from(focus, ReloadFile)),
+        )
         .child(
             choice("file-overwrite", t.overwrite_file)
                 .on_click(dispatch_from(focus, OverwriteFile)),
@@ -807,6 +989,7 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
         .overflow_y_scroll()
         .child(
             div()
+                .debug_selector(|| "file-markdown-text".into())
                 .mx_auto()
                 .max_w(rems(56.))
                 .px_6()
@@ -819,8 +1002,9 @@ fn markdown_view(path: &SharedString, text: SharedString, local: bool, cx: &App)
 
 /// A file panel's pieces: see [`FilePanel::render_parts`].
 pub struct FileParts {
-    /// The picture's size and the switch between it and its code.
+    /// The picture's size, then the buttons for the file.
     pub actions: Vec<AnyElement>,
+    /// The lines on what went wrong.
     pub notice: Option<AnyElement>,
     pub body: AnyElement,
 }
@@ -844,6 +1028,7 @@ fn picture_view(drawn: Decoded) -> AnyElement {
                 .p(px(file_preview::FIT_MARGIN))
                 .child(
                     img(ImageSource::Render(drawn.pixels))
+                        .debug_selector(|| "svg-preview".into())
                         .w(px(width))
                         .h(px(height))
                         .max_w_full()
@@ -869,6 +1054,36 @@ impl SvgSource {
             bytes: text.as_bytes().into(),
         }
     }
+
+    /// The picture for the element being drawn, `None` while it is drawn, or
+    /// why it cannot be.
+    fn drawn(&self, window: &mut Window, cx: &mut App) -> Option<Result<Decoded, Unavailable>> {
+        let bytes = self.bytes.clone();
+        let picture = drawing(self.key, window, cx, move || Some(bytes.to_vec()));
+        match picture.decoded() {
+            None if picture.failed => Some(Err(Unavailable::Broken)),
+            drawn => drawn.map(Ok),
+        }
+    }
+}
+
+/// Puts `text` in `editor`, which stays scrolled to the same place with its
+/// cursor on the same line and column, as far as the text still goes there.
+///
+/// Its undo history goes. An undo would bring back what was there before,
+/// and auto save would write that over the file on disk.
+fn replace_text(editor: &Entity<EditorState>, text: String, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        if editor.value() == text {
+            return;
+        }
+        let (cursor, scrolled) = (editor.cursor_position(), editor.scroll_offset());
+        editor.set_value(text, window, cx);
+        // Not `set_cursor_position`, which takes the focus.
+        let at = editor.text().position_to_offset(&cursor);
+        editor.set_selected_range(at..at, cx);
+        editor.set_scroll_offset(scrolled, cx);
+    });
 }
 
 /// The drawing of an SVG held by `key`, for the element being drawn. `svg`

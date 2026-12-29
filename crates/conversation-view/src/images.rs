@@ -1100,6 +1100,13 @@ pub fn look_again(cx: &App) {
     known::look_again(cx);
 }
 
+/// Reads the images beside the Markdown previews again, as one is refreshed:
+/// another image written over one shows in its place, and one that is gone
+/// goes.
+pub fn refresh_previews(cx: &App) {
+    known::refresh_previews(cx);
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

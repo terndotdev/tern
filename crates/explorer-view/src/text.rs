@@ -59,7 +59,7 @@ static EN: Text = Text {
     files: "Files",
 
     search_files: "Search files",
-    refresh_files: "Refresh files",
+    refresh_files: "Refresh file list",
     refreshing: "Refreshing…",
     expand_all: "Expand all folders",
     collapse_all: "Collapse all folders",
@@ -98,7 +98,7 @@ static KO: Text = Text {
     files: "파일",
 
     search_files: "파일 검색",
-    refresh_files: "파일 새로고침",
+    refresh_files: "파일 목록 새로고침",
     refreshing: "새로고침 중…",
     expand_all: "모든 폴더 펼치기",
     collapse_all: "모든 폴더 접기",

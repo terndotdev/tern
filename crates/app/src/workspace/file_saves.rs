@@ -15,7 +15,6 @@ use tern_conversation::file_saves::{Newer, Step, Write, changed_since};
 use tern_conversation_view::file_panel::{Saver, save_refusal};
 use tern_core::RpcError;
 use tern_core::panel::PanelTab;
-use tern_core::paths;
 use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
@@ -27,6 +26,18 @@ use super::*;
 pub(super) struct Writer {
     backend: Backend,
     timer: Option<Task<()>>,
+    /// Dropped as the write on its way ends, which tells who waits for it.
+    waiting: Vec<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl Writer {
+    fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            timer: None,
+            waiting: Vec::new(),
+        }
+    }
 }
 
 /// The server's answer to one write.
@@ -250,11 +261,11 @@ impl Workspace {
         read: &tern_protocol::project::ReadFileResult,
         cx: &mut Context<Self>,
     ) -> FilePanel {
-        // The Files tab and links name a file by its absolute path.
-        let relative = paths::relative(&path, cwd);
-        let relative = relative.as_deref().unwrap_or(&read.relative_path);
-        let target =
-            SaveTarget::of_read(from.origin(), cwd, relative, read.truncated, read.read_only);
+        let source = file_panel::FileSource {
+            server: from.origin().to_owned(),
+            cwd: cwd.to_owned(),
+        };
+        let target = file_refresh::save_target(&source, &path, read);
         if let Some(target) = &target
             && self
                 .file_saves
@@ -271,10 +282,7 @@ impl Workspace {
         let changed_on_disk = save.changed_on_disk;
         let file = FilePanel::new(path.clone(), line, contents, read.truncated)
             .show_rendered(prefs::get(cx).render_markdown)
-            .read_from(file_panel::FileSource {
-                server: from.origin().to_owned(),
-                cwd: cwd.to_owned(),
-            });
+            .read_from(file_panel::Origin::Server(source));
         match target {
             Some(target) => {
                 let mut file = file.editable(target.clone(), self.file_saver(cx));
@@ -324,10 +332,7 @@ impl Workspace {
         let edited = self.file_saves.edited(&target, text, Instant::now(), || {
             // Without the server, removed since, there is nowhere to write.
             let server = servers.get(&ServerKey(target.server.clone()))?;
-            Some(Writer {
-                backend: server.backend.clone(),
-                timer: None,
-            })
+            Some(Writer::new(server.backend.clone()))
         });
         if edited {
             self.pump_save(target, cx);
@@ -379,39 +384,40 @@ impl Workspace {
             return;
         };
         if self.file_saves.overwrite(&target) {
-            self.mark_files(&target);
+            // Marked after the save lets go of why the last one stopped, or
+            // that would show as a failure until the server answers.
             self.save_file(&target, cx);
+            self.mark_files(&target);
         }
     }
 
     /// Shows the file in the tab that shows as it is on disk now, which
     /// changed since: the user chose to let the edits go.
-    pub(super) fn reload_file(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() else {
             return;
         };
         let Some(newer) = self.file_saves.reload(&target) else {
             return;
         };
-        let path = self
-            .active_file()
-            .map(|file| file.path().to_string())
-            .unwrap_or_default();
         let Newer::Text(newer) = newer else {
             // Read again, it opens cut short and read-only in place of the
             // edits, or says why it cannot be read.
+            let path = self
+                .active_file()
+                .map(|file| file.path().to_string())
+                .unwrap_or_default();
             self.mark_files(&target);
             self.pump_save(target.clone(), cx);
             self.read_for_panel(target.cwd, path, None);
             return;
         };
-        let fresh = FilePanel::new(path, None, newer, false);
-        for open in std::iter::once(&mut self.panel)
-            .chain(self.panels.away_mut())
-            .flat_map(own_panel::ThreadPanel::open_files_mut)
+        let save = Some((target.clone(), self.file_saver(cx)));
+        for open in self
+            .all_open_files_mut()
             .filter(|open| open.save_target() == Some(&target))
         {
-            open.take_editor(&fresh);
+            open.show_text(newer.clone(), false, save.clone(), window, cx);
         }
         self.mark_files(&target);
         self.pump_save(target, cx);
@@ -472,10 +478,9 @@ impl Workspace {
 
     /// Forgets how the file at `target` was on disk, once no tab shows it
     /// and it has no edits on their way.
-    fn forget_disk(&mut self, target: &SaveTarget) {
+    pub(super) fn forget_disk(&mut self, target: &SaveTarget) {
         let shown = self
-            .all_panels()
-            .flat_map(own_panel::ThreadPanel::open_files)
+            .all_open_files()
             .any(|open| open.save_target() == Some(target));
         if !shown {
             self.file_saves.forget(target);
@@ -484,8 +489,9 @@ impl Workspace {
 
     /// Shows on every open panel of the file at `target` why its edits
     /// could not be saved, and whether it changed on disk since.
-    fn mark_files(&mut self, target: &SaveTarget) {
+    pub(super) fn mark_files(&mut self, target: &SaveTarget) {
         let save = self.file_saves.standing(target);
+        // Not `all_open_files_mut`: the edits are borrowed too.
         let open = std::iter::once(&mut self.panel)
             .chain(self.panels.away_mut())
             .flat_map(own_panel::ThreadPanel::open_files_mut)
@@ -497,7 +503,7 @@ impl Workspace {
     }
 
     /// Does what the save of the file at `target` asks for now.
-    fn pump_save(&mut self, target: SaveTarget, cx: &mut Context<Self>) {
+    pub(super) fn pump_save(&mut self, target: SaveTarget, cx: &mut Context<Self>) {
         let auto_save = prefs::auto_save(cx);
         match self.file_saves.next(&target, Instant::now(), auto_save) {
             None => return,
@@ -571,6 +577,27 @@ impl Workspace {
         .detach();
     }
 
+    /// What ends as the write of the file at `target` that is on its way
+    /// does, or `None` with none.
+    pub(super) fn write_on_its_way(
+        &mut self,
+        target: &SaveTarget,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        if !self.file_saves.writing(target) {
+            return None;
+        }
+        let (ends, ended) = tokio::sync::oneshot::channel();
+        self.file_saves.writer_mut(target)?.waiting.push(ends);
+        Some(ended)
+    }
+
+    /// Tells who waits for the write of the file at `target` that it ended.
+    fn write_ended(&mut self, target: &SaveTarget) {
+        if let Some(writer) = self.file_saves.writer_mut(target) {
+            writer.waiting.clear();
+        }
+    }
+
     /// The save of `revision` of the file at `target` found it changed on
     /// disk to `newer` since tern last saw it: the edits wait for the user
     /// to overwrite it or reload it.
@@ -583,6 +610,7 @@ impl Workspace {
     ) {
         let why = (conversation_text(cx).changed_on_disk)(target.file_name());
         if self.file_saves.changed(&target, revision, newer, why) {
+            self.write_ended(&target);
             self.mark_files(&target);
             self.pump_save(target, cx);
         }
@@ -597,8 +625,17 @@ impl Workspace {
         result: Result<u64, String>,
         cx: &mut Context<Self>,
     ) {
+        let written = result.is_ok();
         if self.file_saves.written(&target, revision, result) {
+            self.write_ended(&target);
             self.mark_files(&target);
+            if written {
+                // It is there as it shows, so a refresh that could not read
+                // it says nothing more.
+                self.all_open_files_mut()
+                    .filter(|open| open.save_target() == Some(&target))
+                    .for_each(FilePanel::forget_refresh_failure);
+            }
             self.pump_save(target, cx);
         }
     }
@@ -697,10 +734,7 @@ mod tests {
         let (backend, _requests) = Backend::record_dispatches();
         let target = SaveTarget::of_read("fake", "/project", "file.txt", false, false).unwrap();
         workspace.update(cx, |workspace, cx| {
-            let writer = Writer {
-                backend,
-                timer: None,
-            };
+            let writer = Writer::new(backend);
             let now = Instant::now();
             assert!(
                 workspace

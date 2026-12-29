@@ -126,6 +126,18 @@ impl SaveQueue {
         self.last_change = None;
     }
 
+    /// Forgets a save that failed, once what stopped it is gone. The edits
+    /// wait for the user to save them again.
+    pub fn forget_failure(&mut self) {
+        self.failed = None;
+        self.flushing = None;
+    }
+
+    /// Whether a write is on its way to the server.
+    pub fn writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
     /// Whether edits are not written yet: the tab shows it.
     pub fn pending(&self) -> bool {
         self.latest_revision > self.confirmed_revision
@@ -147,13 +159,13 @@ impl SaveQueue {
 
     /// Whether the queue has nothing left to do, so it can be let go.
     pub fn settled(&self) -> bool {
-        self.writing.is_none() && (!self.pending() || self.failed.is_some())
+        !self.writing() && (!self.pending() || self.failed.is_some())
     }
 
     /// What to do at `now`: with `auto_save` on, write once the user
     /// pauses; with it off, only what [`SaveQueue::flush`] asked for.
     pub fn next(&mut self, now: Instant, auto_save: bool) -> Next {
-        if self.writing.is_some() || !self.pending() {
+        if self.writing() || !self.pending() {
             return Next::Idle;
         }
         if self
@@ -347,6 +359,22 @@ mod tests {
         assert_eq!(contents, "again");
         queue.finished(revision, Ok(()));
         assert!(!queue.pending());
+    }
+
+    #[test]
+    fn a_forgotten_failure_is_not_tried_again_until_the_user_saves() {
+        let start = Instant::now();
+        let mut queue = SaveQueue::default();
+        queue.change("draft".into(), start);
+        queue.flush();
+        let (revision, _) = write(queue.next(start, false));
+        queue.finished(revision, Err("changed on disk".into()));
+        queue.forget_failure();
+        assert_eq!(queue.failure(), None);
+        assert_eq!(queue.next(start + DEBOUNCE * 4, false), Next::Idle);
+        assert_eq!(queue.unconfirmed(), Some("draft"));
+        queue.flush();
+        assert_eq!(write(queue.next(start + DEBOUNCE * 4, false)).1, "draft");
     }
 
     #[test]

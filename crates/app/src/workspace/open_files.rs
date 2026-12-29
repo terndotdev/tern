@@ -23,6 +23,19 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+/// `why` the server did not read a file, in words the user reads, or its own
+/// `message` for a reason tern does not know.
+pub(super) fn unread_reason(why: Why, message: String, cx: &App) -> String {
+    let t = conversation_text(cx);
+    match why {
+        Why::OutsideOnRemote => t.outside_on_remote.to_owned(),
+        Why::NotAFile => t.not_a_file.to_owned(),
+        Why::NotText => t.not_text.to_owned(),
+        Why::Unreadable => t.unreadable.to_owned(),
+        Why::Other => message,
+    }
+}
+
 impl Workspace {
     /// Whether the file at `path`, absolute on the server's machine, is on
     /// this Mac.
@@ -209,7 +222,8 @@ impl Workspace {
                 match read {
                     Ok(read) => {
                         let panel =
-                            FilePanel::new(path.clone(), line, read.contents, read.truncated);
+                            FilePanel::new(path.clone(), line, read.contents, read.truncated)
+                                .read_from(file_panel::Origin::ThisComputer);
                         this.on_panel_of(owner, cx, |this, cx| this.open_file(path, panel, cx));
                     }
                     Err(ReadError::Binary) => {
@@ -234,14 +248,9 @@ impl Workspace {
         owner: Owner,
         cx: &mut Context<Self>,
     ) {
-        let t = conversation_text(cx);
         let reason = match file_open::refused(error.failure, &path, self.on_this_mac()) {
             Refused::ReadHere => return self.read_here(FileLink { path, line }, owner, cx),
-            Refused::Notice(Why::OutsideOnRemote) => t.outside_on_remote.to_owned(),
-            Refused::Notice(Why::NotAFile) => t.not_a_file.to_owned(),
-            Refused::Notice(Why::NotText) => t.not_text.to_owned(),
-            Refused::Notice(Why::Unreadable) => t.unreadable.to_owned(),
-            Refused::Notice(Why::Other) => error.message,
+            Refused::Notice(why) => unread_reason(why, error.message, cx),
         };
         self.show_file_notice(path, reason, cx);
     }

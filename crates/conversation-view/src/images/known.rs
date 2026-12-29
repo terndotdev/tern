@@ -7,7 +7,8 @@
 //!
 //! A file may be written again, as an agent writes its screenshots over each
 //! other. So one that shows is looked at again as it comes into view and when
-//! the rows change ([`look_again`]), and what it holds now takes its place.
+//! the rows change ([`look_again`]), and what it holds now takes its place. A
+//! refresh of the Markdown that shows one looks at once ([`refresh_previews`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -119,6 +120,10 @@ struct Entry {
 struct Look {
     last: Cell<Option<Instant>>,
     next: RefCell<Option<Task<()>>>,
+    /// Whether a refresh found no file, until one is there again. A Markdown
+    /// preview then draws no image, as it does for a file that never was. The
+    /// conversation goes on drawing what the file held when it was named.
+    gone: Cell<bool>,
 }
 
 /// What tells that a file was written again.
@@ -180,7 +185,7 @@ pub(super) fn measure(item: &ViewerItem, cx: &mut App) -> Option<Known> {
     let at = Place::of(item)?;
     if let Some(entry) = entry(at, cx) {
         let known = entry.known(cx);
-        if known == Known::Failed {
+        if known == Known::Failed || entry.look.gone.get() {
             look(at, entry, cx);
         }
         return Some(known);
@@ -259,7 +264,11 @@ pub(super) fn draw_small(
 /// `item` with all its pixels, for the element of a Markdown preview being
 /// drawn.
 pub(super) fn draw_whole(item: &ViewerItem, window: &mut Window, cx: &mut App) -> Picture {
-    match measure(item, cx) {
+    let known = measure(item, cx);
+    let gone = Place::of(item)
+        .and_then(|at| entry(at, cx))
+        .is_some_and(|entry| entry.look.gone.get());
+    match known.filter(|_| !gone) {
         Some(Known::Sized { .. }) => draw(item, Form::Whole, pictures::ALL, window, cx),
         Some(Known::Measuring) => Picture::default(),
         Some(Known::Failed) | None => Picture {
@@ -306,30 +315,58 @@ pub(super) fn look_again(cx: &App) {
     }
 }
 
+/// Looks at once at the files whose images a Markdown preview holds, or that
+/// could not be read, as the user refreshed the Markdown.
+pub(super) fn refresh_previews(cx: &App) {
+    let Some(library) = cx.try_global::<Library>() else {
+        return;
+    };
+    for (at, entry) in &library.0 {
+        if pictures::asked(entry.whole, cx).is_some() || entry.known(cx) == Known::Failed {
+            look_after(Duration::ZERO, true, *at, entry, cx);
+        }
+    }
+}
+
 /// Looks at the file the image `at` its place is in, now or once [`LOOKS`] is
 /// up since the last time, unless a look is on its way.
 fn look(at: Place, entry: &Entry, cx: &App) {
+    if entry.look.next.borrow().is_some() {
+        return;
+    }
+    let now = cx.background_executor().now();
+    let wait = entry.look.last.get().map_or(Duration::ZERO, |last| {
+        LOOKS.saturating_sub(now.saturating_duration_since(last))
+    });
+    look_after(wait, false, at, entry, cx);
+}
+
+/// Looks at the file the image `at` its place is in after `wait`, in place of
+/// any look on its way. A `refresh` lets go of the image of a file that is
+/// gone.
+fn look_after(wait: Duration, refresh: bool, at: Place, entry: &Entry, cx: &App) {
     let Some((path, _)) = &entry.file else {
         return;
     };
-    let mut next = entry.look.next.borrow_mut();
-    if next.is_some() {
-        return;
-    }
     let executor = cx.background_executor().clone();
-    let last = entry.look.last.get();
-    let wait = last.map_or(Duration::ZERO, |last| {
-        LOOKS.saturating_sub(executor.now().saturating_duration_since(last))
-    });
     let path = path.clone();
-    *next = Some(cx.spawn(async move |cx| {
+    let look = cx.spawn(async move |cx| {
         executor.timer(wait).await;
         let mut broken = None;
         loop {
             let held = cx.update(|cx| Held::now(at, broken, cx));
             let path = path.clone();
             match executor.spawn(async move { held.read(&path) }).await {
-                Seen::Same => break,
+                Seen::Same => {
+                    cx.update(|cx| set_gone(at, false, cx));
+                    break;
+                }
+                Seen::Gone => {
+                    if refresh {
+                        cx.update(|cx| set_gone(at, true, cx));
+                    }
+                    break;
+                }
                 Seen::Another(another) => {
                     cx.update(|cx| another.take(at, cx));
                     break;
@@ -349,7 +386,15 @@ fn look(at: Place, entry: &Entry, cx: &App) {
                 }
             }
         });
-    }));
+    });
+    *entry.look.next.borrow_mut() = Some(look);
+}
+
+/// Notes whether the file the image `at` its place is in is gone.
+fn set_gone(at: Place, gone: bool, cx: &mut App) {
+    if entry(at, cx).is_some_and(|entry| entry.look.gone.replace(gone) != gone) {
+        cx.refresh_windows();
+    }
 }
 
 /// What is held of a file's image as it is looked at again.
@@ -365,8 +410,10 @@ struct Held {
 
 /// What a look at a file came to.
 enum Seen {
-    /// It is as it was, or gone: what was read of it stays.
+    /// It is as it was.
     Same,
+    /// It is gone. What was read of it stays, unless a refresh looked.
+    Gone,
     Another(Another),
     /// It holds no whole image, as while it is written, and how it was then,
     /// unless it changed as it was read.
@@ -398,7 +445,7 @@ impl Held {
 
     fn read(self, path: &Path) -> Seen {
         let Some(stamp) = Stamp::of(path) else {
-            return Seen::Same;
+            return Seen::Gone;
         };
         if self.seen == Some(stamp) || self.broken == Some(stamp) {
             return Seen::Same;
@@ -434,6 +481,7 @@ impl Another {
             return;
         };
         entry.known = Known::sized(self.head);
+        entry.look.gone.set(false);
         if let Some((_, seen)) = &mut entry.file {
             *seen = Some(self.stamp);
         }
