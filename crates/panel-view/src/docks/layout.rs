@@ -89,6 +89,21 @@ pub(super) struct Split {
     width: f32,
 }
 
+impl Split {
+    /// The extent the dock has with its edge dragged to `position`.
+    pub(super) fn dragged_to(self, position: Point<Pixels>) -> DraggedExtent {
+        let position = match self.dock {
+            Dock::Right => position.x,
+            Dock::Bottom => position.y,
+        };
+        DraggedExtent {
+            surface: self.surface,
+            dock: self.dock,
+            extent: (self.edge - f32::from(position)).clamp(self.min, self.max),
+        }
+    }
+}
+
 /// What a drag on a dock's edge carries.
 #[derive(Clone)]
 pub struct DockResize {
@@ -111,20 +126,6 @@ impl DockResize {
     /// where the drag began.
     pub(super) fn is_for(&self, by: &SizedBy) -> bool {
         self.split.surface == Surface::Terminal || self.sized_by.is_same(by)
-    }
-
-    /// The extent the dock has with its edge dragged to `position`.
-    pub(super) fn at(&self, position: Point<Pixels>) -> DraggedExtent {
-        let split = self.split;
-        let position = match split.dock {
-            Dock::Right => position.x,
-            Dock::Bottom => position.y,
-        };
-        DraggedExtent {
-            surface: split.surface,
-            dock: split.dock,
-            extent: (split.edge - f32::from(position)).clamp(split.min, split.max),
-        }
     }
 }
 
@@ -215,11 +216,16 @@ impl Layout {
         }
     }
 
-    fn split(&self, surface: Surface) -> Option<Split> {
+    pub(super) fn split(&self, surface: Surface) -> Option<Split> {
         [self.outer, self.inner]
             .into_iter()
             .flatten()
             .find(|split| split.surface == surface)
+    }
+
+    /// How wide the conversation is, unless a surface takes its place.
+    pub(super) fn conversation_width(&self) -> Option<f32> {
+        self.fill.is_none().then_some(self.rest.width)
     }
 
     /// How wide the panel's tabs are in the title bar, when the panel is
@@ -246,7 +252,7 @@ mod tests {
     use gpui_kit::{point, px, size};
     use tern_ui::look;
 
-    use super::{Dock, DockResize, Layout, PanelLayouts, PanelMode, SizedBy, Surface};
+    use super::{Dock, Layout, PanelLayouts, PanelMode, Surface};
 
     fn split_layout(width: f32, height: f32, prefs: PanelLayouts) -> Layout {
         Layout::new(
@@ -360,14 +366,13 @@ mod tests {
         panels.move_to(Surface::Tools, Dock::Bottom);
         let layout = split_layout(1200., 1250., panels);
         let drawer = layout.split(Surface::Terminal).unwrap();
-        let drag = DockResize {
-            split: drawer,
-            sized_by: SizedBy::default(),
-        };
-        let end = drag.at(point(px(800.), px(600.)));
+        let end = drawer.dragged_to(point(px(800.), px(600.)));
         assert_eq!(end.surface, Surface::Terminal);
         assert_eq!(end.dock, Dock::Bottom);
         assert_eq!(end.extent, 290.);
-        assert_eq!(drag.at(point(px(800.), px(20.))).extent, drawer.max);
+        assert_eq!(
+            drawer.dragged_to(point(px(800.), px(20.))).extent,
+            drawer.max
+        );
     }
 }

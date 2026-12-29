@@ -90,6 +90,24 @@ impl Docks {
         layout
     }
 
+    /// How wide the conversation was last laid out, `None` where a surface
+    /// takes its place.
+    pub fn conversation_width(&self) -> Option<f32> {
+        self.layout.as_ref().and_then(Layout::conversation_width)
+    }
+
+    /// Where the edge that `drag` holds is with the pointer at `position`, as
+    /// the docks are laid out now: the edge of a dock beside another moves with
+    /// that one's size, which a tab or a thread that comes to show can change.
+    fn follow(&self, drag: &DockResize, position: Point<Pixels>) -> DraggedExtent {
+        let now = self.layout.and_then(|layout| {
+            layout
+                .split(drag.split.surface)
+                .filter(|split| split.dock == drag.split.dock)
+        });
+        now.unwrap_or(drag.split).dragged_to(position)
+    }
+
     /// The tool panel's right edge in the window and its width, as it was
     /// last laid out.
     pub fn tools_right_and_width(&self) -> Option<(Pixels, Pixels)> {
@@ -270,7 +288,8 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
 pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &mut Context<H>) {
     let drag = event.drag(cx);
     if drag.is_for(&host.sized_by()) {
-        host.docks_mut().dragged = Some(drag.at(event.event.position));
+        let dragged = host.docks().follow(drag, event.event.position);
+        host.docks_mut().dragged = Some(dragged);
         cx.notify();
     }
 }
@@ -281,7 +300,7 @@ pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &
 pub fn end_drag<H: Host>(host: &mut H, drag: &DockResize, window: &Window, cx: &mut Context<H>) {
     host.docks_mut().dragged = None;
     if drag.is_for(&host.sized_by()) {
-        let end = drag.at(window.mouse_position());
+        let end = host.docks().follow(drag, window.mouse_position());
         host.change_panel_layouts(
             |panels| panels.resize(end.surface, end.dock, end.extent),
             cx,

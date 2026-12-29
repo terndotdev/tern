@@ -286,7 +286,8 @@ impl PanelSizes {
     }
 
     /// Changes the layouts as they are where the panel's size goes by `by`. A
-    /// size this gives the panel is kept for there alone, and the rest goes to
+    /// size this gives the panel is kept for there alone, except that the kinds
+    /// of tab never resized have the one with no tab open. The rest goes to
     /// `shared`.
     pub fn change(
         &mut self,

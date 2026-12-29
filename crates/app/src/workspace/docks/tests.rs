@@ -636,6 +636,83 @@ fn tree_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(first, settled);
 }
 
+/// The pinned card went by how wide the conversation was in the last frame, so
+/// a wide browser tab squeezed the conversation beside the card first.
+#[test]
+fn the_pinned_card_goes_at_once_with_a_tab_that_leaves_it_no_room() {
+    run("pinned_card_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn pinned_card_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    widen(&workspace, px(400.), cx);
+    let file = open_file(&workspace, "one.rs", false, cx);
+    workspace.update(cx, |this, cx| {
+        prefs::set_thread_panel_pinned(true, cx);
+        this.thread_panel_open = true;
+        cx.notify();
+    });
+    draw(cx);
+    let card_room = |cx: &App| workspace.read(cx).thread_view.read(cx).card_room;
+    let with_card = cx.update(|_, cx| card_room(cx));
+    assert!(with_card > px(0.));
+    for (tab, room) in [(&browser, px(0.)), (&file, with_card)] {
+        let first = cx.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.panel.tabs.activate(tab);
+                cx.notify();
+            });
+            // What this frame finds out draws the next one, past this update.
+            window.draw(cx).clear(cx);
+            card_room(cx)
+        });
+        assert_eq!(first, room);
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| card_room(cx)), room);
+    }
+}
+
+#[test]
+fn a_drag_on_the_drawers_edge_stays_at_the_pointer_as_the_panel_changes_size() {
+    run("drawer_drag_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn drawer_drag_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    widen(&workspace, px(500.), cx);
+    open_file(&workspace, "one.rs", false, cx);
+    cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| this.toggle_terminal(window, cx));
+        let right = |panels: &mut PanelLayouts| panels.move_to(Surface::Terminal, Dock::Right);
+        prefs::update_panels(right, cx);
+    });
+    draw(cx);
+    let drawer = |cx: &mut VisualTestContext| {
+        let panels = cx.update(|_, cx| prefs::get(cx).panels);
+        px(panels.terminal.extent(Dock::Right))
+    };
+    // The drawer is left of the panel.
+    let from = edge(&workspace, cx) - point(drawer(cx), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    move_to(cx, from - point(px(50.), px(0.)));
+    draw(cx);
+    go_to(&workspace, &browser, cx);
+    let to = edge(&workspace, cx) - point(px(600.), px(0.));
+    move_to(cx, to);
+    draw(cx);
+    release(cx, to);
+    assert_eq!(drawer(cx), px(600.));
+}
+
 #[test]
 fn going_from_tab_to_tab_keeps_the_readers_place() {
     run("place_in_scratch");
