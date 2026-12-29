@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 RETRY = runpy.run_path(str(ROOT / "scripts/ci-macos-retry.py"))
+NOT_ACQUIRED = RETRY["missing_runner"].NOT_ACQUIRED
 BASE = "a" * 40
 HEAD = "b" * 40
 PULL_HEAD = "c" * 40
@@ -59,7 +60,7 @@ class MacosRetryTests(unittest.TestCase):
                 {"name": "macos-recovery", "conclusion": None},
             ]},
             ANNOTATIONS: [
-                {"path": ".github", "annotation_level": "failure", "message": RETRY["NOT_ACQUIRED"]},
+                {"path": ".github", "annotation_level": "failure", "message": NOT_ACQUIRED},
                 {"path": ".github", "annotation_level": "notice", "message": "Capacity constraints."},
             ],
             STATUSES: [{
@@ -150,7 +151,7 @@ class MacosRetryTests(unittest.TestCase):
         for annotations in [
             [],
             [{**exact, "message": "The operation was canceled."}],
-            [{**exact, "message": RETRY["NOT_ACQUIRED"] + "."}],
+            [{**exact, "message": NOT_ACQUIRED + "."}],
             [{**exact, "path": "crates/app/src/main.rs"}],
             [exact, {**exact, "message": "This job was cancelled by a user."}],
         ]:
