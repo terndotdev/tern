@@ -35,6 +35,8 @@ pub type SetUpDevices = Rc<dyn Fn(&mut Window, &mut App)>;
 pub enum DeviceListEvent {
     /// The server opened the device for the thread, at the user's pick.
     Opened(ThreadId, DeviceKey),
+    /// The user picked a device that the thread has open already.
+    Shown(ThreadId, DeviceKey),
     /// The user turned the device off, so nothing waits for it to restart.
     Stopped(DeviceKey),
 }
@@ -181,10 +183,25 @@ impl DeviceList {
         }));
     }
 
+    /// Whether the thread on screen has `device` open.
+    fn is_open_here(&self, device: &DeviceKey) -> bool {
+        self.thread.as_ref().is_some_and(|thread| {
+            devices::open_on(&self.state, thread)
+                .any(|session| DeviceKey::of_session(session) == *device)
+        })
+    }
+
     fn open(&mut self, device: DeviceSummary, cx: &mut Context<Self>) {
         let (Some(thread), Some(backend)) = (self.thread.clone(), &self.backend) else {
             return;
         };
+        let key = DeviceKey::of(&device);
+        if self.is_open_here(&key) {
+            // Asking the server to open it again would make it the user's, and
+            // close it there with its tab.
+            cx.emit(DeviceListEvent::Shown(thread, key));
+            return;
+        }
         let input = DeviceOpenInput {
             thread_id: thread.clone(),
             host_id: device.host_id.clone(),
@@ -366,16 +383,17 @@ impl DeviceList {
             .opening
             .as_ref()
             .is_some_and(|opening| DeviceKey::of(&opening.device) == key);
+        let open_here = self.is_open_here(&key);
         let mut meta = format!(" · {}", device.version);
         if device.physical {
             meta.push_str(&format!(" · {}", strings.physical));
         }
         meta.push_str(&format!(
             " · {}",
-            if device.booted {
-                strings.running
-            } else {
-                strings.stopped
+            match (open_here, device.booted) {
+                (true, _) => strings.open_here,
+                (false, true) => strings.running,
+                (false, false) => strings.stopped,
             }
         ));
         let id = format!("{}-{}", device.host_id, device.id);
@@ -438,15 +456,15 @@ impl DeviceList {
                 Button::new(ElementId::Name(format!("open-{id}").into()))
                     .outline()
                     .small()
-                    .map(|button| match (opening, device.booted) {
+                    .map(|button| match (opening, device.booted || open_here) {
                         (true, _) => button.loading(true),
                         (false, true) => button.icon(Icon::new(Lucide::ArrowUpRight)),
                         (false, false) => button.icon(Icon::new(Lucide::Play)),
                     })
-                    .label(if device.booted {
-                        strings.open
-                    } else {
-                        strings.start
+                    .label(match (open_here, device.booted) {
+                        (true, _) => strings.show,
+                        (false, true) => strings.open,
+                        (false, false) => strings.start,
                     })
                     .disabled(self.opening.is_some() || stopping)
                     .on_click(

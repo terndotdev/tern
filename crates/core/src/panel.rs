@@ -23,7 +23,8 @@ pub enum ToolTab {
     Changes,
     /// The thread's pull request and its checks.
     PullRequest,
-    /// The device the thread has open.
+    /// The devices to pick one from. One the thread shows has a tab of its
+    /// own, [`PanelTab::Device`].
     Device,
     /// The containers of the Docker engine on this Mac.
     Docker,

@@ -180,8 +180,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
             // Without a place of its own it shows in the panel.
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert_eq!(opened.note, None);
-            let tab = PanelTab::Tool(ToolTab::Device);
-            assert!(this.panel.tabs.is_active(&tab));
+            assert!(this.panel.tabs.is_active(&device("phone").tab()));
 
             // Another device of the thread can show in the panel meanwhile.
             this.float(phone.clone(), cx);
@@ -193,7 +192,7 @@ fn apart_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| {
             let opened = open(this, "a", PanelTarget::Device, window, cx).unwrap();
             assert_eq!(opened.note, None);
-            assert_eq!(this.tab_device(), Some(device("tablet")));
+            assert!(this.panel.tabs.is_active(&device("tablet").tab()));
             assert!(this.floats_now(&phone));
         });
     });

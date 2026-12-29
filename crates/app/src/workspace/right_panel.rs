@@ -73,34 +73,6 @@ impl Workspace {
         }
     }
 
-    /// Puts `device` in the device tab, or leaves the tab to the list while
-    /// the user keeps that open, or closes it. The tab comes forward as
-    /// another device opens, and else stays as the user left it. While
-    /// something of the thread is on its card or in the window, a panel that
-    /// is put away stays so, with the tab in it.
-    pub(super) fn show_device_tab(&mut self, device: Option<DeviceKey>, cx: &App) {
-        let tab = PanelTab::Tool(ToolTab::Device);
-        let open = self.panel.tabs.contains(&tab);
-        let shown = std::mem::replace(&mut self.panel.device_shown, device.clone());
-        if device.is_none() {
-            if open && self.panel.devices.is_none() {
-                self.panel.tabs.close(&tab);
-            }
-            return;
-        }
-        if open && shown == device {
-            return;
-        }
-        let elsewhere = self.floating.window_is_taken()
-            || (self.thread_key()).is_some_and(|thread| self.floating.players.is_taken(&thread));
-        let tools = &prefs::get(cx).panel_tools;
-        if !elsewhere || self.panel.tabs.is_shown() {
-            self.panel.tabs.open(tab, tools);
-        } else if !tools.is_hidden(ToolTab::Device) {
-            self.panel.tabs.open_behind(tab);
-        }
-    }
-
     /// Closes a tab. A live device the agent opened floats over the
     /// conversation instead, with the setting on, as upstream's does, unless
     /// something else floats there. One the user opened closes. The last tab
@@ -120,7 +92,7 @@ impl Workspace {
             );
             return;
         }
-        if let (PanelTab::Tool(ToolTab::Device), Some(device)) = (tab, self.tab_device())
+        if let Some(device) = DeviceKey::of_tab(tab)
             && !self.user_opened(&device)
             && tern_devices::mini_player::floats_on_close(prefs::get(cx).auto_float, true)
             && let Some(thread) = self.thread_key()
@@ -213,9 +185,13 @@ impl Workspace {
             PanelTab::Preview(id) => self.drop_preview(*id),
             // Closing the tab ends its shell, as closing a drawer tab does.
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
-            PanelTab::Tool(ToolTab::Device) => self.let_go_of_devices(cx),
-            // No device opens in a tab of its own yet (#1725).
-            PanelTab::Device { .. } => {}
+            PanelTab::Device { .. } => {
+                if let Some(device) = DeviceKey::of_tab(tab) {
+                    self.put_away_device(&device, true, cx);
+                    self.follow_devices(cx);
+                }
+            }
+            PanelTab::Tool(ToolTab::Device) => self.panel.devices = None,
             #[cfg(target_os = "macos")]
             PanelTab::MacApp => {
                 // One window is mirrored for every thread, so its tab
@@ -416,12 +392,14 @@ impl Workspace {
                     .child(file)
                     .into_any_element()
             }
-            PanelTab::Device { .. } => return None,
             // The device draws itself, so its frames redraw it alone.
-            PanelTab::Tool(ToolTab::Device) => match self.tab_device_panel() {
-                Some(panel) => panel.clone().into_any_element(),
-                None => self.panel.devices.as_ref()?.0.clone().into_any_element(),
-            },
+            PanelTab::Device { .. } => {
+                let device = DeviceKey::of_tab(&active)?;
+                self.device_panel(&device)?.clone().into_any_element()
+            }
+            PanelTab::Tool(ToolTab::Device) => {
+                self.panel.devices.as_ref()?.0.clone().into_any_element()
+            }
             PanelTab::Tool(ToolTab::Changes) => {
                 self.panel.changes.as_ref()?.0.clone().into_any_element()
             }
@@ -602,7 +580,7 @@ impl Workspace {
             ToolTab::Search => self.toggle_project_search(window, cx),
             ToolTab::SourceControl => self.open_source_control(cx),
             ToolTab::PullRequest => self.open_pull_request(window, cx),
-            ToolTab::Device => self.open_devices(window, cx),
+            ToolTab::Device => self.add_device(window, cx),
             ToolTab::Docker => self.toggle_docker(cx),
             ToolTab::Explorer => self.open_files_tab(window, cx),
         }
@@ -619,6 +597,7 @@ impl tabs::Host for Workspace {
 
     fn activate_tab(&mut self, tab: &PanelTab, cx: &mut Context<Self>) {
         self.panel.tabs.activate(tab);
+        self.panel.device_tabs.turned_to_tab();
         self.sync_beside_view(cx);
         cx.notify();
     }
@@ -679,11 +658,13 @@ impl tabs::Host for Workspace {
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => {
                 tern_explorer_view::text::t(cx).files.into()
             }
-            PanelTab::Device { .. } => tern_devices_view::text::t(cx).device.into(),
-            PanelTab::Tool(ToolTab::Device) => self.tab_device_panel().map_or_else(
-                || tern_devices_view::text::t(cx).devices.menu.into(),
-                |panel| panel.read(cx).name(),
-            ),
+            PanelTab::Device { .. } => DeviceKey::of_tab(tab)
+                .and_then(|device| self.device_panel(&device))
+                .map_or_else(
+                    || tern_devices_view::text::t(cx).device.into(),
+                    |panel| panel.read(cx).name(),
+                ),
+            PanelTab::Tool(ToolTab::Device) => tern_devices_view::text::t(cx).devices.menu.into(),
         };
         let pending = match tab {
             PanelTab::File(path) => {

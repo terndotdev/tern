@@ -14,6 +14,7 @@ use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
 use tern_core::panel::{PanelTab, ToolTab, owners::Owner};
 use tern_core::paths;
+use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
 use tern_devices_view::mini_player::Apart;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
@@ -175,18 +176,19 @@ impl Workspace {
         let panel = self.panel_of(&Owner::Thread(thread.clone()));
         let (tab, source) = match surface {
             Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
-            Surface::Tool(tool @ ToolTab::Device) => {
+            Surface::Tool(ToolTab::Device) => {
                 let device = match card {
                     Some(Source::Device(device)) => device,
                     // The window has what the thread on screen shows.
                     _ if self.is_on_screen(thread) => self.floating.window_device()?,
                     _ => return None,
                 };
-                let own = panel.and_then(|panel| self.tab_device_of(&key, panel));
+                let none = own_panel::ThreadPanel::default();
+                let own = self.agents_device(&key, panel.unwrap_or(&none));
                 if own.is_some_and(|own| own != *device) {
                     return None;
                 }
-                (PanelTab::Tool(tool), Source::Device(device.clone()))
+                (device.tab(), Source::Device(device.clone()))
             }
             Surface::Tool(_) | Surface::Browser | Surface::Terminal | Surface::Subagent => {
                 return None;
@@ -211,18 +213,27 @@ impl Workspace {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Self, &mut Context<Self>),
     ) {
-        let server = self.servers.active_key().cloned();
-        let key = server.map(|server| ServerThread::new(server, thread.clone()));
         self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
-            let tab = PanelTab::Tool(ToolTab::Device);
-            if !this.panel.tabs.is_active(&tab)
-                && this.panel.device_kept.take().is_some()
-                && key.is_some_and(|key| this.tab_device_of(&key, &this.panel).is_none())
-            {
-                this.panel.tabs.close(&tab);
+            let kept = this.panel.device_tabs.kept().map(DeviceKey::tab);
+            if let Some(tab) = kept.filter(|tab| !this.panel.tabs.is_active(tab)) {
+                this.panel.device_tabs.stop_keeping();
+                if this.floats_on(thread, &tab) {
+                    this.panel.tabs.close(&tab);
+                }
             }
             change(this, cx);
         });
+    }
+
+    /// Whether the device of `tab` is on the card of the active server's
+    /// `thread`.
+    fn floats_on(&self, thread: &ThreadId, tab: &PanelTab) -> bool {
+        let device = DeviceKey::of_tab(tab).map(Source::Device);
+        let server = self.servers.active_key().cloned();
+        server.zip(device).is_some_and(|(server, device)| {
+            let thread = ServerThread::new(server, thread.clone());
+            self.floating.players.floats(&thread, &device)
+        })
     }
 
     fn is_on_screen(&self, thread: &ThreadId) -> bool {
@@ -252,8 +263,12 @@ impl Workspace {
             ToolTab::PullRequest if on_screen => this.open_pull_request(window, cx),
             ToolTab::PullRequest => this.place_pull_request(window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
-            ToolTab::Device if on_screen => this.open_device_tab(cx),
-            ToolTab::Device => this.place_devices(cx),
+            ToolTab::Device => {
+                if let Some(server) = this.servers.active_key().cloned() {
+                    let thread = ServerThread::new(server, thread.clone());
+                    this.show_agents_device(&thread, cx);
+                }
+            }
             ToolTab::SourceControl => {
                 this.panel
                     .tabs

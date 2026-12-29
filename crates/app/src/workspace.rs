@@ -886,9 +886,7 @@ impl Workspace {
 
     /// The active server's devices and which thread has which open.
     fn device_state(&self) -> &DeviceServiceState {
-        self.servers
-            .active()
-            .map_or(&NOTHING_YET.1, |server| &server.device_state)
+        active_devices(&self.servers)
     }
 
     /// The id of the active server's machine, which a thread reference names.
@@ -2301,6 +2299,14 @@ fn active_shell(servers: &Servers<Server>) -> &Shell {
     servers
         .active()
         .map_or(&NOTHING_YET.0, |server| &server.shell)
+}
+
+/// The devices of the active server among `servers`, apart from the rest of
+/// the workspace.
+fn active_devices(servers: &Servers<Server>) -> &DeviceServiceState {
+    servers
+        .active()
+        .map_or(&NOTHING_YET.1, |server| &server.device_state)
 }
 
 /// The backend of the active server among `servers`, apart from the rest of
