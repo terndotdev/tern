@@ -1747,6 +1747,8 @@ type preview_automation::PanelOpened (read and written) = {
   terminalId?: string (as written)
   sideChatThreadId?: ids::ThreadId | null (as read)
   sideChatThreadId?: ids::ThreadId (as written)
+  note?: string | null (as read)
+  note?: string (as written)
 }
 type preview_automation::PanelTarget (read and written) = one of tagged by "tab" {
   "explorer"

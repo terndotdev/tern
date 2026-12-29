@@ -115,6 +115,14 @@ async fn one_tool_opens_every_tab_of_the_panel() -> TestResult {
         &json!({ "tab": "file", "visible": false, "path": "src/a.rs" })
     );
 
+    // The app's word on a screen that stays where the user put it reaches the agent.
+    let opening = invoke(agent, TOOL, json!({ "tab": "device" }));
+    let request = next_request(&mut app).await?;
+    let apart = json!({ "visible": true, "note": "It shows over the conversation." });
+    answer(&mut app, &request, apart).await?;
+    let (agent, opened) = opening.await??;
+    assert_eq!(success(&opened)["note"], "It shows over the conversation.");
+
     // A browser tab opens as `preview_open` opens it.
     let page = json!({ "tab": "preview", "url": "http://localhost:5173" });
     let opening = invoke(agent, TOOL, page);

@@ -1048,6 +1048,7 @@ export type preview_automation$PanelOpened = {
   "visible": boolean;
   "terminalId"?: string;
   "sideChatThreadId"?: ids$ThreadId;
+  "note"?: string;
 };
 export type preview_automation$PanelTarget = { "tab": "explorer"; } | { "tab": "search"; } | { "tab": "source-control"; } | { "tab": "changes"; } | { "tab": "pull-request"; } | { "tab": "device"; } | { "tab": "docker"; } | { "tab": "work-board"; } | { "tab": "mac-app"; } | ({ "tab": "file"; } & ({ "path": string; "line": number | null; })) | ({ "tab": "terminal"; } & ({ "terminalId": string | null; "fresh": boolean; })) | { "tab": "side-chat"; };
 export type preview_automation$Picture = "none" | "capped" | "full";
