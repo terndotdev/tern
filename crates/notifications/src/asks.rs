@@ -1,6 +1,7 @@
 //! What the agents ask that work in threads no thread list has, which
-//! [`crate::Notifier`] passes over, as a delegated worker's
-//! ([`crate::coordination`]). Nobody would know that they wait for an answer.
+//! [`crate::Notifier`] passes over: a delegated worker's
+//! ([`crate::coordination`]) and a workflow step's ([`crate::workflows::steps`]).
+//! Nobody would know that they wait for an answer.
 //!
 //! - Each request tells once, whatever comes in between. What is open when tern
 //!   first sees it is not news.
@@ -21,6 +22,8 @@ pub(crate) struct Ask<'a> {
     pub kind: AlertKind,
     /// What the alert names. Never what is asked: others can read a banner.
     pub body: &'a str,
+    /// Whether the user wants to hear nothing of it, now or later.
+    pub muted: bool,
 }
 
 /// Remembers what one server's agents ask, to tell when one asks for more.
@@ -33,6 +36,11 @@ pub(crate) struct Asks {
 }
 
 impl Asks {
+    /// Whether the server said what is open, so that what comes now is news.
+    pub fn has_begun(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Takes in every request that is open, or `None` while the server has not
     /// said, as when another one took its place.
     pub fn observe<'a>(&mut self, asks: Option<impl Iterator<Item = Ask<'a>>>) -> News {
@@ -45,7 +53,11 @@ impl Asks {
         let mut open = Vec::new();
         for ask in asks.into_iter().flatten() {
             let key = (ask.thread.clone(), ask.request.clone());
-            if self.seen.insert(key.clone()) && before.is_some() {
+            let is_new = self.seen.insert(key.clone());
+            if ask.muted {
+                continue;
+            }
+            if is_new && before.is_some() {
                 alerts.push(Alert {
                     about: About::Thread(ask.thread.clone()),
                     kind: ask.kind,

@@ -36,6 +36,7 @@ impl WorkerNotifier {
                         _ => AlertKind::Input,
                     },
                     body: &thread.title,
+                    muted: false,
                 })
             })
         });

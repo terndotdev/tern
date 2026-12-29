@@ -1,6 +1,7 @@
 //! Which thread changes tell the user that a run ended or needs them, and
-//! which changes in workflow runs ([`workflows`]) and in the workers of a
-//! coordinator ([`coordination`]) do.
+//! which changes in workflow runs ([`workflows`]), in what the agents of their
+//! steps ask ([`workflows::steps`]) and in the workers of a coordinator
+//! ([`coordination`]) do.
 //!
 //! The threads' are ported from `createThreadNotificationGate` in
 //! `upstream/apps/web/src/components/ThreadNotificationCoordinator.logic.ts`
@@ -24,7 +25,7 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::{SignedDuration, Timestamp};
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
-use tern_protocol::shell::{ShellThreadStatus, ThreadShell};
+use tern_protocol::shell::{PendingRuntimeRequestSummary, ShellThreadStatus, ThreadShell};
 
 use tern_core::shell::{is_settled, is_snoozed};
 use tern_core::{Shell, is_usage_limited, waits_on_background_work};
@@ -75,6 +76,14 @@ pub struct Alert {
     pub body: String,
 }
 
+/// What an agent that waits for `request` needs of the user.
+fn kind_of(request: &PendingRuntimeRequestSummary) -> AlertKind {
+    match request.kind.as_str() {
+        "user_input" => AlertKind::Input,
+        _ => AlertKind::Approval,
+    }
+}
+
 /// What the gate reads of a thread.
 #[derive(Debug, Clone, PartialEq)]
 struct Observation {
@@ -118,13 +127,9 @@ impl Observation {
             held: completed.filter(|_| waits),
         };
         if let Some(request) = &thread.pending_runtime_request {
-            let kind = if request.kind == "user_input" {
-                AlertKind::Input
-            } else {
-                AlertKind::Approval
-            };
+            let key = format!("{}:{}", request.kind, request.id.0);
             return Self {
-                attention: Some((kind, format!("{}:{}", request.kind, request.id.0))),
+                attention: Some((kind_of(request), key)),
                 request: true,
                 ..quiet
             };
@@ -210,7 +215,8 @@ impl Notifier {
         let mut news = News::default();
         let previous = std::mem::take(&mut self.previous);
         let mut next = HashMap::new();
-        // Subagents and side chats tell their parent's view, not the user.
+        // Subagents and side chats tell their parent's view, not the user. The
+        // agents of a run's steps have a rule of their own (`workflows::steps`).
         for thread in shell
             .threads
             .iter()
@@ -340,7 +346,6 @@ mod tests {
 
     use super::*;
     use tern_protocol::ids::RuntimeRequestId;
-    use tern_protocol::shell::PendingRuntimeRequestSummary;
 
     fn now() -> Timestamp {
         "2026-11-30T06:00:00Z".parse().unwrap()

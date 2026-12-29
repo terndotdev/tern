@@ -1,5 +1,6 @@
 //! Which changes in a server's workflow runs tell the user that one needs
-//! them: a new question, and a run that is paused until they resume it.
+//! them: a new question, and a run that is paused until they resume it. What
+//! the agents of its steps ask is told apart from it ([`steps`]).
 //!
 //! - Each asking of a question tells once, whatever comes in between: a
 //!   reconnect, an older read of the runs, or an answer that failed.
@@ -9,6 +10,8 @@
 //! - An alert names the project, never the run: a run's title can be the
 //!   prompt it was started with, and a question's can quote what an agent
 //!   answered. Neither belongs in a preview others can read.
+
+pub mod steps;
 
 use std::collections::HashSet;
 
@@ -55,6 +58,7 @@ pub struct WorkflowNotifier {
     open: Option<Vec<(WorkflowRunId, Need)>>,
     /// All they ever needed, a few short names for each question of a day.
     seen: HashSet<(WorkflowRunId, Need)>,
+    steps: steps::Steps,
 }
 
 impl WorkflowNotifier {
