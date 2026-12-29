@@ -8,11 +8,14 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use tern_connections::servers::ServerThread;
 use tern_conversation::side_chat::{self, Blocked};
 use tern_core::RpcError;
 use tern_core::panel::launcher::{self, Surface, Unavailable};
 use tern_core::panel::{PanelTab, ToolTab, owners::Owner};
 use tern_core::paths;
+use tern_devices::mini_player::Source;
+use tern_devices_view::mini_player::Apart;
 use tern_protocol::preview_automation::{PanelOpened, PanelTarget};
 use tern_protocol::project::{
     READ_FILE, ReadFileError, ReadFileFailure, ReadFileInput, ReadFileResult,
@@ -142,6 +145,10 @@ impl Workspace {
             .unavailable
             .map_or(Ok(()), |reason| Err(why(reason).to_owned()))?;
         let mut opened = self.agents_panel_opened(thread);
+        if let Some(apart) = self.shows_apart(thread, surface) {
+            opened.note = Some(stays_apart(surface, apart));
+            return Ok(Doing::Done(opened));
+        }
         match (surface, panel) {
             (_, PanelTarget::Terminal { terminal_id, fresh }) => {
                 let id = self.show_agents_terminal(thread, terminal_id.as_deref(), fresh, cx)?;
@@ -150,13 +157,72 @@ impl Workspace {
             (Surface::Tool(tool), _) => self.show_agents_tool(thread, tool, window, cx)?,
             _ => {
                 #[cfg(target_os = "macos")]
-                self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+                self.on_agents_panel(thread, cx, |this, cx| {
                     this.place_mac_app(cx);
                 });
             }
         }
         cx.notify();
         Ok(Doing::Done(opened))
+    }
+
+    /// Where the user has `surface`, a screen, apart from `thread`'s panel.
+    /// It stays there whatever an agent asks for. `None` for one the panel
+    /// shows, and where the panel has another device to show.
+    fn shows_apart(&self, thread: &ThreadId, surface: Surface) -> Option<Apart> {
+        let key = ServerThread::new(self.servers.active_key()?.clone(), thread.clone());
+        let card = self.floating.players.get(&key).map(|card| &card.source);
+        let panel = self.panel_of(&Owner::Thread(thread.clone()));
+        let (tab, source) = match surface {
+            Surface::MacApp => (PanelTab::MacApp, Source::MacApp),
+            Surface::Tool(tool @ ToolTab::Device) => {
+                let device = match card {
+                    Some(Source::Device(device)) => device,
+                    // The window has what the thread on screen shows.
+                    _ if self.is_on_screen(thread) => self.floating.window_device()?,
+                    _ => return None,
+                };
+                let own = panel.and_then(|panel| self.tab_device_of(&key, panel));
+                if own.is_some_and(|own| own != *device) {
+                    return None;
+                }
+                (PanelTab::Tool(tool), Source::Device(device.clone()))
+            }
+            Surface::Tool(_) | Surface::Browser | Surface::Terminal | Surface::Subagent => {
+                return None;
+            }
+        };
+        if card == Some(&source) {
+            // The card hides while the panel shows the same screen.
+            let in_panel = panel.is_some_and(|panel| panel.tabs.is_active(&tab));
+            (!in_panel).then_some(Apart::Card)
+        } else {
+            self.in_window(&source).then_some(Apart::Window)
+        }
+    }
+
+    /// Runs `change`, by an agent, on the panel of `thread` as
+    /// [`Self::on_panel_of`] does. A tab the panel keeps for the device on the
+    /// card goes first. It is there for when the user brings the panel back,
+    /// and would come forward, off the card, as a tab beside it closes.
+    pub(super) fn on_agents_panel(
+        &mut self,
+        thread: &ThreadId,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        let server = self.servers.active_key().cloned();
+        let key = server.map(|server| ServerThread::new(server, thread.clone()));
+        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+            let tab = PanelTab::Tool(ToolTab::Device);
+            if !this.panel.tabs.is_active(&tab)
+                && this.panel.device_kept.take().is_some()
+                && key.is_some_and(|key| this.tab_device_of(&key, &this.panel).is_none())
+            {
+                this.panel.tabs.close(&tab);
+            }
+            change(this, cx);
+        });
     }
 
     fn is_on_screen(&self, thread: &ThreadId) -> bool {
@@ -180,13 +246,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let on_screen = self.is_on_screen(thread);
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| match tool {
+        self.on_agents_panel(thread, cx, |this, cx| match tool {
             ToolTab::Changes if on_screen => this.open_changes(None, cx),
             ToolTab::Changes => this.place_changes(cx),
             ToolTab::PullRequest if on_screen => this.open_pull_request(window, cx),
             ToolTab::PullRequest => this.place_pull_request(window, cx),
             ToolTab::SourceControl if on_screen => this.open_source_control(cx),
-            ToolTab::Device if on_screen => this.show_devices(cx),
+            ToolTab::Device if on_screen => this.open_device_tab(cx),
             ToolTab::Device => this.place_devices(cx),
             ToolTab::SourceControl => {
                 this.panel
@@ -258,7 +324,7 @@ impl Workspace {
             self.sync_panel_terminals();
         }
         let tab = PanelTab::Terminal(id.clone());
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+        self.on_agents_panel(thread, cx, |this, cx| {
             this.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
         });
         Ok(id)
@@ -318,7 +384,7 @@ impl Workspace {
             return Err(OTHER_SERVER.to_owned());
         }
         let mut shown = false;
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+        self.on_agents_panel(thread, cx, |this, cx| {
             let file = this.read_file_panel(from, cwd, path.clone(), line, read, cx);
             this.open_file(path, file, cx);
             shown = true;
@@ -364,7 +430,7 @@ impl Workspace {
     ) -> Option<PanelOpened> {
         let side = self.side_chats.shown(Some(thread))?.clone();
         let tab = PanelTab::SideChat(side.clone());
-        self.on_panel_of(Owner::Thread(thread.clone()), cx, |this, cx| {
+        self.on_agents_panel(thread, cx, |this, cx| {
             this.panel.tabs.open(tab, &prefs::get(cx).panel_tools);
         });
         cx.notify();
@@ -377,6 +443,23 @@ impl Workspace {
 
 fn outside(path: &str) -> String {
     format!("{path} is not in this thread's folder, and only files from there open in the panel.")
+}
+
+/// What the agent hears of a screen the user has apart from the panel.
+fn stays_apart(surface: Surface, apart: Apart) -> String {
+    let screen = if surface == Surface::MacApp {
+        "The Mac app's window"
+    } else {
+        "The device"
+    };
+    match apart {
+        Apart::Card => format!(
+            "{screen} shows over the conversation already, where the user put it, so nothing opened in the panel. Only the user can move it there, with the panel button on it. Asking again changes nothing."
+        ),
+        Apart::Window => format!(
+            "{screen} shows in a window of its own already, where the user put it, so nothing opened in the panel. Only the user can close that window. Asking again changes nothing."
+        ),
+    }
 }
 
 /// Why the server's answer for `path` shows no file, for the agent.
