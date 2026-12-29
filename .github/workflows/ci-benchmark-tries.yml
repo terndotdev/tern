@@ -25,7 +25,7 @@ on:
         type: string
         required: true
       desktop:
-        description: Whether to compare how tern starts and the memory it holds, in place of the other benchmarks.
+        description: Whether to compare how tern starts and scrolls and the memory it holds, in place of the other benchmarks.
         type: boolean
         default: false
 
