@@ -89,6 +89,9 @@ jobs:
           tools/scripts/ci-gpui-packages.sh start run
           tools/scripts/ci-gpui-packages.sh wait
       - name: Build both and measure them by turns
+        # 20 minutes less than the job's, whose end would skip the steps below:
+        # they compare and keep the turns that ended by then.
+        timeout-minutes: ${{ inputs.desktop && 160 || 100 }}
         run: |
           ${{ inputs.system == 'Windows' && 'python' || 'python3' }} \
             tools/scripts/${{ inputs.desktop && 'benchmark-desktop.py' || 'benchmark.py' }} \
