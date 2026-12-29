@@ -61,6 +61,7 @@ use super::turns::write::{self, Domain, Writer};
 use super::turns::{Turns, intake};
 
 pub use self::decide::plan_deletion;
+pub use self::records::waits_for_background_work;
 use tern_server_threads_model::threads::dispatch::{
     self, Cause, Claims, Outcome, QueueStart, Receipt, SteerAsk, dispatch_error, not_applied_error,
     replay,

@@ -96,13 +96,15 @@ pub fn ends_background<'a>(
             .any(|session| session.is_none_or(|session| sessions.contains(&session)))
 }
 
+/// Whether the run's turn is under way.
+pub fn under_way(run: &Run) -> bool {
+    matches!(run.status.as_str(), "preparing" | "starting" | "running")
+}
+
 /// Whether a settle's check (`awaitedSessionWork`) looks for background work at all: no run is
 /// under way, and the latest run that is not queued ended or waits.
 pub fn may_await_background_work(runs: &[Run]) -> bool {
-    if runs
-        .iter()
-        .any(|run| matches!(run.status.as_str(), "preparing" | "starting" | "running"))
-    {
+    if runs.iter().any(under_way) {
         return false;
     }
     runs.iter()
