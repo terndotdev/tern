@@ -280,6 +280,18 @@ class Tables(Report):
         assumed = "A refresh is at 60 Hz, which is assumed: the display names no rate.\n"
         self.assertIn(assumed, printed)
 
+    def test_a_number_that_rests_on_too_little_gets_no_verdict(self):
+        for run in self.candidate:
+            samples = workload_of(run)["samples"]
+            workload_of(run)["samples"] = [sample * 3 for sample in samples]
+        self.assertIn("**slower** |", self.report()[1])
+        for run in (*self.reference, *self.candidate):
+            workload_of(run)["assessed"] = False
+        code, printed = self.report()
+        self.assertEqual(code, 0)
+        self.assertIn("| not assessed |", printed)
+        self.assertNotIn("**slower**", printed)
+
 
 class Refusals(Report):
     def refused(self, reason):

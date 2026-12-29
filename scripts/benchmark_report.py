@@ -175,6 +175,8 @@ class Change:
 
     def assessment(self):
         before, after = self.reference.medians, self.candidate.medians
+        if not self.work.get("assessed", True):
+            return "not assessed"
         if min(len(before), len(after)) < 2:
             # One run does not show how far two runs of one build differ.
             return "needs a second run"

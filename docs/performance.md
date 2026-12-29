@@ -44,7 +44,7 @@ git worktree remove --force ../tern-before    # with what was built in it
 
 - **Reference** and **Candidate** are the time of one pass, what it allocates, the memory a process holds or a share of frames: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
 - **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count has none unless [the work itself varies](#what-it-allocates), and then it is how far apart any two passes of a side are.
-- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** of a memory or a share, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ.
+- **Assessment** says **slower** or **faster**, **more** or **fewer** allocations, or **more** or **less** of a memory or a share, only when the change is larger than the noise and every run of one side is on the same side of every run of the other. Anything else is within noise, or `the same` when every pass of both sides gave one count. With a single run of a side it says that it needs a second one, since one run does not show how far two of the same build differ. A number that rests on too little for a verdict, such as [the slowest frames](#long-conversations), is `not assessed`.
 
 What cannot be compared ([Comparing two results](#comparing-two-results)) is listed under the tables with the reason and has no numbers, and the script then exits with 1. A slower candidate does not: the assessment is advice for the person who reads it, and its limits are still to be calibrated from the noise of each system ([#1202](https://github.com/terndotdev/tern/issues/1202)).
 
@@ -183,6 +183,7 @@ One document on standard output, and nothing else there:
 | `workloads[].measure` | For `bytes`, which measure of memory they are: `allocated bytes`, or how a process's memory was measured. |
 | `workloads[].view` | For the frames of a window, what they were drawn on: the `width` and `height` of the conversation in points, the `scale`, the `refresh` in milliseconds, and `refresh_assumed` when the display names none. |
 | `workloads[].frames` | Every frame behind the samples, in nanoseconds, a list for each sample. |
+| `workloads[].assessed` | `false` where the samples rest on too little to call a change of them faster or slower. A comparison then gives the change and its noise alone. |
 | `workloads[].warm_up` | How many samples ran first and were thrown away. |
 | `workloads[].passes` | How many passes one sample adds up. It is fixed, not fitted to the machine, so A and B do the same work. |
 | `workloads[].samples` | Every measured sample, in the order it was taken. |
@@ -291,7 +292,7 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 **The times.** They are tern's own, from its log.
 
 - `frame-*` is from the first of the frame's two wheel events to the end of its drawing, right before it goes to the GPU. `frames-over-refresh` is the share of these over one refresh of the display.
-- `frame-p99` rests on ten frames, so it can leave its noise by chance. A build made 1.5 ms slower a frame was **slower** in the median and the p95 of `work`, and **faster** in its p99. Compare again before you act on a p99 alone.
+- `frame-p99` rests on the ten slowest frames of a pass, those in which a large row comes into view. That is too few for a verdict, so a comparison gives its change and noise, and calls it `not assessed`: in a trial with a single pass a turn, a build made 1.5 ms slower a frame was slower in the median and the p95 of `work`, and 10% faster in its p99.
 - `frames-late` counts from the end of one frame's drawing to the end of the next. So it also holds what tern did in between, such as handing the frame to the GPU, and the wait for the display. When a frame shows on the screen is in neither.
 - Where the display does not say how often it refreshes, as an X11 one never does and a virtual one may not, 60 Hz are assumed. The line under the table then says so, and so does the `view` of the result.
 - `older-page` is the median of the 25 pages, and is in no frame's time: tern reads ahead, and when the reader still gets to the top first, the wheel stands still until the page is there.

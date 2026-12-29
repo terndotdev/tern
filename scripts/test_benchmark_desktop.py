@@ -370,6 +370,10 @@ class Scrolling(StandIns):
         self.assertEqual(works["work/frame-median"]["counts"]["rows"], 40)
         self.assertEqual(works["messages/older-page"]["counts"]["older_pages"], 25)
         self.assertNotIn("older_pages", works["messages/frame-median"]["counts"])
+        # Ten frames are too few for a verdict.
+        unassessed = {name for name, work in works.items() if not work.get("assessed", True)}
+        tails = {f"{name}/frame-p99" for name in ("messages", "work", "pages")}
+        self.assertEqual(unassessed, tails)
         self.assertEqual(works["pages/first-view"]["view"], FakePass.view)
 
     def test_a_conversation_drawn_wrong_has_no_numbers_and_the_others_do(self):

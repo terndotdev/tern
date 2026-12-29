@@ -263,4 +263,6 @@ def measured(conversation, passes):
     for name, raw in (("frame-median", "frames"), ("frames-late", "gaps")):
         frames = [[nanoseconds(frame) for frame in getattr(taken, raw)] for taken in passes]
         found[f"{conversation.name}/{name}"]["frames"] = frames
+    # Ten frames of a pass decide it, too few to call a build faster or slower by it.
+    found[f"{conversation.name}/frame-p99"]["assessed"] = False
     return found
