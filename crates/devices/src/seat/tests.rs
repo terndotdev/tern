@@ -1,47 +1,8 @@
-use tern_protocol::device::{BootingDevice, DeviceSession, DeviceSummary};
+use tern_protocol::device::BootingDevice;
 
 use super::*;
 use crate::mini_player::{Players, Source};
-
-fn key(id: &str) -> DeviceKey {
-    DeviceKey {
-        host_id: "local".into(),
-        device_id: id.into(),
-    }
-}
-
-fn thread() -> ThreadId {
-    ThreadId("thread".into())
-}
-
-/// A server that lists `devices`, as pairs of an id and a name, and has those
-/// of the ids in `open` open on the thread.
-fn state(platform: DevicePlatform, devices: &[(&str, &str)], open: &[&str]) -> DeviceServiceState {
-    DeviceServiceState {
-        devices: devices
-            .iter()
-            .map(|(id, name)| DeviceSummary {
-                host_id: "local".into(),
-                id: (*id).into(),
-                platform,
-                name: (*name).into(),
-                version: String::new(),
-                booted: open.contains(id),
-                physical: false,
-            })
-            .collect(),
-        sessions: open
-            .iter()
-            .map(|id| DeviceSession {
-                thread_id: thread(),
-                host_id: "local".into(),
-                device_id: (*id).into(),
-                platform,
-            })
-            .collect(),
-        ..DeviceServiceState::default()
-    }
-}
+use crate::testing::fakes::{key, state, thread};
 
 /// An emulator runs as `emulator-5554` or the next free number, and is listed
 /// by its name while it is off.

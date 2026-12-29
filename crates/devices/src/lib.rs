@@ -17,6 +17,7 @@ pub mod device;
 pub mod device_frame;
 #[cfg(target_os = "macos")]
 pub mod device_stream;
+pub mod device_tabs;
 #[cfg(target_os = "macos")]
 pub mod device_video;
 pub mod hub;
