@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::rc::Rc;
 
+use gpui_kit::component::h_flex;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -19,10 +20,12 @@ use tern_protocol::thread_links::ThreadLink;
 use tern_protocol::workflow::{WorkflowStartKind, WorkflowThread};
 use tern_scheduled::workflows::names::thread_title;
 use tern_scheduled::workflows::sidebar::StepThread;
-use tern_scheduled::workflows::state::library::Entry;
+use tern_scheduled::workflows::state::library::{DefinitionState, Entry};
 
 use super::launcher::{self, Purpose};
-use super::{Go, Host, ShownServer, edits, environment_of, library, names, question, schedules};
+use super::{
+    Go, Host, ShownServer, edits, environment_of, library, marks, names, question, schedules,
+};
 use crate::thread_panel::WorkflowsHost;
 use text::t;
 
@@ -300,6 +303,80 @@ pub(super) fn of_workflow<P: EventEmitter<Go>>(
             });
             menu.separator().item(delete.disabled(!ready))
         })
+}
+
+/// The menu of what there is to start. One that waits for its approval opens in
+/// the library, where the last item leads too. What is started opens from `pane`.
+pub(super) fn to_start<P: EventEmitter<Go>>(
+    menu: PopupMenu,
+    app: &Rc<dyn Host>,
+    pane: &WeakEntity<P>,
+    cx: &App,
+) -> PopupMenu {
+    let Some(workflows) = app.workflows(cx) else {
+        return menu;
+    };
+    let text = library::text::t(cx);
+    let server = ShownServer::now(app, cx);
+    let leads = |to: Go| {
+        let pane = pane.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            // The page can have gone.
+            let _ = pane.update(cx, |_, cx| cx.emit(to.clone()));
+        }
+    };
+    let choice = |entry: &Entry| {
+        let workflow = entry.workflow().to_owned();
+        let title = SharedString::from(library::title(entry, cx));
+        let ready = library::starts(&**app, &workflow, WorkflowStartKind::Manual, cx);
+        let Some(ready) = ready else {
+            let Entry::Definition(definition) = entry else {
+                return None;
+            };
+            // Only its approval is left, or what is wrong with it to read.
+            let state = DefinitionState::of(definition);
+            if state == DefinitionState::Approved {
+                return None;
+            }
+            let (word, color) = ((text.state)(state), marks::definition_color(state, cx));
+            let row = move |_: &mut Window, _: &mut App| {
+                h_flex()
+                    .w_full()
+                    .gap_4()
+                    .justify_between()
+                    .child(title.clone())
+                    .child(div().text_xs().text_color(color).child(word))
+            };
+            let item = PopupMenuItem::element(row);
+            return Some(item.on_click(only_on(&server, leads(Go::Workflow(workflow)))));
+        };
+        let (app, pane) = (app.clone(), pane.clone());
+        let start = {
+            let title = title.clone();
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let (app, pane) = (app.clone(), pane.clone());
+                let (workflow, title) = (workflow.clone(), title.clone());
+                launcher::open(app, workflow, title, Purpose::Start, pane, window, cx);
+            }
+        };
+        let item = PopupMenuItem::new(title).on_click(only_on(&server, start));
+        Some(item.disabled(!ready))
+    };
+    let entries = workflows.entries();
+    let (own, built_in): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|entry| matches!(entry, Entry::Definition(_)));
+    let menu = [(text.yours, own), (text.built_in, built_in)]
+        .into_iter()
+        .fold(menu, |menu, (name, entries)| {
+            let items: Vec<_> = entries.into_iter().filter_map(choice).collect();
+            if items.is_empty() {
+                return menu;
+            }
+            let menu = items.into_iter().fold(menu.label(name), PopupMenu::item);
+            menu.separator()
+        });
+    menu.item(item(t(cx).manage, &server, leads(Go::Library)))
 }
 
 /// The menu of the schedule `id`, which `open` opens. What it is saved as opens

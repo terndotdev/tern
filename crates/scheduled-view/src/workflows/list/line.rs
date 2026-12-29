@@ -1,0 +1,312 @@
+//! The lines of the list, drawn as the thread list draws its projects, its
+//! threads and its shelves.
+
+use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use tern_scheduled::workflows::sidebar::SidebarRun;
+use tern_ui::live_tooltip::LiveTooltip as _;
+
+use super::super::{edits, marks, names, workflow_title};
+use super::*;
+
+/// How far in a row's text starts, and one's in a project, where the project's
+/// name does. Both count the row's border.
+const INSET: f32 = 10.;
+const IN_PROJECT: f32 = 36.;
+
+/// How high each line of a row is, whatever the text size, as in a thread's.
+const LINE: f32 = 20.;
+
+/// The line over what goes on in a project, over the schedules or over what
+/// ended.
+pub(in super::super) struct Heading {
+    pub fold: Fold,
+    pub open: bool,
+    pub name: SharedString,
+    /// The mark of a project.
+    pub badge: Option<AnyElement>,
+    /// How much is in it, once that is known.
+    pub count: Option<String>,
+    /// The button that adds to it.
+    pub action: Option<AnyElement>,
+}
+
+impl Heading {
+    pub(super) fn render(self, app: &Rc<dyn Host>, focus: &FocusHandle, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, ring) = (theme.muted_foreground, theme.ring);
+        let hover = theme.sidebar_accent.opacity(0.5);
+        let is_project = matches!(self.fold, Fold::Project(_) | Fold::NoProject);
+        let part = match &self.fold {
+            Fold::Project(key) => format!("project-{key}"),
+            Fold::Schedules => "schedules".into(),
+            Fold::Ended => "ended".into(),
+            _ => "elsewhere".into(),
+        };
+        let id = SharedString::from(format!("workflow-fold-{part}"));
+        let (selector, group) = (id.to_string(), id.clone());
+        let label = match &self.count {
+            Some(count) => format!("{}. {count}", self.name),
+            None => self.name.to_string(),
+        };
+        let (app, fold, open) = (app.clone(), self.fold, self.open);
+        let chevron = Icon::new(match open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        });
+        let row = h_flex()
+            .id(id)
+            .group(group.clone())
+            .debug_selector(move || selector)
+            .track_focus(focus)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
+            .flex_none()
+            .w_full()
+            // The thread list has its headings 4px down from where they belong,
+            // over the room of what is under them.
+            .mt_1()
+            .mb(px(-4.))
+            .border_1()
+            .border_color(transparent_black())
+            .rounded(px(look::RADIUS_MD))
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(ring))
+            .on_click(move |_, _, cx| app.fold(fold.clone(), !open, cx));
+        let row = match is_project {
+            true => row
+                .h_8()
+                .px(px(INSET - 1.))
+                .gap(px(10.))
+                .text_sm()
+                .font_medium()
+                .text_color(theme.sidebar_foreground.opacity(0.9))
+                .hover(move |row| row.bg(hover)),
+            false => row
+                .h(px(26.))
+                .px(px(7.))
+                .gap_2()
+                .text_xs()
+                .font_medium()
+                .text_color(theme.sidebar_foreground.opacity(0.7)),
+        };
+        // A press on the button leaves what is under the heading as it is.
+        let action = self.action.map(|action| {
+            h_flex()
+                .id("action")
+                .flex_none()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .invisible()
+                .group_hover(group, |action| action.visible())
+                .child(action)
+        });
+        row.children(self.badge)
+            .child(div().flex_1().min_w_0().truncate().child(self.name))
+            .children(action)
+            .children(self.count.map(|count| {
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(muted)
+                    .child(count)
+            }))
+            .child(chevron.size_3().flex_none().text_color(muted))
+            .into_any_element()
+    }
+}
+
+/// Where a run or a coordinator is in the list.
+pub(super) enum Spot {
+    /// Under its project, which says which that is.
+    Project,
+    /// With what is in no project of the thread list.
+    Elsewhere,
+    /// On a shelf. Its project has a name and a badge if the thread list has it.
+    Shelf(Option<(SharedString, AnyElement)>),
+}
+
+/// What a row says of a run or of a coordinator.
+pub(in super::super) struct Row {
+    /// In the page, after what it stands for.
+    pub id: String,
+    pub icon: AnyElement,
+    pub title: String,
+    pub pinned: bool,
+    pub ago: Option<String>,
+    pub state: (&'static str, Hsla),
+    /// What it is: the workflow it follows, or how far its workers are.
+    pub kind: (Lucide, String),
+    /// The project it is in, as it says itself.
+    pub project: Option<String>,
+    /// What else there is to know, which its tooltip has.
+    pub more: Vec<String>,
+}
+
+impl Row {
+    /// The title with the state, then what it is and when it last changed.
+    fn render(self, spot: Spot, (picked, focus): (bool, &FocusHandle), cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
+        let (ring, muted) = (theme.ring, theme.muted_foreground);
+        let (word, color) = self.state;
+        let pinned = self.pinned.then(|| edits::text::t(cx).pinned.to_owned());
+        let (icon, kind) = self.kind;
+        let left = match spot {
+            Spot::Project | Spot::Elsewhere => IN_PROJECT,
+            Spot::Shelf(_) => INSET,
+        };
+        let (project, badge) = match spot {
+            Spot::Project => (None, None),
+            Spot::Shelf(Some((name, badge))) => (Some(name.to_string()), Some(badge)),
+            Spot::Elsewhere | Spot::Shelf(None) => (self.project, None),
+        };
+        // Whole here, as the row cuts them.
+        let mut whole = vec![self.title.clone(), word.to_owned()];
+        whole.extend(project.clone());
+        whole.extend(self.more);
+        let known = whole.iter().cloned();
+        let label = known
+            .chain([kind.clone()])
+            .chain(pinned)
+            .collect::<Vec<_>>();
+        let named = move |icon: Lucide, name: String| {
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .child(Icon::new(icon).size_3().flex_none())
+                .child(div().min_w_0().truncate().child(name))
+        };
+        // Its badge stands for it, as in the row of a thread that is on a shelf.
+        let project =
+            badge.or_else(|| Some(named(Lucide::FolderOpen, project?).into_any_element()));
+        let selector = self.id.clone();
+        let row = v_flex()
+            .id(SharedString::from(self.id))
+            .debug_selector(move || selector)
+            .track_focus(focus)
+            .role(Role::ListItem)
+            .aria_label(label.join(". "))
+            .aria_selected(picked)
+            .flex_none()
+            .w_full()
+            .pl(px(left - 1.))
+            .pr(px(INSET - 1.))
+            .py(px(7.))
+            .gap_0p5()
+            .cursor_pointer();
+        look::picked(row, picked, cx)
+            .focus_visible(move |style| style.border_color(ring))
+            .child(
+                h_flex()
+                    .id("title")
+                    .h(px(LINE))
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_medium()
+                            .child(self.title),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(color)
+                            .child(self.icon)
+                            .child(word),
+                    )
+                    .live_tooltip_element(move |_, _| {
+                        v_flex().gap_0p5().max_w(px(280.)).children(whole.clone())
+                    }),
+            )
+            .child(
+                h_flex()
+                    .h(px(LINE))
+                    .gap_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .children(project)
+                    .child(named(icon, kind))
+                    .child(div().flex_1())
+                    .when(self.pinned, |line| line.child(edits::pin(cx)))
+                    .children(self.ago.map(|ago| div().flex_none().child(ago))),
+            )
+    }
+}
+
+/// The row of a run.
+fn run_row(workflows: &Workflows, of: &SidebarRun, cx: &App) -> Row {
+    let text = t(cx);
+    let (listed, state) = (&of.listed, of.state());
+    let run = listed.run;
+    let names = names(&run.workflow, cx);
+    let at = match run.current_steps.is_empty() {
+        // Once it ended it says why, in as many lines as it takes.
+        true => {
+            let detail = run.detail.as_deref().map(|detail| names.detail(detail));
+            let first = detail.as_deref().and_then(|detail| detail.lines().next());
+            first.unwrap_or_default().to_owned()
+        }
+        false => names.steps(run.current_steps.iter().map(String::as_str)),
+    };
+    let waiting = listed.questions.len();
+    let waiting = (waiting > 0).then(|| (text.questions_waiting)(waiting));
+    let (project, about) = match run.subject.as_ref() {
+        Some(subject) if subject.kind == "project" => (Some(subject.title.clone()), None),
+        Some(subject) => (None, Some(subject.title.clone())),
+        None => (None, None),
+    };
+    let more = [Some(at), waiting, about].into_iter().flatten();
+    Row {
+        id: format!("workflow-run-{}", run.run_id),
+        icon: marks::small_run_icon(state, cx),
+        title: names.title(run).to_owned(),
+        pinned: run.pinned_at.is_some(),
+        ago: text.ago(&run.updated_at),
+        state: ((text.state)(state), marks::run_color(state, cx)),
+        kind: (
+            Lucide::Workflow,
+            workflow_title(workflows, &run.workflow, cx).to_owned(),
+        ),
+        project: project.filter(|title| !title.is_empty()),
+        more: more.filter(|said| !said.is_empty()).collect(),
+    }
+}
+
+impl WorkflowsPage {
+    pub(super) fn render_entry(
+        &self,
+        workflows: &Workflows,
+        entry: &Entry<'_>,
+        spot: Spot,
+        (picked, focus): (bool, &FocusHandle),
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let row = match entry {
+            Entry::Run(run) => run_row(workflows, run, cx),
+            Entry::Graph(graph) => coordination::row(graph, cx),
+        };
+        let entry = entry.id();
+        let title = row.title.clone();
+        let to = match &entry {
+            EntryId::Run(run) => Go::Run(run.clone()),
+            EntryId::Graph(coordinator) => Go::Graph(coordinator.clone()),
+        };
+        let (app, open) = (self.app.clone(), self.opens(to, cx));
+        row.render(spot, (picked, focus), cx)
+            .on_click(menus::press(&open))
+            .context_menu(move |menu, window, cx| match &entry {
+                EntryId::Run(run) => menus::of_run(menu, &app, run, &open, window, cx),
+                EntryId::Graph(id) => {
+                    let of = (id, &*title);
+                    menus::of_coordinator(menu, &app, of, &open, window, cx)
+                }
+            })
+            .into_any_element()
+    }
+}

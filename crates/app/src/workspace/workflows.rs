@@ -16,11 +16,12 @@ use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::{self, Coordination};
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::older::OlderPage;
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Reading, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, names, server};
-use tern_scheduled_view::workflows::{Host, ServerChoice, WorkflowsPage, failure_note};
+use tern_scheduled_view::workflows::{Host, Project, ServerChoice, WorkflowsPage, failure_note};
 use tern_scheduled_view::{step_bar, thread_panel};
 use tern_sidebar_view::footer::Shown;
 
@@ -593,6 +594,19 @@ impl Host for WorkspaceHost {
         self.update(cx, |workspace, cx| {
             workspace.switch_server(key, |_, _| {}, cx)
         });
+    }
+
+    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
+        Some(self.0.upgrade()?.read(cx).workflow_folds())
+    }
+
+    fn fold(&self, fold: Fold, open: bool, cx: &mut App) {
+        self.update(cx, |workspace, cx| workspace.fold_workflows(fold, open, cx));
+    }
+
+    fn projects(&self, cx: &App) -> Vec<Project> {
+        let workspace = self.0.upgrade();
+        workspace.map_or_else(Vec::new, |workspace| workspace.read(cx).listed_projects(cx))
     }
 
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {

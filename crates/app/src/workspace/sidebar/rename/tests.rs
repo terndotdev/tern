@@ -382,9 +382,10 @@ fn run_in_scratch(cx: &mut TestAppContext) {
             })
         })
     };
-    // The page has the focus once a run is opened, and the sidebar on request.
+    // The run's row in the page's list has the focus once it is opened, and the
+    // sidebar on request.
     for (name, in_sidebar) in [("Queues", false), ("Caches", true)] {
-        click("sidebar-run-run-2", Default::default(), cx);
+        click("workflow-run-run-2", Default::default(), cx);
         if in_sidebar {
             focus_sidebar(&workspace, cx);
         }
@@ -400,10 +401,8 @@ fn run_in_scratch(cx: &mut TestAppContext) {
         assert!(!asks(cx));
     }
 
-    // What is on the page keeps the key.
-    click("sidebar-run-run-2", Default::default(), cx);
-    cx.simulate_keystrokes("tab");
-    draw(cx);
+    // What else is in the page's list keeps the key.
+    click("workflow-fold-ended", Default::default(), cx);
     press(RENAME_KEY, cx);
     assert!(!asks(cx));
 }

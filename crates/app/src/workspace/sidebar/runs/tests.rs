@@ -303,3 +303,28 @@ fn other_in_scratch(cx: &mut TestAppContext) {
         assert!(shows("sidebar-thread-a", cx) && !shows(RUN, cx));
     }
 }
+
+#[test]
+fn the_projects_are_those_of_the_thread_list() {
+    run("projects_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn projects_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = turned_on(cx);
+    cx.update(|_, cx| {
+        let this = workspace.read(cx);
+        let listed = this.listing(cx).entries.into_iter();
+        let listed = listed.filter_map(|entry| match entry {
+            tern_sidebar::Entry::Group(group) => Some((group.key, group.title, group.project)),
+            _ => None,
+        });
+        let projects = this.listed_projects(cx).into_iter();
+        let projects = projects.map(|project| {
+            let first = project.ids[0].clone();
+            (project.key, project.name.to_string(), first)
+        });
+        assert!(projects.eq(listed));
+    });
+}

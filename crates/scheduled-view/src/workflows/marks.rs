@@ -134,6 +134,27 @@ pub(super) fn step_icon(state: StepState, cx: &App) -> AnyElement {
     icon(step(state), cx)
 }
 
+/// 12px, beside a word of `text_xs`, as in a thread's row.
+pub(super) fn small_run_icon(state: State, cx: &App) -> AnyElement {
+    small(run(state), cx)
+}
+
+pub(super) fn small_step_icon(state: StepState, cx: &App) -> AnyElement {
+    small(step(state), cx)
+}
+
+fn small((mark, tone): (Mark, Tone), cx: &App) -> AnyElement {
+    let color = tone.color(cx);
+    match mark {
+        Mark::Working => Spinner::new().xsmall().color(color).into_any_element(),
+        Mark::Icon(icon) => Icon::new(icon)
+            .size_3()
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+    }
+}
+
 /// What a step is, beside its word.
 pub(super) fn kind_icon(kind: WorkflowStepKind) -> Lucide {
     match kind {

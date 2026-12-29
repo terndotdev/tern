@@ -13,19 +13,19 @@
 //! The threads whose agents started other threads are listed among the runs, and
 //! [`coordination`] draws the one that is open with its workers.
 //!
-//! The list and what is open of it stand side by side. Where there is no room
-//! for both, what is open takes the list's place until the user goes back.
+//! What there is to open is in [`list`], which has the shape of the thread list.
+//! What is open of it stands beside it. Where there is no room for both, it takes
+//! the list's place until the user goes back. The app's sidebar has a list of its
+//! own of the runs, [`sidebar`].
 //!
 //! What is open is as large as the page and does not scroll: it is a flow under
 //! its heading. The rest of what there is to know, [`inspector`] has for the
 //! app's right panel ([`WorkflowsPage::render_inspector`]).
-//!
-//! [`sidebar`] lists the runs outside the page, in the app's sidebar.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_core::Shell;
@@ -35,20 +35,22 @@ use tern_protocol::ids::{
 use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::coordination::Coordination;
-use tern_scheduled::entries::{self, EntryId};
+use tern_scheduled::entries::EntryId;
 use tern_scheduled::workflows::launch::{Startable, Unready};
 use tern_scheduled::workflows::layout::Flow;
 use tern_scheduled::workflows::names::Names;
+use tern_scheduled::workflows::sidebar::{Fold, Folds};
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::library::{Browsing, Library};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Standing, Workflows};
-use tern_scheduled::workflows::{Command, Done, Failure, Filter};
+use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_ui::look::{self, Lucide};
 use tern_ui::room::in_room;
 
 pub use edits::rename;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
+use list::{Branch, LineId};
 use question::Decisions;
 pub use question::failure_note;
 use rows::{Move, Rows};
@@ -89,7 +91,7 @@ pub const CONTEXT: &str = "WorkflowsPage";
 const NARROW: f32 = 720.;
 const LIST_WIDTH: f32 = 320.;
 
-/// How high the header is, and the inspector's beside it.
+/// How high the inspector's header is.
 const HEADER: f32 = 48.;
 
 gpui_kit::actions!(
@@ -108,6 +110,20 @@ pub struct ServerChoice {
     pub name: SharedString,
     /// Whether the page shows its workflows.
     pub active: bool,
+}
+
+pub type Badge = Rc<dyn Fn(&App) -> AnyElement>;
+
+/// A project of the thread list, which lists some that belong together as one.
+pub struct Project {
+    /// Names it as the thread list does.
+    pub key: String,
+    pub name: SharedString,
+    /// Draws its mark.
+    pub badge: Option<Badge>,
+    /// The projects that it stands for. The first is the one new threads start
+    /// in.
+    pub ids: Vec<ProjectId>,
 }
 
 /// What the page reads from the app and asks of it. The app draws the page
@@ -132,6 +148,13 @@ pub trait Host {
     fn servers(&self, cx: &App) -> Vec<ServerChoice>;
     /// Makes a server the active one.
     fn show_server(&self, key: &str, window: &mut Window, cx: &mut App);
+    /// What of the list the user folded, which outlasts the page.
+    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds>;
+    /// Shows what is in `fold` of the list, or hides it.
+    fn fold(&self, fold: Fold, open: bool, cx: &mut App);
+    /// The projects of the active server as the thread list has them, in its
+    /// order.
+    fn projects(&self, cx: &App) -> Vec<Project>;
     /// The active server's coordinators with their workers. `None` without a
     /// server.
     fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination>;
@@ -215,6 +238,10 @@ pub trait Host {
 #[derive(Debug, Clone)]
 enum Go {
     Run(WorkflowRunId),
+    /// A coordinator with its workers.
+    Graph(ThreadId),
+    /// The workflows there are, and what a person approves of them.
+    Library,
     /// A workflow of the library, by what a start names it by.
     Workflow(String),
     Schedule(WorkflowTriggerId),
@@ -231,7 +258,7 @@ impl Go {
     }
 }
 
-/// What the page shows under its header.
+/// What the page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Runs,
@@ -249,17 +276,19 @@ pub struct WorkflowsPage {
     schedules: Entity<SchedulesPane>,
     /// Whether the app opened something since the page was last drawn.
     arrived: bool,
-    /// What the list shows. `None` until it came, when the list opens with what
-    /// matters most.
-    filter: Option<Filter>,
     /// Whether the step that is picked is yet to take the keys, once the server
     /// sent the open run.
     reveal: bool,
+    /// Whether what is open is yet to come into view in the list.
+    bring: bool,
     /// What the model picker is there for.
     agent: agents::Followed,
     /// The run or the coordinator that was last drawn.
     shown: Option<EntryId>,
-    entries: Rows<EntryId>,
+    entries: Rows<LineId>,
+    branches: HashMap<LineId, Branch>,
+    /// What of the list is folded over what is yet to come into view.
+    hidden: Option<Fold>,
     /// The steps of the open run by their names, or the threads of the open
     /// coordinator by their ids.
     steps: Rows<String>,
@@ -278,9 +307,11 @@ pub struct WorkflowsPage {
     stops: Rc<Stops>,
     /// The buttons that stay: over the flow, under it, and the inspector's tabs.
     fixed: Rc<Stops>,
-    /// Draws the page again when a time on it changes.
+    /// Draws the page again when a time on it changes, and the list when one of
+    /// its may have.
     clock: Option<Task<()>>,
-    /// Where what is under the header is drawn. Empty before the first frame.
+    list_clock: Option<Task<()>>,
+    /// Where the page is drawn. Empty before the first frame.
     bounds: Bounds<Pixels>,
     _subscriptions: [Subscription; 3],
 }
@@ -302,7 +333,7 @@ impl WorkflowsPage {
         let focus = cx.focus_handle();
         let panel = Rc::<Panel>::default();
         let library = cx.new(|cx| LibraryPane::new(app.clone(), focus.clone(), panel.clone(), cx));
-        let schedules = cx.new(|cx| SchedulesPane::new(app.clone(), focus.clone(), cx));
+        let schedules = cx.new(|cx| SchedulesPane::new(app.clone(), cx));
         let subscriptions = [
             focus_lost,
             cx.subscribe_in(&library, window, |page, _, go, window, cx| {
@@ -319,11 +350,13 @@ impl WorkflowsPage {
             library,
             schedules,
             arrived: false,
-            filter: None,
             reveal: true,
+            bring: true,
             agent: agents::Followed::default(),
             shown: None,
             entries: Rows::default(),
+            branches: HashMap::new(),
+            hidden: None,
             steps: Rows::default(),
             flow: flow::FlowView::new(cx.entity_id()),
             inspector: Inspector::default(),
@@ -334,17 +367,18 @@ impl WorkflowsPage {
             stops,
             fixed: Stops::new(cx.entity_id()),
             clock: None,
+            list_clock: None,
             bounds: Bounds::default(),
             _subscriptions: subscriptions,
         }
     }
 
     /// Shows what the app opened anew: another server's runs, or a run from
-    /// elsewhere. The list then holds that run, its picked step comes into view
-    /// and takes the keys, and the app's right panel has what there is to say of
-    /// that step.
+    /// elsewhere. The list then has that run in view, its picked step comes into
+    /// view and takes the keys, and the app's right panel has what there is to
+    /// say of that step.
     pub fn arrive(&mut self, cx: &mut Context<Self>) {
-        self.filter = None;
+        self.bring = true;
         self.reveal = true;
         self.flow.open();
         self.inspector.open();
@@ -427,7 +461,7 @@ impl WorkflowsPage {
         }
         let open = workflows.open_run()?.id();
         let row = self.entries.focused_key(window);
-        let on_row = row == Some(&EntryId::Run(open.clone()));
+        let on_row = row == Some(&LineId::Entry(EntryId::Run(open.clone())));
         (on_row || self.focus.is_focused(window)).then(|| open.clone())
     }
 
@@ -483,28 +517,37 @@ impl WorkflowsPage {
         cx.notify();
     }
 
-    /// Follows a part of the page to where it leads.
+    /// Follows a part of the page to where it leads, which comes into view in the
+    /// list.
     fn go(&mut self, go: &Go, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        // The app reaches the page, which is busy with this.
-        let app = self.app.clone();
-        match go.clone() {
-            Go::Run(run) => {
-                self.section = Section::Runs;
-                self.filter = None;
-                cx.defer(move |cx| app.open_run(Some(run), cx));
-            }
-            Go::Workflow(workflow) => {
-                self.section = Section::Library;
-                cx.defer(move |cx| app.browse(Browsing::Open(workflow), cx));
-            }
-            Go::Schedule(trigger) => {
-                self.section = Section::Schedules;
-                self.schedules
-                    .update(cx, |schedules, cx| schedules.open(Some(trigger), cx));
-            }
+        self.bring = true;
+        self.open(go.clone(), window, cx);
+    }
+
+    /// Opens what `to` leads to.
+    fn open(&mut self, to: Go, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = match &to {
+            Go::Run(_) | Go::Graph(_) => Section::Runs,
+            Go::Library | Go::Workflow(_) => Section::Library,
+            Go::Schedule(_) => Section::Schedules,
+        };
+        if let Go::Schedule(trigger) = &to {
+            let trigger = Some(trigger.clone());
+            self.schedules
+                .update(cx, |schedules, cx| schedules.open(trigger, cx));
         }
         cx.notify();
+        // The app reaches the page, which is busy with this.
+        let app = self.app.clone();
+        window.defer(cx, move |_, cx| match to {
+            Go::Run(run) => app.open_run(Some(run), cx),
+            Go::Graph(coordinator) => app.open_graph(coordinator, cx),
+            // A file edited by hand shows no other way.
+            Go::Library => app.follow_definitions(cx),
+            Go::Workflow(workflow) => app.browse(Browsing::Open(workflow), cx),
+            Go::Schedule(_) => {}
+        });
     }
 
     /// What shows of `workflows`: only the runs on a server that keeps no
@@ -516,23 +559,21 @@ impl WorkflowsPage {
         }
     }
 
+    /// Whether there is no room for the page's list beside what is open of it.
     fn is_narrow(&self) -> bool {
-        !self.bounds.is_empty() && self.bounds.size.width < px(NARROW)
+        is_narrow(self.bounds)
     }
 
-    fn show(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        self.filter = Some(filter);
-        self.entries.scroll.set_offset(Point::default());
-        cx.notify();
-    }
-
-    /// Up, down, Home and End move among the rows that have focus, those of
-    /// the list otherwise. Left and right go through the list's filters, or
-    /// along the lines of the flow. With focus on anything else of what is open,
-    /// they scroll what is beside the flow instead.
+    /// Up, down, Home and End move among the lines of the list, or among the
+    /// steps once one of them has focus, and Left and Right fold what is under a
+    /// line of the list, or go along the lines of the flow. With focus on anything
+    /// else of what is open, they scroll what there is to know of it instead.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        if keystroke.modifiers.modified() {
+        // A menu that is open passes on the arrows it has no use for.
+        let mut contexts = window.context_stack().into_iter();
+        let in_menu = contexts.any(|context| context.contains("PopupMenu"));
+        if in_menu || keystroke.modifiers.modified() {
             return;
         }
         let app = self.app.clone();
@@ -540,17 +581,20 @@ impl WorkflowsPage {
             return;
         };
         let key = &keystroke.key;
-        match self.section(Some(workflows)) {
-            Section::Runs => {}
-            Section::Library => {
-                return self
-                    .library
-                    .update(cx, |library, cx| library.key_down(key, window, cx));
-            }
-            Section::Schedules => {
+        let in_list = self.entries.has_focus(window);
+        let section = self.section(Some(workflows));
+        if !in_list && section == Section::Library {
+            return self
+                .library
+                .update(cx, |library, cx| library.key_down(key, window, cx));
+        }
+        let covered = self.is_narrow() && self.has_open(workflows, cx);
+        if !in_list && section == Section::Schedules {
+            let held = self.schedules.read(cx).has_focus(window, cx);
+            if covered || held {
                 return self
                     .schedules
-                    .update(cx, |schedules, cx| schedules.key_down(key, window, cx));
+                    .update(cx, |schedules, cx| schedules.key_down(key, cx));
             }
         }
         let held = |stops: &Stops| stops.focused(window, cx).is_some();
@@ -563,23 +607,21 @@ impl WorkflowsPage {
             return;
         }
         let coordination = app.coordination(cx);
-        let entry = list::open_entry(workflows, coordination);
         let open = workflows.open_run();
         let graph = coordination.and_then(Coordination::open_graph);
-        let on_list = !self.steps.has_focus(window) && (entry.is_none() || !self.is_narrow());
+        let on_list = in_list || (!self.steps.has_focus(window) && !covered);
         let step = open.and_then(|open| open.step().map(str::to_owned));
         if let Some(to) = Move::of(key) {
             if on_list {
-                self.entries.go(to, entry.as_ref(), window, cx);
+                let current = self.start(self.current(workflows, coordination, cx));
+                self.entries.go(to, current.as_ref(), window, cx);
             } else {
                 self.steps.go(to, step.as_ref(), window, cx);
             }
         } else if on_list {
-            let Some(filter) = self.filter.and_then(|filter| list::beside(filter, key)) else {
+            if !self.turn(key, window, cx) {
                 return;
-            };
-            self.show(filter, cx);
-            self.focus.focus(window, cx);
+            }
         } else {
             let from = self.steps.focused_key(window).or(step.as_ref());
             let to = from.and_then(|from| match open {
@@ -601,135 +643,57 @@ impl WorkflowsPage {
         cx.notify();
     }
 
+    /// Whether something is open that has the list's place where there is no room
+    /// for both.
+    fn has_open(&self, workflows: &Workflows, cx: &App) -> bool {
+        match self.section(Some(workflows)) {
+            Section::Runs => list::open_entry(workflows, self.app.coordination(cx)).is_some(),
+            Section::Library => true,
+            Section::Schedules => self.schedules.read(cx).opened(workflows).is_some(),
+        }
+    }
+
     /// Puts away the agent the user is picking, if they are. Else goes from the
-    /// open run, coordinator or workflow back to the list where only one of them
-    /// shows, else leaves the page.
+    /// open workflow back to the library's list where only one of them shows, from
+    /// the library to the runs, or from what is open back to the list where that
+    /// has its place. Else leaves the page.
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.clone();
         if self.panel.shows() && self.is_picking_agent(cx) {
             cx.defer(move |cx| app.edit_agent(AgentEditing::Leave, cx));
             return;
         }
-        let focus = self.focus.clone();
-        match self.section(app.workflows(cx)) {
-            Section::Runs => {}
-            Section::Library => {
-                let covers_list = self.library.read(cx).covers_list(cx);
-                window.defer(cx, move |window, cx| match covers_list {
-                    true => {
-                        focus.focus(window, cx);
-                        app.browse(Browsing::Leave, cx);
-                    }
-                    false => app.close(window, cx),
-                });
-                return;
+        let section = self.section(app.workflows(cx));
+        let is_open = |workflows| self.has_open(workflows, cx);
+        let covers_list = self.is_narrow() && app.workflows(cx).is_some_and(is_open);
+        match section {
+            Section::Library if self.library.read(cx).covers_list(cx) => {
+                self.focus.focus(window, cx);
+                cx.defer(move |cx| app.browse(Browsing::Leave, cx));
             }
-            Section::Schedules => {
-                match self.schedules.read(cx).covers_list(cx) {
-                    true => {
-                        focus.focus(window, cx);
-                        self.schedules
-                            .update(cx, |schedules, cx| schedules.open(None, cx));
-                    }
-                    false => window.defer(cx, move |window, cx| app.close(window, cx)),
-                }
-                return;
+            Section::Library => self.leave_section(window, cx),
+            Section::Schedules if covers_list => {
+                self.schedules
+                    .update(cx, |schedules, cx| schedules.open(None, cx));
+                self.leave_section(window, cx);
             }
+            Section::Runs if covers_list => {
+                self.focus.focus(window, cx);
+                cx.defer(move |cx| app.open_run(None, cx));
+            }
+            // The app reaches the page, which is busy with the key.
+            _ => window.defer(cx, move |window, cx| app.close(window, cx)),
         }
-        let open = app
-            .workflows(cx)
-            .and_then(|workflows| list::open_entry(workflows, app.coordination(cx)));
-        let narrow = self.is_narrow();
-        // The app reaches the page, which is busy with the key.
-        window.defer(cx, move |window, cx| match open {
-            Some(_) if narrow => {
-                focus.focus(window, cx);
-                app.open_run(None, cx);
-            }
-            _ => app.close(window, cx),
-        });
     }
 
-    fn render_header(&self, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let servers = self.app.servers(cx);
-        let active = servers.iter().find(|server| server.active);
-        let menu = active.filter(|_| servers.len() > 1).map(|active| {
-            let (servers, app) = (servers.clone(), self.app.clone());
-            Button::new("workflows-server")
-                .outline()
-                .small()
-                .icon(Icon::new(Lucide::Server))
-                .label(active.name.clone())
-                .dropdown_caret(true)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    servers.iter().fold(menu, |menu, server| {
-                        let (key, app) = (server.key.clone(), app.clone());
-                        menu.item(
-                            PopupMenuItem::new(server.name.clone())
-                                .checked(server.active)
-                                .on_click(move |_, window, cx| app.show_server(&key, window, cx)),
-                        )
-                    })
-                })
-        });
-        h_flex()
-            .flex_none()
-            .h(px(HEADER))
-            .px_3()
-            .gap_3()
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .gap_3()
-                    .child(div().text_sm().font_medium().child(t(cx).title))
-                    .children(self.render_sections(cx)),
-            )
-            .children(menu)
+    /// Goes from the library or a schedule to the runs.
+    fn leave_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = Section::Runs;
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
-    /// The runs, the library and the schedules, on a server that has them all.
-    fn render_sections(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let workflows = self.app.workflows(cx);
-        workflows.and_then(Workflows::library)?;
-        let text = t(cx);
-        let (app, page) = (self.app.clone(), cx.entity());
-        Some(tabs::tabs(
-            "workflow-sections",
-            text.sections,
-            [
-                (Section::Runs, text.runs, "workflow-section-runs".into()),
-                (
-                    Section::Library,
-                    text.library,
-                    "workflow-section-library".into(),
-                ),
-                (
-                    Section::Schedules,
-                    text.schedules,
-                    "workflow-section-schedules".into(),
-                ),
-            ],
-            self.section(workflows),
-            false,
-            move |section, _, cx| {
-                page.update(cx, |page, cx| {
-                    page.section = section;
-                    cx.notify();
-                });
-                if section == Section::Library {
-                    // A file edited by hand shows no other way.
-                    app.follow_definitions(cx);
-                }
-            },
-            cx,
-        ))
-    }
-
-    /// What the page shows under its header, in the `room` there.
+    /// What the page shows in its `room`: the list with what is open of it.
     fn render_body(
         &mut self,
         room: Bounds<Pixels>,
@@ -738,68 +702,78 @@ impl WorkflowsPage {
     ) -> Div {
         self.bounds = room;
         let app = self.app.clone();
-        let content = match app.workflows(cx) {
-            Some(workflows) => match self.section(Some(workflows)) {
-                Section::Runs => self.render_workflows(workflows, window, cx),
-                Section::Library => self.library.clone().into_any_element(),
-                Section::Schedules => self.schedules.clone().into_any_element(),
-            },
-            None => {
-                look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx).into_any_element()
+        let Some(workflows) = app.workflows(cx) else {
+            let nothing = look::empty_state(Lucide::Workflow, t(cx).no_server, None, cx);
+            return div().size_full().child(nothing);
+        };
+        let narrow = self.is_narrow();
+        let open = match self.section(Some(workflows)) {
+            Section::Runs => self.render_opened(workflows, narrow, cx),
+            Section::Library => {
+                // It has a way of its own back to its list.
+                let covers_list = self.library.read(cx).covers_list(cx);
+                let back = (narrow && !covers_list).then(|| self.way_back(cx));
+                Some(open_pane(self.library.clone(), back, cx))
+            }
+            Section::Schedules => {
+                let open = self.schedules.read(cx).opened(workflows).is_some();
+                let back = narrow.then(|| self.way_back(cx));
+                open.then(|| open_pane(self.schedules.clone(), back, cx))
             }
         };
-        v_flex().size_full().child(content)
+        let covered = narrow && open.is_some();
+        let list = (!covered).then(|| self.render_list(workflows, window, cx));
+        // The list says why there is nothing to pick.
+        let pick = list::state(workflows, &app, cx).is_none().then(|| {
+            let graphs = app.coordination(cx);
+            let text = match graphs.is_some_and(|graphs| graphs.graphs().next().is_some()) {
+                true => coordination::text::t(cx).pick,
+                false => t(cx).pick_run,
+            };
+            (Lucide::Workflow, text)
+        });
+        self.show_hidden(window, cx);
+        v_flex()
+            .size_full()
+            .child(side_by_side(list, open, pick, narrow, cx))
     }
 
-    /// What the page shows of `workflows` under its header.
-    fn render_workflows(
+    /// The run or the coordinator that is open.
+    fn render_opened(
         &mut self,
         workflows: &Workflows,
-        window: &Window,
+        narrow: bool,
         cx: &Context<Self>,
-    ) -> AnyElement {
-        let state = list::state(workflows, &self.app, cx);
-        let open = workflows.open_run();
+    ) -> Option<AnyElement> {
+        let app = self.app.clone();
+        let Some(open) = workflows.open_run() else {
+            let graph = app.coordination(cx).and_then(Coordination::open_graph)?;
+            return Some(self.render_graph(&graph, narrow, cx));
+        };
         // The run says nothing the list does not when neither can come.
         let nothing_to_come = matches!(
             workflows.standing(),
             Standing::Unsupported | Standing::Disconnected
         );
-        let run_shows = open.is_some_and(|open| open.detail().is_some() || !nothing_to_come);
-        let app = self.app.clone();
-        let graphs = app.coordination(cx);
-        let graph = graphs.and_then(Coordination::open_graph);
-        let graph = graph.filter(|_| open.is_none());
-        let state = match state {
-            Some(state) if !run_shows && graph.is_none() => return state,
-            state => state,
-        };
-        let pick = match graphs.is_some_and(|graphs| graphs.graphs().next().is_some()) {
-            true => coordination::text::t(cx).pick,
-            false => t(cx).pick_run,
-        };
-        let narrow = self.is_narrow();
-        let covered = narrow && (open.is_some() || graph.is_some());
-        let list = (!covered).then(|| match state {
-            Some(state) => state,
-            None => self.render_list(workflows, narrow, window, cx),
-        });
-        let run = open.map(|_| self.render_run(narrow, cx));
-        let open = run.or_else(|| graph.map(|graph| self.render_graph(&graph, narrow, cx)));
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .children(list::notice(workflows, &self.app, cx))
-            .child(side_by_side(
-                list,
-                open,
-                (Lucide::Workflow, pick),
-                narrow,
-                cx,
-            ))
-            .into_any_element()
+        if open.detail().is_none() && nothing_to_come {
+            return None;
+        }
+        Some(self.render_run(narrow, cx))
     }
+
+    /// The way from the library or a schedule to the list whose place it took.
+    fn way_back(&self, cx: &Context<Self>) -> (&'static str, &'static str, Leave) {
+        let page = cx.weak_entity();
+        let leave: Leave = Box::new(move |window, cx| {
+            let _ = page.update(cx, |page, cx| page.go_back(window, cx));
+        });
+        ("workflow-back", t(cx).back, leave)
+    }
+}
+
+/// Whether there is no room in `bounds` for the list beside what is open of it.
+fn is_narrow(bounds: Bounds<Pixels>) -> bool {
+    !bounds.is_empty() && bounds.size.width < px(NARROW)
 }
 
 /// A `list` beside what is `open` of it, or beside the hint to `pick` one. On a
@@ -807,12 +781,13 @@ impl WorkflowsPage {
 fn side_by_side(
     list: Option<AnyElement>,
     open: Option<AnyElement>,
-    (icon, pick): (Lucide, &'static str),
+    pick: Option<(Lucide, &'static str)>,
     narrow: bool,
     cx: &App,
 ) -> Div {
     let border = cx.theme().border;
-    let hint = (open.is_none() && !narrow).then(|| {
+    let hint = pick.filter(|_| open.is_none() && !narrow);
+    let hint = hint.map(|(icon, pick)| {
         look::empty_state(icon, pick, None, cx)
             .flex_1()
             .into_any_element()
@@ -960,11 +935,6 @@ impl Render for WorkflowsPage {
         self.stops.follow_focus(scroll, scroll.bounds(), window, cx);
         if let Some(workflows) = app.workflows(cx) {
             let coordination = app.coordination(cx);
-            let came = !list::is_on_its_way(workflows, coordination)
-                && (workflows.has_runs() || !entries::is_empty(workflows, coordination));
-            if came && self.filter.is_none() {
-                self.filter = Some(entries::opening_filter(workflows, coordination, &[]));
-            }
             self.keep_time(workflows.open_run(), coordination, cx);
         }
         let turns = self.follow_agent(app.workflows(cx));
@@ -985,7 +955,6 @@ impl Render for WorkflowsPage {
             .size_full()
             .min_w_0()
             .bg(cx.theme().background)
-            .child(self.render_header(cx))
-            .child(div().flex_1().min_h_0().w_full().child(in_room(body)))
+            .child(in_room(body))
     }
 }

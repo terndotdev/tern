@@ -16,7 +16,7 @@ impl<'a> Shown<'a> {
         let mut shown = Self::new(width, Some(workflows), cx);
         // Tall, so that all of a workflow is in view.
         shown.resize(width, 1600.);
-        shown.click("workflow-section-library");
+        shown.manage();
         shown
     }
 
@@ -57,20 +57,16 @@ fn a_server_without_definitions_has_no_library(cx: &mut TestAppContext) {
     // The server the page goes on to is an older one.
     shown.change(|workflows| testing::keep_definitions(workflows, false));
     assert!(!shown.shows("workflow-library"));
-    assert!(!shown.shows("workflow-section-library"));
+    assert!(!shown.shows("workflow-launch"));
 }
 
 #[gpui_kit::test]
 fn the_panel_has_what_a_workflow_asks_and_what_else_there_is_to_know(cx: &mut TestAppContext) {
-    let mut shown = Shown::library(1100., cx);
+    let mut shown = Shown::library(1440., cx);
     shown.click(COMPARE);
     assert!(!shown.shows("workflow-inspector"), "tern's own ask nothing");
     shown.click(DRAFT);
     assert!(shown.shows("workflow-approval") && !shown.shows("workflow-json"));
-    // Its tabs stand level with the page's.
-    let tabs = ["workflow-part-asks", "workflow-section-library"];
-    let [part, section] = tabs.map(|tab| shown.place(tab).center().y);
-    assert_eq!(part, section);
     shown.click("workflow-part-overview");
     shown.click("workflow-json");
     assert!(shown.shows("workflow-whole") && !shown.shows("workflow-approval"));
@@ -83,7 +79,8 @@ fn the_panel_has_what_a_workflow_asks_and_what_else_there_is_to_know(cx: &mut Te
     shown.toggle_panel();
     shown.click(COMPARE);
     assert!(!shown.shows("workflow-part-asks") && shown.shows("workflow-part-overview"));
-    shown.click("workflow-section-schedules");
+    shown.click(SCHEDULES);
+    shown.click("workflow-schedule-nightly");
     assert!(!shown.shows("workflow-inspector"));
 }
 
@@ -134,7 +131,7 @@ fn a_stale_approval_leads_to_the_latest_content(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_approved_version_shows_beside_a_change_without_a_way_to_approve_it(cx: &mut TestAppContext) {
-    let mut shown = Shown::library(1100., cx);
+    let mut shown = Shown::library(1440., cx);
     shown.click(CHANGED);
     assert!(shown.shows("workflow-approve"));
     shown.click("workflow-step-review");
@@ -203,6 +200,9 @@ fn a_narrow_page_goes_back_from_the_workflow_to_the_list(cx: &mut TestAppContext
     shown.press("escape");
     assert!(shown.shows("workflow-library"));
     assert_eq!(shown.open_entry(), None);
+    // Then to the runs, and out of the page.
+    shown.press("escape");
+    assert!(!shown.shows("workflow-library"));
     assert_eq!(shown.asked(), [""; 0]);
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);

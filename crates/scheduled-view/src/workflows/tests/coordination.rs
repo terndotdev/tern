@@ -9,10 +9,9 @@ use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing::{
     self, ASKING, asking_graph, coordination, coordination_config, coordination_thread,
 };
-use tern_scheduled::workflows::Filter;
 use tern_scheduled::workflows::state::Workflows;
 
-use super::{Shown, WorkflowsPage, loaded};
+use super::{ENDED, Shown, WorkflowsPage, loaded};
 
 const ASKING_ROW: &str = "workflow-graph-coordinator-1";
 const WATCHING_ROW: &str = "workflow-graph-coordinator-2";
@@ -37,7 +36,7 @@ pub(super) fn beside_runs(width: f32, cx: &mut TestAppContext) -> Shown<'_> {
     on(width, loaded(), coordination(Timestamp::now()), cx)
 }
 
-fn on(
+pub(super) fn on(
     width: f32,
     workflows: Option<Workflows>,
     coordination: Coordination,
@@ -104,15 +103,12 @@ impl Shown<'_> {
 }
 
 #[gpui_kit::test]
-fn coordinators_are_listed_among_the_runs_under_the_same_filters(cx: &mut TestAppContext) {
+fn coordinators_are_listed_among_the_runs(cx: &mut TestAppContext) {
     let mut shown = beside_runs(1000., cx);
-    assert_eq!(shown.listed(), [1, 3]);
-    assert_eq!(shown.coordinators(), [true, false, false]);
-    shown.press("right");
-    assert_eq!(shown.listed(), [2]);
-    assert_eq!(shown.coordinators(), [false, true, false]);
-    shown.press("right");
-    assert_eq!(shown.coordinators(), [true, true, true]);
+    assert_eq!(shown.listed(), [1, 2, 3]);
+    assert_eq!(shown.coordinators(), [true, true, false]);
+    shown.click(ENDED);
+    assert_eq!(shown.coordinators(), [true; 3]);
 }
 
 #[gpui_kit::test]
@@ -222,8 +218,6 @@ fn workers_come_change_and_go_as_the_server_says(cx: &mut TestAppContext) {
     }
     shown.receive_graph(graph.clone());
     assert!(!shown.shows("workflow-ask-ask-1") && shown.shows(TITLE));
-    assert!(!shown.shows(ASKING_ROW), "nothing there needs the user");
-    shown.press("right");
     assert!(shown.shows(ASKING_ROW));
 
     // The archived one goes, and the coordinator without workers does.
@@ -247,7 +241,7 @@ fn the_keyboard_opens_a_coordinator_and_goes_along_its_lines(cx: &mut TestAppCon
     shown.press("end enter left enter left enter");
     assert_eq!(shown.asked(), ["measure", "search-index", ASKING]);
     shown.press("escape");
-    assert_eq!(shown.coordinators(), [true, false, false]);
+    assert_eq!(shown.coordinators(), [true, true, false]);
     assert!(shown.asked().is_empty());
     shown.press("escape");
     assert_eq!(shown.asked(), ["close"]);
@@ -259,7 +253,7 @@ fn a_finished_coordinator_says_how_many_workers_it_leaves_out(cx: &mut TestAppCo
     let left_out = "workflow-graph-older";
     shown.click(ASKING_ROW);
     assert!(!shown.shows(left_out));
-    shown.click("workflow-filter-All");
+    shown.click(ENDED);
     shown.click(DONE_ROW);
     assert!(shown.shows(left_out));
 }
@@ -272,10 +266,8 @@ fn the_list_shows_once_the_runs_and_the_coordinators_came(cx: &mut TestAppContex
     assert!(shown.listed().is_empty() && !shown.shows("workflows-state"));
     let now = Timestamp::now();
     shown.coordinate(|coordination| coordination.receive(said(vec![asking_graph(now)])));
-    assert_eq!(shown.listed(), [1, 3]);
+    assert_eq!(shown.listed(), [1, 2, 3]);
     assert!(shown.shows(ASKING_ROW));
-    let filter = shown.page.read_with(shown.cx, |page, _| page.filter);
-    assert_eq!(filter, Some(Filter::NeedsYou));
 }
 
 #[gpui_kit::test]
@@ -284,7 +276,7 @@ fn the_page_says_why_there_are_no_coordinators(cx: &mut TestAppContext) {
     let mut older = Coordination::default();
     older.config(&coordination_config(false));
     let mut shown = on(1000., loaded(), older, cx);
-    assert_eq!(shown.listed(), [1, 3]);
+    assert_eq!(shown.listed(), [1, 2, 3]);
     assert!(!shown.shows("workflows-notice"));
 
     // One that failed to says so over the runs, and can be asked again.
