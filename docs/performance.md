@@ -331,7 +331,8 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 - a text does not end as it was written, or a step does not show its output or its change once it is opened,
 - there is a gap between two rows in view, or one is less tall than its lines,
 - a page in view shows as something else, is less tall than it is, or has a picture that lacks a color anywhere down the page, as one that is cut off does,
-- any frame went another distance than the wheel turned, or had a row in view that did not show all it holds, such as a page whose picture was not drawn in it, or
+- any timed frame went another distance than the wheel turned, or had a row in view that did not show all it holds, such as a page whose picture was not drawn in it,
+- any frame on the way up to the first message of `messages` went another distance than the wheel turned, or further than that where it ended at the first row loaded by then. A build from before [#1736](https://github.com/terndotdev/tern/issues/1736) does not say which frames did, so **that one check is left out for it**, or
 - the conversation did not come back to where the scroll started, or had other rows than in the pass before.
 
 How many rows there are is among the `counts`, and for `older-page` how many pages they came in, so a build that loads the conversation another way is not compared with one that does not. tern has ten minutes for all it does in one start.
