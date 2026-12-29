@@ -119,8 +119,7 @@ class Profile:
             for name in SHELL_PROFILES:
                 with open(os.path.join(self.home, name), "w", encoding="utf-8") as file:
                     file.write(f'export PATH="{self.env["PATH"]}"\n')
-        if self.display is not None:
-            self.place_window()
+        self.place_window()
 
     def keep(self, name="existing"):
         """Has `restore` put back the home as it is now."""
@@ -129,6 +128,7 @@ class Profile:
     def restore(self, name="existing"):
         self.clear()
         shutil.copytree(os.path.join(self.scratch, f"kept-{name}"), self.home, symlinks=True)
+        self.place_window()
 
     def clear(self):
         for folder in (self.home, self.volatile):
@@ -169,11 +169,16 @@ class Profile:
         return env
 
     def place_window(self):
-        """Has tern open its window on the display, as if it was left there."""
+        """Has tern open its window on the display, as if it was left there, and at the same
+        place each time. Without a display to name it is as if that one was gone: tern then opens
+        in the middle of the main one, no larger than it is. Left to itself, tern opened larger
+        than the display of a runner, and each build kept another size of what the system made
+        of that."""
         folder = os.path.join(self.home, *data_folder())
-        os.makedirs(folder)
-        left = {"mode": "windowed", "width": 1200, "height": 800, "display": self.display.id}
-        left.update(x=self.display.x + 40, y=self.display.y + 60)
+        os.makedirs(folder, exist_ok=True)
+        left = {"mode": "windowed", "x": 0, "y": 0, "width": 1200, "height": 800, "display": None}
+        if self.display is not None:
+            left.update(x=self.display.x + 40, y=self.display.y + 60, display=self.display.id)
         with open(os.path.join(folder, "window.json"), "w", encoding="utf-8") as file:
             json.dump(left, file)
 

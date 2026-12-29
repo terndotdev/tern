@@ -812,6 +812,16 @@ class Profiles(StandIns):
         window = json.loads(left.read_text())
         self.assertEqual((window["display"], window["x"], window["y"]), ("a-display", 1960, 60))
 
+    def test_the_window_opens_the_same_whatever_the_last_start_made_of_it(self):
+        self.side.profile.empty()
+        [left] = Path(self.side.profile.home).rglob("window.json")
+        window = left.read_text()
+        self.assertIsNone(json.loads(window)["display"])
+        left.write_text(window.replace("1200", "1024"))
+        self.side.profile.keep("moved")
+        self.side.profile.restore("moved")
+        self.assertEqual(left.read_text(), window)
+
     def database(self):
         folder = Path(self.side.profile.home, "data", "server", "userdata")
         folder.mkdir(parents=True)
