@@ -26,11 +26,11 @@ API = "https://api.github.com/repos/example/tern"
 JOBS = f"{API}/actions/runs/56/attempts/1/jobs?per_page=100"
 
 
-def job(number, **fields):
+def job(number, name="compare / macOS", **fields):
     """A try on macOS that GitHub cancelled before a runner took it."""
     return {
         "id": 70 + number,
-        "name": f"compare / macOS, try {number}",
+        "name": f"{name}, try {number}",
         "status": "completed",
         "conclusion": "cancelled",
         "runner_id": 0,
@@ -69,7 +69,7 @@ def reasons(message):
 
 
 class Decisions(unittest.TestCase):
-    def decide(self, number, answers, attempt="1"):
+    def decide(self, number, answers, attempt="1", name="macOS"):
         """The exit code, the step's output and the run's summary for this try.
         `answers` maps an endpoint to what GitHub says, or to an error."""
 
@@ -90,6 +90,7 @@ class Decisions(unittest.TestCase):
                 "GITHUB_TOKEN": "a-token",
                 "GITHUB_OUTPUT": str(output),
                 "GITHUB_STEP_SUMMARY": str(summary),
+                "NAME": name,
                 "SYSTEM": "macOS",
                 "TRY": str(number),
             }
@@ -114,12 +115,29 @@ class Decisions(unittest.TestCase):
                 if number < 3:
                     code, output, summary = self.decide(number, answers)
                     self.assertEqual((code, output), (0, "again=true\n"))
-                    said = f"no macOS runner for try {number} of 3, so try {number + 1}"
-                    self.assertIn(said, summary)
+                    self.assertIn(f"**macOS, try {number}:** GitHub had no macOS runner", summary)
+                    self.assertIn(f"so try {number + 1} of 3 starts now", summary)
                 else:
                     summary = self.not_again(number, answers)
-                    self.assertIn("no macOS runner in 3 tries, so nothing was measured", summary)
+                    self.assertIn("any of the 3 tries, so nothing was measured", summary)
                     self.assertIn("gh run rerun 56 --failed", summary)
+
+    def test_the_desktop_benchmarks_beside_it_are_judged_apart(self):
+        # Both of one run, of which the desktop's alone got its runner.
+        desktop = {**ran(1, "cancelled"), "id": 79, "name": "desktop / macOS desktop, try 1"}
+        answers = {JOBS: {"jobs": [desktop, job(1)]}, annotations(1): reasons(NOT_ACQUIRED)}
+        self.assertEqual(self.decide(1, answers)[:2], (0, "again=true\n"))
+        code, output, summary = self.decide(1, answers, name="macOS desktop")
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn("**macOS desktop, try 1:** It has no result", summary)
+
+        # And the other way around, without calling a runner macOS desktop's.
+        desktop = job(1, name="desktop / macOS desktop")
+        answers[JOBS] = {"jobs": [desktop, ran(1, "cancelled")]}
+        code, output, summary = self.decide(1, answers, name="macOS desktop")
+        self.assertEqual((code, output), (0, "again=true\n"))
+        self.assertIn("**macOS desktop, try 1:** GitHub had no macOS runner", summary)
+        self.not_again(1, answers)
 
     def test_a_run_a_person_started_again_reads_its_own_jobs(self):
         jobs = JOBS.replace("/attempts/1/", "/attempts/2/")
@@ -160,23 +178,49 @@ class Workflows(unittest.TestCase):
     BENCHMARKS = (FOLDER / "ci-benchmarks.yml").read_text(encoding="utf-8")
     TRIES = (FOLDER / "ci-benchmark-tries.yml").read_text(encoding="utf-8")
 
-    def jobs(self):
-        """The text of each job that ci-benchmark-tries.yml has, by its id."""
-        parts = re.split(r"^  ([\w-]+):\n", self.TRIES.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+    # What a try is called before its number.
+    NAME = "${{ inputs.system }}${{ inputs.desktop && ' desktop' || '' }}"
+
+    def jobs(self, workflow):
+        """The text of each job the workflow has, by its id."""
+        parts = re.split(r"^  ([\w-]+):\n", workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         return dict(zip(parts[1::2], parts[2::2]))
 
+    def test_a_run_is_one_systems_and_no_two_of_its_tries_have_one_name(self):
+        jobs = self.jobs(self.BENCHMARKS)
+        self.assertEqual(list(jobs), ["revisions", "compare", "desktop"])
+        self.assertNotIn("matrix", self.BENCHMARKS + self.TRIES)
+        # Two calls with the same name would find each other's tries, and then
+        # neither would be started again.
+        given = {}
+        for name in ("compare", "desktop"):
+            self.assertIn("    uses: ./.github/workflows/ci-benchmark-tries.yml\n", jobs[name])
+            inputs = jobs[name].split("    with:\n")[1]
+            given[name] = re.findall(r"^      (\w+): (.*)$", inputs, flags=re.MULTILINE)
+        self.assertEqual(
+            given["compare"],
+            [
+                ("system", "${{ inputs.system }}"),
+                ("reference", "${{ needs.revisions.outputs.reference }}"),
+                ("candidate", "${{ needs.revisions.outputs.candidate }}"),
+            ],
+        )
+        self.assertEqual(given["desktop"], [*given["compare"], ("desktop", "true")])
+        self.assertIn(f"          NAME: {self.NAME}\n", self.TRIES)
+
     def test_every_try_is_the_same_job(self):
-        jobs = self.jobs()
+        jobs = self.jobs(self.TRIES)
         numbers = range(1, RETRY["TRIES"] + 1)
         names = [f"{kind}-{number}" for number in numbers for kind in ("try", "why")]
         self.assertEqual(list(jobs), names)
         for number in numbers:
             with self.subTest(number):
                 tried, why = jobs[f"try-{number}"], jobs[f"why-{number}"]
-                self.assertIn(f"    name: ${{{{ inputs.system }}}}, try {number}\n", tried)
+                self.assertIn(f"    name: {self.NAME}, try {number}\n", tried)
                 self.assertIn(f"    needs: try-{number}\n", why)
-                plain = f"""fromJSON('["success", "failure", "skipped"]'), needs.try-{number}.result"""
-                self.assertIn(f"    if: ${{{{ !cancelled() && !contains({plain}) }}}}\n", why)
+                plain = """fromJSON('["success", "failure", "skipped"]')"""
+                ended = f"!contains({plain}, needs.try-{number}.result)"
+                self.assertIn(f"    if: ${{{{ !cancelled() && {ended} }}}}\n", why)
                 self.assertIn(f"      TRY: {number}\n", why)
                 self.assertIn(f"    steps: {'&' if number == 1 else '*'}why\n", why)
                 if number > 1:
@@ -203,7 +247,7 @@ class Workflows(unittest.TestCase):
             self.assertEqual(
                 text.count("uses: actions/checkout@"), text.count("persist-credentials: false")
             )
-        for name, text in self.jobs().items():
+        for name, text in self.jobs(self.TRIES).items():
             with self.subTest(name):
                 # A job that may read the run takes nothing of the revisions it is
                 # given, and one that builds them has the workflow's own rights.
