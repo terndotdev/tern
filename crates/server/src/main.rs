@@ -10,6 +10,7 @@ use std::time::Duration;
 use tern_server::own;
 use tern_server_acp_antigravity::profile::{BROWSER_HELPER_SUBCOMMAND, run_browser_helper};
 use tern_server_auth::remote::DeviceAccess;
+use tern_server_store::work::{Work, awaited};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -254,13 +255,20 @@ const DEVICE_SHUTDOWN_GRACE: Duration = Duration::from_secs(15);
 /// other end of standard input, so it closes when the app quits or crashes;
 /// in case something else keeps the pipe open, it also stops once its parent
 /// is no longer the app.
-fn exit_with_parent() {
-    std::thread::spawn(|| {
+///
+/// With `work`, each line that comes in asks for it, and is answered with one
+/// ([`tell`]).
+fn exit_with_parent(work: Option<Arc<Work>>) {
+    std::thread::spawn(move || {
         let mut buffer = [0; 64];
         let mut stdin = std::io::stdin();
         loop {
             match stdin.read(&mut buffer) {
-                Ok(read) if read > 0 => {}
+                Ok(read) if read > 0 => {
+                    for _ in buffer[..read].iter().filter(|byte| **byte == b'\n') {
+                        tell(work.as_deref());
+                    }
+                }
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 _ => break,
             }
@@ -269,6 +277,18 @@ fn exit_with_parent() {
         stop();
     });
     watch_parent(stop);
+}
+
+/// What comes before the three numbers of [`Work`] on a line of standard output.
+const DATABASE_WORK: &str = "tern-server database work ";
+
+/// Prints what the database has done, for the benchmark that asked the server to count it
+/// (`scripts/benchmark-server/server.mjs`). Without one there is nothing to print.
+fn tell(work: Option<&Work>) {
+    let Some(work) = work else { return };
+    let mut stdout = std::io::stdout();
+    let _ = writeln!(stdout, "{DATABASE_WORK}{work}");
+    let _ = stdout.flush();
 }
 
 /// Stops once its parent is no longer the app that started it.
@@ -486,7 +506,6 @@ fn acp_mcp(command: &str, args: &[String]) -> ExitCode {
 /// has run.
 async fn bind<F: Future<Output = ()>>(
     listen: &str,
-    exit_with_stdin: bool,
     ready: impl FnOnce(&TcpListener) -> F,
 ) -> Option<(TcpListener, String)> {
     let listener = match TcpListener::bind(listen).await {
@@ -503,9 +522,6 @@ async fn bind<F: Future<Output = ()>>(
     let mut stdout = std::io::stdout();
     let _ = writeln!(stdout, "{LISTENING}{address}");
     let _ = stdout.flush();
-    if exit_with_stdin {
-        exit_with_parent();
-    }
     Some((listener, address))
 }
 
@@ -688,11 +704,13 @@ async fn run_own(
     let signals = ShutdownSignals::catch();
     let bridge = bridge_command();
     let cwd = std::env::current_dir().unwrap_or_else(|_| dir.clone());
-    let opened = if sessions.app {
-        own::Own::open_for_app(&dir, cwd)
-    } else {
-        own::Own::open(&dir, cwd)
-    };
+    let opened = awaited(|| {
+        if sessions.app {
+            own::Own::open_for_app(&dir, cwd)
+        } else {
+            own::Own::open(&dir, cwd)
+        }
+    });
     let own = match opened {
         Ok(own) => own,
         Err(error) => {
@@ -709,7 +727,7 @@ async fn run_own(
     };
     if sessions.app {
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        match own.access.issue_app_session(now_ms) {
+        match awaited(|| own.access.issue_app_session(now_ms)) {
             Ok(issued) => {
                 let mut stdout = std::io::stdout();
                 let _ = writeln!(stdout, "{APP_SESSION}{}", issued.token);
@@ -743,9 +761,14 @@ async fn run_own(
             }
         }
     };
-    let Some((listener, listen)) = bind(listen, exit_with_stdin, ready).await else {
+    // Before the listening line, so whoever waits for that knows whether this server counts.
+    tell(own.db.work().map(Arc::as_ref));
+    let Some((listener, listen)) = bind(listen, ready).await else {
         return ExitCode::FAILURE;
     };
+    if exit_with_stdin {
+        exit_with_parent(own.db.work().cloned());
+    }
     if let Some(address) = remote.as_ref().and_then(|remote| remote.local_addr().ok()) {
         let mut stdout = std::io::stdout();
         let _ = writeln!(stdout, "{LISTENING_REMOTE}{address}");
@@ -832,7 +855,7 @@ mod startup_tests {
     async fn a_busy_port_never_signals_readiness() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let result = bind(&address, false, |_| async { panic!("reported ready") }).await;
+        let result = bind(&address, |_| async { panic!("reported ready") }).await;
         assert!(result.is_none());
     }
 }

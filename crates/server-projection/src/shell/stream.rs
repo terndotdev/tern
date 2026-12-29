@@ -23,6 +23,7 @@ use tern_server_projection_model::shell::stream::{
     can_resume, found_identities, known_shells, refreshed,
 };
 use tern_server_store::db::Database;
+use tern_server_store::work::awaited;
 use tern_server_store::{ReadError, Snapshot, Source};
 
 pub use tern_server_projection_model::shell::stream::{Input, Stop};
@@ -361,7 +362,7 @@ pub async fn run<F: Feed>(
     let begun = {
         let (store, enrichment, input) = (store.clone(), enrichment.clone(), input.clone());
         tokio::task::spawn_blocking(move || {
-            match store.view(|snapshot| start(snapshot, &enrichment, &input)) {
+            match awaited(|| store.view(|snapshot| start(snapshot, &enrichment, &input))) {
                 Ok(read) => read,
                 Err(ReadError::Sqlite(_)) => Err(Stop::Store),
             }

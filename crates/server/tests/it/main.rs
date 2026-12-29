@@ -9,6 +9,7 @@ mod codex_app_server;
 mod codex_shadow_switch;
 mod common;
 mod common_socket;
+mod database_work;
 mod delegation_recovery;
 mod exit;
 mod local_google;

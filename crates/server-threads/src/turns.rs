@@ -62,6 +62,7 @@ use crate::settings::Settings;
 use crate::unwind::{caught, caught_blocking};
 use tern_server_provider::event::OfferGuard;
 use tern_server_provider::{AdapterError, ProviderAdapter, Registry, SessionEvent, SessionRuntime};
+use tern_server_store::work::awaited;
 use tern_server_terminals::manager::{CloseInput, TerminalManager};
 use tern_server_terminals::ports::AgentGuard;
 use tern_server_terminals::scripts::{self, RunScriptInput};
@@ -625,7 +626,10 @@ impl Turns {
         let settings = self.settings.current();
         let continues =
             move |project_id: &str| model::continuation::continues(&settings, project_id);
-        match tokio::task::spawn_blocking(move || recovery::recover(&db, trigger, &continues)).await
+        match tokio::task::spawn_blocking(move || {
+            awaited(|| recovery::recover(&db, trigger, &continues))
+        })
+        .await
         {
             Ok(Ok(threads)) if trigger == recovery::Trigger::Startup => {
                 for thread_id in threads {
