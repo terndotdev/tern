@@ -27,7 +27,7 @@ pub(super) struct FilesTab {
     pub(super) preview: Option<FilePanel>,
     /// The file it asked to open, by its path on the server and from the
     /// folder, until it is read.
-    pending: Option<(String, String)>,
+    pub(super) pending: Option<(String, String)>,
     _events: Subscription,
 }
 

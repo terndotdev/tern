@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use tern_core::panel::owners::Owner;
 use tern_panel_view::docks::{self, Docks, Host, Layout, Shown};
-use tern_panel_view::placement::sizes::{Beside, Page, SizedBy};
+use tern_panel_view::placement::sizes::{Beside, Page, SizedBy, TabKind};
 use tern_panel_view::placement::{PanelLayouts, PanelMode};
 use tern_protocol::ids::ThreadId;
 
@@ -139,7 +139,7 @@ impl Host for Workspace {
             (None, Some(_)) => Beside::Page(Page::Workflows),
             (None, None) => self.beside_thread(),
         };
-        SizedBy::new(beside, None)
+        SizedBy::new(beside, self.panel.tabs.active().map(TabKind::of))
     }
 
     fn panel_layouts(&self, cx: &App) -> PanelLayouts {

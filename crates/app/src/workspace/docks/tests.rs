@@ -1,24 +1,29 @@
 //! The size the right panel keeps beside each thread and page, with its edge
 //! dragged and double-clicked in a drawn window.
 
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext,
-    VisualTestContext, point, px, size,
+    App, AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, Subscription, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{Backend, Event, WorkflowEvent};
 use tern_connections::servers::ServerKey;
+use tern_core::panel::PanelTab;
 use tern_panel_view::docks::Host as _;
-use tern_panel_view::placement::sizes::{Beside, SizedBy};
-use tern_panel_view::placement::{Dock, PanelLayouts, Surface};
+use tern_panel_view::placement::sizes::{Beside, SizedBy, TabKind};
+use tern_panel_view::placement::{Dock, PanelLayouts, PanelMode, Surface};
+use tern_preview::testing::FakeWebView;
+use tern_preview_view::panel::PreviewPanel;
 use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
+use tern_protocol::project::ReadFileResult;
 use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use tern_scheduled::testing::workflow_run;
 
 use crate::prefs;
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{
-    self, SERVER, fake_server, open_window, receive_workflows, thread,
+    self, FOLDER, SERVER, answer, fake_server, open_window, receive_workflows, thread,
 };
 use crate::workspace::{Links, Workspace, install_listings};
 
@@ -48,6 +53,73 @@ fn show_new_thread(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update(cx, |this, cx| {
         this.new_thread(ProjectId("project".into()), cx);
         this.open_changes(None, cx);
+    });
+    draw(cx);
+}
+
+/// Opens a browser tab in the panel, over a fake web view.
+fn open_browser(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> PanelTab {
+    let tab = cx.update(|window, cx| {
+        let (view, _) = FakeWebView::new();
+        let (_, events) = tokio::sync::mpsc::unbounded_channel();
+        let view = Box::new(view);
+        let panel = cx.new(|cx| PreviewPanel::with_view(view, None, events, window, cx));
+        workspace.update(cx, |this, cx| {
+            this.next_preview += 1;
+            let id = this.next_preview;
+            let kept = (id, panel, Subscription::new(|| {}));
+            this.panel.previews.push(kept);
+            let tab = PanelTab::Preview(id);
+            this.panel.tabs.open(tab.clone(), &Default::default());
+            cx.notify();
+            tab
+        })
+    });
+    draw(cx);
+    tab
+}
+
+/// Opens the file `name`, in a Files tab with `tree` and else in a tab of its
+/// own.
+fn open_file(
+    workspace: &Entity<Workspace>,
+    name: &str,
+    tree: bool,
+    cx: &mut VisualTestContext,
+) -> PanelTab {
+    let path = format!("{FOLDER}/{name}");
+    let tab = cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            if tree {
+                this.open_files_tab(window, cx);
+                let tab = this.panel.files_tabs.last_mut().unwrap();
+                tab.pending = Some((path.clone(), name.to_owned()));
+            }
+            this.read_for_panel(FOLDER.into(), path.clone(), None);
+            let read = Event::FileRead {
+                cwd: FOLDER.into(),
+                path,
+                line: None,
+                result: Ok(ReadFileResult {
+                    relative_path: name.into(),
+                    contents: "text".into(),
+                    truncated: false,
+                    read_only: false,
+                }),
+            };
+            this.receive(&ServerKey(SERVER.into()), read, cx);
+            this.panel.tabs.active().unwrap().clone()
+        })
+    });
+    draw(cx);
+    tab
+}
+
+/// Goes to `tab`, which is open in the panel.
+fn go_to(workspace: &Entity<Workspace>, tab: &PanelTab, cx: &mut VisualTestContext) {
+    workspace.update(cx, |this, cx| {
+        assert!(this.panel.tabs.activate(tab));
+        cx.notify();
     });
     draw(cx);
 }
@@ -111,14 +183,14 @@ fn double_click_edge(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) 
     draw(cx);
 }
 
-/// The width kept beside the thread `id` of `server`.
-fn kept(prefs: &prefs::Prefs, server: &str, id: &str) -> f32 {
+/// The width kept beside the thread `id` of `server`, with `tab` showing.
+fn kept(prefs: &prefs::Prefs, server: &str, id: &str, tab: Option<TabKind>) -> f32 {
     let beside = Beside::Thread {
         server: server.into(),
         thread: ThreadId(id.into()),
         opened_from: None,
     };
-    let there = (prefs.panel_sizes).layouts(prefs.panels, &SizedBy::new(beside, None));
+    let there = (prefs.panel_sizes).layouts(prefs.panels, &SizedBy::new(beside, tab));
     there.tools.extent(Dock::Right)
 }
 
@@ -196,8 +268,9 @@ fn widths_in_scratch(cx: &mut TestAppContext) {
     // The next launch reads them from the settings file.
     let saved = prefs::load();
     assert_eq!(saved, cx.update(|_, cx| prefs::get(cx)));
-    assert_eq!(kept(&saved, SERVER, "a"), 660.);
-    assert_eq!(kept(&saved, SERVER, "b"), 460.);
+    let changes = Some(TabKind::Changes);
+    assert_eq!(kept(&saved, SERVER, "a", changes), 660.);
+    assert_eq!(kept(&saved, SERVER, "b", changes), 460.);
     assert_eq!(saved.panels.tools.extent(Dock::Right), 360.);
 }
 
@@ -378,10 +451,10 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             this.receive(&home, removed(1, "a"), cx);
             let widths = |cx: &gpui_kit::App| {
                 let prefs = prefs::get(cx);
-                ["a", "b", "child"].map(|id| kept(&prefs, SERVER, id))
+                ["a", "b", "child"].map(|id| kept(&prefs, SERVER, id, None))
             };
             assert_eq!(widths(cx), [360., 500., 500.]);
-            assert_eq!(kept(&prefs::get(cx), OTHER, "a"), 500.);
+            assert_eq!(kept(&prefs::get(cx), OTHER, "a", None), 500.);
 
             this.receive(&home, archived(2, "b"), cx);
             assert_eq!(widths(cx), [360.; 3]);
@@ -397,4 +470,224 @@ fn gone_in_scratch(cx: &mut TestAppContext) {
             assert!(prefs::load().panel_sizes.is_empty());
         });
     });
+}
+
+#[test]
+fn each_kind_of_tab_comes_back_to_its_own_width() {
+    run("kinds_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn kinds_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    show(&workspace, "b", cx);
+    show(&workspace, "a", cx);
+    let file = open_file(&workspace, "one.rs", false, cx);
+    let browser = open_browser(&workspace, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    widen(&workspace, px(500.), cx);
+    assert_eq!(width(&workspace, cx), px(860.));
+
+    go_to(&workspace, &file, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    widen(&workspace, px(100.), cx);
+    assert_eq!(width(&workspace, cx), px(460.));
+    // Another file does not move the edge, in a tab with a tree or without.
+    for tree in [false, true] {
+        open_file(&workspace, &format!("{tree}.rs"), tree, cx);
+        assert_eq!(width(&workspace, cx), px(460.));
+    }
+    go_to(&workspace, &browser, cx);
+    assert_eq!(width(&workspace, cx), px(860.));
+
+    // Another thread's tabs of both kinds were never resized.
+    show(&workspace, "b", cx);
+    open_browser(&workspace, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    open_file(&workspace, "one.rs", false, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+
+    // The next launch reads them from the settings file.
+    let saved = prefs::load();
+    assert_eq!(saved, cx.update(|_, cx| prefs::get(cx)));
+
+    workspace.update(cx, |this, cx| {
+        this.select(Some(ThreadId("a".into())), cx);
+    });
+    draw(cx);
+    assert_eq!(width(&workspace, cx), px(860.));
+    double_click_edge(&workspace, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    go_to(&workspace, &file, cx);
+    assert_eq!(width(&workspace, cx), px(460.));
+
+    // With nothing open to pick from the tools, it is as wide as the thread's.
+    workspace.update(cx, |this, cx| {
+        this.panel.tabs.close_where(|_| true);
+        this.panel.tabs.toggle_collapsed();
+        cx.notify();
+    });
+    draw(cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+}
+
+#[test]
+fn a_maximized_panel_stays_so_from_tab_to_tab() {
+    run("maximized_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn maximized_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    widen(&workspace, px(500.), cx);
+    let file = open_file(&workspace, "one.rs", false, cx);
+    let set_mode = |mode, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            prefs::update_panels(|panels| panels.set_mode(Surface::Tools, mode), cx);
+            workspace.update(cx, |_, cx| cx.notify());
+        });
+        draw(cx);
+    };
+    set_mode(PanelMode::Maximized, cx);
+    let whole = width(&workspace, cx);
+    assert!(whole > px(1200.));
+    for tab in [&browser, &file] {
+        go_to(&workspace, tab, cx);
+        assert_eq!(width(&workspace, cx), whole);
+    }
+    set_mode(PanelMode::Expanded, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    go_to(&workspace, &browser, cx);
+    assert_eq!(width(&workspace, cx), px(860.));
+}
+
+#[test]
+fn a_drag_goes_on_from_file_to_file_and_ends_with_another_kind_of_tab() {
+    run("outlasted_tab_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn outlasted_tab_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    let one = open_file(&workspace, "one.rs", false, cx);
+    let two = open_file(&workspace, "two.rs", false, cx);
+    // Such as by a shortcut, with the button still down.
+    let at = drag(&workspace, px(300.), cx);
+    go_to(&workspace, &browser, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    let further = point(at.x - px(50.), at.y);
+    move_to(cx, further);
+    draw(cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    release(cx, further);
+    assert!(cx.update(|_, cx| prefs::get(cx).panel_sizes.is_empty()));
+
+    go_to(&workspace, &two, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+    let at = drag(&workspace, px(300.), cx);
+    go_to(&workspace, &one, cx);
+    assert_eq!(width(&workspace, cx), px(660.));
+    release(cx, at);
+    assert_eq!(width(&workspace, cx), px(660.));
+    go_to(&workspace, &browser, cx);
+    assert_eq!(width(&workspace, cx), px(360.));
+}
+
+/// The tree was drawn by how wide the panel was in the last frame, so going to
+/// a file from a wide browser tab showed the tree over most of the file first.
+#[test]
+fn the_tree_beside_a_file_fits_in_the_width_of_its_own_tab_at_once() {
+    run("tree_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn tree_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    widen(&workspace, px(500.), cx);
+    let files = open_file(&workspace, "one.rs", true, cx);
+    // The first button of the tree, which is at the right of the panel.
+    let from_the_right = |window: &Window, cx: &App| {
+        let (right, _) = workspace.read(cx).docks.tools_right_and_width().unwrap();
+        right - window.find("files-refresh").bounds().left()
+    };
+    let settled = cx.update(|window, cx| from_the_right(window, cx));
+    assert!(settled < px(160.), "the tree at its narrowest");
+
+    go_to(&workspace, &browser, cx);
+    let first = cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            this.panel.tabs.activate(&files);
+            cx.notify();
+        });
+        // What this frame finds out draws the next one, past this update.
+        window.draw(cx).clear(cx);
+        from_the_right(window, cx)
+    });
+    assert_eq!(first, settled);
+}
+
+#[test]
+fn going_from_tab_to_tab_keeps_the_readers_place() {
+    run("place_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn place_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_wide(cx);
+    cx.simulate_resize(size(px(1600.), px(900.)));
+    show(&workspace, "a", cx);
+    let browser = open_browser(&workspace, cx);
+    widen(&workspace, px(400.), cx);
+    let file = open_file(&workspace, "one.rs", false, cx);
+    let scroller = workspace.update(cx, |this, cx| {
+        let paragraph = "A paragraph that wraps in a narrow column. ".repeat(6) + "\n\n";
+        answer(this, "a", &vec![paragraph.repeat(30); 5], cx);
+        this.thread_view.read(cx).scroller().clone()
+    });
+    draw(cx);
+    let column = |cx: &mut VisualTestContext| scroller.read_with(cx, |state, _| state.row_width());
+    let wide = column(cx);
+
+    // At the end, the newest row stays in view.
+    for tab in [&browser, &file] {
+        go_to(&workspace, tab, cx);
+        assert_eq!(column(cx) < wide, tab == &browser);
+        scroller.read_with(cx, |state, _| {
+            assert!(state.is_following_tail());
+            let last = state.item_bounds(state.item_count() - 1).unwrap();
+            assert_eq!(last.bottom(), state.viewport().bottom());
+        });
+    }
+    // In the middle of a long answer, the same part of it does.
+    scroller.update(cx, |state, cx| {
+        state.scroll_to_item(2, cx);
+        state.scroll_by(px(700.), cx);
+    });
+    draw(cx);
+    let place = |cx: &mut VisualTestContext| {
+        scroller.read_with(cx, |state, _| {
+            let top = state.logical_scroll_top();
+            let height = state.item_bounds(top.item_ix).unwrap().size.height;
+            (top.item_ix, top.offset_in_item / height)
+        })
+    };
+    let (row, part) = place(cx);
+    for tab in [&browser, &file, &browser, &file] {
+        go_to(&workspace, tab, cx);
+        let (now, there) = place(cx);
+        assert_eq!(now, row);
+        assert!((there - part).abs() < 0.01, "{there} from {part}");
+        assert!(!scroller.read_with(cx, |state, _| state.is_following_tail()));
+    }
 }
