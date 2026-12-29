@@ -22,6 +22,7 @@ pub mod device_video;
 pub mod hub;
 pub mod mac_app;
 pub mod mini_player;
+pub mod seat;
 pub mod server;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
