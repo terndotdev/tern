@@ -703,7 +703,7 @@ impl Screen {
                 panel.screen(place, margin, bare, window, cx)
             })),
             #[cfg(target_os = "macos")]
-            Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, cx)),
+            Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, bare, cx)),
         }
     }
 }
@@ -787,7 +787,7 @@ fn render_player_card<H: Host>(
                 corners::round(div(), radii)
                     .size_full()
                     .overflow_hidden()
-                    .bg(theme.muted)
+                    .bg(theme.background)
                     .shadow_lg()
                     .child(view),
             )
