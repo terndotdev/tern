@@ -62,6 +62,7 @@ impl Host for Workspace {
                 .map(|(device, _, _)| Source::Device(device.clone())),
             PanelTab::MacApp => Some(Source::MacApp),
             PanelTab::Tool(_)
+            | PanelTab::Device { .. }
             | PanelTab::File(_)
             | PanelTab::Files(_)
             | PanelTab::Preview(_)
