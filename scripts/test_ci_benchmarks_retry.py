@@ -1,0 +1,155 @@
+"""Tests for scripts/ci-benchmarks-retry.py: which tries of CI: Benchmarks start
+again. GitHub's answers are stand-ins, written as it gave them for runs of this
+repository.
+
+usage: python3 scripts/test_ci_benchmarks_retry.py
+"""
+
+import contextlib
+import io
+import json
+import os
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
+
+SCRIPTS = Path(__file__).resolve().parent
+RETRY = runpy.run_path(str(SCRIPTS / "ci-benchmarks-retry.py"))
+NOT_ACQUIRED = RETRY["missing_runner"].NOT_ACQUIRED
+API = "https://api.github.com/repos/example/tern"
+JOBS = f"{API}/actions/runs/56/attempts/1/jobs?per_page=100"
+
+
+def job(number, **fields):
+    """A try on macOS that GitHub cancelled before a runner took it."""
+    return {
+        "id": 70 + number,
+        "name": f"compare / macOS, try {number}",
+        "status": "completed",
+        "conclusion": "cancelled",
+        "runner_id": 0,
+        "runner_name": "",
+        "steps": [],
+        "check_run_url": f"{API}/check-runs/{70 + number}",
+        **fields,
+    }
+
+
+def ran(number, conclusion):
+    """One that got its runner."""
+    return job(
+        number,
+        conclusion=conclusion,
+        runner_id=1000042351,
+        runner_name="GitHub Actions 1000042351",
+        steps=[{"name": "Set up job", "conclusion": "success"}],
+    )
+
+
+def annotations(number):
+    return f"{API}/check-runs/{70 + number}/annotations?per_page=100"
+
+
+def reasons(message):
+    """What GitHub writes on a job, with the notice it adds in a shortage."""
+    notice = (
+        "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer "
+        "queue times."
+    )
+    return [
+        {"path": ".github", "annotation_level": "failure", "message": message},
+        {"path": ".github", "annotation_level": "notice", "message": notice},
+    ]
+
+
+class Decisions(unittest.TestCase):
+    def decide(self, number, answers, attempt="1"):
+        """The exit code, the step's output and the run's summary for this try.
+        `answers` maps an endpoint to what GitHub says, or to an error."""
+
+        def answer(request, timeout):
+            self.assertEqual((request.get_method(), timeout), ("GET", 10))
+            said = answers[request.full_url]
+            if isinstance(said, Exception):
+                raise said
+            return contextlib.nullcontext(io.StringIO(json.dumps(said)))
+
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as patches:
+            output, summary = Path(folder, "output"), Path(folder, "summary")
+            output.touch()
+            env = {
+                "GITHUB_REPOSITORY": "example/tern",
+                "GITHUB_RUN_ID": "56",
+                "GITHUB_RUN_ATTEMPT": attempt,
+                "GITHUB_TOKEN": "a-token",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(summary),
+                "SYSTEM": "macOS",
+                "TRY": str(number),
+            }
+            patches.enter_context(mock.patch.dict(os.environ, env))
+            patches.enter_context(mock.patch("urllib.request.urlopen", side_effect=answer))
+            patches.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            code = RETRY["main"]()
+            return code, output.read_text(encoding="utf-8"), summary.read_text(encoding="utf-8")
+
+    def not_again(self, number, answers):
+        """Checks that nothing starts again, and returns what the summary says."""
+        code, output, summary = self.decide(number, answers)
+        self.assertEqual((code, output), (1, ""))
+        return summary
+
+    def test_a_try_that_got_no_runner_starts_again_until_the_third(self):
+        jobs = [{"name": "revisions"}, {"name": "compare / Why try 1 was cancelled"}]
+        for number in (1, 2, 3):
+            jobs.append(job(number))
+            answers = {JOBS: {"jobs": jobs}, annotations(number): reasons(NOT_ACQUIRED)}
+            with self.subTest(number):
+                if number < 3:
+                    code, output, summary = self.decide(number, answers)
+                    self.assertEqual((code, output), (0, "again=true\n"))
+                    said = f"no macOS runner for try {number} of 3, so try {number + 1}"
+                    self.assertIn(said, summary)
+                else:
+                    summary = self.not_again(number, answers)
+                    self.assertIn("no macOS runner in 3 tries, so nothing was measured", summary)
+                    self.assertIn("gh run rerun 56 --failed", summary)
+
+    def test_a_run_a_person_started_again_reads_its_own_jobs(self):
+        jobs = JOBS.replace("/attempts/1/", "/attempts/2/")
+        answers = {jobs: {"jobs": [job(1)]}, annotations(1): reasons(NOT_ACQUIRED)}
+        self.assertEqual(self.decide(1, answers, attempt="2")[:2], (0, "again=true\n"))
+
+    def test_a_try_that_got_its_runner_keeps_its_result(self):
+        # A benchmark that failed, and a job out of time, which GitHub cancels.
+        # Neither is asked for its reason, which has no answer here.
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion):
+                summary = self.not_again(1, {JOBS: {"jobs": [ran(1, conclusion)]}})
+                self.assertIn("does not say that it had no runner", summary)
+
+    def test_a_run_a_person_cancelled_while_it_waited_is_left_alone(self):
+        for message in ("The run was canceled by @someone.", "The operation was canceled."):
+            with self.subTest(message):
+                self.not_again(1, {JOBS: {"jobs": [job(1)]}, annotations(1): reasons(message)})
+
+    def test_an_answer_that_settles_nothing_starts_nothing(self):
+        gone = HTTPError(JOBS, 502, "Bad Gateway", None, None)
+        for answers, said in (
+            ({JOBS: gone}, "Bad Gateway"),
+            ({JOBS: {"jobs": [job(1)]}, annotations(1): gone}, "Bad Gateway"),
+            ({JOBS: {"message": "Not Found"}}, "KeyError"),
+            ({JOBS: {"jobs": [job(2)]}}, "the run has 0 jobs named / macOS, try 1"),
+            ({JOBS: {"jobs": [job(1), job(1)]}}, "the run has 2 jobs named / macOS, try 1"),
+        ):
+            with self.subTest(said=said):
+                summary = self.not_again(1, answers)
+                self.assertIn("why could not be read from GitHub", summary)
+                self.assertIn(said, summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

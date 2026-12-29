@@ -301,6 +301,8 @@ class Rules(unittest.TestCase):
             "scripts/benchmark-server.mjs",
             "scripts/benchmark-server/dataset.mjs",
             "scripts/test_benchmark_server.py",
+            "scripts/ci-benchmarks-retry.py",
+            "scripts/test_ci_benchmarks_retry.py",
             ".claude/settings.json",
         ):
             self.assertEqual(ci_changes.needs_of(path), {"lint"})

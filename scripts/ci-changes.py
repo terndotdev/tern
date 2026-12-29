@@ -164,6 +164,7 @@ RULES = [
             "scripts/benchmark.py",
             "scripts/benchmark_report.py",
             "scripts/benchmark-server*",
+            "scripts/ci-benchmarks-retry.py",
             ".claude/*",
         ),
         (LINT,),
