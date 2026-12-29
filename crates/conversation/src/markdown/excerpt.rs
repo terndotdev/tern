@@ -3,23 +3,24 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use markdown::ParseOptions;
 use markdown::mdast::Node;
-use markdown::{ParseOptions, to_mdast};
 
-use super::inline;
+use super::{inline, parse};
 
 /// What `source` says, in a line and without its Markdown marks: its links as
 /// their text, and its code as it is. `cut` says that a longer text went on
 /// after it. What was left open there, such as bold text or a link, then shows
 /// no marks either.
 pub fn excerpt(source: &str, cut: bool) -> String {
+    let options = ParseOptions::gfm();
     let mut source = Cow::Borrowed(source);
-    let mut root = parse(&source);
+    let mut root = parse(&source, &options);
     if cut {
         // Code first, as a mark in it is none.
         for close in [close_code, close_marks] {
             if let Some(closed) = root.as_ref().and_then(|root| close(&source, root)) {
-                root = parse(&closed);
+                root = parse(&closed, &options);
                 source = Cow::Owned(closed);
             }
         }
@@ -30,13 +31,6 @@ pub fn excerpt(source: &str, cut: bool) -> String {
     let mut words = String::new();
     read(&root, &mut words);
     words.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `None` for the few texts the parser panics on (wooorm/markdown-rs#299),
-/// which the kit's text view shows as they are too.
-fn parse(source: &str) -> Option<Node> {
-    let parse = || to_mdast(source, &ParseOptions::gfm());
-    std::panic::catch_unwind(parse).ok()?.ok()
 }
 
 /// Adds the text of `node` to `words`, a space after each block.
