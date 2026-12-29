@@ -1,9 +1,9 @@
 use std::time::Instant;
 
-use gpui_kit::{Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 use tern_protocol::ids::ThreadId;
 
-use super::{Request, UnderWay, frame_drawn, moved};
+use super::{OUTSIDE, Request, UnderWay, frame_drawn, moved};
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, answer, open_window};
 
@@ -80,7 +80,16 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
         cx.set_global(crate::workspace::Links(workspace.downgrade()));
         cx.set_global(UnderWay::default());
     });
+    // The real pointer rests where a page would show, and the system says so
+    // again while the thread is on its way.
+    let rest = point(px(700.), px(400.));
+    let pointer = |cx: &mut VisualTestContext| cx.update(|window, _| window.mouse_position());
+    cx.simulate_mouse_move(rest, None, Modifiers::default());
     ask(&workspace, "open b", cx);
+    assert_eq!(pointer(cx), OUTSIDE);
+    cx.simulate_mouse_move(rest, None, Modifiers::default());
+    frame(cx);
+    assert_eq!(pointer(cx), OUTSIDE);
     let texts: Vec<String> = (0..80).map(|at| format!("Answer {at}.")).collect();
     workspace.update(cx, |this, cx| answer(this, "b", &texts, cx));
     frame(cx);

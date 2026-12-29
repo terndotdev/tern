@@ -50,6 +50,10 @@ impl Request {
     }
 }
 
+/// Where the pointer is taken to be until a scroll: outside the window, on
+/// nothing in it.
+const OUTSIDE: Point<Pixels> = point(px(-1.), px(-1.));
+
 /// What a request left to do, which goes on from frame to frame.
 enum Going {
     /// Says when every row in view shows all it holds, and after that when the
@@ -121,6 +125,7 @@ impl Workspace {
         crate::perf::mark(&format!("asked to {line}"));
         match request {
             Request::Open(thread) => {
+                window.defer(cx, take_pointer_away);
                 self.select(Some(thread), cx);
                 UnderWay::start(Going::Filling { in_view: false }, cx);
             }
@@ -152,6 +157,19 @@ impl Workspace {
 /// The workspace of the window, outside of its own update.
 fn workspace(cx: &App) -> Option<Entity<Workspace>> {
     cx.try_global::<Links>()?.0.upgrade()
+}
+
+/// Takes the pointer off what it rests on. GPUI reads where the real one is as
+/// the window opens, and a page under it would get a web view of its own in
+/// place of the picture a benchmark waits for.
+fn take_pointer_away(window: &mut Window, cx: &mut App) {
+    if window.mouse_position() != OUTSIDE {
+        let event = MouseMoveEvent {
+            position: OUTSIDE,
+            ..MouseMoveEvent::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+    }
 }
 
 /// Turns the wheel for the frame that is about to be drawn, as the system does
@@ -209,6 +227,10 @@ pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
     let Some(going) = UnderWay::take(cx) else {
         return;
     };
+    if matches!(going, Going::Filling { .. }) {
+        // The system may have said again where the real one is.
+        take_pointer_away(window, cx);
+    }
     let view = workspace.read(cx).thread_view.read(cx);
     let going = match going {
         Going::Filling { mut in_view } => {

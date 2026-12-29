@@ -286,7 +286,7 @@ Their rows are copies of a recorded turn, and their texts, outputs and pictures 
 
 - Every frame goes 120 pixels, however long the last one took, so both builds draw the same rows. A person's scroll goes on by the clock, and jumps further after a slow frame.
 - What the system does before GPUI is not in it: how a trackpad's or a wheel's events come, how they speed up and run out.
-- The pointer stays where it is. tern takes it to be beside the rows, so none shows what it does under a pointer, and no agent's page gets a web view of its own. A wheel over such a page goes another way (`crates/preview/src/wheel.rs`), which is not measured.
+- The real pointer stays where it is. Once a thread is asked for, tern takes it to be outside its window, and beside the rows while it scrolls. So no row shows what it does under a pointer, and no agent's page gets a web view of its own. A wheel over such a page goes another way (`crates/preview/src/wheel.rs`), which is not measured.
 
 **The times.** They are tern's own, from its log.
 
