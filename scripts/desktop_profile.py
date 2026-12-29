@@ -17,6 +17,7 @@ import sys
 import time
 
 import benchmark
+import desktop_threads
 
 WINDOWS = os.name == "nt"
 
@@ -82,8 +83,8 @@ class Profile:
     def __init__(self, scratch, node, bridge, display=None):
         # The real path, since macOS's temporary folder is behind a link.
         scratch = os.path.realpath(scratch)
+        self.scratch = scratch
         self.home = os.path.join(scratch, "home")
-        self.kept = os.path.join(scratch, "existing")
         self.programs = os.path.join(scratch, "bin")
         # Sockets live here, which cannot be copied with the home.
         self.volatile = os.path.join(scratch, "tmp")
@@ -121,13 +122,13 @@ class Profile:
         if self.display is not None:
             self.place_window()
 
-    def keep(self):
+    def keep(self, name="existing"):
         """Has `restore` put back the home as it is now."""
-        shutil.copytree(self.home, self.kept, symlinks=True)
+        shutil.copytree(self.home, os.path.join(self.scratch, f"kept-{name}"), symlinks=True)
 
-    def restore(self):
+    def restore(self, name="existing"):
         self.clear()
-        shutil.copytree(self.kept, self.home, symlinks=True)
+        shutil.copytree(os.path.join(self.scratch, f"kept-{name}"), self.home, symlinks=True)
 
     def clear(self):
         for folder in (self.home, self.volatile):
@@ -176,8 +177,8 @@ class Profile:
         with open(os.path.join(folder, "window.json"), "w", encoding="utf-8") as file:
             json.dump(left, file)
 
-    def fill(self):
-        """Adds the projects and threads to what tern made here, and says how many."""
+    def database(self):
+        """The database tern made here."""
         found = [
             os.path.join(folder, "statev2.sqlite")
             for folder, _, files in os.walk(self.home)
@@ -185,8 +186,28 @@ class Profile:
         ]
         if len(found) != 1:
             raise benchmark.Invalid(f"tern left {len(found)} databases in its home, not one")
-        add_threads(found[0], os.path.splitdrive(self.home)[0] + FOLDER)
-        path = os.path.join(os.path.dirname(found[0]), "settings.json")
+        return found[0]
+
+    def folder(self):
+        """What the folder of each project is named from, which does not exist."""
+        return os.path.splitdrive(self.home)[0] + FOLDER
+
+    def converse(self, conversations):
+        """Adds the long conversations to the threads of the first project."""
+        database = self.database()
+
+        def add(insert, recorded):
+            desktop_threads.add(insert, recorded, conversations, "p-0", f"{self.folder()}-0")
+
+        write(database, add)
+        kept = os.path.join(os.path.dirname(database), "attachments")
+        desktop_threads.write_files(conversations, kept)
+
+    def fill(self):
+        """Adds the projects and threads to what tern made here."""
+        database = self.database()
+        write(database, lambda insert, recorded: add_threads(insert, recorded, self.folder()))
+        path = os.path.join(os.path.dirname(database), "settings.json")
         settings = {}
         with contextlib.suppress(FileNotFoundError), open(path, encoding="utf-8") as file:
             settings = json.load(file)
@@ -220,29 +241,22 @@ def remove(folder):
 # --- The threads ------------------------------------------------------------
 
 
-def add_threads(path, folder):
-    """Adds copies of the recorded rows to the empty database tern-server made at `path`.
-
-    The projects' folders are named from `folder` and do not exist, so no time of Git's
-    is in a number.
-    """
+def write(path, add):
+    """Puts the rows that `add` makes from the recording into the database tern-server made
+    at `path`."""
     with open(os.path.join(benchmark.ROOT, *RECORDING.split("/")), encoding="utf-8") as file:
         recorded = json.load(file)["seed"]
-    project = recorded["projection_projects"][0]
-    threads = [(SOURCES[number % len(SOURCES)], f"t-{number}") for number in range(1, THREADS)]
-    threads.append((LONG_SOURCE, LONG_THREAD))
     try:
         with contextlib.closing(sqlite3.connect(path)) as database:
             with database:
-                for number in range(PROJECTS):
-                    named = {"project_id": f"p-{number}", "title": f"Project {number}"}
-                    row = {**project, **named, "workspace_root": f"{folder}-{number}"}
-                    insert(database, "projection_projects", row)
-                for number, (source, thread) in enumerate(threads):
-                    home = number % PROJECTS
-                    names = {source: thread, PROJECT: f"p-{home}", FOLDER: f"{folder}-{home}"}
-                    for table, row in copied(recorded, source, names, number):
-                        insert(database, table, row)
+
+                def insert(table, row):
+                    columns = ", ".join(f'"{column}"' for column in row)
+                    values = ", ".join("?" for _ in row)
+                    asked = f'INSERT INTO "{table}" ({columns}) VALUES ({values})'
+                    database.execute(asked, list(row.values()))
+
+                add(insert, recorded)
             # So the one file holds all of it.
             database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     except sqlite3.Error as error:
@@ -251,10 +265,23 @@ def add_threads(path, folder):
         ) from None
 
 
-def insert(database, table, row):
-    columns = ", ".join(f'"{column}"' for column in row)
-    values = ", ".join("?" for _ in row)
-    database.execute(f'INSERT INTO "{table}" ({columns}) VALUES ({values})', list(row.values()))
+def add_threads(insert, recorded, folder):
+    """Hands `insert` copies of the recorded rows as their table and columns.
+
+    The projects' folders are named from `folder` and do not exist, so no time of Git's
+    is in a number.
+    """
+    project = recorded["projection_projects"][0]
+    threads = [(SOURCES[number % len(SOURCES)], f"t-{number}") for number in range(1, THREADS)]
+    threads.append((LONG_SOURCE, LONG_THREAD))
+    for number in range(PROJECTS):
+        named = {"project_id": f"p-{number}", "title": f"Project {number}"}
+        insert("projection_projects", {**project, **named, "workspace_root": f"{folder}-{number}"})
+    for number, (source, thread) in enumerate(threads):
+        home = number % PROJECTS
+        names = {source: thread, PROJECT: f"p-{home}", FOLDER: f"{folder}-{home}"}
+        for table, row in copied(recorded, source, names, number):
+            insert(table, row)
 
 
 def copied(recorded, source, names, number):

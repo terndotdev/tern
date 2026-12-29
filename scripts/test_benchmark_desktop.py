@@ -6,6 +6,7 @@ that Python runs, so nothing is built and no window opens.
 usage: python3 scripts/test_benchmark_desktop.py
 """
 
+import base64
 import contextlib
 import importlib.util
 import io
@@ -13,10 +14,12 @@ import json
 import os
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -25,7 +28,8 @@ spec = importlib.util.spec_from_file_location("benchmark_desktop", SCRIPT)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)
 benchmark, app, profile = desktop.benchmark, desktop.desktop_app, desktop.desktop_profile
-display = desktop.desktop_display
+display, scroll = desktop.desktop_display, desktop.desktop_scroll
+threads = desktop.desktop_threads
 
 SCHEMA = SCRIPT.parents[1] / "crates/server-store/src/baseline/statev2-baseline.sql"
 THREADS = profile.THREADS
@@ -47,6 +51,7 @@ if "crash" in said: sys.exit(3)
 used = os.path.exists(os.path.join(home, "used"))
 time.sleep(said.get("late", 0))
 say("tern-mark 1.0 takes requests")
+say("tern-mark 1.0 takes scrolls")
 say("tern-frame 1.9 0.1")
 say("tern-mark 2.0 first frame")
 say("tern-frame 2.1 0.1")
@@ -58,6 +63,20 @@ for line in sys.stdin:
         say("tern-frame 4.1 0.1")
         say("tern-mark 5.0 thread snapshot, 24 rows")
     say("tern-frame 5.1 0.1")
+    if line.startswith("open"):
+        say("tern-mark 9.5 view filled")
+        say("tern-mark 12.0 conversation filled")
+    if line.startswith("scroll"):
+        for at in (20, 36.7):
+            say(f"tern-frame {{at}} 3.0")
+            say(f"tern-step {{at}} 3.500 -120.00 0")
+        say("tern-mark 40.0 older page asked for")
+        say("tern-frame 41.0 3.0")
+        say("tern-mark 60.0 older page, 40 rows")
+        say("tern-frame 65.5 3.0")
+        say("tern-mark 70.0 scrolled")
+    if line.startswith("look"):
+        say('tern-view {{"rows": [{{"whole": false, "items": [{{"id": "a~page"}}], "page": {{"lacks": "it is late"}}}}]}}')
 """
 
 # The reader of the memory of tern and the server it started. `sizes` has the bytes of
@@ -208,7 +227,7 @@ class Startup(StandIns):
         self.refused(self.made({"crash": True}), "it ended (3) before it showed a frame")
         with mock.patch.object(app, "MILESTONE_SECONDS", 1):
             stalled = self.made({"tern-mark 2.0 first frame": "no screen to draw on"})
-            self.refused(stalled, "It printed last: tern-mark 1.0 takes requests / no screen")
+            self.refused(stalled, "takes requests / tern-mark 1.0 takes scrolls / no screen")
 
     def test_a_tern_without_its_server_is_refused(self):
         self.refused(self.made(named="node"), "no tern-server runs under it")
@@ -267,6 +286,285 @@ class Memory(StandIns):
         missing = {failed["workload"] for failed in report["invalid"]}
         self.assertIn("loaded/all", missing)
         self.assertIn("retained/app", missing)
+
+
+class Scrolling(StandIns):
+    def with_conversations(self, said=()):
+        """A side whose tern has the conversations among its threads."""
+        listed = "tern-mark 3.0 sidebar filled, {} threads"
+        side = self.made({**dict(said), listed.format(THREADS): listed.format(THREADS + 3)})
+        side.converse = conversations
+        side.profile.keep("conversations")
+        return side
+
+    def converse(self, *problems):
+        """What the benchmark gives when tern draws the conversations with these problems."""
+
+        class Pass(FakePass):
+            left = list(problems)
+
+        with mock.patch.object(scroll, "Pass", Pass):
+            return self.run_one(self.with_conversations(), "scrolling")
+
+    def test_what_tern_says_of_a_scroll_is_read(self):
+        with self.side.start() as tern:
+            tern.thread_list(THREADS)
+            self.assertEqual(tern.open_filled("t-work"), 5.5)
+            steps = tern.scroll(-120, 2)
+            self.assertEqual(steps[1], app.Step(36.7, 3.5, -120.0, 0))
+            self.assertEqual(len(steps), 2)
+            # From the request to the frame after the page landed.
+            self.assertEqual(tern.scroll_to_top(-120), [25.5])
+            tern.stop()
+
+    def test_a_conversation_that_does_not_fill_is_refused_with_what_is_missing(self):
+        stalled = self.made({"tern-mark 12.0 conversation filled": None})
+        with mock.patch.object(app, "MILESTONE_SECONDS", 1), stalled.start() as tern:
+            tern.thread_list(THREADS)
+            with self.assertRaisesRegex(benchmark.Invalid, "Not whole in view: page .it is late."):
+                tern.open_filled("t-pages")
+
+    def test_each_conversation_has_its_workloads(self):
+        report = self.converse()
+        self.assertEqual(report["invalid"], [])
+        [measured] = report["benchmarks"]
+        works = {work["id"]: work for work in measured["workloads"]}
+        self.assertEqual(len(works), 3 * 6 + 1)
+        self.assertEqual(works["messages/older-page"]["samples"], [30e6, 30e6])
+        self.assertEqual(works["work/frame-median"]["samples"], [5e6, 5e6])
+        self.assertEqual(works["work/frame-p99"]["samples"], [20e6, 20e6])
+        self.assertEqual(works["work/frames-over-refresh"]["samples"], [0.02, 0.02])
+        self.assertEqual(works["work/frames-late"]["samples"], [0.25, 0.25])
+        self.assertEqual(len(works["work/frame-median"]["frames"][1]), 100)
+        self.assertEqual(works["pages/first-view"]["counts"]["pages"], 2)
+        self.assertEqual(works["pages/first-view"]["view"], FakePass.view)
+
+    def test_a_conversation_drawn_wrong_has_no_numbers_and_the_others_do(self):
+        report = self.converse(None, None, None, None, benchmark.Invalid("a page is cut off"))
+        [measured] = report["benchmarks"]
+        names = {work["id"].partition("/")[0] for work in measured["workloads"]}
+        self.assertEqual(names, {"messages", "work"})
+        self.assertEqual(
+            {(lost["workload"].partition("/")[0], lost["reason"]) for lost in report["invalid"]},
+            {("pages", "a page is cut off")},
+        )
+        self.assertEqual(len(report["invalid"]), 6)
+
+    def test_a_build_from_before_the_scrolls_has_one_reason_for_all(self):
+        former = self.with_conversations({"tern-mark 1.0 takes scrolls": None}.items())
+        before = "scrolls no thread when asked, as every one from before #1214"
+        self.refused(former, before, name="scrolling")
+
+
+def conversations():
+    return [make() for make in threads.CONVERSATIONS]
+
+
+class FakePass:
+    """A pass of 100 frames, of which the last two are slow and each fourth late."""
+
+    view = {"width": 900.0, "height": 500.0, "scale": 1.0, "refresh": 16.0, "refresh_assumed": True}
+    left = []
+
+    def __init__(self, tern, conversation):
+        problem = self.left.pop(0) if self.left else None
+        if problem:
+            raise problem
+        self.first_view, self.older_pages = 100.0, [20.0, 30.0, 90.0]
+        self.frames, self.gaps = [5.0] * 98 + [20.0] * 2, [16.1, 15.9, 16.0, 32.0]
+
+
+class Drawn:
+    """A tern that draws a conversation as it is, each item in a row of its own, until `spoil`
+    changes what it says it shows."""
+
+    TOP, HEIGHT = 50, 600
+
+    def __init__(
+        self,
+        conversation,
+        spoil=lambda shown: None,
+        step=lambda step: step,
+        tall=lambda item: 16 + max(item.least, 20),
+    ):
+        self.spoil, self.step = spoil, step
+        self.rows, top = [], 0
+        for name, item in conversation.items.items():
+            height = tall(item)
+            self.rows.append((name, item, top, height))
+            top += height
+        self.at = top - self.HEIGHT
+
+    def open_filled(self, thread):
+        return 90.0
+
+    def unfold(self):
+        pass
+
+    def scroll_to_top(self, pixels):
+        self.at = 0
+        return [20.0]
+
+    def scroll(self, pixels, frames):
+        self.at += pixels * frames
+        return [self.step(app.Step(16.7 * at, 5.0, pixels, 0)) for at in range(frames)]
+
+    def shown(self):
+        first, rows = None, []
+        for at, (name, item, top, height) in enumerate(self.rows):
+            if top + height > self.at and top < self.at + self.HEIGHT:
+                first = at if first is None else first
+                shown = {"id": f"turn-item~{name}", "end": item.end and f"…{item.end}"}
+                row = {"top": self.TOP + top - self.at, "height": height, "items": [shown]}
+                rows.append({**row, "whole": True, "page": self.page(item.page)})
+        view = {"width": 900.0, "height": self.HEIGHT, "scale": 1.0, "refresh": None}
+        shown = {**view, "top": self.TOP, "first": first, "count": len(self.rows), "older": False}
+        shown["rows"] = rows
+        self.spoil(shown)
+        return shown
+
+    @staticmethod
+    def page(page):
+        if page is None:
+            return None
+        sides = [threads.page_colors(page, side, 20) for side in range(2)]
+        colors = [[bytes(color or (0, 0, 0)).hex() + "ff" for color in side] for side in sides]
+        return {"height": float(threads.PAGE_HEIGHT), "every": 20.0, "colors": colors}
+
+
+class WhatTernShows(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.messages, cls.work, cls.pages = conversations()
+
+    def refused(self, conversation, reason, **spoiled):
+        with self.assertRaisesRegex(benchmark.Invalid, reason):
+            scroll.Pass(Drawn(conversation, **spoiled), conversation)
+
+    def test_a_conversation_drawn_as_it_is_counts(self):
+        for conversation in (self.messages, self.work, self.pages):
+            taken = scroll.Pass(Drawn(conversation), conversation)
+            self.assertEqual((len(taken.frames), taken.first_view), (1000, 90.0))
+            # An X11 display does not say how long it shows a frame.
+            self.assertAlmostEqual(taken.view["refresh"], 1000 / 60)
+            self.assertTrue(taken.view["refresh_assumed"])
+
+    def test_a_page_cut_off_or_missing_is_refused(self):
+        def page(change):
+            def spoil(shown):
+                for row in shown["rows"]:
+                    if row["page"]:
+                        change(row)
+
+            return spoil
+
+        def blank(row):
+            for side in row["page"]["colors"]:
+                side[len(side) // 2 :] = ["00000000"] * (len(side) - len(side) // 2)
+
+        def swap(row):
+            row["page"]["colors"].reverse()
+
+        def shorter(row):
+            row["page"]["height"] *= 0.6
+
+        # Its picture ends early, #1136.
+        self.refused(self.pages, "has 00000000 at .* part of it is missing", spoil=page(blank))
+        self.refused(self.pages, "part of it is missing", spoil=page(swap))
+        self.refused(self.pages, "1502 pixels tall in a row", spoil=page(shorter))
+        gone = page(lambda row: row.update(page={"lacks": "it did not load"}))
+        self.refused(self.pages, "no picture of the page t-pages.4.3: it did not load", spoil=gone)
+
+    def test_a_row_that_lacks_something_is_refused(self):
+        turn = [threads.question("What now?"), threads.answer("This.", "End of it.")]
+        few = threads.Conversation("few", [turn] * 30, [(-120, 5), (120, 5)])
+
+        def last(change):
+            return lambda shown: change(shown["rows"][-1])
+
+        def text(end):
+            return last(lambda row: row["items"][0].update(end=end))
+
+        def taller(shown):
+            shown["rows"][0]["height"] += 9
+
+        for reason, spoil in {
+            "without its text": text(None),
+            "up to 'half of it', not 'End of it.'": text("half of it"),
+            "without all it holds": last(lambda row: row.update(whole=False)),
+            "blank at the bottom": lambda shown: shown["rows"].pop(),
+            "blank at the top": lambda shown: shown["rows"].pop(0),
+            "9 pixels apart": taller,
+            "no message": lambda shown: shown["rows"].clear(),
+            "showed .*, not what follows": last(
+                lambda row: row["items"][0].update(id="turn-item~t-few.3.1")
+            ),
+        }.items():
+            with self.subTest(reason):
+                self.refused(few, reason, spoil=spoil)
+        # Two lines of text in a row as tall as one: the answer grew only later.
+        self.refused(few, "drew t-few.*2 20 pixels tall, not 28 at least", tall=lambda item: 20)
+
+    def test_an_end_that_is_not_the_conversations_is_refused(self):
+        class Short(Drawn):
+            """Says that nothing comes before the row it starts with."""
+
+            def shown(self):
+                return {**super().shown(), "first": 0}
+
+        with self.assertRaisesRegex(benchmark.Invalid, "with 999 items before it"):
+            scroll.Pass(Short(self.messages), self.messages)
+
+    def test_a_frame_that_leaves_something_out_is_refused(self):
+        def third(**change):
+            return lambda step: step._replace(**change) if step.at > 33 else step
+
+        self.refused(self.work, "with 2 rows that did not show", step=third(missing=2))
+        slower = "moved the conversation -60 pixels in frame 3 of 500, not -120"
+        self.refused(self.work, slower, step=third(moved=-60.0))
+
+    def test_a_scroll_that_ends_elsewhere_is_refused(self):
+        class Drifts(Drawn):
+            def scroll(self, pixels, frames):
+                self.at += 5 if pixels > 0 else -5
+                return super().scroll(pixels, frames)
+
+        drifts = Drifts(self.pages)
+        drifts.at -= 200
+        self.pages.trace, trace = [(-120, 5), (120, 4)], self.pages.trace
+        self.addCleanup(setattr, self.pages, "trace", trace)
+        with self.assertRaisesRegex(benchmark.Invalid, "another place"):
+            scroll.Pass(drifts, self.pages)
+
+
+class Conversations(unittest.TestCase):
+    def test_a_long_answer_is_one_tern_parses_beside_the_window(self):
+        lengths = [len(turn[1].payload["text"].encode()) for turn in threads.messages().turns]
+        self.assertEqual(sum(length > 4096 for length in lengths), 20)
+        self.assertGreater(lengths[-1], 4096)
+
+    def test_a_picture_has_the_colors_that_are_looked_for(self):
+        png = base64.b64decode(threads.picture(1, 2, 0))
+        self.assertEqual(png, base64.b64decode(threads.picture(1, 2, 0)))
+        width, height = struct.unpack(">II", png[16:24])
+        self.assertEqual((width, height), (threads.WIDTH, threads.PICTURE * 2))
+        start = png.index(b"IDAT") + 4
+        lines = zlib.decompress(png[start : png.index(b"IEND") - 8])
+        self.assertEqual(len(lines), height * (1 + width * 3))
+        # Two pixels to a point, in the middle of each picture, where tern reads it.
+        middle = 1 + width // 2 * 3
+        for band in range(threads.PICTURE // threads.BAND):
+            for y in (band * 200 + 12, band * 200 + 188):
+                at = y * (1 + width * 3) + middle
+                self.assertEqual(tuple(lines[at : at + 3]), threads.color(1, 2, 0, band))
+
+    def test_a_page_is_as_tall_as_its_colors_say(self):
+        colors = threads.page_colors(0, 1, 20)
+        self.assertEqual(len(colors), 125)
+        # The heading, then each picture from its first color to its last.
+        self.assertEqual(colors[:4], [None] * 4)
+        self.assertEqual(colors[4], threads.color(0, 0, 1, 0))
+        self.assertEqual(colors[-1], threads.color(0, 3, 1, 5))
 
 
 class TwoCheckouts(StandIns):
@@ -405,6 +703,40 @@ class Profiles(StandIns):
             self.assertEqual(sorted(items), sorted(answers))
         settings = json.loads((folder / "settings.json").read_text())
         self.assertEqual((settings["kept"], settings["sidebarAutoSettleAfterDays"]), (1, None))
+
+    def test_the_conversations_go_beside_the_threads(self):
+        folder = self.database()
+        self.side.profile.fill()
+        made = conversations()
+        self.side.profile.converse(made)
+        with contextlib.closing(sqlite3.connect(folder / "statev2.sqlite")) as database:
+            for conversation in made:
+                rows = database.execute(
+                    "SELECT turn_item_id, payload_json, run_id FROM"
+                    " orchestration_v2_projection_turn_items WHERE thread_id = ? ORDER BY ordinal",
+                    [conversation.thread],
+                ).fetchall()
+                names = [identity.rpartition("~")[2] for identity, _, _ in rows]
+                self.assertEqual(names, list(conversation.items))
+                for name, (_, text, run) in zip(names, rows):
+                    # Its paths are in the folder of the thread's project.
+                    made_of = json.dumps(conversation.items[name].payload)
+                    payload = json.loads(text)
+                    expected = json.loads(made_of.replace("/W/main", "/W/main-0"))
+                    self.assertEqual({**payload, **expected}, payload)
+                    # The server reads no row it would write in another way.
+                    compact = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    self.assertEqual(text, compact)
+                    self.assertEqual((payload["runId"], run), (run, payload["runId"]))
+                runs = "SELECT COUNT(*) FROM orchestration_v2_projection_runs WHERE thread_id = ?"
+                [turns] = database.execute(runs, [conversation.thread]).fetchone()
+                self.assertEqual(turns, len(conversation.turns))
+            [threads_there] = database.execute(
+                "SELECT COUNT(*) FROM orchestration_v2_projection_threads"
+            ).fetchone()
+        self.assertEqual(threads_there, THREADS + len(made))
+        shown = made[-1].turns[-1][1].payload["output"]["htmlRender"]["attachmentId"]
+        self.assertTrue((folder / "attachments" / f"{shown}.html").is_file())
 
     def test_a_database_of_another_shape_is_refused(self):
         with self.assertRaisesRegex(benchmark.Invalid, "left 0 databases"):

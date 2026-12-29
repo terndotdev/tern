@@ -1,0 +1,233 @@
+"""Opens a long conversation in tern, scrolls it and times its frames, for
+scripts/benchmark-desktop.py (docs/performance.md, "Desktop benchmarks").
+
+tern says what it shows, and that is held against what the conversation is made of
+(scripts/desktop_threads.py): every message, step and page in its place, whole and as
+tall as it has to be, and every frame as far on as the wheel turned. So a frame that
+was fast because it left something out makes the conversation's numbers invalid.
+"""
+
+import statistics
+
+import desktop_threads
+from benchmark import Invalid
+
+# What a frame has where the display does not say how long it shows one, as a virtual one.
+ASSUMED_REFRESH = 1000 / 60
+
+# How far off a place may be, in CSS pixels: rows end on whole pixels of the display.
+NEAR = 1.5
+# How far off each of red, green and blue may be, which a web view turns into its own.
+NEAR_COLOR = 40
+
+# How far a frame goes on the way up to the first message, which times only the pages read.
+READING = -360
+
+# A frame this many refreshes after the one before is late: the display showed that one twice.
+# At exactly one, half of them would be, as no frame comes on the dot.
+LATE = 1.5
+
+
+class Pass:
+    """What one launch of tern gave for a conversation."""
+
+    def __init__(self, app, conversation):
+        self.first_view = app.open_filled(conversation.thread)
+        self.check(app, conversation, "opened")
+        if conversation.unfold:
+            app.unfold()
+            self.check(app, conversation, "unfolded")
+        self.older_pages = []
+        if conversation.reads:
+            self.older_pages = app.scroll_to_top(READING)
+            self.check(app, conversation, "read to its first message")
+        # How long each frame took, and how long after the one before it was done.
+        self.frames, self.gaps = [], []
+        before = app.shown()
+        for pixels, frames in conversation.trace:
+            steps = app.scroll(pixels, frames)
+            check_steps(steps, pixels, frames)
+            self.frames += [step.work for step in steps]
+            self.gaps += [step.at - last.at for last, step in zip(steps, steps[1:])]
+            self.check(app, conversation, f"scrolled by {frames} times {pixels} pixels")
+        check_back(before, app.shown())
+
+    def check(self, app, conversation, when):
+        shown = app.shown()
+        view = {name: shown[name] for name in ("width", "height", "scale")}
+        view["refresh"] = shown["refresh"] or ASSUMED_REFRESH
+        view["refresh_assumed"] = not shown["refresh"]
+        if getattr(self, "view", view) != view:
+            raise Invalid(f"tern's window changed while it scrolled, from {self.view} to {view}")
+        self.view = view
+        try:
+            check_view(shown, conversation)
+        except Invalid as problem:
+            raise Invalid(f"{problem}, once the conversation was {when}") from None
+
+
+# --- What it shows ----------------------------------------------------------
+
+
+def check_view(shown, conversation):
+    """Holds the rows in view against the conversation."""
+    rows, bottom = shown["rows"], shown["top"] + shown["height"]
+    if not rows:
+        raise Invalid("tern showed no message")
+    if rows[0]["top"] > shown["top"] + NEAR:
+        raise Invalid(f"tern left {rows[0]['top'] - shown['top']:.0f} pixels blank at the top")
+    for above, below in zip(rows, rows[1:]):
+        gap = below["top"] - above["top"] - above["height"]
+        if abs(gap) > NEAR:
+            raise Invalid(f"tern drew two rows {gap:.0f} pixels apart")
+    end = rows[-1]["top"] + rows[-1]["height"]
+    if end < bottom - NEAR:
+        raise Invalid(f"tern left {bottom - end:.0f} pixels blank at the bottom")
+
+    order = list(conversation.items)
+    held = [item["id"].rpartition("~")[2] for row in rows for item in row["items"]]
+    if not held or held[0] not in order:
+        raise Invalid(f"tern showed {held[:1] or 'nothing'} of the conversation")
+    first = order.index(held[0])
+    if held != order[first : first + len(held)]:
+        raise Invalid(f"tern showed {', '.join(held)}, not what follows {held[0]}")
+    if shown["first"] == 0 and not shown["older"] and first != 0:
+        raise Invalid(f"tern showed {held[0]} first, with {first} items before it")
+    if shown["first"] + len(rows) == shown["count"] and held[-1] != order[-1]:
+        raise Invalid(f"tern showed {held[-1]} last, not {order[-1]}")
+    for row in rows:
+        check_row(row, conversation)
+
+
+def check_row(row, conversation):
+    """Whether the row shows all of the items it holds."""
+    least = 0
+    for shown in row["items"]:
+        name = shown["id"].rpartition("~")[2]
+        item = conversation.items[name]
+        if item.page is not None:
+            check_page(row, item.page, name)
+            continue
+        # A step shows its line alone until it is opened.
+        if shown["end"] is None and item.kind.endswith("_message"):
+            raise Invalid(f"tern showed {name} without its text")
+        if shown["end"] is None:
+            continue
+        if not shown["end"].endswith(item.end):
+            raise Invalid(f"tern showed {name} up to {shown['end']!r}, not {item.end!r}")
+        least += item.least
+    if row["height"] < least:
+        raise Invalid(f"tern drew {name} {row['height']:.0f} pixels tall, not {least} at least")
+    if not row["whole"]:
+        raise Invalid(f"tern showed {name} without all it holds")
+
+
+def check_page(row, page, name):
+    """Whether the page's picture holds all of it, from its first color to its last."""
+    picture, height = row["page"], desktop_threads.PAGE_HEIGHT
+    if "lacks" in picture:
+        raise Invalid(f"tern showed no picture of the page {name}: {picture['lacks']}")
+    if abs(picture["height"] - height) > NEAR or row["height"] < height - NEAR:
+        raise Invalid(
+            f"tern drew the page {name} {picture['height']:.0f} pixels tall in a row of "
+            f"{row['height']:.0f}, not {height}"
+        )
+    for side, colors in enumerate(picture["colors"]):
+        expected = desktop_threads.page_colors(page, side, picture["every"])
+        for at, wanted in enumerate(expected):
+            found = colors[at] if at < len(colors) else "nothing"
+            if wanted is not None and not is_near(found, wanted):
+                raise Invalid(
+                    f"tern's picture of the page {name} has {found} at {at * picture['every']:.0f} "
+                    f"pixels down, not {bytes(wanted).hex()}: part of it is missing"
+                )
+
+
+def is_near(found, wanted):
+    if len(found) != 8 or found[6:] != "ff":
+        return False
+    shown = bytes.fromhex(found[:6])
+    return all(abs(one - other) <= NEAR_COLOR for one, other in zip(shown, wanted))
+
+
+# --- How it scrolled --------------------------------------------------------
+
+
+def check_steps(steps, pixels, frames):
+    """Whether each frame went as far as the wheel turned for it, with every row whole."""
+    if len(steps) != frames:
+        raise Invalid(f"tern drew {len(steps)} frames of a scroll of {frames}")
+    for number, step in enumerate(steps, 1):
+        if step.missing:
+            raise Invalid(
+                f"tern drew frame {number} of {frames} with {step.missing} rows that did not show "
+                "all they hold"
+            )
+        if abs(step.moved - pixels) > NEAR:
+            raise Invalid(
+                f"tern moved the conversation {step.moved:.0f} pixels in frame {number} of "
+                f"{frames}, not {pixels}"
+            )
+
+
+def check_back(before, after):
+    """Whether the conversation is where it was: each scroll of a trace is undone by another."""
+    places = [
+        [(row["top"], [item["id"] for item in row["items"]]) for row in shown["rows"]]
+        for shown in (before, after)
+    ]
+    same = len(places[0]) == len(places[1]) and all(
+        one[1] == other[1] and abs(one[0] - other[0]) <= NEAR for one, other in zip(*places)
+    )
+    if not same:
+        raise Invalid("tern came back to another place than the scroll started from")
+
+
+# --- The numbers ------------------------------------------------------------
+
+
+def percentile(samples, share):
+    """The sample that `share` percent of them are at or under."""
+    return sorted(samples)[max(0, -(-len(samples) * share // 100) - 1)]
+
+
+def share_over(samples, limit):
+    return sum(sample > limit for sample in samples) / len(samples)
+
+
+def nanoseconds(milliseconds):
+    return round(milliseconds * 1e6)
+
+
+# What a pass is worth: the unit, and how it is read off the pass.
+FRAMES = {
+    "frame-median": ("ns", lambda taken: nanoseconds(statistics.median(taken.frames))),
+    "frame-p95": ("ns", lambda taken: nanoseconds(percentile(taken.frames, 95))),
+    "frame-p99": ("ns", lambda taken: nanoseconds(percentile(taken.frames, 99))),
+    "frames-over-refresh": (
+        "share",
+        lambda taken: share_over(taken.frames, taken.view["refresh"]),
+    ),
+    "frames-late": ("share", lambda taken: share_over(taken.gaps, LATE * taken.view["refresh"])),
+}
+FIRST_VIEW = {"first-view": ("ns", lambda taken: nanoseconds(taken.first_view))}
+OLDER_PAGE = {"older-page": ("ns", lambda taken: nanoseconds(statistics.median(taken.older_pages)))}
+
+
+def workloads(conversation):
+    """What is measured of the conversation, by the id of the workload."""
+    found = {**FIRST_VIEW, **(OLDER_PAGE if conversation.reads else {}), **FRAMES}
+    return {f"{conversation.name}/{name}": how for name, how in found.items()}
+
+
+def measured(conversation, passes):
+    """Each workload of the conversation by its id, with a sample of each pass, and the
+    frames behind the samples."""
+    found = {
+        identity: {"unit": unit, "samples": [read(taken) for taken in passes]}
+        for identity, (unit, read) in workloads(conversation).items()
+    }
+    for name, raw in (("frame-median", "frames"), ("frames-late", "gaps")):
+        frames = [[nanoseconds(frame) for frame in getattr(taken, raw)] for taken in passes]
+        found[f"{conversation.name}/{name}"]["frames"] = frames
+    return found
