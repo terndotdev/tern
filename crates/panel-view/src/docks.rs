@@ -7,7 +7,7 @@
 //! [`Host`]: what they keep while tern runs ([`Docks`]), and the layout its
 //! settings keep between launches. How the space is shared is [`Layout`].
 
-use crate::placement::sizes::Beside;
+use crate::placement::sizes::SizedBy;
 use crate::placement::{Dock, PanelLayouts, PanelMode, Surface};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -26,8 +26,8 @@ use layout::{DraggedExtent, Split};
 pub trait Host: Sized + 'static {
     fn docks(&self) -> &Docks;
     fn docks_mut(&mut self) -> &mut Docks;
-    /// What the panel shows beside, which it has a size of its own for.
-    fn beside(&self) -> Beside;
+    /// What the panel's size goes by now.
+    fn sized_by(&self) -> SizedBy;
     /// How the panel and the drawer are set to show there.
     fn panel_layouts(&self, cx: &App) -> PanelLayouts;
     /// Changes how they show there, and keeps it for the next launch.
@@ -43,8 +43,8 @@ pub trait Host: Sized + 'static {
 pub struct Docks {
     layout: Option<Layout>,
     dragged: Option<DraggedExtent>,
-    /// What the panel was beside when it was last laid out.
-    beside: Beside,
+    /// What the panel's size went by when it was last laid out.
+    sized_by: SizedBy,
 }
 
 /// What there is to lay out beside the sidebar.
@@ -54,8 +54,8 @@ pub struct Shown {
     /// The least that a page keeps which shows in place of the conversation,
     /// such as the pull requests: [`LISTING_WIDTH`] or [`MAIN_WIDTH`].
     pub page: Option<f32>,
-    /// What the panel shows beside, as [`Host::beside`] says.
-    pub beside: Beside,
+    /// What the panel's size goes by, as [`Host::sized_by`] says.
+    pub sized_by: SizedBy,
 }
 
 impl Docks {
@@ -69,13 +69,14 @@ impl Docks {
         window: &Window,
         cx: &App,
     ) -> Layout {
-        // An edge dragged beside another thread or page has no say here.
-        let moved = !self.beside.is_same(&shown.beside)
+        // An edge dragged beside another thread or page, or with another kind
+        // of tab showing, has no say here.
+        let moved = !self.sized_by.is_same(&shown.sized_by)
             && (self.dragged).is_some_and(|drag| drag.surface == Surface::Tools);
         if moved || !cx.has_active_drag() {
             self.dragged = None;
         }
-        self.beside = shown.beside;
+        self.sized_by = shown.sized_by;
         let layout = Layout::new(
             window.viewport_size(),
             sidebar,
@@ -87,6 +88,24 @@ impl Docks {
         );
         self.layout = Some(layout);
         layout
+    }
+
+    /// How wide the conversation was last laid out, `None` where a surface
+    /// takes its place.
+    pub fn conversation_width(&self) -> Option<f32> {
+        self.layout.as_ref().and_then(Layout::conversation_width)
+    }
+
+    /// Where the edge that `drag` holds is with the pointer at `position`, as
+    /// the docks are laid out now: the edge of a dock beside another moves with
+    /// that one's size, which a tab or a thread that comes to show can change.
+    fn follow(&self, drag: &DockResize, position: Point<Pixels>) -> DraggedExtent {
+        let now = self.layout.and_then(|layout| {
+            layout
+                .split(drag.split.surface)
+                .filter(|split| split.dock == drag.split.dock)
+        });
+        now.unwrap_or(drag.split).dragged_to(position)
     }
 
     /// The tool panel's right edge in the window and its width, as it was
@@ -244,7 +263,7 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
     };
     let drag = DockResize {
         split,
-        beside: host.beside(),
+        sized_by: host.sized_by(),
     };
     edge.on_drag(drag, |_, _, _, cx| cx.new(|_| NoDragImage))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -268,18 +287,20 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
 /// Follows a dock's edge as it is dragged.
 pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &mut Context<H>) {
     let drag = event.drag(cx);
-    if drag.is_for(&host.beside()) {
-        host.docks_mut().dragged = Some(drag.at(event.event.position));
+    if drag.is_for(&host.sized_by()) {
+        let dragged = host.docks().follow(drag, event.event.position);
+        host.docks_mut().dragged = Some(dragged);
         cx.notify();
     }
 }
 
 /// Keeps the size a drag on a dock's edge left. One that began beside another
-/// thread or page leaves every size as it was.
+/// thread or page, or with another kind of tab showing, leaves every size as
+/// it was.
 pub fn end_drag<H: Host>(host: &mut H, drag: &DockResize, window: &Window, cx: &mut Context<H>) {
     host.docks_mut().dragged = None;
-    if drag.is_for(&host.beside()) {
-        let end = drag.at(window.mouse_position());
+    if drag.is_for(&host.sized_by()) {
+        let end = host.docks().follow(drag, window.mouse_position());
         host.change_panel_layouts(
             |panels| panels.resize(end.surface, end.dock, end.extent),
             cx,

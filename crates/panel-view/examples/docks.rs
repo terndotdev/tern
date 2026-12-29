@@ -10,7 +10,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_panel_view::docks::{self, DockResize, Docks, Host, Shown};
-use tern_panel_view::placement::sizes::Beside;
+use tern_panel_view::placement::sizes::SizedBy;
 use tern_panel_view::placement::{PanelLayouts, PanelMode, Surface};
 use tern_ui::look;
 use tern_ui::text;
@@ -67,8 +67,8 @@ impl Host for Example {
         &mut self.docks
     }
 
-    fn beside(&self) -> Beside {
-        Beside::Nothing
+    fn sized_by(&self) -> SizedBy {
+        SizedBy::default()
     }
 
     fn panel_layouts(&self, _: &App) -> PanelLayouts {
@@ -91,7 +91,7 @@ impl Render for Example {
             tools: true,
             terminal: true,
             page: None,
-            beside: self.beside(),
+            sized_by: self.sized_by(),
         };
         let layout = self.docks.arrange(shown, 0., self.layouts, window, cx);
         let tools = self.pane("Tool panel", Surface::Tools, cx);

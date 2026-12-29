@@ -34,8 +34,12 @@ impl Workspace {
 
     /// Whether the conversation has room for the pinned card beside it.
     /// Before the conversation is first laid out, it is taken to have room.
+    /// The docks know its width in this frame, before the conversation itself
+    /// is laid out, so the card comes and goes with the tab that leaves it
+    /// room. Where one takes its place, it is as wide as it last was.
     fn room_for_pinned_card(&self) -> bool {
-        placement::has_room(f32::from(self.thread_panel_area.get().size.width))
+        let last = f32::from(self.thread_panel_area.get().size.width);
+        placement::has_room(self.docks.conversation_width().unwrap_or(last))
     }
 
     pub(super) fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
