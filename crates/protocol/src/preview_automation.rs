@@ -179,7 +179,7 @@ pub enum PanelTarget {
     SideChat,
 }
 
-/// The tab [`Operation::OpenPanel`] showed.
+/// What [`Operation::OpenPanel`] came to.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PanelOpened {
@@ -190,6 +190,10 @@ pub struct PanelOpened {
     /// The side chat's own thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat_thread_id: Option<ThreadId>,
+    /// Why no tab opened, for the agent, when what it asked for shows
+    /// elsewhere already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Something done in a page.
