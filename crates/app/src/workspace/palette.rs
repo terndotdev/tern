@@ -384,6 +384,7 @@ fn commands(workspace: &Workspace, cx: &App) -> Vec<PaletteCommand> {
     ]);
     commands.push(command(t.menu_settings, "tern", Box::new(OpenSettings)));
     commands.push(command(t.menu_quit, "tern", Box::new(Quit)));
+    commands.retain(|command| !workspace.rests(command.action.as_ref()));
     commands
 }
 

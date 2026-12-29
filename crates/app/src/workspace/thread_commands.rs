@@ -1,7 +1,22 @@
 //! The commands for the thread on screen: what changes it, what its composer
 //! picks, and what opens beside it.
+//!
+//! They rest while a page or the settings cover that thread, since nothing on
+//! screen would say what they did. One list says which they are, and all that
+//! offers a command goes by it. Nothing hears a command that rests
+//! ([`Workspace::hear_thread_commands`]), by which macOS turns its menu item
+//! off. The menus that tern draws elsewhere turn it off themselves, the
+//! palette leaves it out, and its shortcut goes no further
+//! ([`Workspace::keep_resting_key`]).
+//!
+//! A command that means something beside a page stays out of the list: a new
+//! thread, the way to another thread or page, Find, and Undo, which takes back
+//! what the sidebar did too.
 
 use super::*;
+
+#[cfg(test)]
+mod tests;
 
 /// A command, and what it does.
 struct ThreadCommand {
@@ -82,7 +97,9 @@ static COMMANDS: &[ThreadCommand] = &[
     }),
 ];
 
-/// The commands that work on the terminal with focus, or else on the drawer.
+/// The commands that work on the terminal with focus, or else on the drawer. A
+/// terminal in the panel hears them itself, as the panel can show beside a page
+/// ([`Workspace::hear_terminal_commands`]).
 static TERMINAL_COMMANDS: &[ThreadCommand] = &[
     command!(NewTerminal, |this, window, cx| {
         this.new_terminal_here(window, cx)
@@ -110,12 +127,67 @@ fn hear<E: InteractiveElement>(
     })
 }
 
+/// Whether `action` is one of the commands for the thread on screen.
+pub(super) fn is_for_thread(action: &dyn Action) -> bool {
+    COMMANDS
+        .iter()
+        .chain(TERMINAL_COMMANDS)
+        .any(|command| (command.action)().partial_eq(action))
+}
+
 impl Workspace {
-    /// Has the window hear the thread's commands.
+    /// Whether a page or the settings have the place of the thread on screen.
+    pub(super) fn covers_thread(&self) -> bool {
+        self.settings.is_some() || self.page_shows()
+    }
+
+    /// Whether `action` does nothing now, as the thread it is for is covered.
+    pub(super) fn rests(&self, action: &dyn Action) -> bool {
+        self.covers_thread() && is_for_thread(action)
+    }
+
+    /// Has the window hear the thread's commands, unless they rest.
     pub(super) fn hear_thread_commands<E: InteractiveElement>(
+        &self,
         window: E,
         cx: &mut Context<Self>,
     ) -> E {
+        if self.covers_thread() {
+            return window;
+        }
         hear(hear(window, COMMANDS, cx), TERMINAL_COMMANDS, cx)
+    }
+
+    /// Has a terminal in the panel hear the commands of terminals.
+    pub(super) fn hear_terminal_commands<E: InteractiveElement>(
+        terminal: E,
+        cx: &mut Context<Self>,
+    ) -> E {
+        hear(terminal, TERMINAL_COMMANDS, cx)
+    }
+
+    /// Stops the shortcut of a command that rests. Nothing heard it, and it
+    /// would go on to the field with focus, where a key such as Option-S types
+    /// a character.
+    pub(super) fn keep_resting_key(
+        &self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A character typed with AltGr is not a shortcut in a field.
+        if !self.covers_thread() || event.prefer_character_input {
+            return;
+        }
+        let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(
+            std::slice::from_ref(&event.keystroke),
+            &window.context_stack(),
+        );
+        if bindings
+            .first()
+            .is_some_and(|binding| self.rests(binding.action()))
+        {
+            cx.stop_propagation();
+        }
     }
 }

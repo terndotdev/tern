@@ -1791,7 +1791,7 @@ impl Render for Workspace {
         if let Some(no_node) = self.node_lock.clone() {
             return self.render_locked(&no_node, window, cx);
         }
-        let show_workspace = self.settings.is_none() && !self.page_shows();
+        let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
         self.follow_thread_resources(cx);
@@ -1888,6 +1888,9 @@ impl Render for Workspace {
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.close_tab_key_down(event, window, cx)),
             )
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.keep_resting_key(event, window, cx)),
+            )
             .on_action(cx.listener(
                 |this, _: &tern_panel_view::tabs::ClosePanelTab, window, cx| {
                     this.press_close_tab(window, cx)
@@ -1961,7 +1964,7 @@ impl Render for Workspace {
                 this.sidebar_hidden = !this.sidebar_hidden;
                 cx.notify();
             }))
-            .map(|this| Self::hear_thread_commands(this, cx))
+            .map(|this| self.hear_thread_commands(this, cx))
             .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
                 this.toggle_listing(listings::ListingKind::Pulls, window, cx)
             }))

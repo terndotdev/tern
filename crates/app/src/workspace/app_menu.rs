@@ -8,6 +8,7 @@ use gpui_kit::OwnedMenuItem as Item;
 use gpui_kit::base::Popup;
 use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 
+use super::thread_commands::is_for_thread;
 use super::*;
 use crate::ToggleAppMenu;
 
@@ -28,8 +29,9 @@ pub(super) struct Open {
 }
 
 /// Read back the menus installed by `set_menus`, including changes to
-/// language, checks and availability made while the menu was open.
-fn page(path: &[usize], cx: &App) -> Option<OwnedMenu> {
+/// language, checks and availability made while the menu was open. The
+/// commands for the thread on screen are off while that is `covered`.
+pub(super) fn page(path: &[usize], covered: bool, cx: &App) -> Option<OwnedMenu> {
     let mut menu = OwnedMenu {
         name: t(cx).app_menu.into(),
         items: cx.get_menus()?.into_iter().map(Item::Submenu).collect(),
@@ -44,6 +46,14 @@ fn page(path: &[usize], cx: &App) -> Option<OwnedMenu> {
         }
         menu = child;
     }
+    for item in &mut menu.items {
+        if let Item::Action {
+            action, disabled, ..
+        } = item
+        {
+            *disabled |= covered && is_for_thread(action.as_ref());
+        }
+    }
     Some(menu)
 }
 
@@ -56,8 +66,8 @@ fn enabled(item: &Item) -> bool {
 }
 
 impl Open {
-    fn step(&mut self, down: bool, cx: &App) {
-        let Some(menu) = page(&self.path, cx) else {
+    fn step(&mut self, down: bool, covered: bool, cx: &App) {
+        let Some(menu) = page(&self.path, covered, cx) else {
             return;
         };
         let mut choices = menu
@@ -125,7 +135,7 @@ impl Workspace {
             selected: None,
             scroll: ScrollHandle::new(),
         };
-        open.step(true, cx);
+        open.step(true, self.covers_thread(), cx);
         self.app_menu = Some(open);
         cx.notify();
     }
@@ -142,8 +152,9 @@ impl Workspace {
     }
 
     fn step_app_menu(&mut self, down: bool, cx: &mut Context<Self>) {
+        let covered = self.covers_thread();
         if let Some(open) = &mut self.app_menu {
-            open.step(down, cx);
+            open.step(down, covered, cx);
             cx.notify();
         }
     }
@@ -160,6 +171,7 @@ impl Workspace {
     }
 
     fn choose_menu_item(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.covers_thread();
         let Some(open) = &mut self.app_menu else {
             return;
         };
@@ -170,7 +182,8 @@ impl Workspace {
                 index
             }
         };
-        let Some(item) = page(&open.path, cx).and_then(|menu| menu.items.into_iter().nth(index))
+        let Some(item) =
+            page(&open.path, covered, cx).and_then(|menu| menu.items.into_iter().nth(index))
         else {
             return;
         };
@@ -182,7 +195,7 @@ impl Workspace {
                 open.path.push(index);
                 open.scroll = ScrollHandle::new();
                 open.selected = None;
-                open.step(true, cx);
+                open.step(true, covered, cx);
                 cx.notify();
             }
             Item::Action { action, .. } if !matches!(pick, Pick::Right) => {
@@ -217,7 +230,7 @@ impl Workspace {
         let Some(open) = &self.app_menu else {
             return popup.into_any_element();
         };
-        let Some(menu) = page(&open.path, cx) else {
+        let Some(menu) = page(&open.path, self.covers_thread(), cx) else {
             return popup.into_any_element();
         };
         let trigger = open.trigger.clone();
