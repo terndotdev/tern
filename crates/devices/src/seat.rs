@@ -33,13 +33,45 @@ enum Standing {
     Gone,
 }
 
+/// What tells a device from others once it is back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Identity {
+    /// An emulator's name. Its id says only where it runs now, so it can
+    /// come back with another one, or another emulator with this one.
+    emulator: Option<String>,
+}
+
+impl Identity {
+    /// Finds `device` among those `thread` has open, by the id it has now.
+    pub(crate) fn open_on(
+        &mut self,
+        device: &DeviceKey,
+        thread: &ThreadId,
+        state: &DeviceServiceState,
+    ) -> Option<DeviceKey> {
+        if self.emulator.is_none() {
+            self.emulator = emulator_name(state, device);
+        }
+        crate::open_on(state, thread)
+            .map(DeviceKey::of_session)
+            .find(|open| self.is(device, open, emulator_name(state, open).as_deref()))
+    }
+
+    /// Whether `other`, an emulator of the name given if it is one, is
+    /// `device`.
+    fn is(&self, device: &DeviceKey, other: &DeviceKey, emulator: Option<&str>) -> bool {
+        match (self.emulator.as_deref(), emulator) {
+            (Some(own), Some(other_name)) => device.host_id == other.host_id && own == other_name,
+            _ => device == other,
+        }
+    }
+}
+
 /// The device of a place on a thread, as tern knows it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seat {
     standing: Standing,
-    /// An emulator's name. Its id says only where it runs now, so it can
-    /// come back with another one, or another emulator with this one.
-    emulator: Option<String>,
+    identity: Identity,
 }
 
 impl Default for Seat {
@@ -47,7 +79,7 @@ impl Default for Seat {
     fn default() -> Self {
         Self {
             standing: Standing::Open,
-            emulator: None,
+            identity: Identity::default(),
         }
     }
 }
@@ -83,16 +115,7 @@ impl Seat {
         thread: &ThreadId,
         state: &DeviceServiceState,
     ) -> Option<Unique> {
-        if self.emulator.is_none() {
-            self.emulator = emulator_name(state, device);
-        }
-        let back = state
-            .sessions
-            .iter()
-            .filter(|session| &session.thread_id == thread)
-            .map(DeviceKey::of_session)
-            .find(|open| self.knows(device, open, emulator_name(state, open).as_deref()));
-        if let Some(back) = back {
+        if let Some(back) = self.identity.open_on(device, thread, state) {
             *device = back;
             self.standing = Standing::Open;
             return None;
@@ -104,12 +127,12 @@ impl Seat {
             };
             let emulator =
                 (starting.platform == DevicePlatform::Android).then_some(&*starting.name);
-            &starting.thread_id == thread && self.knows(device, &key, emulator)
+            &starting.thread_id == thread && self.identity.is(device, &key, emulator)
         });
         let can_come_back = state.devices.iter().any(|listed| {
             let key = DeviceKey::of(listed);
             let emulator = emulator_name(state, &key);
-            self.knows(device, &key, emulator.as_deref())
+            self.identity.is(device, &key, emulator.as_deref())
         });
         self.standing = match self.standing {
             Standing::Gone => Standing::Gone,
@@ -134,15 +157,6 @@ impl Seat {
             self.standing = Standing::Gone;
         }
         ended
-    }
-
-    /// Whether `other`, an emulator of the name given if it is one, is the
-    /// seat's `device`.
-    fn knows(&self, device: &DeviceKey, other: &DeviceKey, emulator: Option<&str>) -> bool {
-        match (self.emulator.as_deref(), emulator) {
-            (Some(own), Some(other_name)) => device.host_id == other.host_id && own == other_name,
-            _ => device == other,
-        }
     }
 }
 

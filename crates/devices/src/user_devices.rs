@@ -2,28 +2,40 @@
 //! they opened it on. Closing such a device's tab closes it on the server,
 //! as closing it means, while one an agent opened stays open there.
 
+use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::ThreadId;
 
 use crate::DeviceKey;
+use crate::seat::Identity;
+
+#[derive(Debug)]
+struct Opened {
+    thread: ThreadId,
+    device: DeviceKey,
+    identity: Identity,
+}
 
 /// The devices the user opened, in the order they did.
 #[derive(Debug, Default)]
-pub struct UserDevices(Vec<(ThreadId, DeviceKey)>);
+pub struct UserDevices(Vec<Opened>);
 
 impl UserDevices {
     /// The user opened `device` on `thread`, which makes it the one picked
     /// there.
     pub fn open(&mut self, thread: &ThreadId, device: &DeviceKey) {
-        self.0
-            .retain(|(opened, key)| !(opened == thread && key == device));
-        self.0.push((thread.clone(), device.clone()));
+        self.forget(thread, device);
+        self.0.push(Opened {
+            thread: thread.clone(),
+            device: device.clone(),
+            identity: Identity::default(),
+        });
     }
 
     /// Whether the user opened `device` on `thread`.
     pub fn opened(&self, thread: &ThreadId, device: &DeviceKey) -> bool {
         self.0
             .iter()
-            .any(|(opened, key)| opened == thread && key == device)
+            .any(|opened| opened.thread == *thread && opened.device == *device)
     }
 
     /// The device the user picked last on `thread`, if any.
@@ -31,8 +43,25 @@ impl UserDevices {
         self.0
             .iter()
             .rev()
-            .find(|(opened, _)| opened == thread)
-            .map(|(_, key)| key)
+            .find(|opened| opened.thread == *thread)
+            .map(|opened| &opened.device)
+    }
+
+    /// Takes in what a server says of its devices. An emulator that restarted
+    /// can be open on its thread with another id, and is the user's still.
+    pub fn follow(&mut self, state: &DeviceServiceState) {
+        for opened in &mut self.0 {
+            // Another server knows nothing of the thread, and may have another
+            // device by this id.
+            let is_threads = crate::open_on(state, &opened.thread).next().is_some();
+            if is_threads
+                && let Some(device) = opened
+                    .identity
+                    .open_on(&opened.device, &opened.thread, state)
+            {
+                opened.device = device;
+            }
+        }
     }
 
     /// Forgets that the user opened `device` on `thread`, and says whether
@@ -40,7 +69,7 @@ impl UserDevices {
     pub fn forget(&mut self, thread: &ThreadId, device: &DeviceKey) -> bool {
         let before = self.0.len();
         self.0
-            .retain(|(opened, key)| !(opened == thread && key == device));
+            .retain(|opened| !(opened.thread == *thread && opened.device == *device));
         self.0.len() < before
     }
 }

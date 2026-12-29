@@ -248,6 +248,7 @@ impl Workspace {
             .collect();
         let opened = mini_player::opened(self.floating.sessions.get(server), &now);
         let on_screen = self.thread_key().filter(|thread| &thread.server == server);
+        self.user_devices.follow(state);
         let floating = &mut self.floating;
         let mut waits = floating.players.follow(state, |thread: &ServerThread| {
             (&thread.server == server).then_some(&thread.id)
