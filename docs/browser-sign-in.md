@@ -212,23 +212,14 @@ Each difference is the engine's own, or something tern can change with the API n
 
 The tables above are from before #1697, when no sign-in in a window worked in tern on any system and all of them did in Safari, Edge, Chrome and GNOME Web. *Measured.* The window's address loaded in the tab itself on macOS and Windows, with the page that asked gone, and nothing opened on Linux. A link with `target="_blank"` loaded in the tab itself everywhere, and a window nobody pressed for took the tab with it on macOS and Windows.
 
-Since #1697, by the same cases:
+Since #1697 all six cases work on macOS: the four sign-ins in a window, with form POSTs and without, the link, which opens in a tab of its own, and the window nobody pressed for, which does not open. *Measured.*
 
-| | macOS, before | macOS, since |
-| --- | --- | --- |
-| In a window that answers with `postMessage` | ✗ opened in the tab itself, so the page that asked is gone | ✓ answered |
-| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ answered |
-| In a window that closes itself | ✗ opened in the tab itself, so the page that asked is gone | ✓ closed, and the page is signed in |
-| The same, with form POSTs | ✗ nothing came back, with the tab at about:blank | ✓ closed, and the page is signed in |
-| A link with `target="_blank"` | ✗ opened in the tab itself, so the page that asked is gone | ✓ opened in a tab of its own |
-| A window nobody pressed for | ✗ opened in the tab itself, so the page that asked is gone | ✓ no window opened |
-
-Measured on macOS 27.3.1, 2026-12-30: WebKit 22626.1.17.11.7, once before and three times since, over HTTP and HTTPS with the same results. Linux and Windows are not measured since.
+Measured on macOS 27.3.1, 2026-12-30: WebKit 22626.1.17.11.7, once before and four times since, over HTTP and HTTPS with the same results. Linux and Windows are not measured since.
 
 What opens is one rule for every system (`crates/preview/src/opening.rs`, [ui](ui.md)). What each engine adds is in its `host/`:
 
-- **macOS:** `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed, which ties the two pages together. `WKPreferences.javaScriptCanOpenWindowsAutomatically` is on for an app and tern turns it off, so WebKit asks only after a press. *Measured,* also for a link and a form that a script sends late. WebKit takes every script of the app's for a press, an agent's too.
-- **Linux:** the `create` signal gives back a view made with `related-view`, and `ready-to-show` says how large it should be. `javascript-can-open-windows-automatically` is off. The window is drawn as a tab is, from a display of tern's own.
+- **macOS:** `webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:` gives back a web view made with the configuration it is handed, which ties the two pages together. `WKPreferences.javaScriptCanOpenWindowsAutomatically` is on for an app and tern turns it off, so WebKit asks only after a press. *Measured,* also for a link and a form that a script sends late. WebKit takes every script of the app's for a press, also what a timer or a request of it does soon after. So tern notes which scripts are none, an agent's hover and `preview_evaluate`, and opens nothing for them until somebody presses (`Presses`). One press opens any number of windows in WebKit, *measured,* so tern stops at four in a tab.
+- **Linux:** the `create` signal gives back a view made with `related-view`, and `ready-to-show` says how large it should be. `javascript-can-open-windows-automatically` is off, and scripts that are no press are told apart as on macOS. The window is drawn as a tab is, from a display of tern's own.
 - **Windows:** `NewWindowRequested` waits while tern makes a web view from the same environment and hands it over with `SetNewWindow`. tern hears the event beside wry, which does not hand on `IsUserInitiated`. An agent's press runs with `userGesture`, without which WebView2 takes it for nobody's.
 - **What the engines do not say** is in [ui](ui.md): on Windows a sign-in that calls `window.open` with neither a name nor features gets a tab that cannot answer.
 
