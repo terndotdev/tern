@@ -2,10 +2,9 @@
 // (https://www.w3.org/TR/webdriver2/), which is JSON over HTTP, so it needs no package. A browser
 // that WebDriver starts apart from its usual self, as Safari and GNOME Web do, is also started as a
 // person starts it (`Launched`), where the site's page works by itself.
-import { execFileSync, spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { finish, freePort, start, strangerTo, until } from "./program.mjs";
+import { finish, freePort, run, start, strangerTo, tried, until } from "./program.mjs";
 
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
@@ -37,13 +36,14 @@ const BROWSERS = {
   safari: {
     label: "Safari", browserName: "Safari", driver: "safaridriver",
     capabilities: ({ trusted }) => (trusted ? { acceptInsecureCerts: true } : {}),
-    launch: (url) => execFileSync("open", ["-a", "Safari", url]),
+    launch: (url) => run("open", "-a", "Safari", url),
     // Until it is gone, or the next start finds the one before and nothing was restarted.
     async leave() {
-      const gone = () => spawnSync("pgrep", ["-x", "Safari"]).status !== 0;
-      const quit = spawnSync("osascript", ["-e", 'tell application "Safari" to quit'], { timeout: 30_000 });
+      // 1 says that there is none. Anything else is no answer.
+      const gone = () => tried("pgrep", ["-x", "Safari"], 10_000).status === 1;
+      const quit = tried("osascript", ["-e", 'tell application "Safari" to quit'], 30_000);
       // A question on the screen can keep it from quitting, or macOS the script from asking.
-      if (quit.status !== 0) spawnSync("pkill", ["-x", "Safari"]);
+      if (quit.status !== 0) tried("pkill", ["-x", "Safari"], 10_000);
       await until(gone, 30_000, "Safari did not quit.");
     },
   },
@@ -108,7 +108,7 @@ class Driven {
     this.child.ended.then((why) => (ended = why));
     await until(() => {
       if (ended) throw new Error(`${driver} did not start: ${ended}.`);
-      return fetch(`${this.url}/status`).then((answer) => answer.ok, () => false);
+      return fetch(`${this.url}/status`, { signal: AbortSignal.timeout(5_000) }).then((answer) => answer.ok, () => false);
     }, 30_000, `${driver} did not start in 30 s.`);
     const profile = path.join(this.scratch, "profile");
     const session = await this.ask("POST", "/session", {
@@ -191,7 +191,7 @@ class Driven {
       // GNOME Web goes without an answer. What was measured is not worse for it.
       console.error(`${this.about.label} did not end its session: ${error.message}`);
     } finally {
-      this.child.kill();
+      this.child?.kill();
       await finish(this.child);
     }
   }
@@ -224,7 +224,7 @@ class Launched {
     if (this.about.leave) return this.about.leave();
     // It quits on SIGTERM as it does on Quit.
     this.child?.kill("SIGTERM");
-    if (this.child) await finish(this.child);
+    await finish(this.child);
     this.child = undefined;
   }
 }

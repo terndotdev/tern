@@ -1,5 +1,5 @@
 // Starting and stopping the programs the measurement works, and what they may see.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -44,8 +44,24 @@ export function start(program, args, options = {}) {
   return child;
 }
 
-/// Waits for `child` to end by itself, and ends it after `limit` milliseconds.
+/// Runs `program` to its end and answers how that went. This program does nothing else meanwhile, so no
+/// timer of its own could end one that hangs: it is ended here after `limit` milliseconds. By SIGKILL,
+/// since it may ignore another signal and would be waited for all the same.
+export const tried = (program, args, limit = 60_000) =>
+  spawnSync(program, args, { encoding: "utf8", timeout: limit, killSignal: "SIGKILL" });
+
+/// The same for one that has to succeed. Answers what it printed.
+export function run(program, ...args) {
+  const { error, status, stderr, stdout } = tried(program, args);
+  if (error?.code === "ETIMEDOUT") throw new Error(`${program} did not end in a minute.`);
+  if (status !== 0) throw new Error(`${program} failed: ${error?.message ?? (stderr.trim() || "it does not say why")}`);
+  return stdout.trim();
+}
+
+/// Waits for `child` to end by itself, and ends it after `limit` milliseconds. One that never came to
+/// be has ended.
 export async function finish(child, limit = 20_000) {
+  if (!child) return;
   const late = new AbortController();
   const ended = await Promise.race([child.ended, pause(limit, undefined, { signal: late.signal }).catch(() => {})]);
   late.abort();

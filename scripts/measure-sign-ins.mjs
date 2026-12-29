@@ -21,9 +21,9 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { NAMES, browser } from "./measure-sign-ins/browser.mjs";
+import { run } from "./measure-sign-ins/program.mjs";
 import { Tab } from "./measure-sign-ins/tab.mjs";
 import { OUTSIDE, table } from "./measure-sign-ins/table.mjs";
 import { CASES, triedOn, withNeeds } from "./sign-in-site/page/cases.mjs";
@@ -90,8 +90,6 @@ function system() {
   }
   return `Windows ${os.release()}`;
 }
-
-const run = (program, ...args) => execFileSync(program, args, { encoding: "utf8" }).trim();
 
 /// Tries every case on `subject` and answers what came of each. One that could not be tried says so.
 async function measure(subject, { site, disposable, only, google }) {

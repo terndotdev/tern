@@ -97,6 +97,13 @@ class Site(unittest.TestCase):
         self.assertEqual(needed, ["agent", "cookies-visit", "frame", "kept-restart", "store"])
         self.assertTrue(ordered)
 
+    def test_a_command_that_never_ends_is_ended(self):
+        code = self.answer("""
+            import { tried } from "./measure-sign-ins/program.mjs";
+            say(tried("sh", ["-c", "trap '' TERM; while :; do sleep 1; done"], 200).error?.code);
+        """)
+        self.assertEqual(code, "ETIMEDOUT")
+
     def test_cookies_an_earlier_start_left_are_not_taken_for_its_own(self):
         own, earlier = self.answer("""
             import { startSite } from "./sign-in-site/site.mjs";

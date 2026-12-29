@@ -1,10 +1,9 @@
 // tern's browser tab, worked through the probe (`crates/preview-view/examples/browser_probe`), which reads a
 // request a line and answers each.
-import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { finish, freePort, start, strangerTo, until } from "./program.mjs";
+import { finish, freePort, run, start, strangerTo, tried, until } from "./program.mjs";
 
 /// The probe in a bundle like tern's, with tern's own `Info.plist` under another identifier, signed
 /// as tern is. WebKit reads there what the app may ask for, such as the camera.
@@ -27,7 +26,7 @@ function bundled(program, scratch) {
   fs.mkdirSync(path.dirname(own), { recursive: true });
   fs.copyFileSync(program, own, fs.constants.COPYFILE_FICLONE);
   fs.writeFileSync(path.join(app, "Contents/Info.plist"), plist);
-  execFileSync("codesign", ["--force", "--options", "runtime", "--sign", "-", app], { stdio: "ignore" });
+  run("codesign", "--force", "--options", "runtime", "--sign", "-", app);
   return own;
 }
 
@@ -36,14 +35,17 @@ function bundled(program, scratch) {
 /// It hands on no pipe of its own, so the two it is given have a name.
 function opened(scratch, args, env) {
   const [input, output] = ["input", "output"].map((name) => path.join(scratch, `${name}-${Date.now()}`));
-  execFileSync("mkfifo", [input, output]);
+  run("mkfifo", input, output);
   // Nor does it hand on this program's environment, so it gets what a stranger's differs by.
   const own = Object.entries(env).filter(([name, value]) => name.startsWith("TERN_") || process.env[name] !== value);
   const child = start("open", [
     "-n", "-W", "-a", path.join(scratch, "browser_probe.app"), "--stdin", input, "--stdout", output,
     ...own.flatMap(([name, value]) => ["--env", `${name}=${value}`]), "--args", ...args,
   ], { stdio: ["ignore", "ignore", "inherit"] });
-  return { child, input: fs.createWriteStream(input), output: fs.createReadStream(output) };
+  // Opening such a pipe waits for its other end, and Node never exits while it waits for one that an
+  // app which did not start left closed. So a `cat` holds each, and ends with this program.
+  const writes = start("sh", ["-c", 'exec cat > "$0"', input]);
+  return { child, input: writes.stdin, output: start("cat", [output]).stdout };
 }
 
 /// Where Windows keeps the switches of an app's WebView2 for everyone on the computer.
@@ -56,7 +58,7 @@ const POLICY = String.raw`HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\Additio
 function tellWebView2(switches) {
   if (process.platform !== "win32") return;
   const value = [POLICY, "/v", "browser_probe.exe"];
-  spawnSync("reg", switches ? ["add", ...value, "/d", switches.join(" "), "/f"] : ["delete", ...value, "/f"]);
+  tried("reg", switches ? ["add", ...value, "/d", switches.join(" "), "/f"] : ["delete", ...value, "/f"]);
 }
 process.on("exit", () => tellWebView2());
 
@@ -178,7 +180,7 @@ export class Tab {
 
   async quit() {
     // The end of its input ends it as quitting tern does.
-    this.input.end();
+    this.input?.end();
     await finish(this.child);
     // WebView2's own processes stay a little longer, and another start with other switches fails
     // until they are gone.
@@ -189,7 +191,7 @@ export class Tab {
 /// Presses what `selector` finds in the one page of the Chromium that listens on `port`, by its
 /// DevTools protocol, as a person's press.
 async function pressInDevTools(port, selector) {
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(10_000) })).json();
   const page = targets.find(({ type }) => type === "page");
   if (!page) throw new Error("WebView2's DevTools have no page.");
   const socket = new WebSocket(page.webSocketDebuggerUrl);
