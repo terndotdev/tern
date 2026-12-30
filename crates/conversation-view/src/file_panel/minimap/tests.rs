@@ -116,22 +116,74 @@ fn the_frame_stays_over_the_code_on_screen(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_scrollbar_beside_it_still_scrolls_the_code(cx: &mut TestAppContext) {
-    // The minimap draws it in place of the editor.
+fn it_stands_in_for_the_scrollbar_while_it_shows(cx: &mut TestAppContext) {
     let (shown, cx) = window("log.txt", &lines(1, 3_000), cx);
+    /// How far a drag down the right edge of the code scrolls it, where its
+    /// scrollbar is, right after a scroll that has the scrollbar show.
+    fn drag_at_the_edge(shown: &Entity<Shown>, cx: &mut VisualTestContext) -> f64 {
+        update_editor(shown, cx, |editor, _, cx| editor.set_scroll_y_f64(0., cx));
+        let code = editor(shown, cx).read_with(cx, |editor, _| editor.input_bounds());
+        wheel(code, 40., 0., cx);
+        // The code has some space at its right, which the scrollbar is over.
+        let at = |down: f32| point(code.right() + px(2.), code.top() + px(down));
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(at(10.), None, none);
+        draw(cx);
+        cx.simulate_mouse_down(at(10.), left, none);
+        draw(cx);
+        cx.simulate_mouse_move(at(150.), left, none);
+        draw(cx);
+        cx.simulate_mouse_up(at(150.), left, none);
+        draw(cx);
+        editor(shown, cx).read_with(cx, |editor, _| -editor.scroll_y_f64()) - 40.
+    }
+    // The minimap is at the panel's edge, with nothing beside it.
+    assert_eq!(place(cx).unwrap().right(), px(600.));
+    assert_eq!(drag_at_the_edge(&shown, cx), 0.);
+
+    // Without it, the code has its scrollbar again, and loses it as it is back.
+    set_minimap(&shown, false, cx);
+    assert!(drag_at_the_edge(&shown, cx) > 1_000.);
+    set_minimap(&shown, true, cx);
+    assert_eq!(drag_at_the_edge(&shown, cx), 0.);
+
+    // So it does in a panel that gets too narrow for the minimap.
+    cx.simulate_resize(size(px(300.), px(400.)));
+    draw(cx);
+    assert!(place(cx).is_none());
+    assert!(drag_at_the_edge(&shown, cx) > 1_000.);
+}
+
+#[gpui_kit::test]
+fn a_drag_reaches_both_ends_of_the_largest_file(cx: &mut TestAppContext) {
+    // There is no scrollbar to get there with.
+    let (shown, cx) = window("log.txt", &"let one = 1; // Say so\n".repeat(45_000), cx);
     let map = place(cx).unwrap();
-    let on_track = |down: f32| point(map.right() - px(6.), map.top() + px(down));
     let (left, none) = (MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(on_track(10.), None, none);
+    let x = map.center().x;
+    let editor = editor(&shown, cx);
+    let place = |cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, _| {
+            let screen = f64::from(f32::from(editor.input_bounds().size.height));
+            let furthest = editor.content_height_f64() - screen;
+            (-editor.scroll_y_f64(), furthest)
+        })
+    };
+    // Held by the middle of the frame, from the top to the bottom and back.
+    cx.simulate_mouse_down(point(x, map.top() + px(10.)), left, none);
+    cx.simulate_mouse_move(point(x, map.bottom() - px(1.)), left, none);
     draw(cx);
-    cx.simulate_mouse_down(on_track(10.), left, none);
+    let (at, furthest) = place(cx);
+    assert!(furthest > 500_000.);
+    assert_eq!(at, furthest);
+    assert_eq!(framed(&shown, cx).floor(), {
+        let line = editor.read_with(cx, |editor, _| editor.line_height().unwrap());
+        (furthest / f64::from(f32::from(line))).floor()
+    });
+    cx.simulate_mouse_move(point(x, map.top() + px(1.)), left, none);
     draw(cx);
-    cx.simulate_mouse_move(on_track(150.), left, none);
-    draw(cx);
-    cx.simulate_mouse_up(on_track(150.), left, none);
-    draw(cx);
-    let row = framed(&shown, cx);
-    assert!((500. ..2_500.).contains(&row), "{row}");
+    assert_eq!(place(cx).0, 0.);
+    cx.simulate_mouse_up(point(x, map.top() + px(1.)), left, none);
 }
 
 #[gpui_kit::test]

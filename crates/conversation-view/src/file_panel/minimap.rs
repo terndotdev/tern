@@ -1,13 +1,11 @@
-//! The minimap at the right edge of a file's code, left of the scrollbar, as VS
-//! Code has one: the whole file drawn small, a line of code a line of marks in
-//! its colors, with a frame around the lines on screen. A press or a drag on it
-//! scrolls the code there. Where everything is on it is worked out in
-//! [`tern_conversation::minimap`].
+//! The minimap at the right edge of a file's code, as VS Code has one: the whole
+//! file drawn small, a line of code a line of marks in its colors, with a frame
+//! around the lines on screen. A press or a drag on it scrolls the code there.
+//! Where everything is on it is worked out in [`tern_conversation::minimap`].
 //!
-//! It takes its room from the code. The editor has a column free at its right
-//! edge, and its scrollbar, which would stand between the two, is drawn here in
-//! that column. Only the rows it has room for are read, and they are kept from
-//! one frame to the next.
+//! It takes its room from the code, and stands in for the code's vertical
+//! scrollbar, which would show the same place beside it. Only the rows it has
+//! room for are read, and they are kept from one frame to the next.
 
 mod colors;
 #[cfg(test)]
@@ -39,8 +37,8 @@ use colors::{Colors, Wanted};
 const LEAST: Rems = Rems(20.);
 
 /// The share of the file's width that the minimap takes, and the least and the
-/// most of it. With the scrollbar beside it, that leaves the code about
-/// five sixths of the narrowest file and more of a wider one.
+/// most of it. That leaves the code seven eighths of the narrowest file and more
+/// of a very wide one.
 const SHARE: f32 = 0.125;
 const NARROWEST: Pixels = px(40.);
 const WIDEST: Pixels = px(96.);
@@ -71,10 +69,10 @@ pub(super) struct Minimap {
     editor: Entity<EditorState>,
     colors: Colors,
     rows: Rows,
-    /// What the editor told of its scrollbar as it was last laid out.
-    scrollbar: Rc<RefCell<Option<EditorScrollbarContext>>>,
+    /// What the editor told of how it scrolls as it was last laid out.
+    scrolling: Rc<RefCell<Option<EditorScrollbarContext>>>,
     /// Has the editor tell it, and draw only the scrollbar along its bottom.
-    hand_over: EditorScrollbarRenderer,
+    without_vertical: EditorScrollbarRenderer,
     /// How much higher the room for the file is than the text on screen, such
     /// as by the editor's find.
     around: Pixels,
@@ -113,13 +111,10 @@ struct RowsKey {
 /// What a frame draws, worked out once the editor is laid out in it.
 struct Frame {
     bounds: Bounds<Pixels>,
-    /// Over the minimap and the scrollbar, and over the minimap alone.
-    column: Hitbox,
     hitbox: Hitbox,
     marks: Vec<(Pixels, Rc<[Mark<Hsla>]>)>,
     drawn: Drawn,
     mark_height: Pixels,
-    scrollbar: AnyElement,
 }
 
 /// The code that `code` makes of the editor of `minimap`, with the minimap
@@ -134,13 +129,13 @@ pub(super) fn beside(
         let room = room.size;
         let width = minimap.read(cx).width_in(room, window, cx);
         minimap.update(cx, |minimap, cx| {
-            let hand_over = width.map(|_| minimap.hand_over.clone());
+            // Without the minimap the editor draws both of its own.
+            let scrollbars = width.map(|_| minimap.without_vertical.clone());
             if width.is_none() {
                 minimap.held = None;
             }
-            (minimap.editor).update(cx, |editor, _| editor.set_scrollbar_renderer(hand_over));
+            (minimap.editor).update(cx, |editor, _| editor.set_scrollbar_renderer(scrollbars));
         });
-        let column = width.map(|width| width + Scrollbar::width());
         // The editor knows how many rows it has and shows only once it is laid
         // out. A file that starts or stops to fit is drawn again.
         let laid_out = minimap.clone();
@@ -159,14 +154,14 @@ pub(super) fn beside(
         div()
             .relative()
             .size_full()
-            .child(code().when_some(column, |code, column| code.pr(column)))
-            .children(column.map(|column| {
+            .child(code().when_some(width, |code, width| code.pr(width)))
+            .children(width.map(|width| {
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .right_0()
-                    .w(column)
+                    .w(width)
                     .child(minimap.clone())
             }))
             .child(check.absolute().size_0())
@@ -176,15 +171,15 @@ pub(super) fn beside(
 impl Minimap {
     /// The minimap of `editor`, which colors its code as `language`.
     pub fn new(editor: Entity<EditorState>, language: Option<&'static str>) -> Self {
-        let scrollbar = Rc::new(RefCell::new(None));
-        let told = scrollbar.clone();
+        let scrolling = Rc::new(RefCell::new(None));
+        let told = scrolling.clone();
         let id = editor.entity_id();
         Self {
             editor,
             colors: Colors::new(language),
             rows: Rows::default(),
-            scrollbar,
-            hand_over: Rc::new(move |context: EditorScrollbarContext, _, _| {
+            scrolling,
+            without_vertical: Rc::new(move |context: EditorScrollbarContext, _, _| {
                 let along = context.axis().has_horizontal().then(|| {
                     Scrollbar::horizontal(&context)
                         .id(("file-scrollbar-across", id))
@@ -228,27 +223,24 @@ impl Minimap {
         (!fits).then_some(width)
     }
 
-    /// Lays out the minimap in `column`, beside the editor laid out just now.
+    /// Lays out the minimap in `bounds`, beside the editor laid out just now.
     fn lay_out(
         &mut self,
-        column: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Frame> {
-        let context = self.scrollbar.borrow().clone()?;
+        let context = self.scrolling.borrow().clone()?;
         let line_height = self.editor.read(cx).line_height()?;
-        let track = context.viewport_bounds();
-        let bounds = Bounds::from_corners(
-            column.origin,
-            point(column.right() - Scrollbar::width(), column.bottom()),
-        );
         // Whole pixels of the screen, so that no row is blurred.
         let scale = window.scale_factor();
         let snapped = |length: f32| (length * scale).round() / scale;
         let row = snapped(ROW);
         let line = f64::from(f32::from(line_height));
         let text_height = context.scroll_viewport_size().height;
-        let around = f64::from(f32::from(track.size.height - text_height));
+        let around = f64::from(f32::from(
+            context.viewport_bounds().size.height - text_height,
+        ));
         let map = Map::new(
             (context.content_height_f64() - around) / line,
             f64::from(f32::from(text_height)) / line,
@@ -280,25 +272,12 @@ impl Minimap {
             .map(|(marks, at)| (bounds.top() + px(at as f32 * row - off_top), marks))
             .collect();
 
-        let over_column = window.insert_hitbox(column, HitboxBehavior::BlockMouse);
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut scrollbar = Scrollbar::vertical(&context)
-            .id(("file-scrollbar", self.editor.entity_id()))
-            .placement(context.placement())
-            .viewport_bounds(Bounds::from_corners(
-                track.origin,
-                point(column.right(), track.bottom()),
-            ))
-            .into_any_element();
-        scrollbar.prepaint_as_root(track.origin, track.size.into(), window, cx);
         Some(Frame {
             bounds,
-            column: over_column,
-            hitbox,
+            hitbox: window.insert_hitbox(bounds, HitboxBehavior::BlockMouse),
             marks,
             drawn,
             mark_height: px((row * FILLED * scale).floor().max(1.) / scale),
-            scrollbar,
         })
     }
 
@@ -419,10 +398,8 @@ impl Minimap {
             },
         );
         window.set_cursor_style(CursorStyle::PointingHand, &frame.hitbox);
-        let mut scrollbar = frame.scrollbar;
-        scrollbar.paint(window, cx);
 
-        let (pressed, hitbox) = (minimap.clone(), frame.hitbox);
+        let (pressed, hitbox) = (minimap.clone(), frame.hitbox.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             let left = event.button == MouseButton::Left;
             if phase.bubble() && left && hitbox.is_hovered(window) {
@@ -449,9 +426,9 @@ impl Minimap {
                 released.update(cx, |minimap, _| minimap.held = None);
             }
         });
-        let (scrolled, column) = (minimap.clone(), frame.column);
+        let (scrolled, hitbox) = (minimap.clone(), frame.hitbox);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase.bubble() && column.should_handle_scroll(window) {
+            if phase.bubble() && hitbox.should_handle_scroll(window) {
                 cx.stop_propagation();
                 scrolled.update(cx, |minimap, cx| minimap.wheel(event, cx));
             }
@@ -487,7 +464,7 @@ impl Minimap {
 
     /// Scrolls the code as the wheel does over it.
     fn wheel(&self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let (Some(drawn), Some(context)) = (self.drawn, self.scrollbar.borrow().clone()) else {
+        let (Some(drawn), Some(context)) = (self.drawn, self.scrolling.borrow().clone()) else {
             return;
         };
         let by = event.delta.pixel_delta(drawn.line_height);
