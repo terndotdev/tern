@@ -14,10 +14,7 @@ use tern_protocol::usage_limits::UsageLimits;
 
 use crate::claude_accounts::{Account, Accounts, AutoSwitch, LimitedRuns, at_limit};
 use crate::claude_homes::Homes;
-use crate::claude_switch::{
-    self as switching, Ahead, Mode, Next, Pending, Reason, ReturnToHigher, Situation,
-};
-use crate::claude_warning::{self as warning, Past};
+use crate::claude_switch::{self as switching, Next, Pending, Reason, ReturnToHigher, Situation};
 
 /// A run of a thread, with the server it is on, as the app names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,8 +72,6 @@ pub enum Why {
     Limit,
     /// A higher account's limit reset.
     Back,
-    /// The account in use reached its threshold before the warning.
-    Ahead,
 }
 
 impl From<Reason> for Why {
@@ -84,7 +79,6 @@ impl From<Reason> for Why {
         match reason {
             Reason::Limit => Why::Limit,
             Reason::Back => Why::Back,
-            Reason::Ahead => Why::Ahead,
         }
     }
 }
@@ -93,19 +87,16 @@ impl From<Reason> for Why {
 #[derive(Debug, Clone, Copy)]
 pub struct Rules {
     pub on: bool,
-    pub mode: Mode,
     pub return_to_higher: bool,
 }
 
-/// Going back up the order, or moving on before the warning, waiting for
-/// the Claude turns running.
+/// Going back up the order, waiting for the Claude turns running.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Held {
-    /// The account it switches to.
+    /// The account it goes back to.
     pub to: String,
     /// When it switches anyway.
     pub until: Timestamp,
-    pub reason: Reason,
 }
 
 /// The switch that may still have turns stopping on the account it left.
@@ -164,7 +155,7 @@ pub struct Look<'a> {
     pub unsettled: bool,
     pub rules: Rules,
     /// The Claude turns running on a server on this Mac, as the log says
-    /// them, which hold going back and moving on.
+    /// them, which hold going back.
     pub holding: Option<&'a str>,
     pub now: Timestamp,
 }
@@ -208,9 +199,6 @@ pub struct AutoSwitching {
     /// An automatic switch owed, with the runs to resume after it.
     pending: Pending<Run>,
     held: Option<Held>,
-    /// When the user last picked an account, by hand here or with the CLI,
-    /// which tern does not move on from before the warning for an hour.
-    hand_picked: Option<Timestamp>,
     left_limit: Option<LeftLimit>,
     /// The runs that were under way when Claude left an account, with that
     /// account: each finishes there, so a limit that stops one is not the
@@ -227,23 +215,6 @@ pub struct AutoSwitching {
     /// Since when every account was at its limit when tern last closed, as
     /// the accounts were saved, until the wait is taken back or over.
     restored: Option<Timestamp>,
-}
-
-/// Moving on before the warning, as the account in use stands.
-#[derive(Default)]
-struct MovingOn<'a> {
-    to: Option<&'a Account>,
-    /// The window past its threshold.
-    past: Option<Past>,
-    /// Why it stays, as a state the log writes once: without the use that
-    /// keeps changing.
-    state: Option<String>,
-}
-
-/// Which window reached its threshold, as a state the log writes once: the
-/// threshold itself moves with the margin, so the switch says it instead.
-fn reached(past: &Past) -> String {
-    format!("its {} window reached its threshold", past.kind)
 }
 
 impl AutoSwitching {
@@ -266,7 +237,7 @@ impl AutoSwitching {
         self.pending.all_limited()
     }
 
-    /// The switch that waits for the Claude turns running.
+    /// Going back up the order, while it waits for the Claude turns running.
     pub fn held(&self) -> Option<&Held> {
         self.held.as_ref()
     }
@@ -297,7 +268,6 @@ impl AutoSwitching {
     /// tern. Whatever tern owed was the account left's.
     pub fn switched_outside(&mut self, now: Timestamp) {
         self.auto.switched(now);
-        self.hand_picked = Some(now);
         self.left_limit = None;
         self.settle();
     }
@@ -325,7 +295,6 @@ impl AutoSwitching {
             at: now,
             manual_running: manual.then_some(running),
         });
-        self.hand_picked = matches!(why, Why::Hand | Why::AfterAdding).then_some(now);
         self.settle();
     }
 
@@ -457,12 +426,10 @@ impl AutoSwitching {
     }
 
     /// The automatic switch tern owes, as `look` stands: away from a limit
-    /// at once, by the user's mode, or back up to a higher account once its
-    /// limit resets, or on from the account in use once it reaches its
-    /// threshold before the warning, after the Claude turns running on a
-    /// server on this Mac end or [`switching::WAIT_FOR_TURNS`] passes. When
-    /// no account has room, the stopped runs wait for the soonest account to
-    /// reset.
+    /// at once, by the user's order, or back up to a higher account once its
+    /// limit resets, after the Claude turns running on a server on this Mac
+    /// end or [`switching::WAIT_FOR_TURNS`] passes. When no account has room,
+    /// the stopped runs wait for the soonest account to reset.
     pub fn decide(&mut self, look: Look<'_>) -> Decision {
         if !look.rules.on {
             self.pending.clear();
@@ -477,7 +444,6 @@ impl AutoSwitching {
         // Followed whether or not the setting is on, so turning it on knows
         // which account to go back to.
         let (back_to, passed) = self.going_back(&switchable, look);
-        let moving_on = self.moving_on(&switchable, &from, look);
         let next = if look.accounts.is_none() || look.unsettled {
             Next::Nothing
         } else {
@@ -485,9 +451,7 @@ impl AutoSwitching {
                 accounts: &switchable,
                 active: look.active,
                 now: look.now,
-                mode: look.rules.mode,
                 back_to,
-                ahead: moving_on.to,
                 turn_running: look.holding.is_some(),
             });
             self.held = None;
@@ -505,13 +469,11 @@ impl AutoSwitching {
                 reason,
                 gave_up,
             } => {
-                let past = moving_on.past.map(|past| past.to_string());
                 log.push(switching_line(
                     &from,
                     to.name(),
                     reason,
                     resume.len(),
-                    past.as_deref(),
                     gave_up.then_some(holding),
                 ));
                 Step::Switch {
@@ -545,31 +507,20 @@ impl AutoSwitching {
                     Step::TellAllLimited(wake)
                 }
             }
-            Next::Wait { to, until, reason } => {
-                let name = to.name();
-                waiting = Some(match reason {
-                    Reason::Ahead => format!(
-                        "waiting to move on from {from} to {name} before the warning ({}), until {until}: {holding}",
-                        moving_on
-                            .past
-                            .as_ref()
-                            .map_or_else(|| "it reached its threshold".to_owned(), reached)
-                    ),
-                    Reason::Back | Reason::Limit => format!(
-                        "waiting to go back from {from} to {name}, until {until}: {holding}"
-                    ),
-                });
+            Next::Wait { to, until } => {
+                waiting = Some(format!(
+                    "waiting to go back from {from} to {}, until {until}: {holding}",
+                    to.name()
+                ));
                 self.held = Some(Held {
                     to: to.id.clone(),
                     until,
-                    reason,
                 });
                 Step::Nothing
             }
         };
         log.extend(self.state("back", waiting.or(passed)));
         log.extend(self.state("all-limited", all_limited));
-        log.extend(self.state("ahead", moving_on.state));
         Decision { step, log }
     }
 
@@ -581,11 +532,7 @@ impl AutoSwitching {
         look: Look<'_>,
     ) -> (Option<&'a Account>, Option<String>) {
         let Look { active, now, .. } = look;
-        // Before the warning, going back to an account past its threshold
-        // would only move on from it again.
-        let before_warning = look.rules.before_warning();
-        let eligible = |account: &Account| !before_warning || warning::past(account, now).is_none();
-        let higher = self.back.observe(accounts, active, now, eligible);
+        let higher = self.back.observe(accounts, active, now);
         if !look.rules.on {
             return (None, None);
         }
@@ -601,53 +548,11 @@ impl AutoSwitching {
             Some(higher) => (Some(higher), None),
             None if !look.rules.return_to_higher => (None, None),
             None => {
-                let why = if let Some(above) = self.back.held_back(accounts, active, now, eligible)
-                {
-                    passed(above.name(), "it is past its threshold before the warning")
-                } else if let Some(above) = self.back.passed_over(accounts, active, now) {
-                    passed(above.name(), "tern did not see it at its limit")
-                } else {
-                    None
-                };
+                let why = self
+                    .back
+                    .passed_over(accounts, active, now)
+                    .and_then(|above| passed(above.name(), "tern did not see it at its limit"));
                 (None, why)
-            }
-        }
-    }
-
-    /// The account to move on to from `from`, the one in use, before the
-    /// warning.
-    fn moving_on<'a>(&self, accounts: &'a [Account], from: &str, look: Look<'_>) -> MovingOn<'a> {
-        if !look.rules.before_warning() {
-            return MovingOn::default();
-        }
-        match switching::ahead(accounts, look.active, look.now) {
-            Ahead::Below => MovingOn::default(),
-            Ahead::Stuck(past) => MovingOn {
-                to: None,
-                state: Some(format!(
-                    "not moving on from {from} before the warning ({}): every other account is past its threshold, at its limit or holds too little to outlast it, so only the limit switches",
-                    reached(&past)
-                )),
-                past: None,
-            },
-            Ahead::To { to, past } => {
-                let held = if switching::hand_picked(self.hand_picked, look.now) {
-                    Some("the user picked it under an hour ago")
-                } else if !self.auto.due(look.now) {
-                    Some("tern switched under a minute ago")
-                } else {
-                    None
-                };
-                MovingOn {
-                    to: held.is_none().then_some(to),
-                    state: held.map(|why| {
-                        format!(
-                            "not moving on from {from} before the warning ({}): {why}",
-                            reached(&past)
-                        )
-                    }),
-                    past: Some(past),
-                }
             }
         }
     }
@@ -667,25 +572,15 @@ impl AutoSwitching {
     }
 }
 
-impl Rules {
-    /// Only "smart" moves on before the warning.
-    fn before_warning(self) -> bool {
-        self.on && self.mode == Mode::Smart
-    }
-}
-
-/// What the switch log says of a switch from `from` to `to`: `past` is the
-/// window that reached its threshold, and `gave_up` the turns it stopped
-/// waiting for.
+/// What the switch log says of a switch from `from` to `to`: `gave_up` is
+/// the turns it stopped waiting for.
 fn switching_line(
     from: &str,
     to: &str,
     reason: Reason,
     resuming: usize,
-    past: Option<&str>,
     gave_up: Option<&str>,
 ) -> String {
-    let past = past.unwrap_or("it reached its threshold");
     let gave_up = gave_up.map(|holding| {
         format!(
             "gave up waiting after {} minutes with {holding}",
@@ -701,12 +596,6 @@ fn switching_line(
         ),
         (Reason::Back, Some(gave_up)) => {
             format!("switching from {from} back to {to}: its limit reset; {gave_up}")
-        }
-        (Reason::Ahead, None) => format!(
-            "switching from {from} to {to} before the warning ({past}): no Claude turn is running"
-        ),
-        (Reason::Ahead, Some(gave_up)) => {
-            format!("switching from {from} to {to} before the warning ({past}): {gave_up}")
         }
     }
 }
@@ -776,7 +665,6 @@ mod tests {
             unsettled: false,
             rules: Rules {
                 on: true,
-                mode: Mode::InOrder,
                 return_to_higher: true,
             },
             holding: None,
@@ -919,42 +807,30 @@ mod tests {
         assert_eq!(decision.step, Step::Nothing);
         assert_eq!(decision.log.len(), 1, "{:?}", decision.log);
         let held = switching.held().unwrap();
-        assert_eq!((held.to.as_str(), held.reason), ("a", Reason::Back));
+        assert_eq!(held.to, "a");
         assert_eq!(held.until, now() + switching::WAIT_FOR_TURNS);
         let again = switching.decide(holding(after(5)));
         assert!(again.log.is_empty(), "the wait is said once");
         let gave_up = switching.decide(holding(after(600)));
-        assert!(matches!(gave_up.step, Step::Switch { to, .. } if to == "a"));
+        assert!(matches!(
+            gave_up.step,
+            Step::Switch { to, reason: Reason::Back, .. } if to == "a"
+        ));
         assert!(gave_up.log[0].contains("gave up waiting after 10 minutes"));
         assert!(switching.held().is_none());
     }
 
     #[test]
-    fn an_account_the_user_picked_is_not_moved_on_from_for_an_hour() {
-        let accounts = accounts(&[("a", 97.), ("b", 0.)]);
-        let smart = |at| {
-            let look = look(&accounts, "a", at);
-            Look {
-                rules: Rules {
-                    mode: Mode::Smart,
-                    ..look.rules
-                },
-                ..look
-            }
-        };
+    fn nothing_switches_before_the_limit() {
+        // The one in use is nearly full, and the one above it holds more.
+        let accounts = accounts(&[("a", 0.), ("b", 99.), ("c", 0.)]);
         let mut switching = AutoSwitching::default();
-        switching.switched(Why::Hand, None, HashSet::new(), after(-3000));
-        let decision = switching.decide(smart(now()));
-        assert_eq!(decision.step, Step::Nothing);
-        assert!(decision.log[0].ends_with("the user picked it under an hour ago"));
-        // Picked longer ago.
-        let mut switching = AutoSwitching::default();
-        switching.switched(Why::Hand, None, HashSet::new(), after(-3600));
-        let decision = switching.decide(smart(now()));
-        assert!(matches!(
-            decision.step,
-            Step::Switch { to, reason: Reason::Ahead, .. } if to == "b"
-        ));
+        assert_eq!(switching.limits_arrived(&[limits(99.)], SEEN, now()), None);
+        for seconds in [0, 600, 3000] {
+            let look = look(&accounts, "b", after(seconds));
+            assert_eq!(switching.decide(look).step, Step::Nothing);
+        }
+        assert!(switching.held().is_none());
     }
 
     #[test]

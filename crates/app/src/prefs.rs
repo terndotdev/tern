@@ -30,7 +30,6 @@ use tern_preview::links::OpenLinksWith;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
 use tern_providers::accounts::order::DisplayOrders;
-use tern_providers::claude_switch::Mode;
 use tern_providers::model_options::RememberedOptions;
 use tern_providers::usage_limits::ProviderChoices;
 use tern_shortcuts_view::keybindings::Overrides;
@@ -89,9 +88,6 @@ pub struct Prefs {
     /// Whether tern switches to another Claude account on its own when the
     /// one signed in hits a usage limit.
     pub auto_switch_claude: bool,
-    /// How tern chooses the Claude account to switch to, and when it
-    /// switches on its own.
-    pub claude_switch_mode: Mode,
     /// Whether tern goes back to the first Claude account in the user's
     /// order once its limit resets.
     pub claude_return_to_higher: bool,
@@ -179,7 +175,6 @@ impl Default for Prefs {
             account_display_orders: Arc::default(),
             usage_providers: ProviderChoices::default(),
             auto_switch_claude: false,
-            claude_switch_mode: Mode::default(),
             claude_return_to_higher: false,
             sidebar: SidebarSettings::default(),
             collapsed_groups: BTreeSet::new(),
@@ -396,17 +391,6 @@ fn parse(text: &str) -> Prefs {
             .get("autoSwitchClaudeAccount")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
-        // Before modes, a strategy and a time to switch; the time says the
-        // mode.
-        claude_switch_mode: key("claudeSwitchMode")
-            .and_then(Mode::from_key)
-            .unwrap_or_else(|| {
-                let auto = value
-                    .get("autoSwitchClaudeAccount")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                Mode::from_legacy(key("claudeSwitchWhen"), auto)
-            }),
         // Named when tern went back only to the first account; kept so the
         // setting carries over.
         claude_return_to_higher: value
@@ -550,16 +534,6 @@ fn written(prefs: &Prefs) -> String {
             json!(prefs.thread_sections.folded().collect::<Vec<_>>()),
         ),
         ("autoSwitchClaudeAccount", json!(prefs.auto_switch_claude)),
-        ("claudeSwitchMode", json!(prefs.claude_switch_mode.key())),
-        // What the mode stands for, for an older tern.
-        (
-            "claudeSwitchWhen",
-            json!(prefs.claude_switch_mode.legacy().0),
-        ),
-        (
-            "claudeSwitchStrategy",
-            json!(prefs.claude_switch_mode.legacy().1),
-        ),
         ("claudeReturnToFirst", json!(prefs.claude_return_to_higher)),
         ("usageProvidersShown", json!(prefs.usage_providers.shown())),
         (
@@ -708,13 +682,6 @@ pub fn update_thread_sections(cx: &mut App, change: impl FnOnce(&mut SectionChoi
 /// for the next launch.
 pub fn set_auto_switch_claude(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.auto_switch_claude = on);
-}
-
-/// Sets how tern chooses the Claude account to switch to and when it
-/// switches on its own, and keeps it for the next launch. It applies from
-/// the next switch.
-pub fn set_claude_switch_mode(mode: Mode, cx: &mut App) {
-    update(cx, |prefs| prefs.claude_switch_mode = mode);
 }
 
 /// Turns going back to the first Claude account on or off, and keeps it
@@ -1064,10 +1031,8 @@ pub fn install(prefs: Prefs, cx: &mut App) {
     });
     cx.set_global(tern_providers_view::prefs::Prefs {
         auto_switch_claude: prefs.auto_switch_claude,
-        claude_switch_mode: prefs.claude_switch_mode,
         claude_return_to_higher: prefs.claude_return_to_higher,
         save_auto_switch_claude: set_auto_switch_claude,
-        save_claude_switch_mode: set_claude_switch_mode,
         save_claude_return_to_higher: set_claude_return_to_higher,
     });
     cx.set_global(tern_notifications_view::prefs::Prefs {
@@ -1275,40 +1240,29 @@ mod tests {
     }
 
     #[test]
-    fn the_old_claude_switch_settings_become_a_mode() {
-        let mode = |text: &str| parse(text).claude_switch_mode;
-        // Moving on before the warning with automatic switching on stays
-        // as it was, with the account it picks and going back kept.
-        let smart = parse(
-            r#"{"autoSwitchClaudeAccount":true,"claudeSwitchWhen":"beforeWarning","claudeSwitchStrategy":"mostRoom","claudeReturnToFirst":true}"#,
-        );
-        assert_eq!(smart.claude_switch_mode, Mode::Smart);
-        assert!(smart.auto_switch_claude && smart.claude_return_to_higher);
-        // The old defaults, saved by anyone who changed any setting, with
-        // automatic switching off, take the new default.
-        assert_eq!(
-            mode(r#"{"claudeSwitchWhen":"beforeWarning","claudeSwitchStrategy":"mostRoom"}"#),
-            Mode::InOrder
-        );
-        assert_eq!(
-            mode(
-                r#"{"autoSwitchClaudeAccount":true,"claudeSwitchWhen":"atLimit","claudeSwitchStrategy":"mostRoom"}"#
-            ),
-            Mode::InOrder
-        );
-        assert_eq!(mode("{}"), Mode::InOrder);
-        // Once saved, the mode wins over the old settings, which are kept
-        // beside it as the mode stands for them.
-        assert_eq!(
-            mode(
-                r#"{"autoSwitchClaudeAccount":true,"claudeSwitchMode":"inOrder","claudeSwitchWhen":"beforeWarning"}"#
-            ),
-            Mode::InOrder
-        );
-        let value: serde_json::Value = serde_json::from_str(&written(&smart)).unwrap();
-        assert_eq!(value["claudeSwitchMode"], json!("smart"));
-        assert_eq!(value["claudeSwitchWhen"], json!("beforeWarning"));
-        assert_eq!(value["claudeSwitchStrategy"], json!("mostRoom"));
+    fn a_retired_choice_of_how_to_switch_leaves_automatic_switching_as_it_was() {
+        // tern once stored how it picked an account, and before that a time
+        // to switch and a strategy.
+        for retired in [
+            r#""claudeSwitchMode": "smart", "claudeSwitchWhen": "beforeWarning", "claudeSwitchStrategy": "mostRoom""#,
+            r#""claudeSwitchWhen": "beforeWarning", "claudeSwitchStrategy": "mostRoom""#,
+            r#""claudeSwitchMode": "fastest""#,
+        ] {
+            for on in [true, false] {
+                let prefs = parse(&format!(
+                    r#"{{"autoSwitchClaudeAccount": {on}, "claudeReturnToFirst": true, {retired}}}"#
+                ));
+                let kept = Prefs {
+                    auto_switch_claude: on,
+                    claude_return_to_higher: true,
+                    ..Prefs::default()
+                };
+                assert_eq!(prefs, kept, "{retired}");
+                let text = written(&prefs);
+                assert!(!text.contains("claudeSwitch"), "{retired}");
+                assert_eq!(parse(&text), prefs);
+            }
+        }
     }
 
     #[test]
@@ -1372,7 +1326,6 @@ mod tests {
                 ["antigravity", "claudeAgent", "codex", "grok"],
             ),
             auto_switch_claude: true,
-            claude_switch_mode: Mode::Smart,
             claude_return_to_higher: true,
             collapsed_groups: ["folder:/work/tern".to_owned()].into(),
             sidebar_width: 320,

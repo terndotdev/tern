@@ -89,9 +89,6 @@ pub struct KnownWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
-    /// How fast its use has been rising in this period of the window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub burn: Option<Burn>,
     /// When it was read, if a later reading of the account left it out
     /// ([`still_holds`]); otherwise it is as new as [`KnownLimits::checked_at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,77 +116,6 @@ fn still_holds(
     }
 }
 
-/// How long the readings a burn rate runs between must be apart at least,
-/// so a rate is not read off two readings seconds apart.
-pub const BURN_SPAN: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
-
-/// How fast a window's use has been rising, from the readings tern kept of
-/// it in one period of the window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Burn {
-    /// The reading the next rate runs from: when it was taken, and the use
-    /// it read.
-    pub since: String,
-    pub since_used: f64,
-    /// Points per hour between the last two readings at least
-    /// [`BURN_SPAN`] apart, once there were two.
-    #[serde(default)]
-    pub per_hour: Option<f64>,
-}
-
-impl Burn {
-    /// The burn of `window`, read at `checked`, after `before`, the same
-    /// window as tern last kept it, read at `checked_before`. A window that
-    /// reset in between, or readings out of order, start over.
-    fn after(
-        window: &KnownWindow,
-        checked: Timestamp,
-        before: Option<(&KnownWindow, Timestamp)>,
-    ) -> Self {
-        let fresh = Burn {
-            since: checked.to_string(),
-            since_used: window.used_percent,
-            per_hour: None,
-        };
-        // The same period of the window: its reset has not moved, give or
-        // take how two sources may round it, and has not passed.
-        let same_period = |before: &KnownWindow| match (before.resets_at(), window.resets_at()) {
-            (Some(was), Some(is)) => was.duration_since(is).abs() < BURN_SPAN && was > checked,
-            _ => false,
-        };
-        let Some((before, checked_before)) = before.filter(|(before, _)| {
-            before.id == window.id
-                && same_period(before)
-                && before.used_percent <= window.used_percent
-        }) else {
-            return fresh;
-        };
-        let (since, since_used, per_hour) = match &before.burn {
-            Some(burn) => match burn.since.parse::<Timestamp>() {
-                Ok(since) => (since, burn.since_used, burn.per_hour),
-                Err(_) => return fresh,
-            },
-            None => (checked_before, before.used_percent, None),
-        };
-        let span = checked.duration_since(since);
-        if span.is_negative() || since_used > window.used_percent {
-            return fresh;
-        }
-        if span < BURN_SPAN {
-            return Burn {
-                since: since.to_string(),
-                since_used,
-                per_hour,
-            };
-        }
-        Burn {
-            per_hour: Some((window.used_percent - since_used) / (span.as_secs_f64() / 3600.)),
-            ..fresh
-        }
-    }
-}
-
 impl KnownWindow {
     fn of(window: &UsageWindow) -> Self {
         Self {
@@ -204,7 +130,6 @@ impl KnownWindow {
             label: window.label.clone(),
             used_percent: window.used_percent,
             resets_at: window.resets_at.clone(),
-            burn: None,
             checked_at: None,
         }
     }
@@ -229,14 +154,14 @@ impl KnownWindow {
     }
 
     /// How much of it is used at `now`: nothing once it has reset.
-    pub(crate) fn used_at(&self, now: Timestamp) -> f64 {
+    fn used_at(&self, now: Timestamp) -> f64 {
         match self.resets_at() {
             Some(at) if at <= now => 0.,
             _ => self.used_percent,
         }
     }
 
-    pub(crate) fn resets_at(&self) -> Option<Timestamp> {
+    fn resets_at(&self) -> Option<Timestamp> {
         self.resets_at.as_deref()?.parse().ok()
     }
 }
@@ -252,7 +177,7 @@ pub struct KnownLimits {
 
 impl KnownLimits {
     /// When `window`, one of these, was read.
-    pub fn window_read(&self, window: &KnownWindow) -> Option<Timestamp> {
+    fn window_read(&self, window: &KnownWindow) -> Option<Timestamp> {
         let read = window.checked_at.as_ref().unwrap_or(&self.checked_at);
         read.parse().ok()
     }
@@ -325,11 +250,9 @@ pub struct Account {
 
 /// How much a plan holds, in Pro plans: Max holds 5 or 20 (its tier says
 /// which, and 5 when it does not), Ultra 10. An unknown plan counts as Pro,
-/// so an account whose plan tern has not read yet is not put ahead.
-pub fn plan_size(plan: Option<&str>) -> f64 {
-    let Some(plan) = plan.map(str::to_ascii_lowercase) else {
-        return 1.;
-    };
+/// so it does not weigh more than tern knows.
+pub fn plan_size(plan: &str) -> f64 {
+    let plan = plan.to_ascii_lowercase();
     if plan.contains("20x") {
         20.
     } else if plan.contains("ultra") {
@@ -443,14 +366,6 @@ impl Account {
             .iter()
             .map(|window| window.used_at(now))
             .reduce(f64::max)
-    }
-
-    /// The room it has left at `now` for its plan, in Pro plans: what its
-    /// most used window leaves, times [`plan_size`]. A plan with no 5-hour
-    /// window counts its weekly one. `None` with no window known.
-    pub fn room(&self, now: Timestamp) -> Option<f64> {
-        let used = self.used(now)?;
-        Some(plan_size(self.plan.as_deref()) * (100. - used).max(0.) / 100.)
     }
 
     /// Whether it may run at `now`: no known window of it is full.
@@ -667,17 +582,7 @@ impl Accounts {
         let mut windows: Vec<KnownWindow> = usage_limits::ordered(&limits.windows)
             .into_iter()
             .filter(|window| usage_limits::scope(window).is_none())
-            .map(|window| {
-                let mut window = KnownWindow::of(window);
-                window.burn = checked.map(|checked| {
-                    let same = before.and_then(|(limits, _)| {
-                        let same = limits.windows.iter().find(|w| w.id == window.id)?;
-                        Some((same, limits.window_read(same)?))
-                    });
-                    Burn::after(&window, checked, same)
-                });
-                window
-            })
+            .map(KnownWindow::of)
             .collect();
         if windows.is_empty() {
             return false;
@@ -789,48 +694,6 @@ impl Accounts {
         }
         account.comparison_limits = Some(known);
         true
-    }
-}
-
-/// Where to go when the active account is at its limit.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Pick<'a> {
-    /// The account most likely to have room.
-    Switch(&'a Account),
-    /// Every other account is full too, with when the soonest one has room
-    /// again, if any says.
-    AllLimited(Option<Timestamp>),
-    /// No other account is kept.
-    NoOther,
-}
-
-/// The account to switch to from `active`: of the others with room, the one
-/// with the most room for its plan at `now` ([`Account::room`]), a window
-/// that has reset counting as empty. One whose limits tern has not seen yet
-/// comes after those known to have room, and among equals the first in the
-/// user's order wins.
-pub fn pick<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -> Pick<'a> {
-    let others: Vec<&Account> = accounts
-        .iter()
-        .filter(|account| Some(account.id.as_str()) != active)
-        .collect();
-    if others.is_empty() {
-        return Pick::NoOther;
-    }
-    let best = others
-        .iter()
-        .filter(|account| account.has_room(now))
-        .min_by(|a, b| {
-            let rank = |account: &Account| match account.room(now) {
-                Some(room) => (false, -room),
-                None => (true, 0.),
-            };
-            let (a, b) = (rank(a), rank(b));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
-    match best {
-        Some(account) => Pick::Switch(account),
-        None => Pick::AllLimited(others.iter().filter_map(|a| a.room_at(now)).min()),
     }
 }
 
@@ -1083,7 +946,6 @@ mod tests {
                         label: "Session".to_owned(),
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
-                        burn: None,
                         checked_at: None,
                     })
                     .collect(),
@@ -1291,69 +1153,15 @@ mod tests {
     }
 
     #[test]
-    fn the_burn_runs_between_readings_at_least_five_minutes_apart() {
+    fn the_plan_comes_from_the_server_unless_the_kept_one_says_more() {
+        assert_eq!(plan_size("pro"), 1.);
+        assert_eq!(plan_size("max"), 5.);
+        assert_eq!(plan_size("default_claude_max_5x"), 5.);
+        assert_eq!(plan_size("default_claude_max_20x"), 20.);
+        assert_eq!(plan_size("ultra"), 10.);
+        assert_eq!(plan_size("team"), 1.);
         let mut accounts = Accounts {
             accounts: vec![account("a", &[])],
-            ..Accounts::default()
-        };
-        let resets = "2026-12-01T15:00:00Z";
-        let mut read = |checked: &str, used: f64, resets: &str| {
-            accounts.record(
-                "a",
-                &UsageLimits {
-                    checked_at: checked.to_owned(),
-                    windows: vec![window("seven_day", used, Some(resets), None)],
-                    ..UsageLimits::default()
-                },
-            );
-            accounts.get("a").unwrap().limits.as_ref().unwrap().windows[0]
-                .burn
-                .clone()
-                .unwrap()
-        };
-        // The first reading has no rate yet.
-        assert_eq!(read("2026-12-01T12:00:00Z", 40., resets).per_hour, None);
-        // Two minutes on is too soon to read one off.
-        let soon = read("2026-12-01T12:02:00Z", 42., resets);
-        assert_eq!(
-            (soon.since.as_str(), soon.per_hour),
-            ("2026-12-01T12:00:00Z", None)
-        );
-        // Ten minutes from the first: 5 points in 10 minutes.
-        let rate = read("2026-12-01T12:10:00Z", 45., resets);
-        assert_eq!(rate.per_hour, Some(30.));
-        assert_eq!(rate.since, "2026-12-01T12:10:00Z");
-        // Too soon again keeps the rate, though the reset reads a second
-        // later.
-        assert_eq!(
-            read("2026-12-01T12:11:00Z", 46., "2026-12-01T15:00:01Z").per_hour,
-            Some(30.)
-        );
-        // A window that reset starts over.
-        assert_eq!(
-            read("2026-12-01T15:01:00Z", 1., "2026-12-01T20:00:00Z").per_hour,
-            None
-        );
-    }
-
-    #[test]
-    fn the_plan_comes_from_the_server_and_weighs_the_room() {
-        assert_eq!(plan_size(Some("pro")), 1.);
-        assert_eq!(plan_size(Some("max")), 5.);
-        assert_eq!(plan_size(Some("default_claude_max_5x")), 5.);
-        assert_eq!(plan_size(Some("default_claude_max_20x")), 20.);
-        assert_eq!(plan_size(Some("ultra")), 10.);
-        assert_eq!(plan_size(Some("team")), 1.);
-        assert_eq!(plan_size(None), 1.);
-        // Room is what the most used window leaves, times the plan.
-        let now = at(NOW);
-        let max = Account {
-            plan: Some("max".to_owned()),
-            ..account("a", &[(60., None), (20., None)])
-        };
-        assert_eq!(max.room(now), Some(2.));
-        let mut accounts = Accounts {
-            accounts: vec![max],
             ..Accounts::default()
         };
         assert!(!accounts.note_plan("a", None));
@@ -1481,74 +1289,6 @@ mod tests {
         // With no reset time, it holds for as long as the window lasts.
         let (_, _, windows) = read("2026-12-08T14:30:00Z", vec![session(3., None)]);
         assert_eq!(windows, [("five_hour".to_owned(), 3., None)]);
-    }
-
-    #[test]
-    fn the_pick_is_the_least_used_account_with_room() {
-        let now = at(NOW);
-        let accounts = vec![
-            account("active", &[(100., Some("2026-12-01T15:00:00Z"))]),
-            account("busy", &[(70., None)]),
-            account("light", &[(20., None)]),
-            account("unknown", &[]),
-            // Full, but its window reset an hour ago, so it is empty.
-            account("reset", &[(100., Some("2026-12-01T11:00:00Z"))]),
-        ];
-        assert_eq!(
-            pick(&accounts, Some("active"), now),
-            Pick::Switch(&accounts[4])
-        );
-        assert_eq!(
-            pick(&accounts[..4], Some("active"), now),
-            Pick::Switch(&accounts[2])
-        );
-        // One tern has not seen comes after those known to have room.
-        assert_eq!(
-            pick(
-                &[
-                    accounts[0].clone(),
-                    accounts[1].clone(),
-                    accounts[3].clone()
-                ],
-                Some("active"),
-                now
-            ),
-            Pick::Switch(&accounts[1])
-        );
-        assert_eq!(pick(&accounts[..1], Some("active"), now), Pick::NoOther);
-        // Signed out: any kept account may be picked.
-        assert_eq!(
-            pick(&accounts[..1], None, now),
-            Pick::AllLimited(Some(at("2026-12-01T15:00:00Z")))
-        );
-    }
-
-    #[test]
-    fn with_every_account_full_the_pick_says_when_the_soonest_has_room() {
-        let now = at(NOW);
-        let accounts = vec![
-            account("active", &[(100., Some("2026-12-01T13:00:00Z"))]),
-            // Has room when its later full window resets.
-            account(
-                "a",
-                &[
-                    (100., Some("2026-12-01T14:00:00Z")),
-                    (100., Some("2026-12-01T16:00:00Z")),
-                    (50., Some("2026-12-01T20:00:00Z")),
-                ],
-            ),
-            account("b", &[(100., Some("2026-12-01T15:00:00Z"))]),
-            // Full with no reset time: never the soonest.
-            account("c", &[(100., None)]),
-        ];
-        assert_eq!(
-            pick(&accounts, Some("active"), now),
-            Pick::AllLimited(Some(at("2026-12-01T15:00:00Z")))
-        );
-        assert_eq!(
-            pick(&accounts[3..], Some("active"), now),
-            Pick::AllLimited(None)
-        );
     }
 
     #[test]

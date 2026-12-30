@@ -19,7 +19,7 @@ use tern_providers::claude_auto_switch::{
 use tern_providers::claude_homes::{self, HomeWritten, Homes, Watched};
 use tern_providers::claude_profiles as profiles;
 use tern_providers::claude_sign_in;
-use tern_providers::claude_switch::{self as switching, Reason};
+use tern_providers::claude_switch as switching;
 use tern_providers::claude_switch_log as switch_log;
 use tern_providers::claude_usage::{self, CheckFailure, Checks};
 use tern_providers::provider_settings::{self, Service};
@@ -59,8 +59,8 @@ pub(super) struct ClaudeAccounts {
     /// The sidebar notice that says a switch waits for the Claude turns
     /// running, to take away when the wait ends.
     going_back_notice: Option<SharedString>,
-    /// The account the user switched to while Claude turns ran, which they
-    /// pick up from their next request, until those turns end.
+    /// The account the user switched to while Claude turns ran, until those
+    /// turns end on the account they started with.
     running_notice: Option<ShownName>,
     /// The servers on this Mac whose first look at their threads came, whose
     /// runs a limit stopped wait again when tern closed waiting.
@@ -279,7 +279,7 @@ impl Workspace {
             waiting: claude
                 .switching
                 .held()
-                .and_then(|held| Some((name(&held.to)?, held.until, held.reason))),
+                .and_then(|held| Some((name(&held.to)?, held.until))),
             all_limited: claude.switching.all_limited(),
             running_notice: claude.running_notice.clone(),
             checks: claude.checks.clone(),
@@ -869,7 +869,6 @@ impl Workspace {
                     match why {
                         Why::Limit => Some((at.switched)(&name.text)),
                         Why::Back => Some((at.went_back)(&name.text)),
-                        Why::Ahead => Some((at.switched_ahead)(&name.text)),
                         // A turn under way finishes on the account it
                         // started with.
                         Why::Hand | Why::AfterAdding if this.claude_turn_running() => {
@@ -1350,7 +1349,6 @@ impl Workspace {
         let prefs = prefs::get(cx);
         let rules = Rules {
             on: prefs.auto_switch_claude,
-            mode: prefs.claude_switch_mode,
             return_to_higher: prefs.claude_return_to_higher,
         };
         let holding = self.claude_turns_holding();
@@ -1396,12 +1394,11 @@ impl Workspace {
         }
     }
 
-    /// Says in the sidebar that going back up the order, or moving on
-    /// before the warning, waits for the Claude turns running, once for each
-    /// wait, and takes it away when the wait ends, unless another notice
-    /// took its place.
+    /// Says in the sidebar that going back up the order waits for the
+    /// Claude turns running, once for each wait, and takes it away when the
+    /// wait ends, unless another notice took its place.
     fn tell_going_back(&mut self, cx: &mut Context<Self>) {
-        let Some(Held { to, until, reason }) = self.claude.switching.held().cloned() else {
+        let Some(Held { to, until }) = self.claude.switching.held().cloned() else {
             if let Some(told) = self.claude.going_back_notice.take()
                 && self.notice.as_ref() == Some(&told)
             {
@@ -1414,11 +1411,7 @@ impl Workspace {
         let name = self.claude_shown_name(to);
         let when = tern_core::timestamps::ahead_now(until, text::locale(cx));
         let at = &tern_providers_view::text::t(cx).accounts;
-        let waiting = match reason {
-            Reason::Ahead => at.waiting_to_move_on,
-            _ => at.waiting_to_go_back,
-        };
-        let notice: SharedString = waiting(&name.text, &when).into();
+        let notice: SharedString = (at.waiting_to_go_back)(&name.text, &when).into();
         if self.claude.going_back_notice.as_ref() == Some(&notice) {
             return;
         }

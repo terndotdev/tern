@@ -144,7 +144,6 @@ enum Item {
     Hooks,
     /// Claude Code's card draws these too.
     AutoSwitchClaude,
-    ClaudeSwitchMode,
     ClaudeReturnToHigher,
     ClaudeAccounts,
     /// The command at this index of [`crate::keymap::SHORTCUTS`].
@@ -354,7 +353,6 @@ impl Section {
                 Item::Providers,
                 Item::ClaudeAccounts,
                 Item::AutoSwitchClaude,
-                Item::ClaudeSwitchMode,
                 Item::ClaudeReturnToHigher,
             ],
             Section::Skills => vec![Item::Skills],
@@ -536,11 +534,6 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
             providers_text(cx).accounts.auto_switch,
             providers_text(cx).accounts.auto_switch_help,
             providers_text(cx).accounts.keywords,
-        ],
-        Item::ClaudeSwitchMode => [
-            providers_text(cx).accounts.mode,
-            providers_text(cx).accounts.mode_help,
-            providers_text(cx).accounts.mode_keywords,
         ],
         Item::ClaudeReturnToHigher => [
             providers_text(cx).accounts.return_to_higher,
@@ -1215,7 +1208,6 @@ impl SettingsPage {
             | Item::SourceControl
             | Item::NewThreads
             | Item::AutoSwitchClaude
-            | Item::ClaudeSwitchMode
             | Item::ClaudeReturnToHigher
             | Item::ClaudeAccounts => {
                 return div().into_any_element();

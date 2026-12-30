@@ -1216,10 +1216,10 @@ mod tests {
     #[test]
     fn curly_quotes_mark_an_option() {
         assert_eq!(
-            parts("‘Most room’ picks the account."),
+            parts("‘Switch Now’ uses the account."),
             (
-                "Most room picks the account.".to_owned(),
-                vec![("Most room".to_owned(), Mark::Option)],
+                "Switch Now uses the account.".to_owned(),
+                vec![("Switch Now".to_owned(), Mark::Option)],
             ),
         );
     }
@@ -1227,13 +1227,13 @@ mod tests {
     #[test]
     fn code_and_options_share_a_sentence() {
         assert_eq!(
-            parts("‘경고 전에 미리’는 `claude`가 ‘한도에 걸리면’은 바꿔요."),
+            parts("‘지금 전환’은 `claude`를 바꾸고 ‘나중에’는 그대로 둬요."),
             (
-                "경고 전에 미리는 claude가 한도에 걸리면은 바꿔요.".to_owned(),
+                "지금 전환은 claude를 바꾸고 나중에는 그대로 둬요.".to_owned(),
                 vec![
-                    ("경고 전에 미리".to_owned(), Mark::Option),
+                    ("지금 전환".to_owned(), Mark::Option),
                     ("claude".to_owned(), Mark::Code),
-                    ("한도에 걸리면".to_owned(), Mark::Option),
+                    ("나중에".to_owned(), Mark::Option),
                 ],
             ),
         );

@@ -18,7 +18,6 @@ use serde_json::json;
 use tern_core::RpcError;
 use tern_protocol::server::{ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::usage_limits::{ConsumeResetCreditResult, ResetOutcome};
-use tern_providers::claude_switch::Mode;
 use tern_providers::testing;
 use tern_providers::usage_access::{self, Ask, Source, Subject};
 use tern_providers::usage_limits::ProviderChoices;
@@ -266,10 +265,8 @@ fn main() {
             // Claude's line offers a switch to the other fake accounts.
             cx.set_global(Prefs {
                 auto_switch_claude: true,
-                claude_switch_mode: Mode::default(),
                 claude_return_to_higher: false,
                 save_auto_switch_claude: |_, _| {},
-                save_claude_switch_mode: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
             cx.set_global(AccountsShown {

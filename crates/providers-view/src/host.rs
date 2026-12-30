@@ -20,7 +20,7 @@ use tern_providers::claude_accounts::{
     self as logic, Account, AccountError, Accounts, Offer, ShownName,
 };
 use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_switch::{self as switching, Mode, Reason};
+use tern_providers::claude_switch as switching;
 use tern_providers::claude_usage::Checks;
 use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
@@ -312,10 +312,9 @@ pub struct AccountsShown {
     /// The active server's Claude runs a usage limit stopped, whose notices
     /// offer a switch.
     pub limited_runs: std::collections::HashSet<RunId>,
-    /// Going back up the order, or moving on before the warning, waiting
-    /// for Claude turns to end: the account it switches to, when it
-    /// switches anyway, and which of the two it is.
-    pub waiting: Option<(ShownName, Timestamp, Reason)>,
+    /// Going back up the order, waiting for Claude turns to end: the
+    /// account it goes back to, and when it switches anyway.
+    pub waiting: Option<(ShownName, Timestamp)>,
     /// Every account is at its limit, with when tern carries on if an
     /// account says when it resets.
     pub all_limited: Option<Option<Timestamp>>,
@@ -339,18 +338,10 @@ impl AccountsShown {
         logic::offer(self.local, &accounts, self.signed_in.as_deref())
     }
 
-    /// The accounts Claude can switch to other than the one in use, the one
-    /// `mode` picks first, then the user's order.
-    pub fn others(&self, mode: Mode) -> Vec<&Account> {
-        switching::others(
-            &self.accounts,
-            self.signed_in.as_deref(),
-            Timestamp::now(),
-            mode,
-        )
-        .into_iter()
-        .filter(|account| account.signed_in())
-        .collect()
+    /// The accounts Claude can switch to other than the one in use, the
+    /// first with room before the rest, which are in the user's order.
+    pub fn others(&self) -> Vec<&Account> {
+        switching::others(&self.accounts, self.signed_in.as_deref(), Timestamp::now())
     }
 }
 
