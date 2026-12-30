@@ -1,14 +1,14 @@
 //! Where web links open and what the browser tabs keep.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::links::OpenLinksWith;
 use tern_preview::profiles::{LIMIT, Profile};
-use tern_ui::{look, surfaces};
+use tern_ui::look;
+use tern_ui::rename_dialog::{self, Words};
 
 use crate::profiles::{self, Book, Life};
 use crate::text::t;
@@ -65,35 +65,38 @@ fn edit(id: Option<Profile>, window: &mut Window, cx: &mut App) {
     let existing = id
         .map(|id| profiles::label(id, cx).to_owned())
         .unwrap_or_default();
-    let input = cx.new(|cx| InputState::new(window, cx).default_value(existing));
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let t = t(cx);
-        let input = input.clone();
-        surfaces::alert(alert, cx)
-            .title(if id.is_some() {
-                t.rename
-            } else {
-                t.new_profile
-            })
-            .description(t.name_help)
-            .child(Input::new(&input))
-            .ok_text(t.save)
-            .cancel_text(t.dismiss)
-            .show_cancel(true)
-            .on_ok(move |_, window, cx| {
-                let mut list = profiles::list(cx).clone();
-                let key = id.unwrap_or_else(|| Profile::Named(uuid::Uuid::new_v4().into_bytes()));
-                if !list.name_profile(key, &input.read(cx).value(), id.is_none()) {
-                    data::error(t.name_help, window, cx);
-                    return false;
-                }
-                if !profiles::save(list, cx) {
-                    data::error(t.save_failed, window, cx);
-                    return false;
-                }
-                true
-            })
-    });
+    let t = t(cx);
+    let words = Words {
+        heading: if id.is_some() {
+            t.rename
+        } else {
+            t.new_profile
+        },
+        help: Some(t.name_help),
+        save: t.save,
+        cancel: t.dismiss,
+        placeholder: SharedString::default(),
+    };
+    rename_dialog::open(
+        words,
+        existing.into(),
+        false,
+        window,
+        cx,
+        move |name, window, cx| {
+            let mut list = profiles::list(cx).clone();
+            let key = id.unwrap_or_else(|| Profile::Named(uuid::Uuid::new_v4().into_bytes()));
+            if !list.name_profile(key, name, id.is_none()) {
+                data::error(t.name_help, window, cx);
+                return false;
+            }
+            if !profiles::save(list, cx) {
+                data::error(t.save_failed, window, cx);
+                return false;
+            }
+            true
+        },
+    );
 }
 
 fn choose(id: Profile, window: &mut Window, cx: &mut App) {
