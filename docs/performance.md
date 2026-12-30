@@ -2,7 +2,7 @@
 
 tern has no telemetry and too few users for A/B tests, so benchmarks take their place. The same fixed workloads run on the build before a change (A) and on the build after it (B), and the numbers say whether the change made tern faster or slower, or allocate more or less, and by how much. This page holds what every benchmark follows: how to run one, the format of its result, what may be compared and what a run may touch. The plan and what is still to come are in [#1202](https://github.com/terndotdev/tern/issues/1202).
 
-The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux or Windows, one system a run, by hand. No pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
+The [CI: Benchmarks workflow](ci.md#ci-benchmarks) compares two builds on macOS, Linux and Windows, by hand or for a pull request with the [`benchmark` label](ci.md#the-benchmark-label). No other pull request runs it: `check` compiles the benchmarks with clippy on each system and runs the tests of the scripts below ([CI](ci.md)).
 
 ## Running a benchmark
 
@@ -28,7 +28,7 @@ scripts/cargo-slot cargo bench --locked -p tern-protocol --bench decode
 
 ## Comparing two builds
 
-To see what a change did on another system, start the [CI: Benchmarks workflow](ci.md#ci-benchmarks) with that system and the change's branch. For all three, start it once for each, with the change's commit. It runs the same two scripts as this does on one computer, given a checkout of the build before the change (A, the reference) and one of the build after it (B, the candidate):
+To see what a change did on another system, put the [`benchmark` label](ci.md#the-benchmark-label) on its pull request, or start the [CI: Benchmarks workflow](ci.md#ci-benchmarks) with the change's branch. It runs the same two scripts as this does on one computer, given a checkout of the build before the change (A, the reference) and one of the build after it (B, the candidate):
 
 ```sh
 git worktree add --detach ../tern-before "$(git merge-base origin/main HEAD)"
@@ -40,7 +40,7 @@ git worktree remove --force ../tern-before    # with what was built in it
 
 `scripts/benchmark.py --ab` builds both checkouts first, each in a target folder of its own (`benchmark-ab/reference` and `benchmark-ab/candidate` in the checkout's own), and then runs them by turns: A B B A, twice. What an earlier comparison built there of tern's own crates is removed first, and only the dependencies are used again: cargo names a crate by its place in the workspace and takes a source file older than its last build for unchanged, so another checkout's program would pass for this one's. Both sides then run equally often and, on average, equally early, so a machine that slows down over the run favors neither. Each turn's result is a file of its own, `1-reference.json` to `8-reference.json`, in a folder that has to be new or empty. The benchmark each side runs is its own checkout's, and the scripts are the ones of the checkout they are started from, so both sides are measured the same way. The script that drives `tern-server` and the data it loads are among them, so a build from before they were added is measured too.
 
-`scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, and a table for each measure:
+`scripts/benchmark_report.py` prints the machine, both commits, how long each took to build and to measure, every count that rose, and a table for each measure, the counts before the times and the memory. Only a count that rose is a warning: a time by itself is none, on any system. With `--changes <file>` it also keeps the numbers of the tables as JSON, which the comment on a pull request is made of.
 
 - **Reference** and **Candidate** are the time of one pass, what it allocates, the memory a process holds or a share of frames: the median of all samples of all runs of that side. **Change** is the candidate's less the reference's, so a time with a minus is faster.
 - **Noise** is how far apart the middle half of a side's samples is, or the medians of its runs, whichever is most on either side. A count, of [allocations](#what-it-allocates) or of [what a database does](#what-the-database-does), has none unless the work itself varies, and then it is how far apart any two passes of a side are.
