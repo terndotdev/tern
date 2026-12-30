@@ -65,6 +65,9 @@ MEMORY_STARTS = 2
 SETTLE_SECONDS = 10
 READINGS, BETWEEN_READINGS = 10, 500
 
+# How long the pages in view may take to be pictured, once the conversation rests.
+PICTURED_SECONDS = 30
+
 # How often each turn opens each long conversation, in a new tern, and scrolls it.
 PASSES = 2
 
@@ -156,7 +159,8 @@ class Side:
         self.metadata = {**benchmark.describe(root), **metadata}
         self.facts = {}
         self.problem = None
-        self.profile = self.processes = self.conversations = None
+        self.profile = self.processes = None
+        self.conversations = {}
 
     def build(self, variables):
         """Builds the programs, and puts them beside its packed adapter."""
@@ -205,16 +209,16 @@ class Side:
             self.show_log()
             self.problem = problem
 
-    def converse(self):
-        """Adds the long conversations to the profile once, and keeps it as another."""
-        if self.conversations is None:
-            made = [make() for make in desktop_threads.CONVERSATIONS]
+    def converse(self, name="conversations", makes=desktop_threads.CONVERSATIONS):
+        """Adds the long conversations to the profile once, and keeps it as `name`."""
+        if name not in self.conversations:
+            made = [make() for make in makes]
             self.profile.restore()
             self.profile.converse(made)
             self.start_once(desktop_profile.THREADS + len(made))
-            self.profile.keep("conversations")
-            self.conversations = made
-        return self.conversations
+            self.profile.keep(name)
+            self.conversations[name] = made
+        return self.conversations[name]
 
     def start(self):
         return desktop_app.App(self.program, self.profile, self.processes)
@@ -330,9 +334,10 @@ def startup(side):
 
 
 def memory(side):
-    """Reads what tern and its processes hold once it is idle, with a thread open, and back
-    at the start screen."""
+    """Reads what tern and its processes hold once it is idle, with a thread open, back at
+    the start screen, and after a scroll past many tall pages."""
     sizes, missing, shown = collections.defaultdict(list), {}, Shown()
+    counts = {"idle": HOLDS}
 
     def read(app, moment):
         time.sleep(SETTLE_SECONDS)
@@ -354,15 +359,62 @@ def memory(side):
                     for part in desktop_app.PARTS:
                         missing[f"{moment}/{part}"] = str(problem)
             app.stop()
+    counts["loaded"] = counts["retained"] = {**HOLDS, "rows": shown.rows}
+    try:
+        [gallery] = side.converse("gallery", [desktop_threads.gallery])
+        counts["scrolled"] = {**HOLDS, "threads": HOLDS["threads"] + 1, **gallery.counts()}
+        for _ in range(MEMORY_STARTS):
+            side.profile.restore("gallery")
+            with side.start() as app:
+                app.thread_list(HOLDS["threads"] + 1)
+                browse(app, gallery)
+                read(app, "scrolled")
+                app.stop()
+    # The other moments count all the same.
+    except (Invalid, desktop_app.Unsupported) as problem:
+        if not isinstance(problem, desktop_app.Unsupported):
+            side.show_log()
+        for part in desktop_app.PARTS:
+            sizes.pop(f"scrolled/{part}", None)
+            missing[f"scrolled/{part}"] = str(problem)
     workloads = []
     for identity, samples in sizes.items():
         if len(samples) < MEMORY_STARTS:
             missing[identity] = f"it ran in {len(samples)} of {MEMORY_STARTS} starts"
             continue
-        counts = HOLDS if identity.startswith("idle/") else {**HOLDS, "rows": shown.rows}
+        made_of = counts[identity.partition("/")[0]]
         measure = side.processes.measure
-        workloads.append(workload(identity, counts, samples, unit="bytes", measure=measure))
+        workloads.append(workload(identity, made_of, samples, unit="bytes", measure=measure))
     return workloads, missing
+
+
+def browse(app, conversation):
+    """Opens the conversation and scrolls it as a reader does, who stops until the pages in
+    view are there. What each frame shows is left to `scrolling`."""
+    asked = app.ask(
+        f"open {conversation.thread}", desktop_app.TAKES_SCROLLS, "scrolls no thread", "#1214"
+    )
+    app.wait("the thread", desktop_app.SNAPSHOT, asked)
+    wait_whole(app)
+    for pixels, frames in conversation.trace:
+        app.scroll(pixels, frames)
+        wait_whole(app)
+
+
+def wait_whole(app):
+    """Waits until every row in view shows all it holds, such as the picture of a page."""
+    deadline = time.monotonic() + PICTURED_SECONDS
+    while True:
+        rows = app.shown()["rows"]
+        lacking = [desktop_app.lacking(row) for row in rows if not row["whole"]]
+        if rows and not lacking:
+            return
+        if time.monotonic() >= deadline:
+            raise Invalid(
+                f"tern still did not show all of what was in view after {PICTURED_SECONDS} "
+                f"seconds: {'; '.join(lacking) or 'it showed nothing'}"
+            )
+        time.sleep(0.1)
 
 
 def scrolling(side):

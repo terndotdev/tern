@@ -1,12 +1,12 @@
 //! The picture a page moves under.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use tern_preview::host::{Frame, Still};
+use tern_preview::host::Frame;
 
 use super::PageFrame;
+use super::strips::Strips;
 
 /// How long a page keeps still before it shows itself again.
 const SETTLE: Duration = Duration::from_millis(120);
@@ -29,7 +29,7 @@ pub(super) struct Cover {
     /// taken: the last one, kept once the page keeps still, so the page can
     /// stand in for itself when it gets a web view again. It holds all of
     /// its place, as the page was drawn.
-    picture: Option<(Bounds<Pixels>, Arc<RenderImage>, Instant)>,
+    picture: Option<(Bounds<Pixels>, Strips, Instant)>,
     /// Whether the picture is drawn over the page, while it moves.
     shown: bool,
     /// Whether the page is to be pictured once it keeps still: it was drawn
@@ -39,15 +39,15 @@ pub(super) struct Cover {
 
 impl Cover {
     /// The picture to draw over the page, while it moves.
-    pub(super) fn picture(&self) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+    pub(super) fn picture(&self) -> Option<(Bounds<Pixels>, Strips)> {
         self.shown.then(|| self.last()).flatten()
     }
 
     /// The last picture taken, drawn or not.
-    pub(super) fn last(&self) -> Option<(Bounds<Pixels>, Arc<RenderImage>)> {
+    pub(super) fn last(&self) -> Option<(Bounds<Pixels>, Strips)> {
         self.picture
             .as_ref()
-            .map(|(place, image, _)| (*place, image.clone()))
+            .map(|(place, picture, _)| (*place, picture.clone()))
     }
 
     /// Lets go of the last picture, which no longer shows the page.
@@ -97,14 +97,15 @@ impl PageFrame {
         let Some(place) = part(bounds, shows) else {
             return;
         };
-        let still = self.still(self.points(place));
+        let still = self.still(self.points(place), cx);
         self.cover.taking = Some(cx.spawn(async move |this, cx| {
             // Without a picture that holds its part, the page moves by itself.
             let still = still.await;
             let _ = this.update(cx, |this, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
-                    this.cover.picture = Some((place, still, Instant::now()));
+                    let picture = Strips::new(still, cx);
+                    this.cover.picture = Some((place, picture, Instant::now()));
                     this.cover.shown = true;
                     cx.notify();
                 }
@@ -125,13 +126,14 @@ impl PageFrame {
         let Some(place) = part(bounds, shows) else {
             return;
         };
-        let still = self.still(self.points(place));
+        let still = self.still(self.points(place), cx);
         self.cover.taking = Some(cx.spawn(async move |this, cx| {
             let still = still.await;
             let _ = this.update(cx, |this, cx| {
                 this.cover.taking = None;
                 if let Some(still) = still {
-                    this.cover.picture = Some((place, still, Instant::now()));
+                    let picture = Strips::new(still, cx);
+                    this.cover.picture = Some((place, picture, Instant::now()));
                     this.cover.shown = this.cover.moving.is_some();
                     cx.notify();
                 }
@@ -159,11 +161,6 @@ fn part(bounds: Bounds<Pixels>, shows: Bounds<Pixels>) -> Option<Bounds<Pixels>>
     let bottom = (shows.bottom() - bounds.top() + px(MARGIN)).min(bounds.size.height);
     (bottom > top && bounds.size.width > px(0.) && shows.size.height > px(0.))
         .then(|| Bounds::new(point(px(0.), top), size(bounds.size.width, bottom - top)))
-}
-
-pub(super) fn image(still: Still) -> Option<Arc<RenderImage>> {
-    let image = image::RgbaImage::from_raw(still.width, still.height, still.pixels)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
 }
 
 #[cfg(test)]

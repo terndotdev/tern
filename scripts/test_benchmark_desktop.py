@@ -49,14 +49,15 @@ server = subprocess.Popen([sys.executable, "-c", ignores if said.get("deaf") els
     stdin=subprocess.PIPE, start_new_session=True)
 open({children!r}, "w").write(str(server.pid))
 if "crash" in said: sys.exit(3)
-used = os.path.exists(os.path.join(home, "used"))
+used = os.path.join(home, "used")
+used = int(open(used).read() or {threads}) if os.path.exists(used) else 0
 time.sleep(said.get("late", 0))
 say("tern-mark 1.0 takes requests")
 say("tern-mark 1.0 takes scrolls")
 say("tern-frame 1.9 0.1")
 say("tern-mark 2.0 first frame")
 say("tern-frame 2.1 0.1")
-say(f"tern-mark 3.0 sidebar filled, {{{threads} if used else 0}} threads")
+say(f"tern-mark 3.0 sidebar filled, {{used}} threads")
 say("tern-frame 3.1 0.1")
 for line in sys.stdin:
     say(f"tern-mark 4.0 asked to {{line.strip()}}")
@@ -79,6 +80,11 @@ for line in sys.stdin:
     if line.startswith("look"):
         say('tern-view {{"rows": [{{"whole": false, "items": ["a~page"], "page": {{"lacks": "it is late"}}}}]}}')
 """
+
+# What it says of a page that does not show.
+LOOK = (
+    'tern-view {"rows": [{"whole": false, "items": ["a~page"], "page": {"lacks": "it is late"}}]}'
+)
 
 # The reader of the memory of tern and the server it started. `sizes` has the bytes of
 # both, reading by reading.
@@ -249,6 +255,18 @@ class Startup(StandIns):
 
 
 class Memory(StandIns):
+    WHOLE = 'tern-view {"rows": [{"whole": true, "items": ["a~page"]}]}'
+
+    def made(self, said=None, **more):
+        """A side that has the thread of many pages, each of which shows at once."""
+        side = super().made({LOOK: self.WHOLE, **(said or {})}, **more)
+        used = Path(side.profile.home, "used")
+        used.write_text(str(THREADS + 1))
+        side.profile.keep("gallery")
+        used.write_text("")
+        side.converse = lambda name, makes: [make() for make in makes]
+        return side
+
     def test_the_processes_are_told_apart_and_added_up(self):
         report = self.run_one(self.made(sizes=[(5, 3), (7, 3), (6, 4), (6, 3)]), "memory")
         self.assertEqual(report["invalid"], [])
@@ -258,7 +276,7 @@ class Memory(StandIns):
             list(works),
             [
                 f"{moment}/{part}"
-                for moment in ("idle", "loaded", "retained")
+                for moment in ("idle", "loaded", "retained", "scrolled")
                 for part in ("app", "server", "all")
             ],
         )
@@ -269,6 +287,8 @@ class Memory(StandIns):
         self.assertEqual(works["idle/all"]["measure"], "the stand-in's bytes")
         self.assertNotIn("rows", works["idle/all"]["counts"])
         self.assertEqual(works["loaded/all"]["counts"]["rows"], 24)
+        self.assertEqual(works["scrolled/app"]["counts"]["threads"], THREADS + 1)
+        self.assertEqual(works["scrolled/app"]["counts"]["pages"], 12)
 
     def test_a_reading_that_misses_a_process_does_not_count(self):
         report = self.run_one(self.made(sizes=[(5, 3), (5, 0), (5, 3), (5, 3)]), "memory")
@@ -287,6 +307,19 @@ class Memory(StandIns):
         missing = {failed["workload"] for failed in report["invalid"]}
         self.assertIn("loaded/all", missing)
         self.assertIn("retained/app", missing)
+        self.assertIn("scrolled/app", missing)
+
+    def test_pages_that_never_show_leave_the_other_moments(self):
+        with mock.patch.object(desktop, "PICTURED_SECONDS", 0.2):
+            report = self.run_one(self.made({LOOK: LOOK}), "memory")
+        [measured] = report["benchmarks"]
+        moments = {work["id"].partition("/")[0] for work in measured["workloads"]}
+        self.assertEqual(moments, {"idle", "loaded", "retained"})
+        self.assertEqual(
+            {lost["workload"].partition("/")[0] for lost in report["invalid"]}, {"scrolled"}
+        )
+        self.assertIn("in view after 0.2 seconds: page (it is late)", report["invalid"][0]["reason"])
+        self.assertFalse(self.server_runs())
 
 
 class Scrolling(StandIns):

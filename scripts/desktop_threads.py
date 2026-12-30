@@ -1,4 +1,4 @@
-"""The three long conversations scripts/benchmark-desktop.py opens and scrolls
+"""The long conversations scripts/benchmark-desktop.py opens and scrolls
 (docs/performance.md, "Desktop benchmarks"), and what tern has to show of each.
 
 Their rows are copies of a turn upstream's server recorded, with ids, places and texts
@@ -293,6 +293,21 @@ def page_colors(page, side, every):
     return found
 
 
+def shown_page(name, number, content):
+    """The step that shows page `number` of the conversation, and its file by the name the
+    server keeps it under."""
+    attachment = f"t-{name}-00000000-0000-4000-8000-{number:012d}-html"
+    facts = {"attachmentId": attachment, "title": f"Screens {number}", "height": SAID_HEIGHT}
+    payload = {
+        "toolName": "mcp__tern__html_render",
+        "title": None,
+        "input": {"title": facts["title"], "height": SAID_HEIGHT},
+        "output": {"htmlRender": facts, "message": "Shown to the reader above your reply."},
+    }
+    item = Item("dynamic_tool", payload, None, PAGE_HEIGHT, content)
+    return item, {f"{attachment}.html": page_html(content)}
+
+
 def pages():
     """Two tall pages of screenshots in one turn, as in #1088 and #1136, after three turns
     of text."""
@@ -305,21 +320,33 @@ def pages():
     ]
     shown, files = [], {}
     for page in range(2):
-        attachment = f"t-pages-00000000-0000-4000-8000-{page:012d}-html"
-        files[f"{attachment}.html"] = page_html(page)
-        facts = {"attachmentId": attachment, "title": f"Screens {page}", "height": SAID_HEIGHT}
-        payload = {
-            "toolName": "mcp__tern__html_render",
-            "title": None,
-            "input": {"title": facts["title"], "height": SAID_HEIGHT},
-            "output": {"htmlRender": facts, "message": "Shown to the reader above your reply."},
-        }
-        shown.append(Item("dynamic_tool", payload, None, PAGE_HEIGHT, page))
+        item, file = shown_page("pages", page, page)
+        shown.append(item)
+        files.update(file)
     turns.append(
         [question("Show me both screens."), *shown, answer("Both are above.", "End of answer 4.")]
     )
     # Up to the top of the first page and back, 13 times.
     return Conversation("pages", turns, [(-120, 40), (120, 40)] * 13, files=files)
+
+
+def gallery():
+    """Twelve tall pages, two in a turn: more than tern keeps ready for the GPU once they are
+    out of view (`UNSEEN` in crates/ui/src/textures.rs)."""
+    turns, files = [], {}
+    for turn in range(1, 7):
+        shown = []
+        for page in (turn * 2 - 2, turn * 2 - 1):
+            # They need not differ, and the check of what a page shows is not theirs.
+            item, file = shown_page("gallery", page, 0)
+            shown.append(item)
+            files.update(file)
+        asked = question(f"Show me both screens of part {turn}.")
+        turns.append([asked, *shown, answer("Both are above.", f"End of answer {turn}.")])
+    # Up a page at a time to the first one, and back at once. The wheel turns further than
+    # there is to go, so the same rows are in view at the end however tall tern took a page
+    # to be before it measured it.
+    return Conversation("gallery", turns, [(-120, 21)] * 13 + [(120, 300)], files=files)
 
 
 CONVERSATIONS = (messages, work, pages)

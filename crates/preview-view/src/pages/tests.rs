@@ -348,18 +348,77 @@ fn a_new_picture_of_a_page_frees_the_one_before(cx: &mut TestAppContext) {
     assert!(left.upgrade().is_none());
 }
 
+/// Takes a picture of `page` cut into four strips, whose pictures it gives.
+fn keep_strips(
+    view: &Entity<View>,
+    page: &'static str,
+    cx: &mut VisualTestContext,
+) -> Vec<Arc<RenderImage>> {
+    let images = view.update_in(cx, |view, _, cx| {
+        let picture = Picture::cut(2, 4_096, PAGE, cx);
+        let images = picture.images().to_vec();
+        view.pages.keep_picture(page.into(), picture, cx);
+        cx.notify();
+        images
+    });
+    cx.run_until_parked();
+    images
+}
+
+/// Which strips the window holds in the GPU's memory, from the top down.
+fn strips_held(strips: &[Arc<RenderImage>], cx: &mut VisualTestContext) -> Vec<usize> {
+    let held = |at: &usize| holds(&strips[*at], cx);
+    (0..strips.len()).filter(held).collect()
+}
+
 #[gpui_kit::test]
-fn a_picture_leaves_the_gpu_while_it_is_out_of_view(cx: &mut TestAppContext) {
+fn only_the_strips_of_a_page_in_view_go_into_the_gpu(cx: &mut TestAppContext) {
+    let (view, cx) = window(&["one", "two", "three"], cx);
+    scroll_to(&view, 0, cx);
+    let (one, two) = (keep_strips(&view, "one", cx), keep_strips(&view, "two", cx));
+    // The list is 440 tall: all of the first page, and the top of the second.
+    assert_eq!(strips_held(&one, cx), [0, 1, 2, 3]);
+    assert_eq!(strips_held(&two, cx), [0, 1]);
+}
+
+#[gpui_kit::test]
+fn a_page_that_scrolls_away_stays_ready_until_it_goes(cx: &mut TestAppContext) {
     let (view, cx) = window(&["one", "two", "three", "four", "five"], cx);
     scroll_to(&view, 0, cx);
-    let image = keep_picture(&view, cx);
-    assert!(holds(&image, cx));
+    let strips = keep_strips(&view, "one", cx);
     scroll_to(&view, 4, cx);
-    assert!(!holds(&image, cx));
-    // It is kept, and drawn from what is kept when the reader is back.
-    assert_eq!(pages_with(&view, has_picture, cx), ["one"]);
+    // Coming back, it is drawn without a copy.
+    assert_eq!(strips_held(&strips, cx), [0, 1, 2, 3]);
+    // Pictured anew while it is out of view, as when it has changed.
+    let again = keep_strips(&view, "one", cx);
+    assert!(strips_held(&strips, cx).is_empty());
+    assert!(strips_held(&again, cx).is_empty());
     scroll_to(&view, 0, cx);
-    assert!(holds(&image, cx));
+    scroll_to(&view, 4, cx);
+    assert_eq!(strips_held(&again, cx), [0, 1, 2, 3]);
+    // The reader leaves the thread.
+    view.update(cx, |view, cx| view.pages.set_rows(Vec::new(), cx));
+    cx.run_until_parked();
+    assert!(strips_held(&again, cx).is_empty());
+}
+
+/// #1738: what pages out of view kept in the GPU's memory once made tern grow
+/// with every page the reader scrolled past.
+#[gpui_kit::test]
+fn a_reader_who_scrolls_past_many_pages_leaves_a_bounded_number_ready(cx: &mut TestAppContext) {
+    let pages = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let (view, cx) = window(&pages, cx);
+    let strips: Vec<_> = pages.map(|page| keep_strips(&view, page, cx)).into();
+    for row in 0..pages.len() {
+        scroll_to(&view, row, cx);
+    }
+    let held = strips.iter().map(|strips| strips_held(strips, cx).len());
+    let held: Vec<_> = held.collect();
+    // Twelve strips of 4 MiB out of view, and those of the last two pages in it.
+    assert_eq!(held[0], 0, "{held:?}");
+    assert!(held.iter().sum::<usize>() <= 12 + 8, "{held:?}");
 }
 
 #[gpui_kit::test]
