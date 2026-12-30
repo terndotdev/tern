@@ -7,7 +7,8 @@
 //! tern draws its bar itself, out of the page's reach, with the address that
 //! shows ([`Session::shown_address`]), and its title is the site.
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(target_os = "linux", path = "popup/linux.rs")]
 #[cfg_attr(target_os = "macos", path = "popup/mac.rs")]
 #[cfg_attr(windows, path = "popup/windows.rs")]
 mod system;
@@ -24,6 +25,17 @@ use crate::host::Opened;
 /// How large a window opens whose page does not say, and the least it can be.
 const SIZE: (f32, f32) = (500., 640.);
 const LEAST: (f32, f32) = (360., 320.);
+
+/// How tall a title bar is, in points. On Linux each desktop draws its own, and
+/// 40 holds those of GNOME and KDE.
+const BAR: f32 = if cfg!(target_os = "linux") { 40. } else { 32. };
+
+/// How much of it lies above the place GPUI is given for a window.
+const ABOVE: f32 = if cfg!(windows) { 20. } else { 0. };
+
+/// How far under that place GPUI then says that the window is. On Windows it
+/// gives the place of the page.
+const UNDER: f32 = if cfg!(windows) { BAR - ABOVE } else { 0. };
 
 /// How long an empty window waits for a page. A sign-in may ask its server first.
 const EMPTY: Duration = Duration::from_secs(30);
@@ -42,6 +54,12 @@ pub struct LinuxAppId(pub &'static str);
 
 #[cfg(target_os = "linux")]
 impl Global for LinuxAppId {}
+
+/// The windows that are open, of every tab, in the order they opened.
+#[derive(Default)]
+struct Open(Vec<AnyWindowHandle>);
+
+impl Global for Open {}
 
 /// One of the windows a tab has.
 pub(super) struct Popup {
@@ -90,10 +108,11 @@ impl PreviewPanel {
         let opener = cx.weak_entity();
         #[cfg(any(target_os = "macos", windows))]
         let over = window_handle(window).filter(|_| shows);
+        let place = place(asked.size, window, cx);
         let options = WindowOptions {
             #[cfg(target_os = "linux")]
             app_id: cx.try_global::<LinuxAppId>().map(|id| id.0.to_owned()),
-            window_bounds: Some(WindowBounds::Windowed(place(asked.size, window, cx))),
+            window_bounds: Some(WindowBounds::Windowed(place)),
             display_id: window.display(cx).map(|display| display.id()),
             titlebar: Some(TitlebarOptions {
                 title: Some(BLANK.into()),
@@ -114,6 +133,8 @@ impl PreviewPanel {
         let made = gpui_kit::open_window(options, cx, |window, cx| {
             #[cfg(any(target_os = "macos", windows))]
             system::keep_over(window, over);
+            #[cfg(target_os = "linux")]
+            system::put(window, place.origin);
             window.on_window_should_close(cx, move |_, cx| {
                 // The page goes first: its web view is drawn in this window.
                 // This only fails once the tab closed.
@@ -136,6 +157,7 @@ impl PreviewPanel {
             // It opens neither.
             PreviewPanelEvent::Popups | PreviewPanelEvent::NewTab { .. } => {}
         });
+        cx.default_global::<Open>().0.push(opened);
         self.popups.push(Popup {
             number,
             panel,
@@ -230,7 +252,7 @@ impl PreviewPanel {
             .iter()
             .position(|popup| popup.number == number)?;
         let popup = self.popups.remove(at);
-        popup.panel.update(cx, |panel, cx| panel.put_out(cx));
+        popup.leave(cx);
         self.schedule_discard(cx);
         cx.emit(PreviewPanelEvent::Popups);
         Some(popup)
@@ -239,7 +261,7 @@ impl PreviewPanel {
     /// Closes all of them, as the tab does.
     pub(super) fn close_popups(&mut self, cx: &mut App) {
         for popup in self.popups.drain(..) {
-            popup.panel.update(cx, |panel, cx| panel.put_out(cx));
+            popup.leave(cx);
             popup.remove(cx);
         }
     }
@@ -321,6 +343,13 @@ impl PreviewPanel {
 }
 
 impl Popup {
+    /// Lets its page go, and its place to the next window.
+    fn leave(&self, cx: &mut App) {
+        let open = &mut cx.default_global::<Open>().0;
+        open.retain(|window| *window != self.window);
+        self.panel.update(cx, |panel, cx| panel.put_out(cx));
+    }
+
     fn remove(self, cx: &mut App) {
         #[cfg(target_os = "macos")]
         let _ = self.window.update(cx, |_, window, _| system::hide(window));
@@ -342,17 +371,44 @@ fn window_handle(window: &Window) -> Option<raw_window_handle::RawWindowHandle> 
     Some(handle.as_raw())
 }
 
-/// Where a window opens for which the page asked for `asked`, a page's own
-/// width and height: in the middle of tern's, all of it on the screen.
-fn place(asked: (Option<f32>, Option<f32>), window: &Window, cx: &App) -> Bounds<Pixels> {
-    let screen = window.display(cx).map(|display| display.visible_bounds());
-    place_on(asked, window.bounds(), screen)
+/// The place GPUI is given for a window to be where `window` is.
+fn standing(window: &Window) -> Point<Pixels> {
+    #[cfg(target_os = "linux")]
+    if let Some(at) = system::standing(window) {
+        return at;
+    }
+    window.bounds().origin - point(px(0.), px(UNDER))
 }
 
+/// Where a window opens for which the page asked for `asked`, a page's own
+/// width and height.
+fn place(asked: (Option<f32>, Option<f32>), window: &Window, cx: &mut App) -> Bounds<Pixels> {
+    let display = window.display(cx);
+    let id = display.as_ref().map(|display| display.id());
+    let open = cx.default_global::<Open>().0.clone();
+    let last = open.iter().rev().find_map(|open| {
+        let found = |_, window: &mut Window, cx: &mut App| {
+            // Another screen may count from a corner of its own.
+            let same = window.display(cx).map(|display| display.id()) == id;
+            same.then(|| standing(window))
+        };
+        open.update(cx, found).ok()?
+    });
+    let (over, screen) = (window.bounds(), display.map(|it| it.visible_bounds()));
+    #[cfg(target_os = "linux")]
+    let (over, screen) =
+        system::around(window).map_or((over, screen), |(over, screen)| (over, Some(screen)));
+    place_on(asked, over, screen, last)
+}
+
+/// Right and down of the `last` window that is open by as much as a title bar is
+/// tall, so that its bar and close button show. In the middle of tern's when
+/// there is none or no room for that. All of it is on the screen.
 fn place_on(
     (width, height): (Option<f32>, Option<f32>),
     over: Bounds<Pixels>,
     screen: Option<Bounds<Pixels>>,
+    last: Option<Point<Pixels>>,
 ) -> Bounds<Pixels> {
     let side = |asked: Option<f32>, usual: f32, least: f32| {
         // Some pages ask for no size by asking for one of nothing.
@@ -366,14 +422,18 @@ fn place_on(
     let Some(screen) = screen else {
         return Bounds::centered_at(over.center(), wanted);
     };
-    let fits = wanted.min(&screen.size);
-    let placed = Bounds::centered_at(over.center(), fits);
-    let within = |at: Pixels, from: Pixels, to: Pixels| at.min(to).max(from);
-    let origin = point(
-        within(placed.left(), screen.left(), screen.right() - fits.width),
-        within(placed.top(), screen.top(), screen.bottom() - fits.height),
-    );
-    Bounds::new(origin, fits)
+    let (above, below) = (px(ABOVE), px(BAR - ABOVE));
+    let fits = wanted.min(&size(screen.size.width, screen.size.height - above - below));
+    let first = screen.origin + point(px(0.), above);
+    let end = screen.bottom_right() - point(fits.width, fits.height + below);
+    let next = last.map(|at| at + point(px(BAR), px(BAR)));
+    let next = next.filter(|at| *at == at.max(&first).min(&end));
+    let next = next.unwrap_or_else(|| {
+        let whole = size(fits.width, fits.height + above + below);
+        let middle = Bounds::centered_at(over.center(), whole).origin;
+        (middle + point(px(0.), above)).min(&end).max(&first)
+    });
+    Bounds::new(next, fits)
 }
 
 #[cfg(test)]

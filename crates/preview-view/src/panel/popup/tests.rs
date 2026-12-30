@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 // Not all of `super`, whose `gpui_kit::*` has a `test` of its own.
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, point, px, size,
+    AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Pixels, Render,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use tern_preview::address::Target;
 use tern_preview::host::{HostEvent, HostEvents, Navigation};
@@ -18,7 +18,7 @@ use tern_protocol::preview_automation::Action;
 use tern_ui::look;
 use tokio::sync::mpsc::unbounded_channel;
 
-use super::{BLANK, EMPTY, LEAST, MOST, SIZE, place_on};
+use super::{ABOVE, BAR, BLANK, EMPTY, LEAST, MOST, SIZE, UNDER, place_on};
 use crate::host::{Host, Opened};
 use crate::panel::{PreviewPanel, PreviewPanelEvent, idle};
 
@@ -284,17 +284,20 @@ fn a_page_cannot_cover_the_screen_with_windows(cx: &mut TestAppContext) {
     assert!(open(&tab, "", cx).lives());
 }
 
+fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+    Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+}
+
 #[test]
 fn a_window_opens_over_tern_and_on_the_screen() {
-    let bounds =
-        |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
     let bar = look::PANEL_HEADER_HEIGHT;
     let screen = Some(bounds(0., 0., 1600., 1000.));
     let over = bounds(200., 100., 1200., 800.);
     let asked = (Some(480.), Some(600.));
+    let place = |asked, over| place_on(asked, over, screen, None);
     assert_eq!(
-        place_on(asked, over, screen),
-        bounds(560., 200. - bar / 2., 480., 600. + bar)
+        place(asked, over),
+        bounds(560., 200. - (bar + BAR) / 2. + ABOVE, 480., 600. + bar)
     );
     // Nothing asked for, or nothing a person could use.
     for (asked, (width, height)) in [
@@ -302,12 +305,56 @@ fn a_window_opens_over_tern_and_on_the_screen() {
         ((Some(0.), None), SIZE),
         ((Some(1.), Some(1.)), LEAST),
     ] {
-        let given = place_on(asked, over, screen).size;
+        let given = place(asked, over).size;
         assert_eq!(given, size(px(width), px(height + bar)));
     }
     // Larger than the screen, or tern is half off it.
-    let large = place_on((Some(9000.), Some(9000.)), over, screen);
-    assert_eq!(Some(large), screen);
-    let edge = place_on(asked, bounds(1500., 900., 1200., 800.), screen);
-    assert_eq!(edge.bottom_right(), point(px(1600.), px(1000.)));
+    let (top, bottom) = (ABOVE, 1000. - BAR + ABOVE);
+    let large = place((Some(9000.), Some(9000.)), over);
+    assert_eq!(large, bounds(0., top, 1600., bottom - top));
+    let edge = place(asked, bounds(1500., 900., 1200., 800.));
+    assert_eq!(edge.bottom_right(), point(px(1600.), px(bottom)));
+}
+
+#[test]
+fn windows_leave_each_other_in_sight_until_the_screen_ends() {
+    // Four sign-ins once lay on each other to the pixel, so closing one seemed
+    // to do nothing.
+    let screen = Some(bounds(0., 0., 1600., 1000.));
+    let over = bounds(200., 100., 1200., 800.);
+    let next = |last| place_on((None, None), over, screen, last);
+    let middle = next(None).origin;
+    let step = point(px(BAR), px(BAR));
+    // Past an edge it starts again.
+    let mut at = middle;
+    let mut windows = 1;
+    while next(Some(at)).origin != middle {
+        assert_eq!(next(Some(at)).origin, at + step);
+        at = at + step;
+        windows += 1;
+    }
+    let past = at + step + next(None).size.into();
+    assert!(windows > 2 && past.y > px(1000. - BAR + ABOVE));
+    // The person moved the last one half off the screen.
+    assert_eq!(next(Some(point(px(-300.), px(200.)))).origin, middle);
+}
+
+#[gpui_kit::test]
+fn a_window_that_closed_leaves_its_place_to_the_next(cx: &mut TestAppContext) {
+    let (tab, _, cx) = tab(cx);
+    let at = |tab: &Tab, cx: &mut VisualTestContext| {
+        let last = tab
+            .panel()
+            .read_with(cx, |panel, _| panel.popup_windows().last().unwrap());
+        last.update(cx, |_, window, _| window.bounds().origin)
+            .unwrap()
+    };
+    let _one = open(&tab, "", cx);
+    let first = at(&tab, cx);
+    for number in 2..5 {
+        let _next = open(&tab, "", cx);
+        assert_eq!(at(&tab, cx), first + point(px(BAR), px(BAR - UNDER)));
+        tab.panel()
+            .update(cx, |panel, cx| panel.close_popup(number, cx));
+    }
 }
