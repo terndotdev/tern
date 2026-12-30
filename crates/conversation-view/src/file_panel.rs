@@ -24,8 +24,11 @@ use tern_ui::copy_feedback::CopyButton;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::{self, Decoded, Key, Picture};
 
+mod minimap;
 #[cfg(test)]
 mod tests;
+
+use minimap::Minimap;
 
 gpui_kit::actions!(
     file_panel,
@@ -69,7 +72,8 @@ pub type Saver = Rc<dyn Fn(&SaveTarget, String, &mut App)>;
 /// The key context around a file the panel shows, which Cmd-F finds in.
 pub const CONTEXT: &str = "FilePanel";
 
-/// What the file panel's menu and header offer beyond its text.
+/// What the app shows with a file beyond its text, in its menu, its header and
+/// beside its code.
 #[derive(Clone, Default)]
 pub struct FileMenu {
     /// Whether the file is inside the thread's folder.
@@ -82,6 +86,8 @@ pub struct FileMenu {
     /// Whether the file is a page a browser tab here can open: an HTML file
     /// on this Mac, where tern has a web view.
     pub browser_tab: bool,
+    /// Whether a minimap shows beside the code, as the user set it.
+    pub minimap: bool,
 }
 
 /// The header's control that opens the file in an editor on the server's
@@ -171,6 +177,8 @@ pub struct FilePanel {
     /// reads it in the dark theme or not, so it is not prepared again for
     /// every frame.
     prepared: Option<(String, bool, SharedString)>,
+    /// The minimap beside the code, once it showed.
+    minimap: Option<Entity<Minimap>>,
     _changes: Option<Subscription>,
 }
 
@@ -201,6 +209,7 @@ impl FilePanel {
             refresh: None,
             refresh_failure: None,
             prepared: None,
+            minimap: None,
             _changes: None,
         }
     }
@@ -506,6 +515,54 @@ impl FilePanel {
         })
     }
 
+    /// The file's code in `editor`, with its minimap when the user has it on.
+    fn code(
+        &mut self,
+        editor: Entity<EditorState>,
+        file_menu: FileMenu,
+        window: &Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let minimap = file_menu.minimap.then(|| self.minimap(&editor, cx));
+        let (readonly, file_menu) = (self.save.is_none(), Rc::new(file_menu));
+        let shown = editor.clone();
+        let code = move || {
+            let (menu_editor, file_menu) = (shown.clone(), file_menu.clone());
+            Editor::new(&shown)
+                .readonly(readonly)
+                .bordered(false)
+                .h_full()
+                .context_menu(move |menu, _, cx| {
+                    let selected = !menu_editor.read(cx).selected_range().is_empty();
+                    file_menu_items(menu, selected, &file_menu, cx)
+                })
+        };
+        match minimap {
+            Some(minimap) => {
+                minimap::beside(minimap, window.current_view(), code).into_any_element()
+            }
+            None => {
+                self.minimap = None;
+                // It draws its own again, after one that a minimap drew.
+                editor.update(cx, |editor, _| editor.set_scrollbar_renderer(None));
+                code().into_any_element()
+            }
+        }
+    }
+
+    /// The minimap of `editor`, which can be another one since the last frame.
+    fn minimap(&mut self, editor: &Entity<EditorState>, cx: &mut App) -> Entity<Minimap> {
+        if let Some(minimap) = &self.minimap
+            && minimap.read(cx).is_of(editor)
+        {
+            return minimap.clone();
+        }
+        let language = language(&self.path);
+        let minimap = cx.new(|_| Minimap::new(editor.clone(), language));
+        self.minimap = Some(minimap.clone());
+        minimap
+    }
+
     /// The path the file was read at.
     pub fn path(&self) -> SharedString {
         self.path.clone()
@@ -772,16 +829,7 @@ impl FilePanel {
             let local = file_menu.on_this_mac && Path::new(self.path.as_ref()).is_absolute();
             markdown_view(&self.path, text, local, cx)
         } else {
-            let menu_editor = editor.clone();
-            Editor::new(&editor)
-                .readonly(self.save.is_none())
-                .bordered(false)
-                .h_full()
-                .context_menu(move |menu, _, cx| {
-                    let selected = !menu_editor.read(cx).selected_range().is_empty();
-                    file_menu_items(menu, selected, &file_menu, cx)
-                })
-                .into_any_element()
+            self.code(editor, file_menu, window, cx)
         };
         FileParts {
             actions: size

@@ -10,22 +10,27 @@ use tern_conversation::file_save::SaveTarget;
 // Not a glob: gpui's own `test` would stand in for the standard one.
 use super::{FileMenu, FilePanel, FileSource, Origin, Saver};
 
-const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
+pub(super) const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#;
 
-struct Shown {
-    file: FilePanel,
-    focus: FocusHandle,
+pub(super) struct Shown {
+    pub file: FilePanel,
+    pub focus: FocusHandle,
+    /// Whether the user has the minimap on.
+    pub minimap: bool,
 }
 
 impl Render for Shown {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.file
-            .render(FileMenu::default(), &self.focus, window, cx)
+        let menu = FileMenu {
+            minimap: self.minimap,
+            ..FileMenu::default()
+        };
+        self.file.render(menu, &self.focus, window, cx)
     }
 }
 
 /// A window that shows the file `name`, which the user may edit.
-fn window<'a>(
+pub(super) fn window<'a>(
     name: &str,
     contents: &str,
     cx: &'a mut TestAppContext,
@@ -41,6 +46,7 @@ fn window<'a>(
     let (shown, cx) = cx.add_window_view(|_, cx| Shown {
         file,
         focus: cx.focus_handle(),
+        minimap: true,
     });
     cx.simulate_resize(size(px(600.), px(400.)));
     draw(cx);
@@ -51,17 +57,17 @@ fn target(name: &str) -> SaveTarget {
     SaveTarget::of_read("ws://a", "/project", name, false, false).unwrap()
 }
 
-fn draw(cx: &mut VisualTestContext) {
+pub(super) fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn editor(shown: &Entity<Shown>, cx: &mut VisualTestContext) -> Entity<EditorState> {
+pub(super) fn editor(shown: &Entity<Shown>, cx: &mut VisualTestContext) -> Entity<EditorState> {
     shown.read_with(cx, |shown, _| shown.file.editor.clone().unwrap())
 }
 
 /// Shows `text` as a refresh does, with the file still the user's to edit.
-fn show(shown: &Entity<Shown>, text: &str, truncated: bool, cx: &mut VisualTestContext) {
+pub(super) fn show(shown: &Entity<Shown>, text: &str, truncated: bool, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
         shown.update(cx, |shown, cx| {
             let name = shown.file.path().to_string();
@@ -77,7 +83,7 @@ fn show(shown: &Entity<Shown>, text: &str, truncated: bool, cx: &mut VisualTestC
 }
 
 /// The lines `first` to `last`, one number each.
-fn lines(first: u32, last: u32) -> String {
+pub(super) fn lines(first: u32, last: u32) -> String {
     (first..=last)
         .map(|line| format!("line {line}\n"))
         .collect()

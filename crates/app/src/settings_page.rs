@@ -325,6 +325,7 @@ impl Section {
                     items.extend([Item::OpenLinks, Item::BrowserData]);
                 }
                 items.push(Item::Conversation(ConversationItem::AutoSave));
+                items.push(Item::Conversation(ConversationItem::Minimap));
                 items
             }
             Section::Notifications => NotificationsItem::ALL.map(Item::Notifications).to_vec(),
@@ -1258,6 +1259,7 @@ fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
         open_files_with: prefs.open_files_with,
         open_html_files_with: prefs.open_html_files_with,
         auto_save: prefs.auto_save,
+        minimap: prefs.minimap,
         save_chat_width: prefs::set_chat_width,
         save_message_rail: prefs::set_show_message_rail,
         save_chat_diagrams: prefs::set_chat_diagrams,
@@ -1273,6 +1275,7 @@ fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
             prefs::set_auto_save(on, cx);
             workspace::auto_save_changed(cx);
         },
+        save_minimap: prefs::set_minimap,
     }
 }
 
@@ -1824,6 +1827,33 @@ mod tests {
                                         ConversationItem::OpenHtmlFiles,
                                     ))
                             }),
+                        "{query}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn minimap_search_finds_files_in_both_languages(cx: &mut TestAppContext) {
+        for (locale, queries) in [
+            (tern_l10n::Locale::English, ["minimap", "overview"]),
+            (tern_l10n::Locale::Korean, ["미니맵", "미니 맵"]),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    Section::ALL,
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                let minimap = Item::Conversation(ConversationItem::Minimap);
+                for query in queries {
+                    assert!(
+                        search::find(query, &sections)
+                            .iter()
+                            .any(|(section, items)| *section == Section::Files
+                                && items.contains(&minimap)),
                         "{query}"
                     );
                 }

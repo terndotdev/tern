@@ -145,6 +145,9 @@ pub struct Prefs {
     /// pauses, or only when the user saves it. Upstream has no such
     /// setting (`docs/ui.md`).
     pub auto_save: bool,
+    /// Whether a minimap shows beside the code of a file in the panel. Upstream
+    /// has none (`docs/ui.md`).
+    pub minimap: bool,
     /// The editor the user last chose to open files in, which a click opens
     /// while the server has it (upstream's `t3code:last-editor`).
     pub last_editor: Option<String>,
@@ -197,6 +200,7 @@ impl Default for Prefs {
             files: Kept::default(),
             render_markdown: false,
             auto_save: true,
+            minimap: true,
             last_editor: None,
         }
     }
@@ -477,6 +481,10 @@ fn parse(text: &str) -> Prefs {
             .get("autoSave")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true),
+        minimap: value
+            .get("minimap")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true),
         last_editor: key("lastEditor")
             .filter(|id| !id.is_empty())
             .map(str::to_owned),
@@ -564,6 +572,7 @@ fn written(prefs: &Prefs) -> String {
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
         ("renderMarkdown", json!(prefs.render_markdown)),
         ("autoSave", json!(prefs.auto_save)),
+        ("minimap", json!(prefs.minimap)),
         ("lastEditor", json!(prefs.last_editor)),
         ("followUpBehavior", json!(prefs.follow_up.key())),
         ("dockerCliPath", json!(prefs.docker_cli)),
@@ -736,6 +745,18 @@ pub fn auto_save(cx: &App) -> bool {
 /// keeps it for the next launch.
 pub fn set_auto_save(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.auto_save = on);
+}
+
+/// Whether a minimap shows beside a file's code, read without copying the rest
+/// of the settings, as each frame with a file asks.
+pub fn minimap(cx: &App) -> bool {
+    cx.try_global::<Prefs>().is_none_or(|prefs| prefs.minimap)
+}
+
+/// Shows a minimap beside the code of the files in the panel, or leaves it out,
+/// and keeps it for the next launch.
+pub fn set_minimap(on: bool, cx: &mut App) {
+    update(cx, |prefs| prefs.minimap = on);
 }
 
 /// Lists skills in the composer's `/` menu, or leaves them to `$`, and
@@ -1212,6 +1233,15 @@ mod tests {
         assert_eq!(parse(&saved), prefs);
         assert!(!parse(r#"{"chatMermaidDiagrams": false}"#).chat_diagrams);
         assert!(parse(r#"{"chatMermaidDiagrams": "no"}"#).chat_diagrams);
+    }
+
+    #[test]
+    fn the_minimap_is_on_for_old_prefs_and_saves_an_explicit_off() {
+        let mut prefs = parse(r#"{"autoSave":false}"#);
+        assert!(prefs.minimap);
+        prefs.minimap = false;
+        assert_eq!(parse(&written(&prefs)), prefs);
+        assert!(parse(r#"{"minimap":"off"}"#).minimap);
     }
 
     #[test]

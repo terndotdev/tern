@@ -329,6 +329,9 @@ pub struct Text {
     pub setting_auto_save: &'static str,
     pub setting_auto_save_help: &'static str,
     pub setting_auto_save_keywords: &'static str,
+    pub minimap: &'static str,
+    pub setting_minimap_help: &'static str,
+    pub setting_minimap_keywords: &'static str,
 }
 
 impl Text {
@@ -613,6 +616,9 @@ pub static EN: Text = Text {
     setting_auto_save: "Auto save",
     setting_auto_save_help: "Saves a file you edit in the panel once you stop typing. When off, ‘Save Changes’ saves it, and closing it asks first.",
     setting_auto_save_keywords: "autosave save file edit editor unsaved changes",
+    minimap: "Minimap",
+    setting_minimap_help: "Shows the whole file small beside its code. Click it or drag its frame to scroll.",
+    setting_minimap_keywords: "mini map overview file code editor scroll panel",
 };
 
 pub static KO: Text = Text {
@@ -883,6 +889,9 @@ pub static KO: Text = Text {
     setting_auto_save: "자동 저장",
     setting_auto_save_help: "패널에서 편집한 파일을 입력이 멈추면 저장해요. 끄면 ‘변경 사항 저장’으로 직접 저장하고 저장하지 않은 파일은 닫기 전에 물어봐요.",
     setting_auto_save_keywords: "자동저장 저장 파일 편집 편집기 변경 사항 autosave save",
+    minimap: "미니맵",
+    setting_minimap_help: "코드 옆에 파일 전체를 작게 표시해요. 클릭하거나 테두리를 끌면 코드가 스크롤돼요.",
+    setting_minimap_keywords: "미니 맵 축소 전체 보기 파일 코드 편집기 스크롤 패널 minimap",
 };
 
 /// Minutes as "3m", or "1h 5m" from an hour on.
