@@ -25,6 +25,7 @@ pub mod links;
 pub mod navigation;
 pub mod opening;
 pub mod page;
+pub mod profiles;
 pub mod reopen;
 pub mod servers;
 pub mod session;
