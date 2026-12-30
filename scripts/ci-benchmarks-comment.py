@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import benchmark  # noqa: E402
 import benchmark_report  # noqa: E402
+import github_api  # noqa: E402
 import missing_runner  # noqa: E402
 
 LABEL = "benchmark"
@@ -45,16 +46,7 @@ SYSTEMS = ("macOS", "Linux", "Windows")
 # The jobs of ci-benchmarks.yml, with what the artifacts of each are called.
 PARTS = {"compare": "benchmark-changes-", "desktop": "benchmark-changes-desktop-"}
 
-# The tables of a report that hold counts, which are the ones that warn, and the others,
-# with the unit of each.
-COUNTS = {
-    "Allocations": "allocations",
-    "Allocated bytes": "bytes",
-    "Statements": "statements",
-    "Steps": "steps",
-    "Answer bytes": "bytes",
-}
-OTHERS = {"Time": "ns", "Memory": "bytes", "Share": "share"}
+COUNTS, OTHERS = benchmark_report.COUNTS, benchmark_report.OTHERS
 ROSE = "**rose**"
 UNSETTLED = ("within noise", "needs a second run", "not assessed")
 
@@ -93,22 +85,8 @@ class Unusable(Exception):
 class GitHub:
     def __init__(self, repository, token):
         self.repository, self.token = repository, token
-        self.get = missing_runner.reader(repository, token)
-
-    def send(self, method, path, body):
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{self.repository}/{path}",
-            data=json.dumps(body).encode(),
-            method=method,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {self.token}",
-                "Content-Type": "application/json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=30) as response:
-            response.read()
+        self.get = github_api.reader(repository, token)
+        self.send = github_api.sender(repository, token)
 
     def download(self, artifact):
         """The packed bytes of an artifact, as the API lists it."""
@@ -260,20 +238,16 @@ class Leg:
 
 def why_none(github, run, jobs, part, system):
     """Why the part has no result on the system, as far as GitHub says."""
-    ran = {}
-    for job in jobs:
-        called = re.search(rf"(?:^| / ){part} \({system}\) / try (\d)$", job["name"])
-        if called and job["conclusion"] != "skipped":
-            ran[int(called[1])] = job
-    if ran:
+    tried = missing_runner.last_try(jobs, part, system)
+    if tried:
         try:
-            if missing_runner.gave_up(github.get, github.repository, ran[max(ran)]):
+            if missing_runner.gave_up(github.get, github.repository, tried):
                 return "GitHub had no runner for it"
         except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
             print(f"Could not read why {part} on {system} ended: {error!r}")
     if run["conclusion"] == "cancelled":
         return "the run was cancelled before it ended"
-    return "nothing could be compared" if ran else "it did not start"
+    return "nothing could be compared" if tried else "it did not start"
 
 
 def legs(github, run):

@@ -2,31 +2,13 @@
 
 A job out of time and one a person cancelled end as `cancelled` too, so
 scripts/ci-macos-retry.py and scripts/ci-benchmarks-retry.py read what GitHub
-keeps of the job, and the reason it wrote on it, before they start one again.
+keeps of the job, and the reason it wrote on it, before they start one again. The
+scripts that say what the benchmarks showed read why one has no result the same way.
 """
 
-import json
-import urllib.request
+import re
 
 NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
-
-
-def reader(repository, token):
-    """What gets an endpoint of the repository from GitHub's API."""
-
-    def get(path):
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{repository}/{path}",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=10) as response:
-            return json.load(response)
-
-    return get
 
 
 def gave_up(get, repository, job):
@@ -57,3 +39,14 @@ def gave_up(get, repository, job):
         and problems[0]["path"] == ".github"
         and problems[0]["message"] == NOT_ACQUIRED
     )
+
+
+def last_try(jobs, part, system):
+    """The last try of a part of CI: Benchmarks on a system that was not skipped, out of a run's
+    jobs as the API lists them, or None. `part` is the job of ci-benchmarks.yml it belongs to."""
+    ran = {}
+    for job in jobs:
+        called = re.search(rf"(?:^| / ){part} \({system}\) / try (\d)$", job["name"])
+        if called and job["conclusion"] != "skipped":
+            ran[int(called[1])] = job
+    return ran[max(ran)] if ran else None
