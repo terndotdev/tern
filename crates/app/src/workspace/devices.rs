@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::notification::{Notification, NotificationDelivery};
 use tern_core::panel::owners::Owner;
 use tern_devices::device_tabs::{self, LIST, Opening};
 use tern_devices::mini_player::Source;
@@ -45,6 +46,7 @@ impl Workspace {
                 let Some(server) = self.servers.get_mut(from) else {
                     return;
                 };
+                tern_devices_view::device_panel::forget_turned_off(&state.devices, cx);
                 server.device_state = state;
                 server.device_state_loaded = true;
                 self.device_sessions_changed(from, cx);
@@ -64,6 +66,7 @@ impl Workspace {
                     panel.update(cx, |panel, cx| panel.set_status(status, cx));
                 }
             }
+            DeviceEvent::PasteFailed(_) => self.say_paste_failed(cx),
             #[cfg(target_os = "macos")]
             DeviceEvent::Frame(device, frame) => {
                 // Only the panel draws again, not the rest of the window.
@@ -72,6 +75,21 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Says in a toast over this window that a simulator did not take what was
+    /// pasted, wherever its screen shows.
+    fn say_paste_failed(&self, cx: &mut Context<Self>) {
+        struct PasteFailed;
+
+        let note = Notification::error(tern_devices_view::text::t(cx).rail.paste_failed)
+            .id::<PasteFailed>()
+            .delivery(NotificationDelivery::InApp);
+        // The window goes with the workspace.
+        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+        let _ = self.window.update(cx, |_, window, cx| {
+            window.push_notification(note, cx);
+        });
     }
 
     /// The active server's devices, once it sent them.

@@ -27,6 +27,7 @@ use tern_notifications::mode::NotificationMode;
 use tern_panel_view::placement::PanelLayouts;
 use tern_panel_view::placement::sizes::{PanelSizes, SizedBy};
 use tern_preview::links::OpenLinksWith;
+use tern_protocol::device::DeviceKeyboard;
 use tern_protocol::shell::ModelSelection;
 use tern_protocol::thread::McpStartupFailure;
 use tern_providers::accounts::order::DisplayOrders;
@@ -99,6 +100,8 @@ pub struct Prefs {
     pub sidebar_width: u16,
     /// Whether the device panel draws the device's frame around its screen.
     pub device_frame: bool,
+    /// The keyboard an iOS simulator starts with, as the panel first shows it.
+    pub simulator_keyboard: DeviceKeyboard,
     /// Whether a device floats over the conversation on its own: when the
     /// thread opens one, and when its tab closes while it is live.
     pub auto_float: bool,
@@ -180,6 +183,7 @@ impl Default for Prefs {
             collapsed_groups: BTreeSet::new(),
             sidebar_width: width::DEFAULT as u16,
             device_frame: true,
+            simulator_keyboard: DeviceKeyboard::Hardware,
             auto_float: true,
             skills_in_slash_menu: true,
             follow_up: FollowUp::default(),
@@ -419,6 +423,8 @@ fn parse(text: &str) -> Prefs {
             .get("deviceFrame")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(true),
+        simulator_keyboard: serde_json::from_value(value["simulatorKeyboard"].clone())
+            .unwrap_or(DeviceKeyboard::Hardware),
         auto_float: value
             .get("autoShowFloatingPreview")
             .and_then(serde_json::Value::as_bool)
@@ -542,6 +548,7 @@ fn written(prefs: &Prefs) -> String {
         ),
         ("usageProviderOrder", json!(prefs.usage_providers.order())),
         ("deviceFrame", json!(prefs.device_frame)),
+        ("simulatorKeyboard", json!(prefs.simulator_keyboard)),
         ("autoShowFloatingPreview", json!(prefs.auto_float)),
         ("showSkillsInSlashMenu", json!(prefs.skills_in_slash_menu)),
         ("renderMarkdown", json!(prefs.render_markdown)),
@@ -694,6 +701,10 @@ pub fn set_claude_return_to_higher(on: bool, cx: &mut App) {
 /// the next launch.
 pub fn set_device_frame(on: bool, cx: &mut App) {
     update(cx, |prefs| prefs.device_frame = on);
+}
+
+fn set_simulator_keyboard(keyboard: DeviceKeyboard, cx: &mut App) {
+    update(cx, |prefs| prefs.simulator_keyboard = keyboard);
 }
 
 /// Lets a device float over the conversation on its own, or not, and keeps
@@ -1015,8 +1026,10 @@ fn update(cx: &mut App, change: impl FnOnce(&mut Prefs)) {
 pub fn install(prefs: Prefs, cx: &mut App) {
     cx.set_global(tern_devices_view::prefs::Prefs {
         device_frame: prefs.device_frame,
+        simulator_keyboard: prefs.simulator_keyboard,
         xcode_path: prefs.xcode_path.clone(),
         save_device_frame: set_device_frame,
+        save_simulator_keyboard: set_simulator_keyboard,
         save_xcode_path: set_xcode_path,
     });
     cx.set_global(tern_providers_view::prefs::AccountOrderPrefs {
@@ -1214,7 +1227,7 @@ mod tests {
         let prefs = parse(
             r#"{"openFilesWith": "vim", "openHtmlFilesWith": "finder", "openLinksWith": "safari", "appearance": "sepia", "language": "fr",
                 "notifications": "yes", "chatWidth": "huge", "textSize": 40,
-                "terminalDrawerWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1,
+                "terminalDrawerWidth": 20, "threadPanelPinned": "no", "deviceFrame": 1, "simulatorKeyboard": "both",
                 "xcodePath": ""}"#,
         );
         assert_eq!(prefs, Prefs::default());
@@ -1330,6 +1343,7 @@ mod tests {
             collapsed_groups: ["folder:/work/tern".to_owned()].into(),
             sidebar_width: 320,
             device_frame: false,
+            simulator_keyboard: DeviceKeyboard::Software,
             auto_float: false,
             skills_in_slash_menu: false,
             follow_up: FollowUp::Queue,

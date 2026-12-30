@@ -29,6 +29,9 @@ pub struct RailInput {
     pub settings: Option<DeviceSettings>,
     /// Whether a change of the device's settings is on its way.
     pub pending: bool,
+    /// Whether the simulator keeps to the keyboard its settings name, which
+    /// tern sees to as it opens one.
+    pub keyboard_settled: bool,
     /// Whether a still capture can be requested through the hub.
     pub screenshot_available: bool,
     pub screenshot_pending: bool,
@@ -68,6 +71,11 @@ pub struct Rail {
     /// The look a press of `appearance` switches the device to.
     pub next_appearance: DeviceAppearance,
     pub text_size: Option<Control>,
+    /// Chooses between a simulator's hardware and software keyboard.
+    pub keyboard: Option<Control>,
+    /// Whether `keyboard` is off because the host did not say which one is in
+    /// use, such as an older hub or server.
+    pub keyboard_unread: bool,
     /// Opens the device's tools.
     pub tools: Option<Control>,
     pub screenshot: Option<Control>,
@@ -110,6 +118,7 @@ impl RailInput {
             (!simlock).then_some((Rotate::Turn, input))
         };
         let appearance = settings.and_then(|settings| settings.appearance);
+        let keyboard = settings.and_then(|settings| settings.keyboard);
         Rail {
             home: input,
             app_switcher: ios.then_some(input),
@@ -127,6 +136,10 @@ impl RailInput {
                 enabled: !self.settings_locked()
                     && settings.is_some_and(|settings| settings.text_size.is_some()),
             }),
+            keyboard: (ios && host_commands).then_some(Control {
+                enabled: !self.settings_locked() && self.keyboard_settled && keyboard.is_some(),
+            }),
+            keyboard_unread: ios && host_commands && settings.is_some() && keyboard.is_none(),
             tools: host_commands.then_some(Control { enabled: true }),
             screenshot: (!simlock).then_some(Control {
                 enabled: self.screenshot_available && !self.screenshot_pending,
@@ -214,7 +227,7 @@ pub fn screenshot_file_name(name: &str, millis: u128) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tern_protocol::device::DeviceTextSize;
+    use tern_protocol::device::{DeviceKeyboard, DeviceTextSize};
 
     fn ios_local() -> RailInput {
         RailInput {
@@ -223,9 +236,11 @@ mod tests {
             input_connected: true,
             streaming: true,
             screenshot_available: true,
+            keyboard_settled: true,
             settings: Some(DeviceSettings {
                 appearance: Some(DeviceAppearance::Light),
                 text_size: Some(DeviceTextSize::Default),
+                keyboard: Some(DeviceKeyboard::Hardware),
                 ..DeviceSettings::default()
             }),
             ..RailInput::default()
@@ -243,6 +258,8 @@ mod tests {
         assert_eq!(rail.appearance, Some(Control { enabled: true }));
         assert_eq!(rail.next_appearance, DeviceAppearance::Dark);
         assert_eq!(rail.text_size, Some(Control { enabled: true }));
+        assert_eq!(rail.keyboard, Some(Control { enabled: true }));
+        assert!(!rail.keyboard_unread);
         assert_eq!(rail.tools, Some(Control { enabled: true }));
         assert_eq!(rail.screenshot, Some(Control { enabled: true }));
         assert_eq!(rail.restore, None);
@@ -290,6 +307,7 @@ mod tests {
             .rail();
             assert_eq!(rail.appearance, None);
             assert_eq!(rail.text_size, None);
+            assert_eq!(rail.keyboard, None);
             assert_eq!(rail.tools, None);
         }
         let simlock = RailInput {
@@ -302,6 +320,38 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_that_was_not_read_is_off() {
+        let unread = |input: RailInput| {
+            let rail = input.rail();
+            assert_eq!(rail.keyboard, Some(Control { enabled: false }));
+            rail.keyboard_unread
+        };
+        let older = RailInput {
+            settings: Some(DeviceSettings::default()),
+            ..ios_local()
+        };
+        assert!(unread(older));
+        // It only waits: for the first read, for a change on its way, and for
+        // the simulator to keep to what it says.
+        for waiting in [
+            RailInput {
+                settings: None,
+                ..ios_local()
+            },
+            RailInput {
+                pending: true,
+                ..ios_local()
+            },
+            RailInput {
+                keyboard_settled: false,
+                ..ios_local()
+            },
+        ] {
+            assert!(!unread(waiting));
+        }
+    }
+
+    #[test]
     fn an_emulator_has_android_buttons_and_turns_on_its_host() {
         let android = RailInput {
             platform: Some(DevicePlatform::Android),
@@ -309,6 +359,8 @@ mod tests {
         };
         let rail = android.rail();
         assert_eq!(rail.app_switcher, None);
+        assert_eq!(rail.keyboard, None);
+        assert!(!rail.keyboard_unread);
         assert_eq!(rail.back, Some(Control { enabled: true }));
         assert_eq!(rail.recents, Some(Control { enabled: true }));
         assert_eq!(rail.rotate, Some((Rotate::Menu, Control { enabled: true })));

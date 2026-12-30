@@ -268,7 +268,12 @@ async fn helper(
                             }
                             events.send(DeviceEvent::Screen(device.clone(), screen));
                         }
-                        HelperMessage::InputAdmitted | HelperMessage::Other => {}
+                        HelperMessage::Pasted(false) => {
+                            events.send(DeviceEvent::PasteFailed(device.clone()));
+                        }
+                        HelperMessage::Pasted(true)
+                        | HelperMessage::InputAdmitted
+                        | HelperMessage::Other => {}
                     },
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,

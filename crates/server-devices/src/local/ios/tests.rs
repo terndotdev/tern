@@ -21,6 +21,11 @@ esac
 
 const NODE: &str = r#"#!/bin/sh
 printf 'node %s\n' "$*" >> "$FAKE_LOG"
+case "$*" in
+  *" ui hardware-keyboard -d OLD-HUB") echo 'unknown option: hardware-keyboard' >&2; exit 1;;
+  *" ui hardware-keyboard -d TYPED") echo off;;
+  *" ui hardware-keyboard -d "*) echo on;;
+esac
 "#;
 
 struct Fixture {
@@ -147,6 +152,7 @@ fn helpers_are_found_beside_the_installed_hub() {
 async fn detail_reads_simctl_and_the_accessibility_helper() {
     let fixture = Fixture::new().unwrap();
     fixture.tool("xcrun", XCRUN).unwrap();
+    fixture.tool("node", NODE).unwrap();
     let helpers = helpers();
     let detail = Simulator::new(&fixture.processes, "node", &helpers, "SIM-1")
         .read_detail()
@@ -156,6 +162,7 @@ async fn detail_reads_simctl_and_the_accessibility_helper() {
         json!({
             "appearance": "dark",
             "textSize": "large",
+            "keyboard": "hardware",
             "increaseContrast": true,
             "reduceMotion": true,
             "voiceOver": false,
@@ -173,6 +180,26 @@ async fn detail_reads_simctl_and_the_accessibility_helper() {
 }
 
 #[tokio::test]
+async fn the_keyboard_is_the_hardware_one_unless_the_hub_says_otherwise() {
+    let fixture = Fixture::new().unwrap();
+    fixture.tool("xcrun", XCRUN).unwrap();
+    fixture.tool("node", NODE).unwrap();
+    let helpers = helpers();
+    let keyboard = |udid: &'static str| {
+        let simulator = Simulator::new(&fixture.processes, "node", &helpers, udid);
+        async move { simulator.read_detail().await.settings["keyboard"].clone() }
+    };
+    assert_eq!(keyboard("SIM-1").await, "hardware");
+    assert_eq!(keyboard("TYPED").await, "software");
+    // A hub that cannot switch it leaves the setting out, and the rest stays.
+    assert_eq!(keyboard("OLD-HUB").await, Value::Null);
+    let rest = Simulator::new(&fixture.processes, "node", &helpers, "OLD-HUB")
+        .read_detail()
+        .await;
+    assert_eq!(rest.settings["appearance"], "dark");
+}
+
+#[tokio::test]
 async fn actions_run_the_simctl_commands_upstream_runs() {
     let fixture = Fixture::new().unwrap();
     fixture.tool("xcrun", XCRUN).unwrap();
@@ -183,6 +210,8 @@ async fn actions_run_the_simctl_commands_upstream_runs() {
     for input in [
         json!({ "type": "setAppearance", "value": "dark" }),
         json!({ "type": "setTextSize", "value": "extra-large" }),
+        json!({ "type": "setKeyboard", "value": "hardware" }),
+        json!({ "type": "setKeyboard", "value": "software" }),
         json!({ "type": "setToggle", "setting": "increaseContrast", "value": true }),
         json!({ "type": "setToggle", "setting": "voiceOver", "value": false }),
         json!({ "type": "setLiquidGlass", "value": "clear" }),
@@ -204,6 +233,8 @@ async fn actions_run_the_simctl_commands_upstream_runs() {
         [
             "simctl ui SIM-1 appearance dark".to_owned(),
             "simctl ui SIM-1 content_size accessibility-large".into(),
+            "node /hub/serve-sim.js ui hardware-keyboard on -d SIM-1".into(),
+            "node /hub/serve-sim.js ui hardware-keyboard off -d SIM-1".into(),
             "simctl ui SIM-1 increase_contrast enabled".into(),
             "simctl spawn SIM-1 /hub/simax/serve-sim-ax-settings set voiceover off".into(),
             "simctl spawn SIM-1 /hub/simax/serve-sim-ax-settings set liquid-glass clear".into(),
@@ -253,6 +284,9 @@ async fn actions_explain_what_they_cannot_do() {
     assert_eq!(missing["reason"], "helper_missing");
     let missing = error(json!({ "type": "setPermission", "appId": "a", "permission": "notifications", "decision": "grant" })).await;
     assert_eq!(missing["operation"], "permission");
+    assert_eq!(missing["reason"], "helper_missing");
+    let missing = error(json!({ "type": "setKeyboard", "value": "software" })).await;
+    assert_eq!(missing["operation"], "keyboard");
     assert_eq!(missing["reason"], "helper_missing");
 
     let failed = Simulator::new(&fixture.processes, "node", &none, "fail")

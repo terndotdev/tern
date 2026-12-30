@@ -275,6 +275,17 @@ pub enum DeviceTextSize {
     ExtraLarge,
 }
 
+/// The keyboard an iOS simulator takes text from. This is tern's own:
+/// upstream has no such setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKeyboard {
+    /// The computer's own. iOS keeps its keyboard off the screen.
+    Hardware,
+    /// The one iOS shows on the screen while a field has the focus.
+    Software,
+}
+
 /// Which way a device is asked to face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -312,6 +323,9 @@ pub struct DeviceSettings {
     pub appearance: Option<DeviceAppearance>,
     #[serde(default)]
     pub text_size: Option<DeviceTextSize>,
+    /// An emulator, a hub that cannot switch it and an older server have none.
+    #[serde(default)]
+    pub keyboard: Option<DeviceKeyboard>,
     #[serde(default)]
     pub reduce_motion: Option<bool>,
     #[serde(default)]
@@ -417,6 +431,9 @@ pub enum DeviceAction {
     },
     SetTextSize {
         value: DeviceTextSize,
+    },
+    SetKeyboard {
+        value: DeviceKeyboard,
     },
     SetToggle {
         setting: DeviceToggle,

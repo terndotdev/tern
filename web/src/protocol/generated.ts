@@ -533,7 +533,7 @@ export type device$BootingDevice = {
   "name": string;
   "threadId": ids$ThreadId;
 };
-export type device$DeviceAction = ({ "type": "setAppearance"; } & ({ "value": device$DeviceAppearance; })) | ({ "type": "setTextSize"; } & ({ "value": device$DeviceTextSize; })) | ({ "type": "setToggle"; } & ({ "setting": device$DeviceToggle; "value": boolean; })) | ({ "type": "setLiquidGlass"; } & ({ "value": device$LiquidGlass; })) | ({ "type": "setColorFilter"; } & ({ "value": device$DeviceColorFilter; })) | ({ "type": "setOrientation"; } & ({ "value": device$DeviceOrientation; })) | ({ "type": "setLocation"; } & ({ "latitude": number; "longitude": number; })) | { "type": "clearLocation"; } | ({ "type": "setPermission"; } & ({
+export type device$DeviceAction = ({ "type": "setAppearance"; } & ({ "value": device$DeviceAppearance; })) | ({ "type": "setTextSize"; } & ({ "value": device$DeviceTextSize; })) | ({ "type": "setKeyboard"; } & ({ "value": device$DeviceKeyboard; })) | ({ "type": "setToggle"; } & ({ "setting": device$DeviceToggle; "value": boolean; })) | ({ "type": "setLiquidGlass"; } & ({ "value": device$LiquidGlass; })) | ({ "type": "setColorFilter"; } & ({ "value": device$DeviceColorFilter; })) | ({ "type": "setOrientation"; } & ({ "value": device$DeviceOrientation; })) | ({ "type": "setLocation"; } & ({ "latitude": number; "longitude": number; })) | { "type": "clearLocation"; } | ({ "type": "setPermission"; } & ({
   "appId": string;
   "permission": device$DevicePermission;
   "decision": device$PermissionDecision;
@@ -586,6 +586,7 @@ export type device$DeviceHostSummary = {
   "hubInstalled"?: boolean;
   "agentDeviceInstalled"?: boolean;
 };
+export type device$DeviceKeyboard = "hardware" | "software";
 export type device$DeviceListInput = { "retryHostId"?: string; };
 export type device$DeviceOpenInput = {
   "threadId": ids$ThreadId;
@@ -619,6 +620,7 @@ export type device$DeviceSession = {
 export type device$DeviceSettings = {
   "appearance"?: device$DeviceAppearance | null;
   "textSize"?: device$DeviceTextSize | null;
+  "keyboard"?: device$DeviceKeyboard | null;
   "reduceMotion"?: boolean | null;
   "increaseContrast"?: boolean | null;
   "reduceTransparency"?: boolean | null;

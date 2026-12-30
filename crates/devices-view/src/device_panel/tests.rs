@@ -4,7 +4,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
     Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
 };
-use tern_protocol::device::DevicePlatform;
+use tern_protocol::device::{DeviceKeyboard, DevicePlatform};
 
 use super::{DevicePanel, PanelDevice};
 use crate::prefs::Prefs;
@@ -27,8 +27,10 @@ fn tab(width: f32, cx: &mut TestAppContext) -> (Entity<Tab>, &mut VisualTestCont
         gpui_kit::component::init(cx);
         cx.set_global(Prefs {
             device_frame: true,
+            simulator_keyboard: DeviceKeyboard::Hardware,
             xcode_path: None,
             save_device_frame: |_, _| {},
+            save_simulator_keyboard: |_, _| {},
             save_xcode_path: |_, _| {},
         });
     });

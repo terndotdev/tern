@@ -8,6 +8,7 @@
 //! actions and the choice of view. The tools open beside the device.
 
 mod android;
+mod simulator;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 mod tools;
@@ -43,6 +44,8 @@ use crate::place::{Float, OpenWindow, Place};
 use crate::prefs::{self, Prefs};
 use tern_ui::banner::{self, Banner, Tone};
 use tern_ui::look::Lucide;
+
+pub use simulator::{forget_turned_off, init};
 
 /// The width the picture takes before the panel has been measured.
 const PICTURE_WIDTH: f32 = 320.;
@@ -105,6 +108,12 @@ pub struct DevicePanel {
     detail: Option<DeviceDetail>,
     /// Whether a change of the device's settings is on its way.
     pending: bool,
+    /// Counts what makes a read of the settings that began before it old: a
+    /// change, the answer to one, and a restart.
+    revision: usize,
+    /// The revision of the read on its way.
+    reading: Option<usize>,
+    settled: simulator::Settled,
     /// Why the device's settings could not be read or changed.
     settings_error: Option<SharedString>,
     screenshot_pending: bool,
@@ -123,6 +132,8 @@ pub struct DevicePanel {
     /// The stream of a simulator, while it is drawn.
     simulator: Option<device_server::Following>,
     android: android::Android,
+    /// Held by the screen of a simulator that types what the computer types.
+    simulator_focus: FocusHandle,
     #[cfg(not(target_os = "macos"))]
     frame: Option<std::sync::Arc<RenderImage>>,
     #[cfg(target_os = "macos")]
@@ -209,6 +220,9 @@ impl DevicePanel {
             backend,
             detail: None,
             pending: false,
+            revision: 0,
+            reading: None,
+            settled: simulator::Settled::default(),
             settings_error: None,
             screenshot_pending: false,
             note: None,
@@ -220,6 +234,7 @@ impl DevicePanel {
             waiting: false,
             simulator: None,
             android: android::Android::new(cx),
+            simulator_focus: cx.focus_handle(),
             frame: None,
             #[cfg(target_os = "macos")]
             art: Arc::default(),
@@ -253,6 +268,11 @@ impl DevicePanel {
         if self.drawn != drawn {
             self.drawn = drawn;
             self.follow(cx);
+            // An agent or another thread can have switched the keyboard
+            // meanwhile.
+            if drawn && self.platform == DevicePlatform::Ios {
+                self.read_settings(cx);
+            }
         }
     }
 
@@ -262,6 +282,13 @@ impl DevicePanel {
         if self.waiting != waiting {
             self.waiting = waiting;
             self.follow(cx);
+            // A simulator that restarted forgot its keyboard.
+            if !waiting && self.platform == DevicePlatform::Ios {
+                self.settled = simulator::Settled::default();
+                self.detail = None;
+                self.revision += 1;
+                self.read_settings(cx);
+            }
             cx.notify();
         }
     }
@@ -317,6 +344,9 @@ impl DevicePanel {
             self.frame = None;
         }
         self.screen = Some(screen);
+        if self.platform == DevicePlatform::Ios {
+            self.keyboard_connected(cx);
+        }
         cx.notify();
     }
 
@@ -915,6 +945,7 @@ impl DevicePanel {
         let down = place.bounds.clone();
         frame
             .when(self.android.live(), |frame| self.keyboard(frame, cx))
+            .when(self.takes_keys(), |frame| self.take_keys(frame, cx))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -964,28 +995,36 @@ fn ax_frame(element: &AxElement, cx: &App) -> Div {
 }
 
 impl DevicePanel {
-    /// What the controls rail reads.
-    fn rail_input(&self, cx: &App) -> RailInput {
-        let has_frame = self.frame.is_some();
-        let there = self.status.is_none() && !self.waiting;
-        let streaming = has_frame && there;
-        // An iOS device takes input once its helper socket reports the
-        // screen; an Android one over the socket its video comes on.
-        let input_connected = there
+    /// Whether the device answers and its video can come.
+    fn there(&self) -> bool {
+        self.status.is_none() && !self.waiting
+    }
+
+    /// Whether the device takes input. An iOS device does once its helper
+    /// socket reports the screen; an Android one over the socket its video
+    /// comes on.
+    fn input_connected(&self) -> bool {
+        self.there()
             && match self.platform {
                 DevicePlatform::Ios => self
                     .screen
                     .as_ref()
                     .is_some_and(|screen| !screen.input_unavailable),
                 DevicePlatform::Android => self.android.live(),
-            };
+            }
+    }
+
+    /// What the controls rail reads.
+    fn rail_input(&self, cx: &App) -> RailInput {
+        let streaming = self.frame.is_some() && self.there();
         RailInput {
             platform: Some(self.platform),
             host_kind: self.host_kind,
-            input_connected,
+            input_connected: self.input_connected(),
             streaming,
             settings: self.detail.as_ref().map(|detail| detail.settings.clone()),
             pending: self.pending,
+            keyboard_settled: self.settled.done,
             screenshot_available: if self.platform == DevicePlatform::Ios
                 && device_server::IOS_LIVE_VIEW_AVAILABLE
             {
@@ -1023,9 +1062,11 @@ impl DevicePanel {
         let Some(backend) = &self.backend else {
             return;
         };
-        if !self.rail_input(cx).runs_host_commands() {
+        let revision = self.revision;
+        if self.reading == Some(revision) || !self.rail_input(cx).runs_host_commands() {
             return;
         }
+        self.reading = Some(revision);
         let read = device_server::detail(
             backend,
             DeviceDetailInput {
@@ -1036,11 +1077,23 @@ impl DevicePanel {
         let task = cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
+                // What made it old brings the settings itself.
+                if this.revision != revision {
+                    return;
+                }
+                this.reading = None;
                 match result {
                     Ok(detail) => {
-                        this.detail = Some(detail);
-                        this.settings_error = None;
+                        // The error of a change stays until the user puts it
+                        // away. Only a failed read is over with this one.
+                        if this.detail.replace(detail).is_none() {
+                            this.settings_error = None;
+                        }
+                        this.settle_keyboard(cx);
                     }
+                    // What was read before stays when only reading it again
+                    // failed. The next change says what is wrong.
+                    Err(_) if this.detail.is_some() => {}
                     Err(error) => this.settings_error = Some(this.call_error(&error, cx)),
                 }
                 cx.notify();
@@ -1118,6 +1171,7 @@ impl DevicePanel {
             },
         );
         self.pending = true;
+        self.revision += 1;
         self.settings_error = None;
         cx.notify();
         Some(answer)
@@ -1130,9 +1184,13 @@ impl DevicePanel {
         cx: &mut Context<Self>,
     ) -> bool {
         self.pending = false;
+        self.revision += 1;
         let done = result.is_ok();
         match result {
-            Ok(detail) => self.detail = Some(detail),
+            Ok(detail) => {
+                self.detail = Some(detail);
+                self.settle_keyboard(cx);
+            }
             Err(error) => self.settings_error = Some(self.call_error(&error, cx)),
         }
         cx.notify();
@@ -1405,6 +1463,26 @@ impl DevicePanel {
                                 )
                             },
                         )
+                    }),
+            );
+        }
+        if let Some(keyboard) = rail.keyboard {
+            let label = if rail.keyboard_unread {
+                r.keyboard_unread
+            } else {
+                r.keyboard
+            };
+            let opened = panel.clone();
+            let panel = panel.clone();
+            pill = pill.child(
+                rail_button("device-keyboard", Lucide::Keyboard, label, keyboard)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        simulator::keyboard_menu(menu, &panel, window, cx)
+                    })
+                    .on_open_change(move |open, _, cx| {
+                        if *open {
+                            let _ = opened.update(cx, |this, cx| this.read_settings(cx));
+                        }
                     }),
             );
         }

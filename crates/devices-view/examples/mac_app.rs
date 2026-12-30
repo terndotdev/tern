@@ -27,8 +27,10 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(tern_devices_view::prefs::Prefs {
                 device_frame: true,
+                simulator_keyboard: tern_protocol::device::DeviceKeyboard::Hardware,
                 xcode_path: None,
                 save_device_frame: |_, _| {},
+                save_simulator_keyboard: |_, _| {},
                 save_xcode_path: |_, _| {},
             });
             let options = WindowOptions {

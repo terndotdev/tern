@@ -1,7 +1,9 @@
 //! Where a thread's devices show, and that only the user moves them.
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext, px, size,
 };
+use tern_backend::Event;
 use tern_connections::servers::ServerThread;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::{PanelTab, ToolTab};
@@ -9,6 +11,7 @@ use tern_devices::DeviceKey;
 use tern_devices::device_tabs::LIST;
 use tern_devices::mini_player::{Frame, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
+use tern_devices::server::DeviceEvent;
 use tern_devices_view::device_list::DeviceListEvent;
 use tern_devices_view::device_panel::ShowDevices;
 use tern_devices_view::mini_player::{Apart, Host as _};
@@ -897,4 +900,33 @@ fn drawn_in_scratch(cx: &mut TestAppContext) {
     let tablet = Source::Device(device("tablet"));
     workspace.update(cx, |this, cx| this.toggle_window(tablet, cx));
     assert_eq!(drawn(&workspace, cx), ["phone", "tablet"]);
+}
+
+#[test]
+fn a_failed_paste_says_so_once_over_the_window() {
+    run("failed_paste_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn failed_paste_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let case = Case {
+        by_user: true,
+        auto_float: true,
+        apart: Apart::Window,
+    };
+    put(&workspace, "thread-paste", case, cx);
+    for _ in 0..2 {
+        workspace.update(cx, |this, cx| {
+            let event = DeviceEvent::PasteFailed("phone".into());
+            this.receive(
+                &ServerKey(SERVER.into()),
+                Event::Feature(Box::new(event)),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
+    }
 }

@@ -203,6 +203,10 @@ pub struct ScreenConfig {
     pub device_orientation: Option<Orientation>,
     #[serde(default)]
     pub input_unavailable: bool,
+    /// Whether the hub has no way to press keys on the screen it follows,
+    /// though it takes touches there.
+    #[serde(default)]
+    pub keyboard_unavailable: bool,
     /// The screen the hub captures and sends input to, by the simulator's
     /// screen ID.
     #[serde(default)]
@@ -601,6 +605,9 @@ pub enum HelperMessage {
     /// The hub takes input from this client now (`0x83`).
     InputAdmitted,
     Screen(ScreenConfig),
+    /// Whether the hub pasted the text it was sent (`0x92`). It says so before
+    /// iOS asks whether the app may paste.
+    Pasted(bool),
     /// Something this client does not act on.
     Other,
 }
@@ -611,6 +618,10 @@ pub fn read_helper_message(bytes: &[u8]) -> HelperMessage {
         Some((0x82, json)) => serde_json::from_slice(json)
             .map(HelperMessage::Screen)
             .unwrap_or(HelperMessage::Other),
+        Some((0x92, json)) => serde_json::from_slice::<serde_json::Value>(json)
+            .ok()
+            .and_then(|answer| answer["ok"].as_bool())
+            .map_or(HelperMessage::Other, HelperMessage::Pasted),
         _ => HelperMessage::Other,
     }
 }
@@ -623,7 +634,7 @@ pub enum TouchPhase {
     End,
 }
 
-fn tagged(tag: u8, payload: serde_json::Value) -> Vec<u8> {
+pub(crate) fn tagged(tag: u8, payload: serde_json::Value) -> Vec<u8> {
     let mut message = vec![tag];
     message.extend(payload.to_string().into_bytes());
     message
@@ -1122,6 +1133,17 @@ mod tests {
     #[test]
     fn reads_the_helper_messages() {
         assert_eq!(read_helper_message(&[0x83]), HelperMessage::InputAdmitted);
+        let answer = |json: &str| read_helper_message(&[&[0x92], json.as_bytes()].concat());
+        assert_eq!(
+            answer(r#"{"requestId":1,"ok":true}"#),
+            HelperMessage::Pasted(true)
+        );
+        // A message too long to read is answered without its number.
+        assert_eq!(
+            answer(r#"{"ok":false,"error":"Could not paste into the simulator"}"#),
+            HelperMessage::Pasted(false)
+        );
+        assert_eq!(answer("{"), HelperMessage::Other);
         let mut config = vec![0x82];
         config.extend_from_slice(
             br#"{"width":1206,"height":2622,"orientation":"landscape_left","screenOrientation":"portrait","deviceOrientation":"landscape-right","inputUnavailable":false,"screenId":1}"#,

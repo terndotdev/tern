@@ -512,6 +512,8 @@ async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
     host.action(&device, &push).await.unwrap();
     let notify = json!({ "type": "setPermission", "deviceId": "SIM-1", "appId": "app.fake", "permission": "notifications", "decision": "grant" });
     host.action(&device, &notify).await.unwrap();
+    let keyboard = json!({ "type": "setKeyboard", "deviceId": "SIM-1", "value": "software" });
+    host.action(&device, &keyboard).await.unwrap();
     host.stop().await;
 
     let commands: Vec<_> = fixture
@@ -544,6 +546,18 @@ async fn remote_simulators_use_the_hub_helpers_on_the_remote_mac() {
     ]))
     .expect("the push runs on the remote Mac");
     assert_eq!(stdin, r#"{"aps":{"alert":"Hi"}}"#);
+    assert!(
+        ran(&quote_words(&[
+            "/fake/node",
+            "/remote/serve-sim/serve-sim.js",
+            "ui",
+            "hardware-keyboard",
+            "off",
+            "-d",
+            "SIM-1"
+        ]))
+        .is_some()
+    );
     assert!(
         ran(&quote_words(&[
             "/fake/node",

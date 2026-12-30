@@ -13,7 +13,7 @@ use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
 use tern_devices_view::device_panel::{DevicePanel, PanelDevice};
 use tern_devices_view::mini_player::{Floating, Host, PlayerDrag, WindowPlace};
-use tern_protocol::device::HostKind;
+use tern_protocol::device::{DeviceKeyboard, HostKind};
 use tern_ui::text;
 
 /// The fake thread the iPhone floats on.
@@ -147,8 +147,10 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(tern_devices_view::prefs::Prefs {
                 device_frame: true,
+                simulator_keyboard: DeviceKeyboard::Hardware,
                 xcode_path: None,
                 save_device_frame: |_, _| {},
+                save_simulator_keyboard: |_, _| {},
                 save_xcode_path: |_, _| {},
             });
             let state = tern_devices::testing::device_state();

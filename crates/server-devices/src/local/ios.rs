@@ -237,6 +237,20 @@ impl<'a> Simulator<'a> {
         self.run("xcrun", &full, None, "accessibility").await
     }
 
+    /// serve-sim's own command for the hardware keyboard, which `simctl` cannot
+    /// switch: it reads whether the simulator has one, or connects or disconnects it.
+    /// Unlike the hub's input socket, it leaves the simulator as it was set once nobody
+    /// has it open, until the simulator turns off.
+    async fn hardware_keyboard(&self, set: Option<&str>) -> HostResult<String> {
+        let Some(cli) = self.helpers.serve_sim_cli.as_deref() else {
+            return Err(unavailable("keyboard", "helper_missing"));
+        };
+        let mut args = vec![cli, "ui", "hardware-keyboard"];
+        args.extend(set);
+        args.extend(["-d", self.udid]);
+        self.run(self.node, &args, None, "keyboard").await
+    }
+
     pub async fn read_detail(&self) -> Detail {
         let ui = |option: &'static str| async move {
             self.simctl("ui", &[option], option)
@@ -244,11 +258,12 @@ impl<'a> Simulator<'a> {
                 .ok()
                 .map(|value| value.trim().to_lowercase())
         };
-        let (appearance, content_size, contrast, status) = tokio::join!(
+        let (appearance, content_size, contrast, status, hardware_keyboard) = tokio::join!(
             ui("appearance"),
             ui("content_size"),
             ui("increase_contrast"),
             self.ax_settings(&["status"]),
+            self.hardware_keyboard(None),
         );
         let mut settings = Map::new();
         if let Some(appearance) = appearance.filter(|value| value == "light" || value == "dark") {
@@ -259,6 +274,14 @@ impl<'a> Simulator<'a> {
         }
         if let Some(contrast) = contrast.filter(|value| !value.is_empty()) {
             settings.insert("increaseContrast".into(), json!(contrast == "enabled"));
+        }
+        let keyboard = match hardware_keyboard.as_deref().map(str::trim) {
+            Ok("on") => Some("hardware"),
+            Ok("off") => Some("software"),
+            _ => None,
+        };
+        if let Some(keyboard) = keyboard {
+            settings.insert("keyboard".into(), json!(keyboard));
         }
         let status = status
             .ok()
@@ -301,6 +324,10 @@ impl<'a> Simulator<'a> {
                     return Err(unavailable(kind, "unsupported"));
                 };
                 self.simctl("ui", &["content_size", category], "text size")
+                    .await?;
+            }
+            "setKeyboard" => {
+                self.hardware_keyboard(Some(on_off(value == "hardware")))
                     .await?;
             }
             "setToggle" => {
