@@ -281,6 +281,7 @@ fn action(input: &Value) -> Option<Value> {
             "value",
             Kind::Literal(&["small", "default", "large", "extra-large"]),
         )],
+        "setKeyboard" => &[required("value", Kind::Literal(&["hardware", "software"]))],
         "setToggle" => &[
             required(
                 "setting",

@@ -780,6 +780,9 @@ type device::DeviceAction (written) = one of tagged by "type" {
   "setTextSize" {
     value: device::DeviceTextSize
   }
+  "setKeyboard" {
+    value: device::DeviceKeyboard
+  }
   "setToggle" {
     setting: device::DeviceToggle
     value: bool
@@ -895,6 +898,10 @@ type device::DeviceHostSummary (read) = {
   hubInstalled?: bool
   agentDeviceInstalled?: bool
 }
+type device::DeviceKeyboard (read and written) = one of {
+  "hardware"
+  "software"
+}
 type device::DeviceListInput (written) = {
   retryHostId?: string
 }
@@ -950,6 +957,7 @@ type device::DeviceSession (read) = {
 type device::DeviceSettings (read) = {
   appearance?: device::DeviceAppearance | null
   textSize?: device::DeviceTextSize | null
+  keyboard?: device::DeviceKeyboard | null
   reduceMotion?: bool | null
   increaseContrast?: bool | null
   reduceTransparency?: bool | null
