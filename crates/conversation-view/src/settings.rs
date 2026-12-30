@@ -1,7 +1,8 @@
 //! The settings of the conversation and of the files beside it: how wide it
 //! grows, whether its Mermaid code draws as diagrams, where the files it
-//! names open, and whether a file edited in the panel saves on its own. The
-//! settings page shows them in the sections they belong to.
+//! names open, whether a file edited in the panel saves on its own, and whether
+//! a minimap shows beside its code. The settings page shows them in the
+//! sections they belong to.
 
 use gpui_kit::component::switch::Switch;
 use gpui_kit::*;
@@ -22,6 +23,8 @@ pub enum Item {
     OpenHtmlFiles,
     /// Whether a file edited in the panel saves on its own.
     AutoSave,
+    /// Whether a minimap shows beside a file's code.
+    Minimap,
 }
 
 /// The settings as they are, and how to save a change to each.
@@ -32,12 +35,14 @@ pub struct Settings {
     pub open_files_with: OpenWith,
     pub open_html_files_with: OpenHtmlWith,
     pub auto_save: bool,
+    pub minimap: bool,
     pub save_chat_width: fn(ChatWidth, &mut App),
     pub save_message_rail: fn(bool, &mut App),
     pub save_chat_diagrams: fn(bool, &mut App),
     pub save_open_files_with: fn(OpenWith, &mut App),
     pub save_open_html_files_with: fn(OpenHtmlWith, &mut App),
     pub save_auto_save: fn(bool, &mut App),
+    pub save_minimap: fn(bool, &mut App),
 }
 
 impl Item {
@@ -74,6 +79,11 @@ impl Item {
                 t.setting_auto_save,
                 t.setting_auto_save_help,
                 t.setting_auto_save_keywords,
+            ],
+            Item::Minimap => [
+                t.minimap,
+                t.setting_minimap_help,
+                t.setting_minimap_keywords,
             ],
         }
     }
@@ -145,6 +155,7 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
             settings.save_open_html_files_with,
         ),
         Item::AutoSave => switch("auto-save", settings.auto_save, settings.save_auto_save),
+        Item::Minimap => switch("minimap", settings.minimap, settings.save_minimap),
     };
     look::setting_row(label, Some(look::with_code(help, cx)), control, cx)
 }

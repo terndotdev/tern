@@ -6,6 +6,8 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 use tern_backend::Event;
 use tern_connections::servers::ServerKey;
+use tern_panel_view::docks::Host as _;
+use tern_panel_view::placement::{Dock, Surface};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::project::ReadFileResult;
 
@@ -225,4 +227,38 @@ fn palette_in_scratch(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     draw(cx);
     assert!(workspace.read_with(cx, |this, _| this.sidebar_hidden));
+}
+
+#[test]
+fn the_minimap_setting_applies_to_the_files_that_are_open() {
+    run("minimap_setting_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn minimap_setting_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let long = "a line of code\n".repeat(500);
+    let shows = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.debug_bounds("file-minimap").is_some()
+    };
+    // A file has one in a tab of its own, in the panel's default width.
+    open(&workspace, "a.rs", &long, false, cx);
+    assert!(shows(cx));
+    cx.update(|_, cx| prefs::set_minimap(false, cx));
+    assert!(!shows(cx));
+
+    // Beside the tree of a Files tab it has one once there is room.
+    open(&workspace, "b.rs", &long, true, cx);
+    assert!(!shows(cx));
+    cx.update(|_, cx| prefs::set_minimap(true, cx));
+    assert!(!shows(cx));
+    workspace.update(cx, |this, cx| {
+        this.change_panel_layouts(
+            |panels| panels.resize(Surface::Tools, Dock::Right, 800.),
+            cx,
+        );
+    });
+    assert!(shows(cx));
 }

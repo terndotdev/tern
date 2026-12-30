@@ -239,7 +239,7 @@ impl Workspace {
             browser_tab: tern_preview_view::host::SUPPORTED
                 && self.on_this_mac()
                 && std::path::Path::new(panel.path.as_ref()).is_file(),
-            minimap: false,
+            minimap: prefs::minimap(cx),
         }
     }
 
