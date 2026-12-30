@@ -117,18 +117,32 @@ pub fn data_row(cx: &App) -> AnyElement {
     }
     let list = profiles::list(cx);
     let full = list.all().count() >= LIMIT + 2;
+    let add = Button::new("add-profile")
+        .outline()
+        .small()
+        .flex_none()
+        .label(t.new_profile)
+        .disabled(full || !host::supports_named())
+        .on_click(|_, window, cx| edit(None, window, cx));
+    // The button is centered on the title and its help, as a setting's control
+    // is on its row.
     let header = h_flex()
-        .gap_2()
-        .justify_between()
-        .child(div().font_medium().child(t.profiles))
+        .w_full()
+        .gap_6()
         .child(
-            Button::new("add-profile")
-                .outline()
-                .small()
-                .label(t.new_profile)
-                .disabled(full || !host::supports_named())
-                .on_click(|_, window, cx| edit(None, window, cx)),
-        );
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(div().font_medium().child(t.profiles))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t.pick_help),
+                ),
+        )
+        .child(add);
     v_flex()
         .w_full()
         .gap_2()
@@ -136,12 +150,6 @@ pub fn data_row(cx: &App) -> AnyElement {
         .child(header)
         .when(!host::supports_named(), |row| row.child(t.old_mac))
         .when(full, |row| row.child(t.profile_limit))
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(t.pick_help),
-        )
         .children(list.all().enumerate().map(|(index, id)| {
             let busy = cx
                 .try_global::<Book>()
