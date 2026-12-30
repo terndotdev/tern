@@ -59,7 +59,7 @@ objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop"] }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 # X11 is asked to put the window a page opens over tern's.
 raw-window-handle = "0.6"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
 tempfile = "3"
 webkit6 = "0.5"

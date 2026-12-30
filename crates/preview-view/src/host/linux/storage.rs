@@ -71,7 +71,16 @@ impl Drop for Developed {
     }
 }
 
+/// WebKitGTK has no inverse to allow_tls_certificate_for_host. New views
+/// must get a new session, including the next one opened from a blank tab.
+pub(super) fn forget_certificates() {
+    SHARED.take();
+}
+
 pub(super) fn session(storage: Storage) -> Option<NetworkSession> {
+    if storage == Storage::Shared && super::reset::blocked() {
+        return None;
+    }
     match storage {
         Storage::Shared => SHARED.with(|shared| {
             let data = glib::user_data_dir().join("tern/preview");
@@ -166,5 +175,13 @@ mod tests {
         assert_eq!(policy(), CookieAcceptPolicy::Always);
         drop(two);
         assert_eq!(policy(), CookieAcceptPolicy::NoThirdParty);
+
+        SHARED.set(shared);
+        forget_certificates();
+        let fresh = SHARED
+            .with_borrow_mut(|shared| shared_session(shared, &data, &cache))
+            .unwrap();
+        assert_ne!(fresh, browser);
+        forget_certificates();
     }
 }

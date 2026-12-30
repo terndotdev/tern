@@ -289,6 +289,11 @@ impl PreviewPanel {
                     this.reload(window, cx);
                 }
             }),
+            #[cfg(target_os = "linux")]
+            cx.observe_global_in::<crate::host::linux::reset::ReleaseViews>(
+                window,
+                Self::release_for_reset,
+            ),
             cx.on_release(Self::close_popups),
         ];
         let mut session = Session::new(view);
@@ -857,6 +862,19 @@ impl PreviewPanel {
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
+        #[cfg(target_os = "linux")]
+        if crate::host::linux::reset::blocked() {
+            let message = if cx
+                .global::<crate::host::linux::reset::ReleaseViews>()
+                .restart
+            {
+                t.restart_after_clear
+            } else {
+                t.resetting_certificates
+            };
+            return look::empty_state(Lucide::Globe, t.browser, Some(message.into()), cx)
+                .into_any_element();
+        }
         if session.readiness() == Readiness::WebView2Missing {
             return look::empty_state(
                 Lucide::Globe,

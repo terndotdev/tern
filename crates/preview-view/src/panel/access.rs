@@ -7,6 +7,56 @@ use tern_preview::access::{Question, TIMEOUT, Wants};
 use super::*;
 
 impl PreviewPanel {
+    #[cfg(target_os = "linux")]
+    pub(super) fn release_for_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.events.is_some() && !self.is_popup() {
+            self.close_popups(cx);
+            self.session.borrow_mut().answer_dialog(false, None);
+            self.idle.resetting = true;
+            self.discard(None, cx);
+        }
+        if cx
+            .global::<crate::host::linux::reset::ReleaseViews>()
+            .restart
+        {
+            self.receive(HostEvent::Unavailable, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// After a successful site-data clear. WebKitGTK retains trust in the
+    /// old session even after removing its cookies. Release every view that
+    /// owns it, including a blank tab and any windows opened by the page.
+    pub fn reload_after_site_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.idle.resetting {
+            self.idle.resetting = false;
+            let target = self.session.borrow().resume_target();
+            self.wake(false, window, cx);
+            if let Some(target) = target {
+                self.resume_page(target, window, cx);
+            } else if !self.session.borrow().is_blank() {
+                // A POST or blob cannot be replayed safely.
+                let url = self
+                    .session
+                    .borrow()
+                    .page_url()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.receive(
+                    HostEvent::Failed {
+                        url,
+                        failure: tern_preview::failure::Failure::Other(t(cx).cannot_restore.into()),
+                    },
+                    window,
+                    cx,
+                );
+            }
+        } else if self.events.is_some() && !self.session.borrow().is_blank() {
+            self.session.borrow_mut().answer_dialog(false, None);
+            self.reload(window, cx);
+        }
+    }
+
     pub(super) fn expire_question(&self, question: &Rc<Question>, cx: &mut Context<Self>) {
         let question = Rc::downgrade(question);
         cx.spawn(async move |this, cx| {

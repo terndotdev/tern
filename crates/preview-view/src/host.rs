@@ -244,3 +244,26 @@ fn only_browser_tabs_share_storage() {
 
 #[cfg(windows)]
 pub use windows::clear_certificate_actions;
+
+/// The cookies are already gone. Report separately what could not be reset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetError {
+    Storage,
+    Restart,
+}
+
+/// Finish a successful site-data clear on the UI thread, even with no tabs.
+/// On Windows await clear_certificate_actions first. Notify tabs and report
+/// success only after this task succeeds.
+pub fn forget_certificates(cx: &mut App) -> gpui_kit::Task<Result<(), ResetError>> {
+    if tern_preview::access::clear_certificates().is_err() {
+        return gpui_kit::Task::ready(Err(ResetError::Storage));
+    }
+    #[cfg(target_os = "linux")]
+    return linux::reset::release(cx);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        gpui_kit::Task::ready(Ok(()))
+    }
+}

@@ -1,15 +1,18 @@
 //! GPUI paints a GTK4 snapshot in each tab and forwards its input to a private
 //! Wayland seat. The GTK surface stays off the desktop on both GPUI backends.
 
+mod access;
 mod clipboard;
 mod display;
 mod files;
 mod input;
+mod isolation;
 mod menu;
 mod opening;
 mod options;
 mod page;
 pub(crate) use page::PendingPage;
+pub(crate) mod reset;
 mod signals;
 mod storage;
 mod zoom;
@@ -126,6 +129,9 @@ impl LinuxWebView {
             .web_context(&context)
             .network_session(&network)
             .build();
+        if network.is_ephemeral() {
+            isolation::attach(&view)?;
+        }
         let settings = WebViewExt::settings(&view)?;
         settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
