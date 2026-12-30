@@ -11,8 +11,10 @@
 use tern_core::panel::{PanelTab, owners::Owner};
 use tern_preview::address::{AddressError, Target};
 use tern_preview::discovery::PreviewEvent;
+use tern_preview::profiles::Profile;
 use tern_preview::reopen::Reopen;
 use tern_preview_view::panel::{PreviewPanel, PreviewPanelEvent, Surroundings};
+use tern_preview_view::settings::chosen;
 
 use super::*;
 
@@ -53,9 +55,18 @@ impl Workspace {
 
     /// Makes a browser tab in the panel on screen, for the caller to show.
     pub(super) fn add_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+        self.add_in_profile(chosen(cx), window, cx)
+    }
+
+    pub(super) fn add_in_profile(
+        &mut self,
+        profile: Profile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         self.next_preview += 1;
         let id = self.next_preview;
-        let panel = cx.new(|cx| PreviewPanel::new(window, cx));
+        let panel = cx.new(|cx| PreviewPanel::in_profile(profile, window, cx));
         let events = cx.subscribe_in(&panel, window, Self::preview_event);
         self.panel.previews.push((id, panel, events));
         id
@@ -73,7 +84,10 @@ impl Workspace {
             // tells the server of the windows its agents reach.
             PreviewPanelEvent::Renamed | PreviewPanelEvent::Popups => cx.notify(),
             PreviewPanelEvent::NewTab { target, background } => {
-                self.open_beside(panel, target.clone(), *background, window, cx);
+                self.open_beside(panel, Some(target.clone()), *background, None, window, cx);
+            }
+            PreviewPanelEvent::InProfile { target, profile } => {
+                self.open_beside(panel, target.clone(), false, Some(*profile), window, cx);
             }
             // Only the page of a window closes itself.
             PreviewPanelEvent::Closed => {}
@@ -86,11 +100,13 @@ impl Workspace {
     fn open_beside(
         &mut self,
         opener: &Entity<PreviewPanel>,
-        target: Target,
+        target: Option<Target>,
         background: bool,
+        picked: Option<Profile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let profile = picked.unwrap_or_else(|| opener.read(cx).profile());
         let found = self.panels_by_owner().find_map(|(owner, panel)| {
             let (id, ..) = panel.previews.iter().find(|(_, tab, _)| tab == opener)?;
             Some((owner.clone(), PanelTab::Preview(*id)))
@@ -101,7 +117,15 @@ impl Workspace {
         };
         let in_sight = *self.panels.on_screen() == owner && self.panel.tabs.is_active(&opener);
         self.on_panel_of(owner, cx, |this, cx| {
-            let tab = PanelTab::Preview(this.add_preview(window, cx));
+            let id = this.add_in_profile(profile, window, cx);
+            if picked.is_some() {
+                this.state.apply(Input::ProfilePicked {
+                    tab: id,
+                    siblings: this.panel.previews.iter().map(|(id, ..)| *id).collect(),
+                });
+                this.panel.agent_preview = None;
+            }
+            let tab = PanelTab::Preview(id);
             let in_front = in_sight && !background;
             if in_front {
                 this.show_preview(tab.clone(), window, cx);
@@ -109,12 +133,11 @@ impl Workspace {
                 this.panel.tabs.open_behind(tab.clone());
             }
             if let Some(panel) = this.preview(&tab) {
-                panel.update(cx, |panel, cx| {
-                    if in_front {
-                        panel.show(target, Reopen::Load, window, cx);
-                    } else {
-                        panel.open(target, window, cx);
-                    }
+                panel.update(cx, |panel, cx| match target {
+                    Some(target) if in_front => panel.show(target, Reopen::Load, window, cx),
+                    Some(target) => panel.open(target, window, cx),
+                    None if in_front => panel.focus_address_bar(window, cx),
+                    None => {}
                 });
             }
         });
@@ -199,6 +222,9 @@ impl Workspace {
             .previews
             .iter()
             .filter_map(|(id, panel, _)| {
+                if panel.read(cx).profile() != chosen(cx) {
+                    return None;
+                }
                 let how = reopens(panel.read(cx))?;
                 Some((PanelTab::Preview(*id), how))
             })
@@ -256,6 +282,7 @@ impl Workspace {
     /// Closes a browser tab, which takes its page off the window and frees
     /// it.
     pub(super) fn drop_preview(&mut self, id: u64) {
+        self.state.apply(Input::BrowserClosed(id));
         self.panel.previews.retain(|(open, _, _)| *open != id);
     }
 

@@ -10,6 +10,7 @@ pub mod host;
 pub mod pages;
 pub mod panel;
 pub mod placeholder;
+mod profiles;
 pub mod render;
 pub mod settings;
 pub mod text;

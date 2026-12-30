@@ -21,6 +21,7 @@ use super::opening::{self, Opening};
 use super::storage::Developed;
 
 pub(super) struct State {
+    pub shows: super::Shows,
     pub events: HostEvents,
     site: Rc<super::access::Site>,
     pub files: Rc<Files>,
@@ -48,10 +49,12 @@ impl State {
         files: Rc<Files>,
         events: HostEvents,
         from: From,
+        shows: super::Shows,
     ) -> Rc<Self> {
         let state = Rc::new(Self {
             files,
-            site: Rc::default(),
+            site: Rc::new(super::access::Site::new(shows)),
+            shows,
             events,
             find_ticket: Cell::default(),
             stays: Cell::default(),
@@ -77,7 +80,8 @@ impl State {
             if change == LoadEvent::Committed {
                 let url = view.uri().unwrap_or_default();
                 load.site.commit(&url);
-                load.developed.replace(Developed::page(view, &url));
+                load.developed
+                    .replace(Developed::page(view, &url, load.shows));
                 let _ = load.events.send(HostEvent::Committed);
             }
             // The page came or did not.
@@ -265,7 +269,7 @@ impl State {
                 if response.is_main_frame_main_resource() {
                     // Before the page is there to ask another site for anything.
                     let url = response.request().and_then(|request| request.uri());
-                    let next = url.and_then(|url| Developed::page(view, &url));
+                    let next = url.and_then(|url| Developed::page(view, &url, self.shows));
                     self.next_developed.replace(next);
                 }
                 if response.is_main_frame_main_resource()

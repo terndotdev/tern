@@ -132,5 +132,82 @@ fn a_concurrent_tab_cannot_reverse_a_refusal_with_an_old_button() {
         };
         question.answer(answer).unwrap();
     }
-    assert_eq!(Permission::Microphone.remembered(site), Some(false));
+    assert_eq!(
+        Permission::Microphone.remembered(site, &tabs[0].decisions),
+        Some(false)
+    );
+}
+
+#[test]
+fn choices_survive_reopening_a_profile_but_not_removal_or_a_new_private_session() {
+    let (send, mut events) = unbounded_channel();
+    let site = "https://same.test";
+    let named = Profile::Named([42; 16]);
+    for profile in [Profile::Original, named, Profile::Incognito] {
+        let tab = Access::new(profile);
+        tab.commit(site);
+        tab.request(&send, site, Permission::Location, |yes| assert!(yes));
+        let HostEvent::Question(q) = events.try_recv().unwrap() else {
+            panic!()
+        };
+        q.answer(true).unwrap();
+        drop(tab);
+        let reopened = Access::new(profile);
+        reopened.commit(site);
+        reopened.request(&send, site, Permission::Location, |yes| assert!(yes));
+        assert!(events.try_recv().is_err());
+        if profile != Profile::Original {
+            reopened.request(&send, site, Permission::Camera, |yes| assert!(!yes));
+            let HostEvent::Question(old) = events.try_recv().unwrap() else {
+                panic!()
+            };
+            Decisions::forget(profile);
+            assert!(!old.pending());
+            old.answer(true).unwrap();
+            assert!(
+                Permission::Location
+                    .remembered(site, &Access::new(profile).decisions)
+                    .is_none()
+            );
+        }
+    }
+    assert_eq!(
+        Permission::Location.remembered(site, &Access::default().decisions),
+        Some(true)
+    );
+    let inline = Access::isolated();
+    inline.commit(site);
+    inline.request(&send, site, Permission::Location, |yes| assert!(!yes));
+    assert!(events.try_recv().is_err());
+}
+
+#[test]
+fn clearing_or_ending_private_trust_cannot_revoke_or_grant_another_profiles_leaf() {
+    let (send, mut events) = unbounded_channel();
+    let site = "https://same.test";
+    let leaf = |tab: &Access| tab.leaf(site, Problem::Untrusted, "leaf".into()).unwrap();
+    let original = Access::default();
+    let private = Access::new(Profile::Incognito);
+    let other = leaf(&original);
+    private.certificate(&send, site, leaf(&original), |yes| assert!(!yes));
+    assert!(events.try_recv().is_err());
+    for _ in 0..2 {
+        private.certificate(&send, site, leaf(&private), |yes| assert!(yes));
+        let HostEvent::Question(q) = events.try_recv().unwrap() else {
+            panic!()
+        };
+        q.answer(true).unwrap();
+        assert!(leaf(&Access::new(Profile::Incognito)).trusted());
+        private.decisions.clear_certificates().unwrap();
+        assert!(!leaf(&private).trusted());
+        assert!(other.matches(site));
+    }
+    let old = leaf(&private);
+    old.save().unwrap();
+    Decisions::forget(Profile::Incognito);
+    let next = Access::new(Profile::Incognito);
+    assert!(!old.trusted() && !leaf(&next).trusted());
+    leaf(&next).save().unwrap();
+    private.decisions.clear_certificates().unwrap();
+    assert!(leaf(&next).trusted());
 }

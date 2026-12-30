@@ -24,7 +24,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::Interface as _;
 
-use super::super::{Host, Opened, Shows};
+use super::super::{Host, Opened};
 use super::{State, WindowsWebView};
 
 /// A page that waits for the web view of its window. When this goes away
@@ -123,9 +123,9 @@ fn open(
                 }
             };
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
+            let shows = state.shows;
             let opened = Opened::new(received, true, move |window, cx| {
-                let view =
-                    WindowsWebView::open(window, cx, events, Shows::Tab, Some(waiting)).ok()?;
+                let view = WindowsWebView::open(window, cx, events, shows, Some(waiting)).ok()?;
                 Some(Host::over(Box::new(view)))
             });
             let window = NewWindow::new(size(&features), opened);

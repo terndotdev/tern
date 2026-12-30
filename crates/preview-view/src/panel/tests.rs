@@ -615,7 +615,8 @@ fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
         (BrowserData::Sites, Ok(()), 1),
         (BrowserData::Sites, Ok(()), 2),
     ] {
-        cx.update(|_, cx| finished(data, cleared, cx));
+        cx.update(|_, cx| finished(tern_preview::profiles::Profile::Incognito, data, Ok(()), cx));
+        cx.update(|_, cx| finished(Default::default(), data, cleared, cx));
         assert_eq!(reloads(&visible), expected);
         assert_eq!(reloads(&hidden), expected);
     }

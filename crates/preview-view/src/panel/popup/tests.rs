@@ -152,6 +152,21 @@ fn wait(cx: &mut VisualTestContext, time: Duration) {
 }
 
 #[gpui_kit::test]
+fn the_window_and_its_tab_share_the_same_private_session(cx: &mut TestAppContext) {
+    use tern_preview::profiles::Profile;
+    let (tab, _, cx) = tab(cx);
+    tab.panel().update(cx, |panel, _| {
+        panel.life = crate::profiles::Life::tab(Profile::Incognito);
+    });
+    let _window = open(&tab, "", cx);
+    tab.panel().read_with(cx, |opener, cx| {
+        let (_, popup) = opener.popups().next().unwrap();
+        assert_eq!(popup.read(cx).profile(), Profile::Incognito);
+        assert!(Rc::ptr_eq(&opener.life, &popup.read(cx).life));
+    });
+}
+
+#[gpui_kit::test]
 fn closing_the_tab_closes_its_windows(cx: &mut TestAppContext) {
     let (mut tab, holder, cx) = tab(cx);
     let (one, two) = (open(&tab, "", cx), open(&tab, "", cx));

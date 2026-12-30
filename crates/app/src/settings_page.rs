@@ -65,6 +65,7 @@ enum Section {
     Chat,
     Sidebar,
     Files,
+    Browser,
     Notifications,
     Devices,
     Power,
@@ -154,11 +155,12 @@ enum Item {
 }
 
 impl Section {
-    const ALL: [Section; 24] = [
+    const ALL: [Section; 25] = [
         Section::Appearance,
         Section::Chat,
         Section::Sidebar,
         Section::Files,
+        Section::Browser,
         Section::Notifications,
         Section::Devices,
         Section::Power,
@@ -215,6 +217,7 @@ impl Section {
             Section::Chat => t.section_chat,
             Section::Sidebar => sidebar_text(cx).section_sidebar,
             Section::Files => t.section_files,
+            Section::Browser => tern_preview_view::text::t(cx).browser,
             Section::Notifications => notifications_text(cx).section_notifications,
             Section::Devices => devices_text(cx).section_devices,
             Section::Power => t.section_power,
@@ -245,6 +248,7 @@ impl Section {
             Section::Chat => Lucide::MessagesSquare,
             Section::Sidebar => Lucide::PanelLeft,
             Section::Files => Lucide::Folder,
+            Section::Browser => Lucide::Globe,
             Section::Notifications => Lucide::Bell,
             Section::Devices => Lucide::Smartphone,
             Section::Power => Lucide::Plug,
@@ -275,6 +279,7 @@ impl Section {
             Section::Chat => t.section_chat_help,
             Section::Sidebar => sidebar_text(cx).section_sidebar_help,
             Section::Files => t.section_files_help,
+            Section::Browser => tern_preview_view::text::t(cx).profile_help,
             Section::Notifications => notifications_text(cx).section_notifications_help,
             Section::Devices => devices_text(cx).section_devices_help,
             Section::Power => t.section_power_help,
@@ -315,6 +320,7 @@ impl Section {
                 Item::Conversation(ConversationItem::ChatDiagrams),
             ],
             Section::Sidebar => SidebarItem::all().map(Item::Sidebar).collect(),
+            Section::Browser => vec![Item::BrowserData],
             Section::Files => {
                 let mut items = vec![
                     Item::Conversation(ConversationItem::OpenFiles),
@@ -322,7 +328,7 @@ impl Section {
                 ];
                 // Only a platform with a browser tab has a choice to make.
                 if tern_preview_view::host::SUPPORTED {
-                    items.extend([Item::OpenLinks, Item::BrowserData]);
+                    items.push(Item::OpenLinks);
                 }
                 items.push(Item::Conversation(ConversationItem::AutoSave));
                 items.push(Item::Conversation(ConversationItem::Minimap));
@@ -385,6 +391,7 @@ fn groups(t: &Strings) -> [(&'static str, &'static [Section]); 3] {
                 Section::Chat,
                 Section::Sidebar,
                 Section::Files,
+                Section::Browser,
                 Section::Notifications,
                 Section::Devices,
                 Section::Power,
@@ -1713,8 +1720,14 @@ mod tests {
     #[gpui_kit::test]
     fn browser_data_is_found_without_opening_a_tab_in_either_language(cx: &mut TestAppContext) {
         for (locale, queries) in [
-            (tern_l10n::Locale::English, ["clear cookies", "clear cache"]),
-            (tern_l10n::Locale::Korean, ["쿠키 지우기", "캐시 지우기"]),
+            (
+                tern_l10n::Locale::English,
+                ["clear cookies", "clear cache", "incognito"],
+            ),
+            (
+                tern_l10n::Locale::Korean,
+                ["쿠키 지우기", "캐시 지우기", "시크릿"],
+            ),
         ] {
             cx.update(|cx| {
                 cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
@@ -1727,7 +1740,7 @@ mod tests {
                     let found = search::find(query, &sections)
                         .iter()
                         .any(|(section, items)| {
-                            *section == Section::Files && items.contains(&Item::BrowserData)
+                            *section == Section::Browser && items.contains(&Item::BrowserData)
                         });
                     assert_eq!(found, tern_preview_view::host::SUPPORTED, "{query}");
                 }

@@ -76,10 +76,10 @@ impl Surface {
             window,
             paintable,
             menu: Menu::default(),
-            clipboard: (shows == Shows::Tab)
+            clipboard: matches!(shows, Shows::Tab(_))
                 .then(super::clipboard::for_tab)
                 .flatten(),
-            zoom: (shows == Shows::Tab).then(Zoom::default),
+            zoom: matches!(shows, Shows::Tab(_)).then(Zoom::default),
             options,
             display,
             damage,

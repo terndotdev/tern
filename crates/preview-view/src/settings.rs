@@ -1,12 +1,18 @@
 //! Where web links open and what the browser tabs keep.
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::links::OpenLinksWith;
-use tern_ui::look;
+use tern_preview::profiles::{LIMIT, Profile};
+use tern_ui::{look, surfaces};
 
+use crate::profiles::{self, Book, Life};
 use crate::text::t;
+use crate::{data, host};
 
 /// The row's label, what it does, and words it is also found by.
 pub fn texts(cx: &App) -> [&'static str; 3] {
@@ -45,30 +51,179 @@ pub fn data_texts(cx: &App) -> [&'static str; 3] {
     [t.setting_data, t.setting_data_help, t.setting_data_keywords]
 }
 
+/// Load only at app startup. Tests and examples can use the built-ins without
+/// ever consulting a person's settings.
+pub fn init(cx: &mut App) {
+    profiles::init(cx);
+}
+
+pub fn chosen(cx: &App) -> Profile {
+    profiles::list(cx).chosen()
+}
+
+fn edit(id: Option<Profile>, window: &mut Window, cx: &mut App) {
+    let existing = id
+        .map(|id| profiles::label(id, cx).to_owned())
+        .unwrap_or_default();
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(existing));
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let t = t(cx);
+        let input = input.clone();
+        surfaces::alert(alert, cx)
+            .title(if id.is_some() {
+                t.rename
+            } else {
+                t.new_profile
+            })
+            .description(t.name_help)
+            .child(Input::new(&input))
+            .ok_text(t.save)
+            .cancel_text(t.dismiss)
+            .show_cancel(true)
+            .on_ok(move |_, window, cx| {
+                let mut list = profiles::list(cx).clone();
+                let key = id.unwrap_or_else(|| Profile::Named(uuid::Uuid::new_v4().into_bytes()));
+                if !list.name_profile(key, &input.read(cx).value(), id.is_none()) {
+                    data::error(t.name_help, window, cx);
+                    return false;
+                }
+                if !profiles::save(list, cx) {
+                    data::error(t.save_failed, window, cx);
+                    return false;
+                }
+                true
+            })
+    });
+}
+
+fn choose(id: Profile, window: &mut Window, cx: &mut App) {
+    let mut list = profiles::list(cx).clone();
+    if !list.choose(id) || !profiles::save(list, cx) {
+        data::error(t(cx).save_failed, window, cx);
+    }
+}
+
 /// Works before any tab opens and after the last one closes.
 pub fn data_row(cx: &App) -> AnyElement {
     let t = t(cx);
-    let buttons = h_flex()
+    if profiles::failed(cx) {
+        return div()
+            .text_color(cx.theme().danger)
+            .child(t.load_failed)
+            .into_any_element();
+    }
+    let list = profiles::list(cx);
+    let full = list.all().count() >= LIMIT + 2;
+    let header = h_flex()
         .gap_2()
+        .justify_between()
+        .child(div().font_medium().child(t.profiles))
         .child(
-            Button::new("clear-cookies")
+            Button::new("add-profile")
                 .outline()
                 .small()
-                .label(t.clear_cookies)
-                .on_click(crate::data::cookies),
-        )
+                .label(t.new_profile)
+                .disabled(full || !host::supports_named())
+                .on_click(|_, window, cx| edit(None, window, cx)),
+        );
+    v_flex()
+        .w_full()
+        .gap_2()
+        .text_sm()
+        .child(header)
+        .when(!host::supports_named(), |row| row.child(t.old_mac))
+        .when(full, |row| row.child(t.profile_limit))
         .child(
-            Button::new("clear-cache")
-                .outline()
-                .small()
-                .label(t.clear_cache)
-                .on_click(crate::data::cache),
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t.pick_help),
         )
-        .into_any_element();
-    look::setting_row(
-        t.setting_data,
-        Some(look::with_code(t.setting_data_help, cx)),
-        buttons,
-        cx,
-    )
+        .children(list.all().enumerate().map(|(index, id)| {
+            let busy = cx
+                .try_global::<Book>()
+                .is_some_and(|book| book.busy.contains(&id));
+            let pending = !list.available(id);
+            let active = list.chosen() == id;
+            let named = matches!(id, Profile::Named(_));
+            let enabled = profiles::available(id, cx);
+            let empty = id == Profile::Incognito && Life::find(id).is_none();
+            let label = profiles::label(id, cx).to_owned();
+            h_flex()
+                .w_full()
+                .gap_2()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                .when(pending, |row| {
+                    row.child(
+                        Button::new(("retry-profile", index))
+                            .outline()
+                            .small()
+                            .label(t.retry_remove)
+                            .disabled(busy || !host::supports_named())
+                            .on_click(move |_, window, cx| data::remove(id, window, cx)),
+                    )
+                })
+                .when(!pending, |row| {
+                    row.when(active, |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().accent_foreground)
+                                .child(t.chosen),
+                        )
+                    })
+                    .when(!active, |row| {
+                        row.child(
+                            Button::new(("choose-profile", index))
+                                .ghost()
+                                .small()
+                                .label(t.choose)
+                                .disabled(!enabled || busy)
+                                .on_click(move |_, window, cx| choose(id, window, cx)),
+                        )
+                    })
+                    .child(
+                        Button::new(("manage-profile", index))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Ellipsis).size_3p5())
+                            .tooltip(t.more)
+                            .accessibility_label(format!("{} · {}", t.more, label))
+                            .disabled(busy || !enabled)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                menu.item(
+                                    PopupMenuItem::new(t.clear_cookies)
+                                        .disabled(empty)
+                                        .on_click(move |_, window, cx| {
+                                            data::cookies(id, window, cx)
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t.clear_cache)
+                                        .disabled(empty)
+                                        .on_click(move |_, window, cx| data::cache(id, window, cx)),
+                                )
+                                .when(named, |menu| {
+                                    menu.separator()
+                                        .item(PopupMenuItem::new(t.rename).on_click(
+                                            move |_, window, cx| edit(Some(id), window, cx),
+                                        ))
+                                        .item(PopupMenuItem::new(t.remove).on_click(
+                                            move |_, window, cx| data::remove(id, window, cx),
+                                        ))
+                                })
+                            }),
+                    )
+                })
+        }))
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t.setting_data_help),
+        )
+        .into_any_element()
 }

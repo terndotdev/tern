@@ -8,9 +8,10 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::host::{HostEvent, HostEvents};
+use crate::profiles::Profile;
 
 mod certificates;
-pub use certificates::{Certificate, Problem, clear_certificates};
+pub use certificates::{Certificate, Problem};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Permission {
@@ -34,10 +35,47 @@ pub fn origin(url: &str) -> Option<String> {
         .then(|| url.origin().ascii_serialization())
 }
 
+// Ordinary profiles keep permissions even between tabs. The last private
+// tab or popup retires its decisions before another private session opens.
 thread_local! {
-    static ANSWERS: RefCell<HashMap<(String, Permission), bool>> = RefCell::default();
-    // A card drawn before site data was cleared cannot put a certificate back.
-    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static PROFILES: RefCell<HashMap<Profile, Rc<Decisions>>> = RefCell::default();
+}
+
+#[derive(Default)]
+pub struct Decisions {
+    profile: Profile,
+    answers: RefCell<HashMap<(String, Permission), bool>>,
+    private: RefCell<std::collections::BTreeMap<String, String>>,
+    generation: Cell<u64>,
+    retired: Cell<bool>,
+}
+
+impl Decisions {
+    pub fn for_profile(profile: Profile) -> Rc<Self> {
+        PROFILES.with_borrow_mut(|profiles| {
+            profiles
+                .entry(profile)
+                .or_insert_with(|| {
+                    Rc::new(Self {
+                        profile,
+                        ..Self::default()
+                    })
+                })
+                .clone()
+        })
+    }
+
+    pub fn forget(profile: Profile) {
+        if let Some(old) = PROFILES.with_borrow_mut(|profiles| profiles.remove(&profile)) {
+            old.retired.set(true);
+            old.answers.take();
+            old.private.take();
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        !self.retired.get()
+    }
 }
 
 type Reply = Box<dyn FnOnce(bool)>;
@@ -54,30 +92,55 @@ impl Permission {
         }
     }
 
-    fn remembered(self, site: &str) -> Option<bool> {
-        ANSWERS.with_borrow(|answers| {
-            let mut all = Some(true);
-            for &device in self.devices() {
-                match answers.get(&(site.to_owned(), device)) {
-                    Some(false) => return Some(false),
-                    None => all = None,
-                    Some(true) => {}
-                }
+    fn remembered(self, site: &str, decisions: &Decisions) -> Option<bool> {
+        let answers = decisions.answers.borrow();
+        let mut all = Some(true);
+        for &device in self.devices() {
+            match answers.get(&(site.to_owned(), device)) {
+                Some(false) => return Some(false),
+                None => all = None,
+                Some(true) => {}
             }
-            all
-        })
+        }
+        all
     }
 }
 
 /// Only the current document may finish its question. The engine invalidates
 /// it synchronously, before a queued click or host event reaches the panel.
-#[derive(Default)]
 pub struct Access {
+    decisions: Rc<Decisions>,
     committed: RefCell<Option<String>>,
     waiting: RefCell<Weak<Question>>,
 }
 
+impl Default for Access {
+    fn default() -> Self {
+        Self::new(Profile::Original)
+    }
+}
+
 impl Access {
+    pub fn new(profile: Profile) -> Self {
+        Self {
+            decisions: Decisions::for_profile(profile),
+            committed: RefCell::default(),
+            waiting: RefCell::default(),
+        }
+    }
+
+    /// HTML in messages cannot acquire any tab's decisions.
+    pub fn isolated() -> Self {
+        Self {
+            decisions: Rc::new(Decisions {
+                retired: Cell::new(true),
+                ..Decisions::default()
+            }),
+            committed: RefCell::default(),
+            waiting: RefCell::default(),
+        }
+    }
+
     pub fn leave(&self) {
         self.committed.take();
         let pending = self.waiting.take().upgrade();
@@ -102,10 +165,10 @@ impl Access {
         let Some(site) = origin(url) else {
             return reply(false);
         };
-        if self.committed.borrow().as_ref() != Some(&site) {
+        if !self.decisions.active() || self.committed.borrow().as_ref() != Some(&site) {
             return reply(false);
         }
-        if let Some(answer) = permission.remembered(&site) {
+        if let Some(answer) = permission.remembered(&site, &self.decisions) {
             return reply(answer);
         }
         self.ask(events, site, Wants::Permission(permission), None, reply);
@@ -120,7 +183,7 @@ impl Access {
         certificate: Certificate,
         reply: impl FnOnce(bool) + 'static,
     ) {
-        if !certificate.matches(url) {
+        if !Rc::ptr_eq(&certificate.decisions, &self.decisions) || !certificate.matches(url) {
             return reply(false);
         }
         self.ask(
@@ -147,7 +210,7 @@ impl Access {
             site,
             wants,
             certificate,
-            generation: GENERATION.get(),
+            decisions: self.decisions.clone(),
             deadline: Instant::now() + TIMEOUT,
             reply: RefCell::new(Some(Box::new(reply))),
         });
@@ -168,7 +231,7 @@ pub struct Question {
     pub site: String,
     pub wants: Wants,
     certificate: Option<Certificate>,
-    generation: u64,
+    decisions: Rc<Decisions>,
     deadline: Instant,
     reply: RefCell<Option<Reply>>,
 }
@@ -177,7 +240,8 @@ impl Question {
     pub fn pending(&self) -> bool {
         self.reply.borrow().is_some()
             && Instant::now() < self.deadline
-            && (self.certificate.is_none() || self.generation == GENERATION.get())
+            && self.decisions.active()
+            && self.certificate.as_ref().is_none_or(Certificate::current)
     }
 
     /// Navigation, timeout and dismissal are not a remembered “no”.
@@ -206,14 +270,15 @@ impl Question {
         if let Wants::Permission(permission) = self.wants {
             // Another tab may have answered first. A stale click cannot
             // override that decision or grant more than the person chose.
-            if permission.remembered(&self.site) == Some(false) {
+            if permission.remembered(&self.site, &self.decisions) == Some(false) {
                 reply(false);
             } else {
-                ANSWERS.with_borrow_mut(|answers| {
+                {
+                    let mut answers = self.decisions.answers.borrow_mut();
                     for &device in permission.devices() {
                         answers.entry((self.site.clone(), device)).or_insert(allow);
                     }
-                });
+                }
                 reply(allow);
             }
         } else {

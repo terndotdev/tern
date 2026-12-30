@@ -61,18 +61,73 @@ use tern_preview::opening::{Asked, By, From, NewWindow, Opens, Presses};
 use tern_preview::wheel::{SharedWheel, Swipe, WheelTo};
 use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
-use super::{Host, Opened, Shows, Storage};
+use super::{Host, Opened, Profile, Shows, Storage};
+use objc2_foundation::NSUUID;
 
-pub(super) fn clear(data: super::BrowserData, cx: &mut App) -> Option<gpui_kit::Task<bool>> {
+thread_local! {
+    static PRIVATE: RefCell<Option<Retained<WKWebsiteDataStore>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn forget_private() {
+    PRIVATE.with_borrow_mut(Option::take);
+}
+
+fn store(id: Profile, mtm: MainThreadMarker) -> Option<Retained<WKWebsiteDataStore>> {
+    // SAFETY: WebKit on its main thread. Only a nonzero UUID on macOS 14+
+    // reaches the named-store API.
+    unsafe {
+        match id {
+            Profile::Original => Some(WKWebsiteDataStore::defaultDataStore(mtm)),
+            Profile::Incognito => Some(PRIVATE.with_borrow_mut(|store| {
+                store
+                    .get_or_insert_with(|| WKWebsiteDataStore::nonPersistentDataStore(mtm))
+                    .clone()
+            })),
+            Profile::Named(bytes) if bytes != [0; 16] && super::supports_named() => Some(
+                WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(bytes), mtm),
+            ),
+            Profile::Named(_) => None,
+        }
+    }
+}
+
+pub(super) fn clear(
+    id: Profile,
+    data: super::BrowserData,
+    cx: &mut App,
+) -> Option<gpui_kit::Task<bool>> {
     use objc2_foundation::{NSDate, NSMutableSet, NSSet};
     use objc2_web_kit::{WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
 
     let mtm = MainThreadMarker::new()?;
     let (done, result) = tokio::sync::oneshot::channel();
     let done = Cell::new(Some(done));
+    if data == super::BrowserData::Remove {
+        let Profile::Named(bytes) = id else {
+            return None;
+        };
+        if !super::supports_named() || bytes == [0; 16] {
+            return None;
+        }
+        let finished = RcBlock::new(move |error: *mut NSError| {
+            if let Some(done) = done.take() {
+                let _ = done.send(error.is_null());
+            }
+        });
+        // SAFETY: the identifier and completion block are copied by WebKit
+        // on its main thread. No tab still owns this store.
+        unsafe {
+            WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(
+                &NSUUID::from_bytes(bytes),
+                &finished,
+                mtm,
+            )
+        };
+        return Some(cx.spawn(async move |_| result.await.unwrap_or(false)));
+    }
     let finished = RcBlock::new(move || {
         if let Some(done) = done.take() {
-            let _ = done.send(());
+            let _ = done.send(true);
         }
     });
     // SAFETY: WebKit's constants and default store on the main thread. WebKit
@@ -82,20 +137,20 @@ pub(super) fn clear(data: super::BrowserData, cx: &mut App) -> Option<gpui_kit::
         let cache = NSSet::from_slice(&[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]);
         let kinds = NSMutableSet::new();
         match data {
+            super::BrowserData::Remove => return None,
             super::BrowserData::Cache => kinds.unionSet(&cache),
             super::BrowserData::Sites => {
                 kinds.unionSet(&WKWebsiteDataStore::allWebsiteDataTypes(mtm));
                 kinds.minusSet(&cache);
             }
         }
-        WKWebsiteDataStore::defaultDataStore(mtm)
-            .removeDataOfTypes_modifiedSince_completionHandler(
-                &kinds,
-                &NSDate::distantPast(),
-                &finished,
-            );
+        store(id, mtm)?.removeDataOfTypes_modifiedSince_completionHandler(
+            &kinds,
+            &NSDate::distantPast(),
+            &finished,
+        );
     }
-    Some(cx.spawn(async move |_| result.await.is_ok()))
+    Some(cx.spawn(async move |_| result.await.unwrap_or(false)))
 }
 
 /// The web view's properties the tab follows.
@@ -576,7 +631,7 @@ impl Delegate {
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
-            site: Rc::default(),
+            site: Rc::new(access::Site::new(shows)),
             shows,
             from,
             presses,
@@ -787,12 +842,16 @@ fn configuration(shows: Shows, mtm: MainThreadMarker) -> Retained<WKWebViewConfi
         configuration
             .preferences()
             .setJavaScriptCanOpenWindowsAutomatically(false);
-        if shows.storage() == Storage::None {
-            configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
-        }
+        let data = match shows.storage() {
+            Storage::Shared(id) => store(id, mtm),
+            Storage::None => None,
+        };
+        configuration.setWebsiteDataStore(
+            &data.unwrap_or_else(|| WKWebsiteDataStore::nonPersistentDataStore(mtm)),
+        );
         configuration
     };
-    if shows == Shows::Tab {
+    if matches!(shows, Shows::Tab(_)) {
         cookies::watch(&configuration, &own_world(mtm), mtm);
     }
     configuration
@@ -829,6 +888,11 @@ impl MacWebView {
         shows: Shows,
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
+        if let Shows::Tab(Profile::Named(_)) = shows
+            && !super::supports_named()
+        {
+            return None;
+        }
         let made = Self::new(
             &configuration(shows, mtm),
             events.clone(),
