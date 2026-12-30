@@ -13,6 +13,10 @@ pub(super) struct AccountNavigation {
     local: HashMap<String, FocusHandle>,
     overview: [FocusHandle; 3],
     back: FocusHandle,
+    /// The row that going back from a page gave the focus to, until the focus
+    /// moves on. It shows no ring: the key that went back is no sign that the
+    /// user moved to the row, and a ring would look like the row is still open.
+    returned_to: Option<FocusHandle>,
 }
 
 #[derive(Clone)]
@@ -51,6 +55,7 @@ impl AccountNavigation {
             local: HashMap::new(),
             overview: Service::ALL.map(|_| cx.focus_handle()),
             back: cx.focus_handle(),
+            returned_to: None,
         }
     }
 }
@@ -85,6 +90,7 @@ pub(super) fn status_dot(tone: Tone, cx: &App) -> Div {
 /// and Escape carry on from the control that took the user there. Its ring
 /// shows only while the keyboard is in use, as GPUI's `focus_visible` styles
 /// do, so a pointer press leaves no ring behind on the control it focused.
+/// Going back with a key leaves none either ([`AccountNavigation::returned_to`]).
 fn focus_visible(window: &Window) -> bool {
     window.last_input_was_keyboard()
 }
@@ -216,6 +222,7 @@ impl ProvidersView {
             _ => &self.navigation.overview[slot(Service::Claude)],
         };
         focus.focus(window, cx);
+        self.navigation.returned_to = Some(focus.clone());
         self.reset_account_page(cx);
         true
     }
@@ -252,6 +259,10 @@ impl ProvidersView {
                 }
             }
         }
+        // Coming back to the row later, as with Shift-Tab, shows its ring again.
+        self.navigation
+            .returned_to
+            .take_if(|row| !row.is_focused(window));
         let known = state.is_some_and(|state| state.providers.is_some());
         let pending = awaiting_providers(state);
         let services: &[Service] = if known || pending {
@@ -438,7 +449,9 @@ impl ProvidersView {
             )
             .accessibility_label(label)
             .track_focus(focus)
-            .focus_ring(focus_visible(window))
+            .focus_ring(
+                focus_visible(window) && self.navigation.returned_to.as_ref() != Some(focus),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_account_page(page.clone(), window, cx);
             }))
