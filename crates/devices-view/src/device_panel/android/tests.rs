@@ -8,15 +8,17 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 use tern_devices::android::Frame;
-use tern_protocol::device::DevicePlatform;
+use tern_protocol::device::{DeviceKeyboard, DevicePlatform};
 
 fn panel(cx: &mut TestAppContext) -> (Entity<DevicePanel>, &mut VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::component::init(cx);
         cx.set_global(Prefs {
             device_frame: false,
+            simulator_keyboard: DeviceKeyboard::Hardware,
             xcode_path: None,
             save_device_frame: |_, _| {},
+            save_simulator_keyboard: |_, _| {},
             save_xcode_path: |_, _| {},
         });
     });

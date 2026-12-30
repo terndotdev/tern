@@ -7,6 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::Theme;
 use gpui_kit::*;
 use tern_devices_view::device_list::DeviceList;
+use tern_protocol::device::DeviceKeyboard;
 use tern_protocol::ids::ThreadId;
 use tern_ui::text;
 
@@ -19,8 +20,10 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(tern_devices_view::prefs::Prefs {
                 device_frame: true,
+                simulator_keyboard: DeviceKeyboard::Hardware,
                 xcode_path: None,
                 save_device_frame: |_, _| {},
+                save_simulator_keyboard: |_, _| {},
                 save_xcode_path: |_, _| {},
             });
             let state = tern_devices::testing::device_state();

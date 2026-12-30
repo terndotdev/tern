@@ -1575,8 +1575,13 @@ mod tests {
         assert_eq!(found, expected);
         // The other device settings stay on every platform.
         assert_eq!(
-            Section::Devices.items()[..2],
-            [DeviceItem::DeviceFrame, DeviceItem::AutoFloat].map(Item::Devices)
+            Section::Devices.items()[..3],
+            [
+                DeviceItem::DeviceFrame,
+                DeviceItem::SimulatorKeyboard,
+                DeviceItem::AutoFloat
+            ]
+            .map(Item::Devices)
         );
     }
 

@@ -25,6 +25,8 @@ pub enum DeviceEvent {
     Screen(String, ScreenConfig),
     /// Why a followed simulator's video is not coming.
     Status(String, String),
+    /// The text sent to a followed simulator could not be pasted there.
+    PasteFailed(String),
     /// A picture of a followed simulator, upright.
     #[cfg(target_os = "macos")]
     Frame(String, crate::device_video::Frame),

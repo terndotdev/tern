@@ -652,6 +652,7 @@ fn main() -> std::process::ExitCode {
             tern_terminal_view::terminal_view::init(cx);
             tern_preview_view::settings::init(cx);
             tern_preview_view::panel::init(cx);
+            tern_devices_view::device_panel::init(cx);
             #[cfg(target_os = "linux")]
             cx.set_global(tern_preview_view::panel::LinuxAppId(LINUX_APP_ID));
             thread_view::init(cx);

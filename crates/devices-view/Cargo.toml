@@ -28,6 +28,8 @@ tokio.workspace = true
 [dev-dependencies]
 # The example shows the device list on a fake server's devices.
 tern-devices = { workspace = true, features = ["testing"] }
+# A test answers the settings a panel asks its server for.
+tern-backend = { workspace = true, features = ["testing"] }
 # The tests drive a picture with the window's own mouse events.
 gpui-kit = { workspace = true, features = ["test-support"] }
 

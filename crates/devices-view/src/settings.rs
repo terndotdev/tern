@@ -1,10 +1,12 @@
-//! The device settings: the frame around a device's screen, whether a device
-//! floats over the conversation on its own, the Xcode tern reads simulator
-//! frames from, and whether agents may use the Mac app tab's window.
+//! The device settings: the frame around a device's screen, the keyboard an
+//! iOS simulator starts with, whether a device floats over the conversation on
+//! its own, the Xcode tern reads simulator frames from, and whether agents may
+//! use the Mac app tab's window.
 
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_protocol::device::DeviceKeyboard;
 use tern_ui::look;
 
 use crate::prefs;
@@ -15,6 +17,7 @@ use crate::xcode::XcodeSetting;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Item {
     DeviceFrame,
+    SimulatorKeyboard,
     AutoFloat,
     Xcode,
     /// Whether agents may use the Mac app tab's window, on macOS.
@@ -47,7 +50,7 @@ impl Item {
     /// lists them. Xcode, and the simulator frames tern reads from it, are
     /// only on macOS.
     pub fn in_section() -> Vec<Item> {
-        let mut items = vec![Item::DeviceFrame, Item::AutoFloat];
+        let mut items = vec![Item::DeviceFrame, Item::SimulatorKeyboard, Item::AutoFloat];
         if cfg!(target_os = "macos") {
             items.push(Item::Xcode);
         }
@@ -62,6 +65,11 @@ impl Item {
                 t.setting_device_frame,
                 t.setting_device_frame_help,
                 t.setting_device_frame_keywords,
+            ],
+            Item::SimulatorKeyboard => [
+                t.setting_simulator_keyboard,
+                t.setting_simulator_keyboard_help,
+                t.setting_simulator_keyboard_keywords,
             ],
             Item::AutoFloat => [
                 t.setting_auto_float,
@@ -96,8 +104,24 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
             "device-frame",
             prefs::get(cx).device_frame,
             prefs::set_device_frame,
-        ),
-        Item::AutoFloat => switch("auto-float", settings.auto_float, settings.save_auto_float),
+        )
+        .into_any_element(),
+        Item::SimulatorKeyboard => {
+            let r = t(cx).rail;
+            look::choices(
+                "simulator-keyboard",
+                [
+                    (DeviceKeyboard::Hardware, r.hardware_keyboard),
+                    (DeviceKeyboard::Software, r.software_keyboard),
+                ],
+                prefs::get(cx).simulator_keyboard,
+                prefs::set_simulator_keyboard,
+                cx,
+            )
+        }
+        Item::AutoFloat => {
+            switch("auto-float", settings.auto_float, settings.save_auto_float).into_any_element()
+        }
         Item::Xcode => return settings.xcode.clone().into_any_element(),
         Item::MacAppAgents => {
             let set = match settings.mac_app_agents {
@@ -117,8 +141,9 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
                 settings.save_mac_app_agents,
             )
             .disabled(set.is_none())
+            .into_any_element()
         }
     };
     let help = look::with_code(help, cx);
-    look::setting_row(label, Some(help), control.into_any_element(), cx)
+    look::setting_row(label, Some(help), control, cx)
 }
