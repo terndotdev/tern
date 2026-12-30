@@ -740,9 +740,9 @@ fn a_running_command_shows_its_output_as_it_streams(cx: &mut TestAppContext) {
     let output = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match &view.conversation.rows()[..] {
             [Row::Work(group)] => match &group.steps[0].detail {
-                Some(StepDetail::Command { output, .. }) => {
-                    output.as_ref().map(|output| output.text.to_string())
-                }
+                Some(StepDetail::Command { output, .. }) => output
+                    .as_ref()
+                    .map(|output| output.text.as_str().to_owned()),
                 detail => panic!("not a command: {detail:?}"),
             },
             rows => panic!("not one step: {rows:?}"),

@@ -2,7 +2,8 @@
 //! controls and sizes, how Markdown looks and its code blocks, GitHub's labels,
 //! people's pictures, the find bar of a panel, the message list, the icons, the
 //! hover card, the tooltip that keeps up with its row, a line of text that is cut
-//! and has all of it in its tooltip, the banners over a panel,
+//! and has all of it in its tooltip, a long text of which only the lines in view
+//! are laid out, the banners over a panel,
 //! the edge dragged to resize a pane, where palettes and dialogs open, the
 //! language a window shows its text in, drawing a part of a view by the room
 //! there is for it, drawing a view again from what it measured, drawing a part
@@ -18,6 +19,7 @@ pub mod find_bar;
 pub mod github_label;
 pub mod hover_card;
 pub mod live_tooltip;
+pub mod long_text;
 pub mod look;
 pub mod markdown_style;
 pub mod one_line;

@@ -6,6 +6,7 @@
 //! through [`Host`].
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
@@ -20,6 +21,7 @@ use tern_conversation::work_log::Action;
 use tern_protocol::ids::RunId;
 use tern_protocol::mcp::McpSignInStartInput;
 use tern_protocol::thread::McpStartupFailure;
+use tern_ui::long_text::{LongText, LongTextView};
 use tern_ui::look::{self, Lucide, Spinner};
 
 use crate::images::{self, ImageHost};
@@ -167,7 +169,7 @@ pub struct StepSignIn {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepInput {
     None,
-    Text(SharedString),
+    Text(LongText),
     /// An object's fields in order.
     Fields(Rc<[(SharedString, SharedString)]>),
 }
@@ -175,19 +177,46 @@ pub enum StepInput {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepDetail {
     Text(SharedString),
-    Code(SharedString),
+    Code(LongText),
     Command {
-        input: SharedString,
+        input: CommandLine,
         output: Option<CommandText>,
     },
-    Diff(SharedString),
+    Diff(LongText),
     Tool {
         input: StepInput,
-        output: Option<SharedString>,
+        output: Option<LongText>,
         /// Whether it returned an MCP app, which tern cannot show.
         app: bool,
     },
-    Lines(SharedString),
+    Lines(LongText),
+}
+
+/// A command as its step shows it, after a prompt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommandLine(LongText);
+
+impl CommandLine {
+    const PROMPT: &str = "$ ";
+
+    /// The command `input`, reusing `old` when it is the same.
+    pub fn shared(old: Option<&Self>, input: &str) -> Self {
+        match old {
+            Some(old) if old.input() == input => old.clone(),
+            _ => Self(LongText::new(format!("{}{input}", Self::PROMPT))),
+        }
+    }
+
+    /// The command itself.
+    pub fn input(&self) -> &str {
+        &self.0.as_str()[Self::PROMPT.len()..]
+    }
+}
+
+impl From<&'static str> for CommandLine {
+    fn from(input: &'static str) -> Self {
+        Self::shared(None, input)
+    }
 }
 
 /// A command's output, styled once when it arrives.
@@ -196,18 +225,36 @@ pub struct CommandText {
     /// The output as the server keeps it, for a finished command. Empty for
     /// streamed output.
     pub source: SharedString,
-    pub text: SharedString,
-    /// Byte lengths of `text` and their styles.
-    pub spans: Rc<[(usize, Pen)]>,
+    pub text: LongText,
+    /// The styles of `text`, one after the other, each with where it ends.
+    spans: Rc<[(usize, Pen)]>,
 }
 
 impl CommandText {
-    pub fn new(source: SharedString, output: &CommandOutput) -> Self {
+    /// The `output`, which comes after `old` as it streams in.
+    pub fn new(source: SharedString, output: &CommandOutput, old: Option<&Self>) -> Self {
         let styled = output.styled();
+        let mut end = 0;
+        let spans: Rc<[_]> = (styled.spans.into_iter())
+            .map(|(len, pen)| {
+                end += len;
+                (end, pen)
+            })
+            .collect();
+        let text = match old {
+            Some(old) => {
+                let alike = alike(
+                    (old.text.as_str(), &old.spans),
+                    (styled.text.as_str(), &spans),
+                );
+                LongText::continuing(&old.text, styled.text, alike)
+            }
+            None => LongText::new(styled.text),
+        };
         Self {
             source,
-            text: styled.text.into(),
-            spans: styled.spans.into(),
+            text,
+            spans,
         }
     }
 
@@ -215,9 +262,31 @@ impl CommandText {
     pub fn finished(old: Option<&Self>, source: &str) -> Self {
         match old {
             Some(old) if old.source.as_ref() == source => old.clone(),
-            _ => Self::new(source.to_owned().into(), &CommandOutput::finished(source)),
+            _ => {
+                let output = CommandOutput::finished(source);
+                Self::new(source.to_owned().into(), &output, None)
+            }
         }
     }
+}
+
+/// How many bytes two texts begin with that are the same in the same styles.
+/// Each style comes with where it ends.
+fn alike(one: (&str, &[(usize, Pen)]), other: (&str, &[(usize, Pen)])) -> usize {
+    let text = (one.0.bytes().zip(other.0.bytes()))
+        .take_while(|(one, other)| one == other)
+        .count();
+    let mut styled = 0;
+    for ((end, pen), (other_end, other_pen)) in one.1.iter().zip(other.1) {
+        if pen != other_pen {
+            break;
+        }
+        styled = *end.min(other_end);
+        if end != other_end {
+            break;
+        }
+    }
+    text.min(styled)
 }
 
 /// What opening a step asks of the server.
@@ -583,7 +652,12 @@ fn render_step<V: Host>(
         Some(StepDetail::Command { input, output }) => {
             let (input, output) = (input.clone(), output.clone());
             line.context_menu(move |menu, _, cx| {
-                command_menu(menu, &input, output.as_ref().map(|output| &output.text), cx)
+                command_menu(
+                    menu,
+                    input.input(),
+                    output.as_ref().map(|output| output.text.as_str()),
+                    cx,
+                )
             })
             .into_any_element()
         }
@@ -604,17 +678,17 @@ fn render_step<V: Host>(
         match detail {
             StepDetail::Code(text) => body
                 .font_family(mono.clone())
-                .child(text.clone())
+                .child(LongTextView::new(text.clone()))
                 .into_any_element(),
             StepDetail::Command { input, output } => body
                 .font_family(mono.clone())
-                .child(div().child(format!("$ {input}")))
+                .child(div().child(LongTextView::new(input.0.clone())))
                 .when_some(output.as_ref(), |this, output| {
                     this.child(
                         div()
                             .mt_2()
                             .text_color(theme.muted_foreground)
-                            .child(styled_output(output, cx)),
+                            .child(styled_output(output)),
                     )
                 })
                 .when(output.is_none() && step.fetch, |this| {
@@ -628,13 +702,15 @@ fn render_step<V: Host>(
                 .into_any_element(),
             StepDetail::Lines(text) => body
                 .font_family(mono.clone())
-                .child(text.clone())
+                .child(LongTextView::new(text.clone()))
                 .into_any_element(),
             StepDetail::Tool { input, output, app } => body
                 .font_family(mono.clone())
                 .map(|this| match input {
                     StepInput::None => this,
-                    StepInput::Text(text) => this.child(div().child(text.clone())),
+                    StepInput::Text(text) => {
+                        this.child(div().child(LongTextView::new(text.clone())))
+                    }
                     // Each field's name in muted text, then its value, as upstream lists them.
                     StepInput::Fields(fields) => this.child(v_flex().gap_0p5().children(
                         fields.iter().map(|(key, value)| {
@@ -656,7 +732,7 @@ fn render_step<V: Host>(
                         div()
                             .when(*input != StepInput::None, |this| this.mt_2())
                             .text_color(theme.muted_foreground)
-                            .child(output),
+                            .child(LongTextView::new(output)),
                     )
                 })
                 .when(*app, |this| {
@@ -682,22 +758,9 @@ fn render_step<V: Host>(
                 .into_any_element(),
             StepDetail::Diff(text) => body
                 .font_family(mono.clone())
-                .children(text.lines().map(|line| {
-                    let color = if line.starts_with("+++") || line.starts_with("---") {
-                        theme.muted_foreground
-                    } else if line.starts_with('+') {
-                        theme.success
-                    } else if line.starts_with('-') {
-                        theme.danger
-                    } else if line.starts_with("@@") {
-                        theme.info
-                    } else {
-                        theme.foreground
-                    };
-                    div()
-                        .text_color(color)
-                        .child(SharedString::from(line.to_owned()))
-                }))
+                .when(!text.as_str().is_empty(), |this| {
+                    this.child(changed_lines(text))
+                })
                 .into_any_element(),
             StepDetail::Text(text) => body
                 .text_color(theme.muted_foreground)
@@ -728,13 +791,45 @@ fn render_step<V: Host>(
 }
 
 /// A command's output in its colors and styles, on the step's background.
-fn styled_output(output: &CommandText, cx: &App) -> StyledText {
-    let highlights = tern_command_output::view::highlights(
-        output.spans.iter().copied(),
-        tern_ui::look::code_surface(cx),
-        cx,
-    );
-    StyledText::new(output.text.clone()).with_highlights(highlights)
+fn styled_output(output: &CommandText) -> LongTextView {
+    let spans = output.spans.clone();
+    LongTextView::new(output.text.clone()).styled(move |part, cx| {
+        let pens = pens(&spans, part);
+        tern_command_output::view::highlights(pens, look::code_surface(cx), cx)
+    })
+}
+
+/// How many bytes of `part` are in which style, one after the other. `spans`
+/// are the styles of the whole text, each with where it ends.
+fn pens(spans: &[(usize, Pen)], part: Range<usize>) -> impl Iterator<Item = (usize, Pen)> {
+    let first = spans.partition_point(|(end, _)| *end <= part.start);
+    let mut at = part.start;
+    spans[first..].iter().map_while(move |(end, pen)| {
+        let from = std::mem::replace(&mut at, *end);
+        (from < part.end).then(|| ((*end).min(part.end) - from, *pen))
+    })
+}
+
+/// A change, each of its lines in the color of what it says.
+fn changed_lines(change: &LongText) -> LongTextView {
+    let text = change.clone();
+    let lines = LongTextView::new(change.clone()).blocks();
+    lines.styled(move |part, cx| {
+        let theme = cx.theme();
+        let line = &text.as_str()[part];
+        let color = if line.starts_with("+++") || line.starts_with("---") {
+            theme.muted_foreground
+        } else if line.starts_with('+') {
+            theme.success
+        } else if line.starts_with('-') {
+            theme.danger
+        } else if line.starts_with("@@") {
+            theme.info
+        } else {
+            theme.foreground
+        };
+        vec![(0..line.len(), color.into())]
+    })
 }
 
 /// A sign-in notice's status: a key while it needs a sign-in, a spinner
@@ -895,15 +990,10 @@ fn switch_account_action<V: Host>(step: &Step, cx: &App) -> Option<AnyElement> {
 }
 
 /// The menu of a command step: its command, and its output once known.
-fn command_menu(
-    menu: PopupMenu,
-    input: &SharedString,
-    output: Option<&SharedString>,
-    cx: &App,
-) -> PopupMenu {
+fn command_menu(menu: PopupMenu, input: &str, output: Option<&str>, cx: &App) -> PopupMenu {
     let t = t(cx);
-    let input = input.to_string();
-    let output = output.map(SharedString::to_string);
+    let input = input.to_owned();
+    let output = output.map(str::to_owned);
     menu.item(
         PopupMenuItem::new(t.copy_command).on_click(move |_, window, cx| {
             tern_ui::copy_feedback::copy_from_menu(
@@ -924,4 +1014,57 @@ fn command_menu(
             }),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tern_command_output::{CommandOutput, Pen};
+
+    use super::{CommandText, alike, pens};
+
+    #[test]
+    fn a_line_of_the_output_has_the_colors_it_has_in_the_whole() {
+        let source = "plain \x1b[31mred\nred\x1b[0m\n\n\x1b[1mbold\x1b[0m end";
+        let output = CommandText::new("".into(), &CommandOutput::finished(source), None);
+        let text = output.text.as_str();
+        assert_eq!(text, "plain red\nred\n\nbold end");
+        let whole: Vec<Pen> = pens(&output.spans, 0..text.len())
+            .flat_map(|(len, pen)| std::iter::repeat_n(pen, len))
+            .collect();
+        assert_eq!(whole.len(), text.len());
+        assert!(whole[0].is_plain() && !whole[6].is_plain() && whole[6] != whole[15]);
+        for start in 0..text.len() {
+            for end in start..=text.len() {
+                let part: Vec<Pen> = pens(&output.spans, start..end)
+                    .flat_map(|(len, pen)| {
+                        assert!(len > 0);
+                        std::iter::repeat_n(pen, len)
+                    })
+                    .collect();
+                assert_eq!(part, whole[start..end], "{start}..{end}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_output_is_alike_up_to_its_first_other_letter_or_style() {
+        let (plain, bold) = (Pen::default(), {
+            let output = CommandOutput::finished("\x1b[1mbold\x1b[0m");
+            output.styled().spans[0].1
+        });
+        for (one, other, same) in [
+            (("ab\nc", vec![(4, plain)]), ("ab\ncd", vec![(5, plain)]), 4),
+            (("ab\nc", vec![(4, plain)]), ("ab\nx", vec![(4, plain)]), 3),
+            // A line that was drawn over in bold.
+            (
+                ("ab\nc", vec![(4, plain)]),
+                ("ab\nc", vec![(3, plain), (4, bold)]),
+                3,
+            ),
+            (("ab", vec![(2, bold)]), ("ab", vec![(2, plain)]), 0),
+            (("", vec![]), ("ab", vec![(2, plain)]), 0),
+        ] {
+            assert_eq!(alike((one.0, &one.1), (other.0, &other.1)), same);
+        }
+    }
 }

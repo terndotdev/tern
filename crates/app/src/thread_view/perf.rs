@@ -277,12 +277,10 @@ impl ThreadView {
 /// The text of what an open step shows, its output where it has one.
 fn detail(step: &Step) -> Option<&str> {
     Some(match step.detail.as_ref()? {
-        StepDetail::Command { output, .. } => &output.as_ref()?.text,
-        StepDetail::Tool { output, .. } => output.as_ref()?,
-        StepDetail::Text(text)
-        | StepDetail::Code(text)
-        | StepDetail::Diff(text)
-        | StepDetail::Lines(text) => text,
+        StepDetail::Command { output, .. } => output.as_ref()?.text.as_str(),
+        StepDetail::Tool { output, .. } => output.as_ref()?.as_str(),
+        StepDetail::Text(text) => text,
+        StepDetail::Code(text) | StepDetail::Diff(text) | StepDetail::Lines(text) => text.as_str(),
     })
 }
 
