@@ -84,6 +84,25 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
     })
 }
 
+pub(super) fn clear(data: super::BrowserData, cx: &mut App) -> Option<gpui_kit::Task<bool>> {
+    let pump = gtk_pump(cx)?;
+    let session = storage::session(super::Storage::Shared)?;
+    let manager = session.website_data_manager()?;
+    let (done, result) = tokio::sync::oneshot::channel();
+    manager.clear(
+        storage::types(data),
+        glib::TimeSpan::from_seconds(0),
+        None::<&gtk::gio::Cancellable>,
+        move |outcome| {
+            let _ = done.send(outcome.is_ok());
+        },
+    );
+    Some(cx.spawn(async move |_| {
+        let _pump = pump;
+        result.await.unwrap_or(false)
+    }))
+}
+
 pub(super) struct LinuxWebView {
     surface: Rc<page::Surface>,
     state: Rc<signals::State>,

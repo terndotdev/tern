@@ -62,6 +62,41 @@ use tern_protocol::preview_automation::{Dialog, DialogKind, Screenshot};
 
 use super::{Host, Opened, Shows, Storage};
 
+pub(super) fn clear(data: super::BrowserData, cx: &mut App) -> Option<gpui_kit::Task<bool>> {
+    use objc2_foundation::{NSDate, NSMutableSet, NSSet};
+    use objc2_web_kit::{WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
+
+    let mtm = MainThreadMarker::new()?;
+    let (done, result) = tokio::sync::oneshot::channel();
+    let done = Cell::new(Some(done));
+    let finished = RcBlock::new(move || {
+        if let Some(done) = done.take() {
+            let _ = done.send(());
+        }
+    });
+    // SAFETY: WebKit's constants and default store on the main thread. WebKit
+    // copies the completion block and calls it on that thread, without an error
+    // argument. Conversation pages have nonpersistent stores of their own.
+    unsafe {
+        let cache = NSSet::from_slice(&[WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]);
+        let kinds = NSMutableSet::new();
+        match data {
+            super::BrowserData::Cache => kinds.unionSet(&cache),
+            super::BrowserData::Sites => {
+                kinds.unionSet(&WKWebsiteDataStore::allWebsiteDataTypes(mtm));
+                kinds.minusSet(&cache);
+            }
+        }
+        WKWebsiteDataStore::defaultDataStore(mtm)
+            .removeDataOfTypes_modifiedSince_completionHandler(
+                &kinds,
+                &NSDate::distantPast(),
+                &finished,
+            );
+    }
+    Some(cx.spawn(async move |_| result.await.is_ok()))
+}
+
 /// The web view's properties the tab follows.
 const OBSERVED: [&str; 6] = [
     "URL",

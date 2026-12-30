@@ -4,6 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Input};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -101,6 +102,17 @@ impl PreviewPanel {
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))
                 .tooltip(t.open_in_browser)
         });
+        let more = Button::new("preview-more")
+            .ghost()
+            .small()
+            .icon(Icon::new(IconName::Ellipsis).size_3p5())
+            .tooltip(t.more)
+            .accessibility_label(t.more)
+            .dropdown_menu_with_anchor(Anchor::TopRight, |menu, _, cx| {
+                let t = crate::text::t(cx);
+                menu.item(PopupMenuItem::new(t.clear_cookies).on_click(crate::data::cookies))
+                    .item(PopupMenuItem::new(t.clear_cache).on_click(crate::data::cache))
+            });
         let progress = progress(&navigation, cx);
         let error = self.render_address_error(cx);
         let theme = cx.theme();
@@ -139,6 +151,7 @@ impl PreviewPanel {
                             )
                             .children(open_in_browser),
                     )
+                    .child(more)
                     .children(progress),
             )
             .children(error)

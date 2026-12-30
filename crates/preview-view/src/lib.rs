@@ -4,6 +4,7 @@
 //! conversation (`pages`), what shows until a page does (`placeholder`), and
 //! the setting of where web links open (`settings`).
 
+mod data;
 pub mod frame;
 pub mod host;
 pub mod pages;

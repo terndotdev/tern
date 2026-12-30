@@ -108,6 +108,7 @@ enum Item {
     /// Where web links open, where the panel has a browser tab, which
     /// `tern-preview-view` draws.
     OpenLinks,
+    BrowserData,
     /// The Notifications section's settings, which
     /// `tern-notifications-view` draws.
     Notifications(NotificationsItem),
@@ -321,7 +322,7 @@ impl Section {
                 ];
                 // Only a platform with a browser tab has a choice to make.
                 if tern_preview_view::host::SUPPORTED {
-                    items.push(Item::OpenLinks);
+                    items.extend([Item::OpenLinks, Item::BrowserData]);
                 }
                 items.push(Item::Conversation(ConversationItem::AutoSave));
                 items
@@ -461,6 +462,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
         Item::Conversation(item) => item.texts(cx),
         Item::Composer(item) => item.texts(cx),
         Item::OpenLinks => tern_preview_view::settings::texts(cx),
+        Item::BrowserData => tern_preview_view::settings::data_texts(cx),
         Item::Notifications(item) => item.texts(cx),
         Item::Devices(item) => item.texts(cx),
         Item::Limits(item) => item.texts(cx),
@@ -1146,6 +1148,7 @@ impl SettingsPage {
                 return conversation_settings::row(item, &conversation(&prefs), cx);
             }
             Item::Composer(item) => return composer_settings::row(item, &composer(&prefs, cx), cx),
+            Item::BrowserData => return tern_preview_view::settings::data_row(cx),
             Item::OpenLinks => {
                 return tern_preview_view::settings::row(
                     prefs.open_links_with,
@@ -1701,6 +1704,31 @@ mod tests {
                     }
                 });
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn browser_data_is_found_without_opening_a_tab_in_either_language(cx: &mut TestAppContext) {
+        for (locale, queries) in [
+            (tern_l10n::Locale::English, ["clear cookies", "clear cache"]),
+            (tern_l10n::Locale::Korean, ["쿠키 지우기", "캐시 지우기"]),
+        ] {
+            cx.update(|cx| {
+                cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
+                let sections = searchable(
+                    Section::ALL,
+                    |section| [section.title(cx), section.help(cx)],
+                    |item| super::item_texts(item, cx).to_vec(),
+                );
+                for query in queries {
+                    let found = search::find(query, &sections)
+                        .iter()
+                        .any(|(section, items)| {
+                            *section == Section::Files && items.contains(&Item::BrowserData)
+                        });
+                    assert_eq!(found, tern_preview_view::host::SUPPORTED, "{query}");
+                }
+            });
         }
     }
 

@@ -54,6 +54,36 @@ pub const SIZED_HIDDEN: bool = SUPPORTED;
 /// when each view has its own display. Never use that setting for a tab.
 pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
 
+/// The two kinds of shared data the person can clear. A site's own Cache
+/// Storage (used by service workers) belongs to the site, not the HTTP cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BrowserData {
+    Sites,
+    Cache,
+}
+
+/// Starts clearing only the browser tabs' store. The engine may need a live
+/// event loop or controller even when the last tab has closed.
+pub(crate) fn clear(
+    data: BrowserData,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<gpui_kit::Task<bool>> {
+    #[cfg(not(windows))]
+    let _ = window;
+    #[cfg(target_os = "linux")]
+    return linux::clear(data, cx);
+    #[cfg(target_os = "macos")]
+    return mac::clear(data, cx);
+    #[cfg(windows)]
+    return windows::clear(data, window, cx);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (data, cx);
+        None
+    }
+}
+
 /// A tab's web view, and the handle that shows it in the window when the
 /// window holds it.
 pub struct Host {

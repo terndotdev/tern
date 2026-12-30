@@ -6,9 +6,27 @@ use std::path::Path;
 use gtk::glib;
 use tern_preview::servers::is_local_url;
 use webkit6::prelude::*;
-use webkit6::{CookieAcceptPolicy, CookiePersistentStorage, NetworkSession, WebView};
+use webkit6::{
+    CookieAcceptPolicy, CookiePersistentStorage, NetworkSession, WebView, WebsiteDataTypes,
+};
 
-use super::super::Storage;
+use super::super::{BrowserData, Storage};
+
+pub(super) fn types(data: BrowserData) -> WebsiteDataTypes {
+    use WebsiteDataTypes as Types;
+    match data {
+        BrowserData::Cache => Types::MEMORY_CACHE | Types::DISK_CACHE,
+        BrowserData::Sites => {
+            Types::COOKIES
+                | Types::SESSION_STORAGE
+                | Types::LOCAL_STORAGE
+                | Types::INDEXEDDB_DATABASES
+                | Types::SERVICE_WORKER_REGISTRATIONS
+                | Types::DOM_CACHE
+                | Types::OFFLINE_APPLICATION_CACHE
+        }
+    }
+}
 
 thread_local! {
     static SHARED: RefCell<Option<NetworkSession>> = const { RefCell::new(None) };
@@ -94,6 +112,25 @@ fn deny_downloads(session: NetworkSession) -> NetworkSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_cache_leaves_every_kind_of_site_storage_alone() {
+        let cache = types(BrowserData::Cache);
+        let sites = types(BrowserData::Sites);
+        assert_eq!(
+            cache,
+            WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE
+        );
+        assert!(!sites.intersects(cache));
+        assert!(sites.contains(
+            WebsiteDataTypes::COOKIES
+                | WebsiteDataTypes::SESSION_STORAGE
+                | WebsiteDataTypes::LOCAL_STORAGE
+                | WebsiteDataTypes::INDEXEDDB_DATABASES
+                | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+                | WebsiteDataTypes::DOM_CACHE
+        ));
+    }
 
     #[test]
     fn tabs_share_a_session_whose_other_sites_keep_cookies_while_one_is_developed() {

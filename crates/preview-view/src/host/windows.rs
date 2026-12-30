@@ -38,6 +38,61 @@ use wry::{WebViewBuilderExtWindows as _, WebViewExtWindows as _};
 
 const WEBVIEW2_NOT_FOUND: u32 = 0x8007_0002;
 
+/// Start a hidden, unnavigated tab so the same profile is available even
+/// before the first tab opens. Keep its controller alive until WebView2 replies.
+pub(super) fn clear(
+    data: super::BrowserData,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Task<bool>> {
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let view = WindowsWebView::open(window, cx, sender, super::Shows::Tab, None).ok()?;
+    Some(cx.spawn(async move |_| {
+        while let Some(event) = events.recv().await {
+            match event {
+                HostEvent::Ready => {
+                    let (done, result) = tokio::sync::oneshot::channel();
+                    if clear_profile(&view.page(), data, done).is_err() {
+                        return false;
+                    }
+                    return result.await.unwrap_or(false);
+                }
+                HostEvent::Unavailable | HostEvent::WebView2Missing => break,
+                _ => {}
+            }
+        }
+        false
+    }))
+}
+
+fn clear_profile(
+    page: &ICoreWebView2,
+    data: super::BrowserData,
+    done: tokio::sync::oneshot::Sender<bool>,
+) -> windows::core::Result<()> {
+    use webview2_com::ClearBrowsingDataCompletedHandler;
+    use windows::core::Interface as _;
+    let kinds = match data {
+        super::BrowserData::Sites => {
+            COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
+        }
+        super::BrowserData::Cache => COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE,
+    };
+    let finished = ClearBrowsingDataCompletedHandler::create(Box::new(move |status| {
+        let _ = done.send(status.is_ok());
+        Ok(())
+    }));
+    // SAFETY: The tab and its profile live on this UI thread. WebView2
+    // retains the callback until it reports the operation's HRESULT.
+    unsafe {
+        let profile = page.cast::<ICoreWebView2_13>()?.Profile()?;
+        profile
+            .cast::<ICoreWebView2Profile2>()?
+            .ClearBrowsingData(kinds, &finished)
+    }
+}
+
 pub(super) enum OpenError {
     MissingRuntime,
     Unavailable,

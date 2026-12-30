@@ -579,4 +579,44 @@ fn a_rejected_resize_or_fill_never_reports_success_even_on_a_blank_tab(cx: &mut 
     }
 }
 
+#[gpui_kit::test]
+fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
+    cx: &mut TestAppContext,
+) {
+    use crate::data::finished;
+    use crate::host::BrowserData;
+
+    init(cx);
+    let (first, visible, cx) = fixture(cx, Some(HostEvent::Ready));
+    let (view, hidden) = FakeWebView::new();
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    sender.send(HostEvent::Ready).unwrap();
+    let second = cx.update(|window, cx| {
+        cx.new(|cx| PreviewPanel::with_view(Box::new(view), None, receiver, window, cx))
+    });
+    for (panel, shown) in [(&first, true), (&second, false)] {
+        panel.update_in(cx, |panel, window, cx| {
+            panel.open(target(), window, cx);
+            panel.set_shown(shown, cx);
+        });
+    }
+    let reloads = |calls: &Calls| {
+        calls
+            .borrow()
+            .iter()
+            .filter(|call| *call == "reload")
+            .count()
+    };
+    for (data, cleared, expected) in [
+        (BrowserData::Cache, true, 0),
+        (BrowserData::Sites, false, 0),
+        (BrowserData::Sites, true, 1),
+        (BrowserData::Sites, true, 2),
+    ] {
+        cx.update(|_, cx| finished(data, cleared, cx));
+        assert_eq!(reloads(&visible), expected);
+        assert_eq!(reloads(&hidden), expected);
+    }
+}
+
 mod overlay;
