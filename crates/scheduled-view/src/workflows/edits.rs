@@ -75,18 +75,20 @@ pub fn rename(app: Rc<dyn Host>, run: WorkflowRunId, window: &mut Window, cx: &m
     let text = t(cx);
     let words = Words {
         heading: text.rename_title,
+        help: None,
         save: text.save,
         cancel: text.cancel,
         placeholder: started,
     };
     let server = ShownServer::now(&app, cx);
     let current = title.clone();
-    rename_dialog::open(words, title, window, cx, move |title, cx| {
+    rename_dialog::open(words, title, true, window, cx, move |title, _, cx| {
         // Another server's can have come on screen meanwhile. The title of one of
         // tern's own workflows is in the user's language, which is no new title.
         if server.is_shown(cx) && title.trim() != current.as_ref() {
             app.rename(&run, title, cx);
         }
+        true
     });
 }
 

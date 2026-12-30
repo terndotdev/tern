@@ -13,15 +13,17 @@ pub(crate) struct Status {
     pub(crate) does_not_reach: &'static str,
 }
 
-/// `provider`'s row: its name and `count` on one line, with its status at
-/// the line's end, so the status lines up with the name whether or not
-/// `details` follow under it.
+/// `provider`'s row: its name and `count` on one line over `details`, with its
+/// status against the right edge, centered on them. What the row opens goes in
+/// `opened`, under all of it and as wide as the row, so opening it leaves the
+/// status where it is.
 pub(crate) fn agent_row(
     provider: &ServerProvider,
     receives: bool,
     status: Status,
     count: String,
     details: impl IntoIterator<Item = AnyElement>,
+    opened: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -47,25 +49,36 @@ pub(crate) fn agent_row(
         .child(
             h_flex()
                 .w_full()
-                .gap_2()
+                .gap_3()
                 .child(
-                    div()
+                    v_flex()
+                        .flex_1()
                         .min_w_0()
-                        .text_sm()
-                        .font_medium()
-                        .truncate()
-                        .child(name),
+                        .gap_0p5()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_medium()
+                                        .truncate()
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(count),
+                                ),
+                        )
+                        .children(details),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(count),
-                )
-                .child(div().flex_1())
                 .child(div().flex_none().text_xs().text_color(color).child(status)),
         )
-        .children(details)
+        .children(opened)
         .into_any_element()
 }

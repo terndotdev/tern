@@ -443,13 +443,13 @@ impl AgentSkills {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(about)
                     })),
             )
             .child(
                 h_flex()
                     .flex_none()
-                    .self_start()
                     .gap_1()
                     .children((access == SkillAccess::ReadOnly).then(|| {
                         div()

@@ -408,7 +408,7 @@ impl Render for McpServersView {
         };
         v_flex()
             .w_full()
-            .child(h_flex().w_full().justify_end().py_2().child(add))
+            .child(look::section_heading(t.title, t.help, Some(add), cx).pb_2())
             .children(error)
             .child(body)
             .children(muted_notices(&self.app, cx))

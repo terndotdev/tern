@@ -302,6 +302,15 @@ impl Section {
         }
     }
 
+    /// Whether the section's view draws its heading, as one whose add button
+    /// stands beside the help does.
+    fn heads_itself(self) -> bool {
+        matches!(
+            self,
+            Section::Providers | Section::Skills | Section::McpServers | Section::Hooks
+        )
+    }
+
     fn items(self) -> Vec<Item> {
         match self {
             // The custom themes come last, so the editor opening among
@@ -1389,7 +1398,6 @@ impl Render for SettingsPage {
                 };
                 let show_star_prompt = section == Section::Appearance && query.trim().is_empty();
                 let star_card = show_star_prompt.then(|| self.star.clone());
-                let theme = cx.theme();
                 (
                     Some(title),
                     v_flex()
@@ -1401,19 +1409,10 @@ impl Render for SettingsPage {
                         .pb_24()
                         // The section's title and what it holds, as Orca
                         // heads a group of settings.
-                        // Providers places its add menu beside the help text.
-                        .when(section != Section::Providers, |this| {
+                        .when(!section.heads_itself(), |this| {
                             this.child(
-                                v_flex()
-                                    .gap_1()
+                                look::section_heading(title, help, None, cx)
                                     .pb_2()
-                                    .child(div().text_sm().font_semibold().child(title))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(help),
-                                    )
                                     // Why the other sections are off.
                                     .children(locked.then(|| {
                                         let t = tern_connections_view::text::t(cx);

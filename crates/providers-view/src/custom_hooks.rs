@@ -256,13 +256,13 @@ impl HooksView {
                             .text_color(theme.muted_foreground)
                             .font_family(theme.mono_font_family.clone())
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(hook.command.clone()),
                     ),
             )
             .child(
                 h_flex()
                     .flex_none()
-                    .self_start()
                     // A click on a control is not a click on the row.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(menu),
@@ -325,7 +325,7 @@ impl Render for HooksView {
         };
         v_flex()
             .w_full()
-            .child(h_flex().w_full().justify_end().py_2().child(add))
+            .child(look::section_heading(t.title, t.help, Some(add), cx).pb_2())
             .children(error)
             .child(body)
             .children(connected.then(|| agents(cx)))
@@ -420,6 +420,7 @@ fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
         },
         count,
         own,
+        None,
         cx,
     )
 }
