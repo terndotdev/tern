@@ -449,7 +449,6 @@ impl AgentSkills {
             .child(
                 h_flex()
                     .flex_none()
-                    .self_start()
                     .gap_1()
                     .children((access == SkillAccess::ReadOnly).then(|| {
                         div()

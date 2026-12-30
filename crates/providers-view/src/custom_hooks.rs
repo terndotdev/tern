@@ -262,7 +262,6 @@ impl HooksView {
             .child(
                 h_flex()
                     .flex_none()
-                    .self_start()
                     // A click on a control is not a click on the row.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(menu),
@@ -420,6 +419,7 @@ fn agent_row(provider: &ServerProvider, cx: &App) -> AnyElement {
         },
         count,
         own,
+        None,
         cx,
     )
 }

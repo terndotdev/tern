@@ -245,7 +245,6 @@ impl SkillsView {
             .child(
                 h_flex()
                     .flex_none()
-                    .self_start()
                     // A click on a control is not a click on the row.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(menu),
@@ -333,6 +332,7 @@ impl SkillsView {
                 .child(skills.join(", "))
                 .into_any_element()
         });
+        let (edit, opened) = self.render_global(provider, cx);
         crate::agent_row::agent_row(
             provider,
             receives(provider),
@@ -342,27 +342,30 @@ impl SkillsView {
                 does_not_reach: t.does_not_reach,
             },
             count,
-            names.into_iter().chain(self.render_global(provider, cx)),
+            names.into_iter().chain(edit),
+            opened,
             cx,
         )
     }
 
-    /// The button that opens `provider`'s own global skills and, once open,
-    /// the skills, or why there is none.
-    fn render_global(&self, provider: &ServerProvider, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// The button that opens `provider`'s own global skills, or why there is
+    /// none, and the skills once they are open.
+    fn render_global(
+        &self,
+        provider: &ServerProvider,
+        cx: &Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
         // The heading says so once for every agent.
         if !self.app.manages_global_skills(cx) {
-            return Vec::new();
+            return (None, None);
         }
         let t = global::text::text(cx);
         if !manages(provider) {
-            return vec![
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t.not_managed)
-                    .into_any_element(),
-            ];
+            let why = div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t.not_managed);
+            return (Some(why.into_any_element()), None);
         }
         let instance = provider.instance_id.clone();
         let open = self.open.get(&instance);
@@ -377,9 +380,9 @@ impl SkillsView {
             .label(t.open)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&instance, cx)));
         // The chevron stands under the agent's name, past the button's padding.
-        let mut parts = vec![h_flex().ml(px(-5.)).child(button).into_any_element()];
-        parts.extend(open.map(|skills| skills.clone().into_any_element()));
-        parts
+        let button = h_flex().ml(px(-5.)).child(button).into_any_element();
+        let opened = open.map(|skills| skills.clone().into_any_element());
+        (Some(button), opened)
     }
 }
 
