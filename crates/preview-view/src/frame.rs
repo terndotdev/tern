@@ -641,6 +641,7 @@ impl PageFrame {
             HostEvent::Wheel(by) => cx.emit(FrameEvent::Wheel(px(by))),
             // Nothing is in front of the reader to answer in.
             HostEvent::Dialog(_) => self.view.borrow_mut().answer_dialog(false, None),
+            HostEvent::Question(question) => question.cancel(),
             // Dropped, which tells the page that nothing was picked.
             HostEvent::Files(_) => {}
             HostEvent::Failed { failure, .. } => self.fail(t(cx).failure(&failure), true, cx),

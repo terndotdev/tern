@@ -883,3 +883,29 @@ fn an_appearance_request_needs_a_live_view_and_survives_replacement() {
     tab.apply(HostEvent::Ready, &marks());
     assert_eq!(taken(&replacement), ["dark true", "visible false"]);
 }
+
+#[test]
+fn a_dialog_answer_cannot_grant_access_and_a_new_origin_cancels_the_question() {
+    use crate::access::{Access, Permission};
+    let (mut session, _) = session();
+    let site = "https://test.localhost";
+    session.apply(HostEvent::Ready, &marks());
+    session.load(web(site));
+    session.apply(at(site, false), &marks());
+    session.apply(HostEvent::Committed, &marks());
+    let access = Access::default();
+    access.commit(site);
+    let (events, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (reply, mut answer) = oneshot::channel();
+    access.request(&events, site, Permission::Microphone, move |allow| {
+        reply.send(allow).unwrap();
+    });
+    session.apply(receiver.try_recv().unwrap(), &marks());
+    let drawn = session.question().unwrap().clone();
+    assert!(!session.answer_dialog(true, None));
+    assert!(answer.try_recv().is_err());
+    session.apply(at("https://elsewhere.test", false), &marks());
+    session.answer_question(&drawn, true).unwrap();
+    assert!(!answer.try_recv().unwrap());
+    assert!(session.question().is_none());
+}

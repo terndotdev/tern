@@ -14,6 +14,7 @@
 //! goes (`wheel`), and the boundary each platform's web view plugs into
 //! (`host`).
 
+pub mod access;
 pub mod address;
 pub mod automation;
 pub mod discovery;

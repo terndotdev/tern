@@ -270,6 +270,8 @@ pub enum HostEvent {
     Navigation(Navigation),
     /// The page waits for an answer ([`WebView::answer_dialog`]).
     Dialog(Dialog),
+    /// Only the person may answer, never a script or a dialog command.
+    Question(Rc<crate::access::Question>),
     /// The page asks for files. It goes on meanwhile.
     Files(Rc<FileRequest>),
     /// The page a load asked for came in place of the one before it.
