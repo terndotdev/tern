@@ -16,7 +16,6 @@ pub(super) fn add_button(state: &ProvidersState, cx: &App) -> Button {
     Button::new("acp-add")
         .primary()
         .small()
-        .flex_none()
         .icon(Lucide::Plus)
         .label(words(cx).add)
         .on_click(move |_, window, cx| open(server.clone(), None, false, window, cx))

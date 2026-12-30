@@ -308,6 +308,40 @@ pub fn thread_panel_end_text(text: SharedString, color: Hsla) -> impl IntoElemen
         .child(text)
 }
 
+/// What heads a section of the settings page: its title over its help, with
+/// `add`, the small button that adds to the section's list, against the right
+/// edge beside the help.
+///
+/// The help's first line keeps the height of that button, so the buttons of
+/// all sections stand at one height however many lines each help takes.
+pub fn section_heading(
+    title: &'static str,
+    help: &'static str,
+    add: Option<Button>,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(div().text_sm().font_semibold().child(title))
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .when(add.is_some(), |help| help.min_h_6())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(div().flex_1().min_w_0().child(help)),
+                )
+                .children(add.map(|add| add.flex_none())),
+        )
+}
+
 /// One setting of the settings page: its label and what it does on the
 /// left, its control against the right edge, and a line under it, as
 /// Orca's settings rows. The settings page and the sections the features
