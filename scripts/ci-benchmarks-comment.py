@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -71,6 +72,10 @@ MOST = 2**53
 LISTED = 10
 # GitHub refuses a comment above 65,536 characters.
 MOST_CHARACTERS = 60_000
+
+# Seconds before each further try when GitHub does not answer, since nobody watches this run
+# and the pull request would hear nothing.
+WAITS = (10, 60)
 
 COMMENTER = "github-actions[bot]"
 MARK = "<!-- tern-benchmarks run={} -->"
@@ -141,8 +146,13 @@ def replaced(github, run, pull):
     if pull["head"]["sha"] != run["head_sha"]:
         return True
     runs = github.get(f"actions/workflows/{WORKFLOW}/runs?head_sha={run['head_sha']}&per_page=100")
+    # Another branch at the same commit is another pull request.
+    branch = (run["head_branch"], run["head_repository"]["id"])
     return any(
-        other["id"] > run["id"] and other["conclusion"] != "skipped"
+        other["id"] > run["id"]
+        and other["conclusion"] != "skipped"
+        and other["head_repository"]
+        and (other["head_branch"], other["head_repository"]["id"]) == branch
         for other in runs["workflow_runs"]
     )
 
@@ -424,8 +434,9 @@ def comment(run, repository, found):
     lines += overview(compared, desktop)
     if any(without):
         # With no result at all there may be no job to pick, as when the run ended in line.
-        failed = "" if all(without) else " --failed"
-        lines += ["", f"To measure again: `gh run rerun {run['id']}{failed}`"]
+        again = f"gh run rerun {run['id']}" + ("" if all(without) else " --failed")
+        # Started again after a push, it would end the run of the newer commit.
+        lines += ["", f"To measure again, as long as nothing newer was pushed: `{again}`"]
     whole = "\n".join([*lines, *references(compared, desktop)])
     if len(whole) > MOST_CHARACTERS:
         lines += ["", "The times and the memory are too many for a comment. The run has them."]
@@ -433,30 +444,39 @@ def comment(run, repository, found):
     return whole + "\n"
 
 
+def report(github, run):
+    """Writes the comment when there is something to say, and returns what was done. Doing it
+    again after a failure changes nothing: a comment that was written is found and updated."""
+    pull = pull_of(github, run)
+    if pull is None:
+        return "No pull request into main has this run's branch as its head."
+    if LABEL not in [label["name"] for label in pull["labels"]]:
+        return f"#{pull['number']} no longer has the label, so nothing is said of this run."
+    if run["conclusion"] == "cancelled" and replaced(github, run, pull):
+        return "A newer run of the same pull request replaced this one."
+    body = comment(run, github.repository, legs(github, run))
+    return write(github, int(pull["number"]), run["id"], body)
+
+
 def main():
     env = os.environ
     with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
         run = json.load(file)["workflow_run"]
     github = GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
-    try:
-        pull = pull_of(github, run)
-        if pull is None:
-            said = "No pull request into main has this run's branch as its head."
-        elif LABEL not in [label["name"] for label in pull["labels"]]:
-            said = f"#{pull['number']} no longer has the label, so nothing is said of this run."
-        elif run["conclusion"] == "cancelled" and replaced(github, run, pull):
-            said = "A newer run of the same pull request replaced this one."
-        else:
-            body = comment(run, env["GITHUB_REPOSITORY"], legs(github, run))
-            said = write(github, int(pull["number"]), run["id"], body)
-    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
-        print(
-            f"::error title=The benchmarks have no comment::{error!r}. Start this job again. "
-            f"What they showed is in {run['html_url']}"
-        )
-        return 1
-    print(said)
-    return 0
+    for wait in (*WAITS, None):
+        try:
+            print(report(github, run))
+            return 0
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as error:
+            problem = repr(error)
+        if wait is not None:
+            print(f"{problem}. Trying again in {wait} seconds.")
+            time.sleep(wait)
+    print(
+        f"::error title=The benchmarks have no comment::{problem}. Start this job again. "
+        f"What they showed is in {run['html_url']}"
+    )
+    return 1
 
 
 if __name__ == "__main__":

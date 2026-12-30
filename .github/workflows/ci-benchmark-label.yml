@@ -31,7 +31,9 @@ permissions:
 
 jobs:
   benchmarks:
+    # A pull request that is closed or merged has no merge commit of its own to build.
     if: >-
+      github.event.pull_request.state == 'open' &&
       contains(github.event.pull_request.labels.*.name, 'benchmark') &&
       (github.event.action == 'synchronize' ||
       (github.event.action == 'labeled' && github.event.label.name == 'benchmark'))

@@ -90,7 +90,7 @@ class GitHub:
             "html_url": f"https://github.com/example/tern/actions/runs/{RUN}",
             "head_sha": HEAD,
             "head_branch": "feat/faster",
-            "head_repository": {"owner": {"login": "someone"}},
+            "head_repository": {"id": 3, "owner": {"login": "someone"}},
             "conclusion": conclusion,
         }
         self.pull = {
@@ -105,7 +105,7 @@ class GitHub:
             for number, (name, content) in enumerate(results.items(), 1)
         ]
         self.jobs, self.comments, self.annotations = list(jobs), list(comments), []
-        self.runs = [{"id": RUN, "conclusion": conclusion}]
+        self.runs = [self.run]
         self.written = []
 
     def answer(self, request, timeout):
@@ -151,6 +151,7 @@ class Script(unittest.TestCase):
             }
             patches.enter_context(mock.patch.dict(os.environ, env))
             patches.enter_context(mock.patch("urllib.request.urlopen", side_effect=github.answer))
+            self.slept = patches.enter_context(mock.patch("time.sleep"))
             printed = patches.enter_context(contextlib.redirect_stdout(io.StringIO()))
             return COMMENT["main"](), printed.getvalue()
 
@@ -409,12 +410,19 @@ class Writing(Script):
         pushed.pull["head"]["sha"] = "d" * 40
         self.silent(pushed, "replaced this one")
         again = GitHub({}, "cancelled")
-        again.runs.append({"id": RUN + 1, "conclusion": None})
+        again.runs.append({**again.run, "id": RUN + 1, "conclusion": None})
         self.silent(again, "replaced this one")
-        # Another label starts a run that is skipped, which replaces nothing.
-        again = GitHub({}, "cancelled")
-        again.runs.append({"id": RUN + 1, "conclusion": "skipped"})
-        self.written(again)
+        # Another label starts a run that is skipped, which replaces nothing. Nor does the
+        # run of another pull request at the same commit.
+        for other in (
+            {"conclusion": "skipped"},
+            {"conclusion": None, "head_branch": "feat/same"},
+            {"conclusion": None, "head_repository": {"id": 4}},
+        ):
+            with self.subTest(other):
+                again = GitHub({}, "cancelled")
+                again.runs.append({**again.run, "id": RUN + 1, **other})
+                self.written(again)
 
     def test_a_run_that_ended_as_a_push_came_still_reports(self):
         github = GitHub(self.everywhere(count()))
@@ -432,7 +440,24 @@ class Writing(Script):
         github.answer = mock.Mock(side_effect=refused)
         code, printed = self.run_script(github)
         self.assertEqual(code, 1)
-        self.assertRegex(printed, r"^::error .*Bad Gateway.*Start this job again")
+        self.assertRegex(printed, r"(?m)^::error .*Bad Gateway.*Start this job again")
+        self.assertEqual(self.slept.mock_calls, [mock.call(10), mock.call(60)])
+
+    def test_a_failure_that_passes_leaves_one_comment(self):
+        # GitHub writes the comment, and its answer is lost.
+        github = GitHub(self.everywhere(count()))
+        answer = github.answer
+
+        def once(request, timeout):
+            said = answer(request, timeout)
+            if request.get_method() == "POST":
+                github.comments.append(self.comment(RUN))
+                raise HTTPError(API, 502, "Bad Gateway", None, None)
+            return said
+
+        github.answer = once
+        self.assertEqual(self.run_script(github)[0], 0)
+        self.assertEqual([method for method, _, _ in github.written], ["POST", "PATCH"])
 
     def test_the_token_stays_with_github_when_an_artifact_is_elsewhere(self):
         seen = []
