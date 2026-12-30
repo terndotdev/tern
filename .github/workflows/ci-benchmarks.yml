@@ -3,25 +3,22 @@ name: "CI: Benchmarks"
 # Says whether a change made tern faster or slower (docs/ci.md, "CI:
 # Benchmarks"): it builds the revision before the change (the reference, A) and
 # the one after it (the candidate, B) on the same runner, runs the benchmarks of
-# both by turns and reports the difference, on macOS, Linux or Windows.
+# both by turns and reports the difference, on macOS, Linux and Windows or on one
+# of them. Each system has jobs of its own, and no two are compared.
 #
-# A run is one system's, so no system waits for another before it can start
-# again: GitHub starts a job of a run again only once the whole run has ended.
-# There is no choice for all of them, which would tie them together. No two
-# systems are compared, so nothing needs their results in one place.
-#
-# It runs by hand alone and is not part of `check`. It builds and runs whatever
-# revision it is given, a pull request's from a fork too, so its token only
-# reads, no secret reaches it, and it saves no cache: one it saved on `main`
+# It runs by hand, and for a pull request with the `benchmark` label
+# (ci-benchmark-label.yml). It is not part of `check`. It builds and runs
+# whatever revision it is given, a pull request's from a fork too, so its token
+# only reads, no secret reaches it, and it saves no cache: one it saved on `main`
 # would be restored by the jobs that build what ships.
 on:
   workflow_dispatch:
     inputs:
       system:
-        description: The system to compare them on. Start one run for each.
+        description: The system to compare them on. A second run waits for the first, so take all of them in one.
         type: choice
-        options: [macOS, Linux, Windows]
-        required: true
+        options: [all, macOS, Linux, Windows]
+        default: all
       candidate:
         description: The build after the change (B), as a branch, a tag, a commit or refs/pull/<number>/head.
         type: string
@@ -35,8 +32,32 @@ on:
         type: choice
         options: [with, without, only]
         default: with
+  # The same, for another workflow.
+  workflow_call:
+    inputs:
+      system:
+        type: string
+        default: all
+      candidate:
+        type: string
+        required: true
+      reference:
+        type: string
+        required: false
+      desktop:
+        type: string
+        default: with
 
-run-name: Benchmarks on ${{ inputs.system }} of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
+run-name: Benchmarks on ${{ inputs.system == 'all' && 'every system' || inputs.system }} of ${{ inputs.candidate }} against ${{ inputs.reference || 'where it left main' }}
+
+# One run at a time in the whole repository, whatever started it: a run takes up
+# to six of the 20 jobs GitHub runs at once here, for one to two hours. The others
+# wait in line, up to 100 of them. Without `queue: max` only one would, and the
+# next one would cancel it. A caller must not name this group as well, or it would
+# wait for itself.
+concurrency:
+  group: ci-benchmarks
+  queue: max
 
 permissions:
   contents: read
@@ -106,6 +127,11 @@ jobs:
   compare:
     needs: revisions
     if: inputs.desktop != 'only'
+    # A system that failed, or that got no runner, leaves the others running.
+    strategy: &systems
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(inputs.system == 'all' && '["macOS", "Linux", "Windows"]' || format('["{0}"]', inputs.system)) }}
     # Up to three tries at a runner, all in this run.
     uses: ./.github/workflows/ci-benchmark-tries.yml
     # The most a job in there may ask for. The ones that build the revisions get
@@ -115,7 +141,7 @@ jobs:
       checks: read
       contents: read
     with:
-      system: ${{ inputs.system }}
+      system: ${{ matrix.system }}
       reference: ${{ needs.revisions.outputs.reference }}
       candidate: ${{ needs.revisions.outputs.candidate }}
 
@@ -125,13 +151,14 @@ jobs:
   desktop:
     needs: revisions
     if: inputs.desktop != 'without'
+    strategy: *systems
     uses: ./.github/workflows/ci-benchmark-tries.yml
     permissions:
       actions: read
       checks: read
       contents: read
     with:
-      system: ${{ inputs.system }}
+      system: ${{ matrix.system }}
       reference: ${{ needs.revisions.outputs.reference }}
       candidate: ${{ needs.revisions.outputs.candidate }}
       desktop: true

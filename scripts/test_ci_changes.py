@@ -301,6 +301,8 @@ class Rules(unittest.TestCase):
             "scripts/benchmark-server.mjs",
             "scripts/benchmark-server/dataset.mjs",
             "scripts/test_benchmark_server.py",
+            "scripts/ci-benchmarks-comment.py",
+            "scripts/test_ci_benchmarks_comment.py",
             "scripts/ci-benchmarks-retry.py",
             "scripts/test_ci_benchmarks_retry.py",
             "scripts/sign-in-site.mjs",
@@ -369,12 +371,14 @@ class Selection(unittest.TestCase):
 
     def test_a_workflow_ci_does_not_use_runs_only_lint(self):
         for name in (
+            "ci-benchmark-label.yml",
             "ci-benchmark-tries.yml",
             "ci-benchmarks.yml",
             "ci-windows-package.yml",
             "release.yml",
             "release-cut.yml",
             "release-linux.yml",
+            "repo-benchmark-comment.yml",
             "repo-codex-review.yml",
             "repo-merge-queue-cleanup.yml",
         ):

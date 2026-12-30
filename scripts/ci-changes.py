@@ -164,6 +164,7 @@ RULES = [
             "scripts/benchmark.py",
             "scripts/benchmark_report.py",
             "scripts/benchmark-server*",
+            "scripts/ci-benchmarks-comment.py",
             "scripts/ci-benchmarks-retry.py",
             # Try a browser on a test site of tern's own, which no job does either.
             "scripts/sign-in-site*",
@@ -206,6 +207,7 @@ RULES = [
     # `.github/workflows/*` below, so a workflow not named here selects every crate.
     (
         (
+            ".github/workflows/ci-benchmark-label.yml",
             ".github/workflows/ci-benchmark-tries.yml",
             ".github/workflows/ci-benchmarks.yml",
             ".github/workflows/ci-windows-package.yml",

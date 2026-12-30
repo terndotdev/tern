@@ -1,6 +1,6 @@
 """Tests for scripts/ci-benchmarks-retry.py: which tries of CI: Benchmarks start
-again. And for the workflows that ask it: that every try is the same, and what
-their jobs may do. GitHub's answers are stand-ins, written as it gave them for
+again. And for the workflows around it: that every try is the same, that runs take
+turns, and what their jobs may do. GitHub's answers are stand-ins, written as it gave them for
 runs of this repository.
 
 usage: python3 scripts/test_ci_benchmarks_retry.py
@@ -26,7 +26,7 @@ API = "https://api.github.com/repos/example/tern"
 JOBS = f"{API}/actions/runs/56/attempts/1/jobs?per_page=100"
 
 
-def job(number, call="compare", **fields):
+def job(number, call="compare (macOS)", **fields):
     """A try on macOS that GitHub cancelled before a runner took it."""
     return {
         "id": 70 + number,
@@ -107,7 +107,9 @@ class Decisions(unittest.TestCase):
         return summary
 
     def test_a_try_that_got_no_runner_starts_again_until_the_third(self):
-        jobs = [{"name": "revisions"}, {"name": "compare / Why try 1 has no result"}]
+        # The same try on another system got its runner.
+        jobs = [{"name": "revisions"}, {"name": "compare (macOS) / Why try 1 has no result"}]
+        jobs += [{**ran(number, "success"), "name": f"compare (Linux) / try {number}"} for number in (1, 2, 3)]
         for number in (1, 2, 3):
             jobs.append(job(number))
             answers = {JOBS: {"jobs": jobs}, annotations(number): reasons(NOT_ACQUIRED)}
@@ -115,7 +117,7 @@ class Decisions(unittest.TestCase):
                 if number < 3:
                     code, output, summary = self.decide(number, answers)
                     self.assertEqual((code, output), (0, "again=true\n"))
-                    self.assertIn(f"**compare / try {number}:** GitHub had no macOS", summary)
+                    self.assertIn(f"**compare (macOS) / try {number}:** GitHub had no macOS", summary)
                     self.assertIn(f"so try {number + 1} of 3 starts now", summary)
                 else:
                     summary = self.not_again(number, answers)
@@ -124,20 +126,26 @@ class Decisions(unittest.TestCase):
 
     def test_the_desktop_benchmarks_beside_it_are_judged_apart(self):
         # Both of one run, of which the desktop's alone got its runner.
-        desktop = {**ran(1, "cancelled"), "id": 79, "name": "desktop / try 1"}
+        desktop = {**ran(1, "cancelled"), "id": 79, "name": "desktop (macOS) / try 1"}
         answers = {JOBS: {"jobs": [desktop, job(1)]}, annotations(1): reasons(NOT_ACQUIRED)}
         self.assertEqual(self.decide(1, answers)[:2], (0, "again=true\n"))
         code, output, summary = self.decide(1, answers, call="desktop")
         self.assertEqual((code, output), (1, ""))
-        self.assertIn("**desktop / try 1:** It has no result", summary)
+        self.assertIn("**desktop (macOS) / try 1:** It has no result", summary)
 
         # And the other way around.
-        desktop = job(1, call="desktop")
+        desktop = job(1, call="desktop (macOS)")
         answers[JOBS] = {"jobs": [desktop, ran(1, "cancelled")]}
         code, output, summary = self.decide(1, answers, call="desktop")
         self.assertEqual((code, output), (0, "again=true\n"))
-        self.assertIn("**desktop / try 1:** GitHub had no macOS runner", summary)
+        self.assertIn("**desktop (macOS) / try 1:** GitHub had no macOS runner", summary)
         self.not_again(1, answers)
+
+    def test_a_try_is_found_when_another_workflow_called_the_benchmarks(self):
+        jobs = [job(1, call="benchmarks / compare (macOS)"), ran(1, "success")]
+        jobs[1]["name"] = "benchmarks / desktop (macOS) / try 1"
+        answers = {JOBS: {"jobs": jobs}, annotations(1): reasons(NOT_ACQUIRED)}
+        self.assertEqual(self.decide(1, answers)[:2], (0, "again=true\n"))
 
     def test_a_run_a_person_started_again_reads_its_own_jobs(self):
         jobs = JOBS.replace("/attempts/1/", "/attempts/2/")
@@ -164,8 +172,8 @@ class Decisions(unittest.TestCase):
             ({JOBS: {"jobs": [job(1)]}, annotations(1): gone}, "Bad Gateway"),
             ({JOBS: IncompleteRead(b"{")}, "IncompleteRead"),
             ({JOBS: {"message": "Not Found"}}, "KeyError"),
-            ({JOBS: {"jobs": [job(2)]}}, "the run has 0 jobs named compare / try 1"),
-            ({JOBS: {"jobs": [job(1), job(1)]}}, "the run has 2 jobs named compare / try 1"),
+            ({JOBS: {"jobs": [job(2)]}}, "the run has 0 jobs named compare (macOS) / try 1"),
+            ({JOBS: {"jobs": [job(1), job(1)]}}, "the run has 2 jobs named compare (macOS) / try 1"),
         ):
             with self.subTest(said=said):
                 summary = self.not_again(1, answers)
@@ -177,18 +185,22 @@ class Workflows(unittest.TestCase):
     FOLDER = SCRIPTS.parent / ".github" / "workflows"
     BENCHMARKS = (FOLDER / "ci-benchmarks.yml").read_text(encoding="utf-8")
     TRIES = (FOLDER / "ci-benchmark-tries.yml").read_text(encoding="utf-8")
+    LABEL = (FOLDER / "ci-benchmark-label.yml").read_text(encoding="utf-8")
 
     def jobs(self, workflow):
         """The text of each job the workflow has, by its id."""
         parts = re.split(r"^  ([\w-]+):\n", workflow.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         return dict(zip(parts[1::2], parts[2::2]))
 
-    def test_a_run_is_one_systems_and_each_try_is_found_by_its_call(self):
+    def test_each_system_has_its_jobs_and_each_try_is_found_by_its_call(self):
         jobs = self.jobs(self.BENCHMARKS)
         self.assertEqual(list(jobs), ["revisions", "compare", "desktop"])
-        self.assertNotIn("matrix", self.BENCHMARKS + self.TRIES)
-        # GitHub puts the name of the call before a try's, and the retry looks for
-        # both. Under another name none would be found, or started again.
+        # A system that fails ends no other.
+        self.assertIn("    strategy: &systems\n      fail-fast: false\n", jobs["compare"])
+        self.assertIn("    strategy: *systems\n", jobs["desktop"])
+        self.assertIn("""inputs.system == 'all' && '["macOS", "Linux", "Windows"]'""", jobs["compare"])
+        # GitHub puts the name of the call and its system before a try's, and the retry
+        # looks for all of it. Under another name none would be found, or started again.
         call = "${{ inputs.desktop && 'desktop' || 'compare' }}"
         self.assertIn(f"          CALL: {call}\n", self.TRIES)
         given = {}
@@ -200,7 +212,7 @@ class Workflows(unittest.TestCase):
         self.assertEqual(
             given["compare"],
             [
-                ("system", "${{ inputs.system }}"),
+                ("system", "${{ matrix.system }}"),
                 ("reference", "${{ needs.revisions.outputs.reference }}"),
                 ("candidate", "${{ needs.revisions.outputs.candidate }}"),
             ],
@@ -235,11 +247,23 @@ class Workflows(unittest.TestCase):
                         ["runs-on", "timeout-minutes", "defaults", "env", "steps"],
                     )
 
+    def triggers(self, workflow):
+        events = workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        return re.findall(r"^  (\w+):", events, flags=re.MULTILINE)
+
+    def test_runs_take_turns_and_none_that_waits_is_dropped(self):
+        self.assertIn("\nconcurrency:\n  group: ci-benchmarks\n  queue: max\n", self.BENCHMARKS)
+        # A caller in the same group would wait for itself, and `queue: max` with one that
+        # ends older runs is refused.
+        self.assertNotRegex(self.LABEL, r"group: ci-benchmarks\b(?!-)")
+        self.assertNotIn("cancel-in-progress", self.BENCHMARKS)
+        self.assertNotIn("queue:", self.LABEL)
+        self.assertNotIn("concurrency:", self.TRIES)
+
     def test_the_run_can_only_read_and_what_builds_reads_the_code_alone(self):
-        lines = [line.strip() for line in self.BENCHMARKS.splitlines()]
-        triggers = lines[lines.index("on:") + 1 : lines.index("inputs:")]
-        self.assertEqual(triggers, ["workflow_dispatch:"])
-        for text in (self.BENCHMARKS, self.TRIES):
+        self.assertEqual(self.triggers(self.BENCHMARKS), ["workflow_dispatch", "workflow_call"])
+        self.assertEqual(self.triggers(self.LABEL), ["pull_request"])
+        for text in (self.BENCHMARKS, self.TRIES, self.LABEL):
             self.assertIn("\npermissions:\n  contents: read\n\n", text)
             self.assertFalse(re.search(r"^[^#\n]*write", text, flags=re.MULTILINE))
             self.assertNotIn("secrets", text)

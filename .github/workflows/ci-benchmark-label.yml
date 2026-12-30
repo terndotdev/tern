@@ -1,0 +1,49 @@
+name: "CI: Benchmark label"
+
+# Compares a pull request that carries the `benchmark` label with `main` without
+# it, on macOS, Linux and Windows (docs/ci.md, "The benchmark label"): when it
+# gets the label, and on each push after that. Taking the label off stops it.
+#
+# It is for reference. It is no part of `check` and does not run in the merge
+# queue, so nothing waits for it. Without the label its job is skipped, which
+# takes no runner.
+#
+# It runs the pull request's own code and its own copy of this file, so it can
+# only read. The comment on the pull request comes from repo-benchmark-comment.yml,
+# which runs `main`'s code once this has ended, and finds it by its name.
+on:
+  pull_request:
+    branches: [main]
+    types: [labeled, unlabeled, synchronize]
+
+run-name: "Benchmarks of #${{ github.event.pull_request.number }}"
+
+# A push, and the label put on again or taken off, end the older run of the same
+# pull request, also one that still waits for its turn. Any other label is a
+# group of its own, so that it ends nothing. The turn itself is the group in
+# ci-benchmarks.yml, which every pull request shares.
+concurrency:
+  group: ci-benchmark-label-${{ (github.event.action == 'synchronize' || github.event.label.name == 'benchmark') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'benchmark') &&
+      (github.event.action == 'synchronize' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'benchmark'))
+    uses: ./.github/workflows/ci-benchmarks.yml
+    # The most a job in there may ask for. The ones that build the pull request get
+    # `contents: read` alone.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    with:
+      # The pull request merged into `main`, against `main` as it was right before:
+      # the first parent of that merge.
+      candidate: ${{ github.sha }}
+      reference: ${{ github.sha }}^
