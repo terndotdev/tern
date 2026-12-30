@@ -22,7 +22,6 @@ pub mod claude_sign_in;
 pub mod claude_switch;
 pub mod claude_switch_log;
 pub mod claude_usage;
-pub mod claude_warning;
 pub mod custom_hooks;
 pub mod custom_skills;
 #[cfg(debug_assertions)]

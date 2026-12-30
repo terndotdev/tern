@@ -2,10 +2,10 @@
 //! user's order with its last known limits, whether it is the one in use or
 //! the default one, a handle to drag it to another place, a switch, or a
 //! sign-in for one that needs it, and a menu to rename or remove it, then
-//! whether tern switches on a usage limit, how it picks the account and
-//! whether it goes back up the order. "Add Account" signs a new folder in to
-//! another account in a terminal on the server, then asks whether to switch
-//! to it ([`tern_providers::claude_add`]).
+//! whether tern switches on a usage limit and whether it goes back up the
+//! order. "Add Account" signs a new folder in to another account in a
+//! terminal on the server, then asks whether to switch to it
+//! ([`tern_providers::claude_add`]).
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -20,7 +20,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use tern_providers::claude_accounts::{Account, AccountError, Home};
 use tern_providers::claude_add::{Choice, Phase};
-use tern_providers::claude_switch::{Mode, Reason};
 use tern_providers::claude_usage::CheckFailure;
 use tern_providers::provider_settings::{can_add_claude_accounts, mask_email, mask_email_in};
 use tern_providers::usage_limits;
@@ -469,14 +468,10 @@ impl ClaudeAccountsView {
                 let when = wake.map(|at| tern_core::timestamps::ahead_now(at, locale));
                 Some(info((at.all_limited)(when.as_deref())))
             }
-            (None, Some((name, until, reason))) => {
+            (None, Some((name, until))) => {
                 let when = tern_core::timestamps::ahead_now(*until, locale);
-                let waiting = match reason {
-                    Reason::Ahead => at.waiting_to_move_on,
-                    _ => at.waiting_to_go_back,
-                };
                 Some(info_with(email::text_with(
-                    &waiting(&name.text, &when),
+                    &(at.waiting_to_go_back)(&name.text, &when),
                     name.email(),
                 )))
             }
@@ -932,28 +927,6 @@ impl Render for ClaudeAccountsView {
             None,
             cx,
         );
-        // The order and the mode apply to a switch the user makes from a
-        // menu too, which lists the account the mode picks first, so they
-        // show whether or not tern switches by itself.
-        let mode = super::row(
-            at.mode,
-            super::help_text(at.mode_help, cx),
-            look::choices(
-                "claude-switch-mode",
-                Mode::ALL.map(|mode| {
-                    let label = match mode {
-                        Mode::InOrder => at.mode_in_order,
-                        Mode::Smart => at.mode_smart,
-                    };
-                    (mode, label)
-                }),
-                prefs.claude_switch_mode,
-                prefs::set_claude_switch_mode,
-                cx,
-            ),
-            None,
-            cx,
-        );
         let return_to_higher = super::row(
             at.return_to_higher,
             super::help_text(at.return_to_higher_help, cx),
@@ -970,7 +943,6 @@ impl Render for ClaudeAccountsView {
             .w_full()
             .child(self.render_accounts(&shown, accounts, cx))
             .child(auto_switch)
-            .child(mode)
             .child(return_to_higher)
     }
 }

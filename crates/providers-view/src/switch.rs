@@ -12,17 +12,15 @@ use tern_ui::look::{self, Lucide};
 
 use crate::email;
 use crate::host::{accounts_shown, open_claude_accounts, switch_claude_account};
-use crate::prefs;
 use crate::text::t;
 
-/// The menu a switch opens: the other accounts, the one most likely to have
-/// room first, each with its known use, then the way to the settings.
+/// The menu a switch opens: the other accounts, the first with room before
+/// the rest, each with its known use, then the way to the settings.
 fn switch_menu(menu: PopupMenu, cx: &App) -> PopupMenu {
     let shown = accounts_shown(cx);
     let at = &t(cx).accounts;
     let now = Timestamp::now();
-    let mode = prefs::get(cx).claude_switch_mode;
-    let menu = shown.others(mode).into_iter().fold(menu, |menu, account| {
+    let menu = shown.others().into_iter().fold(menu, |menu, account| {
         // An email shows masked until the cursor is over it.
         let name = account.shown_name();
         let used = account

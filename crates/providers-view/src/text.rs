@@ -964,17 +964,11 @@ pub struct AccountStrings {
     pub keywords: &'static str,
     pub auto_switch: &'static str,
     pub auto_switch_help: &'static str,
-    pub mode: &'static str,
-    pub mode_help: &'static str,
-    pub mode_in_order: &'static str,
-    pub mode_smart: &'static str,
-    pub mode_keywords: &'static str,
     pub return_to_higher: &'static str,
     pub return_to_higher_help: &'static str,
     pub order_keywords: &'static str,
     pub drag_to_reorder: &'static str,
     pub waiting_to_go_back: fn(&str, &str) -> String,
-    pub waiting_to_move_on: fn(&str, &str) -> String,
     pub current: &'static str,
     pub current_not_kept: &'static str,
     pub signed_out: &'static str,
@@ -1026,7 +1020,6 @@ pub struct AccountStrings {
     pub switched_resuming: fn(&str) -> String,
     pub switched_while_running: fn(&str) -> String,
     pub went_back: fn(&str) -> String,
-    pub switched_ahead: fn(&str) -> String,
     pub all_limited: fn(Option<&str>) -> String,
     pub limit_reset: fn(bool) -> String,
     pub error_needs_sign_in: &'static str,
@@ -1051,24 +1044,14 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
     ),
     keywords: "claude account accounts switch sign in login limit usage",
     auto_switch: "Switch accounts automatically",
-    auto_switch_help: "When Claude hits a usage limit, switch to another account at once and resume the stopped turns. ‘Smart’, below, moves on sooner.",
-    mode: "How to switch",
-    mode_help: "‘In order’ switches to the first account in the list with room once the one in use hits its limit. ‘Smart’ picks the account with the most room for its plan and moves on before Claude Code warns about the limit. It moves on sooner from an account used fast. Moving on early waits up to 10 minutes for the Claude turns running to end. An account you pick yourself is not switched early for an hour. A change applies from the next switch.",
-    mode_in_order: "In order",
-    mode_smart: "Smart",
-    mode_keywords: "claude account switch mode how in order smart plan room warning limit threshold before ahead early",
+    auto_switch_help: "When Claude hits a usage limit, switch at once to the first account in the list with room and resume the stopped turns.",
     return_to_higher: "Go back to a higher account when its limit resets",
     return_to_higher_help: "When an account above the one in use has room again, switch to the highest of them. tern waits up to 10 minutes for the Claude turns running to end.",
-    order_keywords: "claude account order priority first higher in order smart reset drag",
+    order_keywords: "claude account order priority first higher in order reset drag",
     drag_to_reorder: "Drag to reorder",
     waiting_to_go_back: |name, when| {
         format!(
             "{name}'s limit reset. tern switches back to it once the Claude turns running now end, or {when} at the latest."
-        )
-    },
-    waiting_to_move_on: |name, when| {
-        format!(
-            "The account in use is close to its limit warning. tern switches to {name} once the Claude turns running now end, or {when} at the latest."
         )
     },
     current: "Signed in now",
@@ -1127,7 +1110,6 @@ static EN_ACCOUNTS: AccountStrings = AccountStrings {
         )
     },
     went_back: |name| format!("Went back to {name}, whose limit reset."),
-    switched_ahead: |name| format!("Switched Claude to {name} before the limit warning."),
     all_limited: |when| match when {
         Some(when) => format!("Every Claude account is at its limit. tern carries on {when}."),
         None => "Every Claude account is at its limit. tern carries on once one resets.".to_owned(),
@@ -1166,24 +1148,14 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
     ),
     keywords: "계정 전환 로그인 한도 사용량 claude account switch",
     auto_switch: "계정 자동 전환",
-    auto_switch_help: "Claude가 사용량 한도에 도달하면 바로 다른 계정으로 바꾸고 멈춘 실행을 이어서 해요. 아래 ‘스마트’를 고르면 더 일찍 바꿔요.",
-    mode: "전환 방식",
-    mode_help: "‘순서대로’는 쓰는 계정이 한도에 도달하면 목록에서 한도가 남은 첫 계정으로 바꿔요. ‘스마트’는 요금제까지 따져 여유가 가장 많은 계정을 고르고 Claude Code의 한도 경고 전에 미리 넘어가요. 빨리 쓰는 계정일수록 더 일찍 넘어가요. 미리 넘어갈 때는 실행 중인 Claude가 끝나기를 최대 10분 기다려요. 직접 고른 계정은 1시간 동안 미리 바꾸지 않아요. 바꾸면 다음 전환부터 적용돼요.",
-    mode_in_order: "순서대로",
-    mode_smart: "스마트",
-    mode_keywords: "전환 방식 순서대로 스마트 요금제 여유 경고 한도 미리 claude account switch mode in order smart plan",
+    auto_switch_help: "Claude가 사용량 한도에 도달하면 목록에서 한도가 남은 첫 번째 계정으로 바로 바꿔요. 멈춘 실행은 이어서 해요.",
     return_to_higher: "더 높은 순위 계정의 한도가 풀리면 돌아가기",
     return_to_higher_help: "지금 쓰는 계정보다 위에 있는 계정에 한도가 다시 생기면 그중 가장 위 계정으로 돌아가요. 실행 중인 Claude가 끝나기를 최대 10분 기다려요.",
-    order_keywords: "계정 순서 우선순위 1순위 상위 전환 순서대로 스마트 한도 드래그 claude account order priority",
+    order_keywords: "계정 순서 우선순위 1순위 상위 전환 순서대로 한도 드래그 claude account order priority",
     drag_to_reorder: "끌어서 순서 바꾸기",
     waiting_to_go_back: |name, when| {
         format!(
             "{name} 계정의 한도가 풀렸어요. 실행 중인 Claude가 끝나면 이 계정으로 돌아가요. 늦어도 {when}에는 바꿔요."
-        )
-    },
-    waiting_to_move_on: |name, when| {
-        format!(
-            "지금 계정이 한도 경고에 가까워요. 실행 중인 Claude가 끝나면 {name} 계정으로 바꿔요. 늦어도 {when}에는 바꿔요."
         )
     },
     current: "현재 계정",
@@ -1242,7 +1214,6 @@ static KO_ACCOUNTS: AccountStrings = AccountStrings {
         )
     },
     went_back: |name| format!("{name} 계정의 한도가 풀려서 다시 이 계정으로 바꿨어요."),
-    switched_ahead: |name| format!("한도 경고 전에 {name} 계정으로 미리 바꿨어요."),
     all_limited: |when| match when {
         Some(when) => format!("모든 Claude 계정이 한도에 도달했어요. {when}에 이어서 해요."),
         None => "모든 Claude 계정이 한도에 도달했어요. 한도가 풀리면 이어서 해요.".to_owned(),

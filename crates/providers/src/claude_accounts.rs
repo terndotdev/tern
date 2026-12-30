@@ -325,7 +325,7 @@ pub struct Account {
 
 /// How much a plan holds, in Pro plans: Max holds 5 or 20 (its tier says
 /// which, and 5 when it does not), Ultra 10. An unknown plan counts as Pro,
-/// so an account whose plan tern has not read yet is not put ahead.
+/// so it does not weigh more than tern knows.
 pub fn plan_size(plan: Option<&str>) -> f64 {
     let Some(plan) = plan.map(str::to_ascii_lowercase) else {
         return 1.;
@@ -443,14 +443,6 @@ impl Account {
             .iter()
             .map(|window| window.used_at(now))
             .reduce(f64::max)
-    }
-
-    /// The room it has left at `now` for its plan, in Pro plans: what its
-    /// most used window leaves, times [`plan_size`]. A plan with no 5-hour
-    /// window counts its weekly one. `None` with no window known.
-    pub fn room(&self, now: Timestamp) -> Option<f64> {
-        let used = self.used(now)?;
-        Some(plan_size(self.plan.as_deref()) * (100. - used).max(0.) / 100.)
     }
 
     /// Whether it may run at `now`: no known window of it is full.
@@ -789,48 +781,6 @@ impl Accounts {
         }
         account.comparison_limits = Some(known);
         true
-    }
-}
-
-/// Where to go when the active account is at its limit.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Pick<'a> {
-    /// The account most likely to have room.
-    Switch(&'a Account),
-    /// Every other account is full too, with when the soonest one has room
-    /// again, if any says.
-    AllLimited(Option<Timestamp>),
-    /// No other account is kept.
-    NoOther,
-}
-
-/// The account to switch to from `active`: of the others with room, the one
-/// with the most room for its plan at `now` ([`Account::room`]), a window
-/// that has reset counting as empty. One whose limits tern has not seen yet
-/// comes after those known to have room, and among equals the first in the
-/// user's order wins.
-pub fn pick<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -> Pick<'a> {
-    let others: Vec<&Account> = accounts
-        .iter()
-        .filter(|account| Some(account.id.as_str()) != active)
-        .collect();
-    if others.is_empty() {
-        return Pick::NoOther;
-    }
-    let best = others
-        .iter()
-        .filter(|account| account.has_room(now))
-        .min_by(|a, b| {
-            let rank = |account: &Account| match account.room(now) {
-                Some(room) => (false, -room),
-                None => (true, 0.),
-            };
-            let (a, b) = (rank(a), rank(b));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
-    match best {
-        Some(account) => Pick::Switch(account),
-        None => Pick::AllLimited(others.iter().filter_map(|a| a.room_at(now)).min()),
     }
 }
 
@@ -1337,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_comes_from_the_server_and_weighs_the_room() {
+    fn the_plan_comes_from_the_server_unless_the_kept_one_says_more() {
         assert_eq!(plan_size(Some("pro")), 1.);
         assert_eq!(plan_size(Some("max")), 5.);
         assert_eq!(plan_size(Some("default_claude_max_5x")), 5.);
@@ -1345,15 +1295,8 @@ mod tests {
         assert_eq!(plan_size(Some("ultra")), 10.);
         assert_eq!(plan_size(Some("team")), 1.);
         assert_eq!(plan_size(None), 1.);
-        // Room is what the most used window leaves, times the plan.
-        let now = at(NOW);
-        let max = Account {
-            plan: Some("max".to_owned()),
-            ..account("a", &[(60., None), (20., None)])
-        };
-        assert_eq!(max.room(now), Some(2.));
         let mut accounts = Accounts {
-            accounts: vec![max],
+            accounts: vec![account("a", &[])],
             ..Accounts::default()
         };
         assert!(!accounts.note_plan("a", None));
@@ -1481,74 +1424,6 @@ mod tests {
         // With no reset time, it holds for as long as the window lasts.
         let (_, _, windows) = read("2026-12-08T14:30:00Z", vec![session(3., None)]);
         assert_eq!(windows, [("five_hour".to_owned(), 3., None)]);
-    }
-
-    #[test]
-    fn the_pick_is_the_least_used_account_with_room() {
-        let now = at(NOW);
-        let accounts = vec![
-            account("active", &[(100., Some("2026-12-01T15:00:00Z"))]),
-            account("busy", &[(70., None)]),
-            account("light", &[(20., None)]),
-            account("unknown", &[]),
-            // Full, but its window reset an hour ago, so it is empty.
-            account("reset", &[(100., Some("2026-12-01T11:00:00Z"))]),
-        ];
-        assert_eq!(
-            pick(&accounts, Some("active"), now),
-            Pick::Switch(&accounts[4])
-        );
-        assert_eq!(
-            pick(&accounts[..4], Some("active"), now),
-            Pick::Switch(&accounts[2])
-        );
-        // One tern has not seen comes after those known to have room.
-        assert_eq!(
-            pick(
-                &[
-                    accounts[0].clone(),
-                    accounts[1].clone(),
-                    accounts[3].clone()
-                ],
-                Some("active"),
-                now
-            ),
-            Pick::Switch(&accounts[1])
-        );
-        assert_eq!(pick(&accounts[..1], Some("active"), now), Pick::NoOther);
-        // Signed out: any kept account may be picked.
-        assert_eq!(
-            pick(&accounts[..1], None, now),
-            Pick::AllLimited(Some(at("2026-12-01T15:00:00Z")))
-        );
-    }
-
-    #[test]
-    fn with_every_account_full_the_pick_says_when_the_soonest_has_room() {
-        let now = at(NOW);
-        let accounts = vec![
-            account("active", &[(100., Some("2026-12-01T13:00:00Z"))]),
-            // Has room when its later full window resets.
-            account(
-                "a",
-                &[
-                    (100., Some("2026-12-01T14:00:00Z")),
-                    (100., Some("2026-12-01T16:00:00Z")),
-                    (50., Some("2026-12-01T20:00:00Z")),
-                ],
-            ),
-            account("b", &[(100., Some("2026-12-01T15:00:00Z"))]),
-            // Full with no reset time: never the soonest.
-            account("c", &[(100., None)]),
-        ];
-        assert_eq!(
-            pick(&accounts, Some("active"), now),
-            Pick::AllLimited(Some(at("2026-12-01T15:00:00Z")))
-        );
-        assert_eq!(
-            pick(&accounts[3..], Some("active"), now),
-            Pick::AllLimited(None)
-        );
     }
 
     #[test]

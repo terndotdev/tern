@@ -7,7 +7,7 @@
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use jiff::{Timestamp, ToSpan as _};
-use tern_providers::claude_switch::{self as switching, Mode};
+use tern_providers::claude_switch as switching;
 use tern_providers::testing;
 use tern_providers_view::host::{AccountsShown, Host, ProvidersShown, ProvidersState, SetupState};
 use tern_providers_view::prefs::Prefs;
@@ -44,10 +44,8 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Prefs {
                 auto_switch_claude: true,
-                claude_switch_mode: Mode::default(),
                 claude_return_to_higher: false,
                 save_auto_switch_claude: |_, _| {},
-                save_claude_switch_mode: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
             let google = std::env::args().any(|arg| arg == "--google");

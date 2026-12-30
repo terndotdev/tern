@@ -88,10 +88,8 @@ fn main() {
             cx.set_global(text::ChosenLocale(None));
             cx.set_global(Prefs {
                 auto_switch_claude: true,
-                claude_switch_mode: Default::default(),
                 claude_return_to_higher: false,
                 save_auto_switch_claude: |_, _| {},
-                save_claude_switch_mode: |_, _| {},
                 save_claude_return_to_higher: |_, _| {},
             });
             // A server that installs the SDK, whose Claude Code says it has none.
