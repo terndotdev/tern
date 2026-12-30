@@ -163,6 +163,7 @@ RULES = [
             "scripts/desktop_*.py",
             "scripts/benchmark.py",
             "scripts/benchmark_report.py",
+            "scripts/benchmark_history*.py",
             "scripts/benchmark-server*",
             "scripts/ci-benchmarks-comment.py",
             "scripts/ci-benchmarks-retry.py",
@@ -207,6 +208,7 @@ RULES = [
     # `.github/workflows/*` below, so a workflow not named here selects every crate.
     (
         (
+            ".github/workflows/ci-benchmark-history.yml",
             ".github/workflows/ci-benchmark-label.yml",
             ".github/workflows/ci-benchmark-tries.yml",
             ".github/workflows/ci-benchmarks.yml",

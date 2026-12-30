@@ -298,6 +298,9 @@ class Rules(unittest.TestCase):
             "scripts/test_benchmark.py",
             "scripts/benchmark_report.py",
             "scripts/test_benchmark_report.py",
+            "scripts/benchmark_history.py",
+            "scripts/benchmark_history_state.py",
+            "scripts/test_benchmark_history.py",
             "scripts/benchmark-server.mjs",
             "scripts/benchmark-server/dataset.mjs",
             "scripts/test_benchmark_server.py",
@@ -371,6 +374,7 @@ class Selection(unittest.TestCase):
 
     def test_a_workflow_ci_does_not_use_runs_only_lint(self):
         for name in (
+            "ci-benchmark-history.yml",
             "ci-benchmark-label.yml",
             "ci-benchmark-tries.yml",
             "ci-benchmarks.yml",

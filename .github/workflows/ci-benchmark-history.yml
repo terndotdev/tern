@@ -1,0 +1,113 @@
+name: "CI: Benchmark history"
+
+# Measures `main` once a day against an accepted release, on macOS, Linux and
+# Windows, and keeps the numbers (docs/ci.md, "The benchmark history"). It opens an
+# issue for a count that rose, once a second run confirmed it.
+#
+# It is no part of `check`. What it measures next follows from what it kept, so a run
+# that GitHub drops or that fails is made up for by the next one
+# (scripts/benchmark_history.py).
+on:
+  schedule:
+    # 12:17, 15:17 and 17:47 in Korea, when macOS runners are the easiest to get, and
+    # not on the hour, when GitHub drops scheduled runs. The first measures `main`. The
+    # others are for what GitHub had no runner for, and for the second look at a count.
+    # They end at once when there is nothing of it.
+    - cron: "17 3 * * *"
+    - cron: "17 6 * * *"
+    - cron: "47 8 * * *"
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: A release to compare every day with from now on, such as v1.20261231.0. Empty keeps the one there is.
+        type: string
+        required: false
+      reason:
+        description: Why it is accepted. The history keeps this.
+        type: string
+        required: false
+
+# The next one reads what this one kept. None is dropped, since one may accept a
+# release.
+concurrency:
+  group: ci-benchmark-history
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # The last job may write, so nothing but `main` ever runs here.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      calls: ${{ steps.plan.outputs.calls }}
+      due: ${{ steps.plan.outputs.due }}
+    steps:
+      # Every commit, whose number says which of two is later, and the releases' tags.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Say what is to be measured
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASELINE: ${{ inputs.baseline }}
+          REASON: ${{ inputs.reason }}
+        run: python3 -I scripts/benchmark_history.py plan
+
+  # It waits in one line with every other benchmark, whose group ci-benchmarks.yml names.
+  measure:
+    name: measure
+    needs: plan
+    if: needs.plan.outputs.calls != '[]'
+    strategy:
+      fail-fast: false
+      # Two calls would only wait for each other in that line.
+      max-parallel: 1
+      matrix:
+        call: ${{ fromJSON(needs.plan.outputs.calls) }}
+    uses: ./.github/workflows/ci-benchmarks.yml
+    # The most a job in there may ask for. The ones that build get `contents: read`
+    # alone.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    with:
+      system: ${{ matrix.call.system }}
+      candidate: ${{ matrix.call.candidate }}
+      reference: ${{ matrix.call.reference }}
+      desktop: ${{ matrix.call.desktop }}
+
+  # Also after a system failed or got no runner, which the history then says.
+  record:
+    name: Keep the results
+    needs: [plan, measure]
+    if: ${{ !cancelled() && needs.plan.outputs.due == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # Why a leg has no result.
+      actions: read
+      checks: read
+      # The ref with the history.
+      contents: write
+      issues: write
+    steps:
+      # The commit of `main` the run is from. It keeps the token, to push the ref.
+      - uses: actions/checkout@v7
+      # A folder for each, named as the artifact, and none when there is none.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: benchmarks-*
+          path: ${{ runner.temp }}/results
+      - name: Keep the results, and open the issues of confirmed rises
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: python3 -I scripts/benchmark_history.py record "$RUNNER_TEMP/results"
