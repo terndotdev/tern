@@ -2,6 +2,7 @@
 // request a line and answers each.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as readline from "node:readline";
 import { finish, freePort, run, start, strangerTo, tried, until } from "./program.mjs";
 
@@ -26,7 +27,8 @@ function bundled(program, scratch) {
   fs.mkdirSync(path.dirname(own), { recursive: true });
   fs.copyFileSync(program, own, fs.constants.COPYFILE_FICLONE);
   fs.writeFileSync(path.join(app, "Contents/Info.plist"), plist);
-  run("codesign", "--force", "--options", "runtime", "--sign", "-", app);
+  const entitlements = fileURLToPath(new URL("../tern.entitlements", import.meta.url));
+  run("codesign", "--force", "--options", "runtime", "--entitlements", entitlements, "--sign", "-", app);
   return own;
 }
 

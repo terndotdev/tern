@@ -71,6 +71,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<string>${version}</string>
 	<key>CFBundleVersion</key>
 	<string>${version}</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Let a site you approve in a browser tab use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Let a site you approve in a browser tab use the microphone.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Let a site you approve in a browser tab use your location.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
@@ -92,7 +98,7 @@ if [[ -z "$identity" ]]; then
 fi
 # Nested code is signed before the bundle that seals it.
 codesign --force --options runtime --sign "${identity:--}" "$app/Contents/MacOS/tern-server"
-codesign --force --options runtime --sign "${identity:--}" "$app"
+codesign --force --options runtime --entitlements "$root/scripts/tern.entitlements" --sign "${identity:--}" "$app"
 
 if [[ "${1:-}" == "--install" ]]; then
 	rm -rf /Applications/tern.app
