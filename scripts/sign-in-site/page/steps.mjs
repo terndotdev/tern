@@ -1,6 +1,8 @@
 // What the app's page does for each case (`cases.mjs`). A step answers `{ ok, said, detail }`:
 // whether it went as a page hopes, or null when that cannot be judged, what happened in a few
 // words, and what else is worth knowing, such as the engine's own error.
+import { passkeys } from "./passkeys.mjs";
+
 export const query = new URLSearchParams(location.search);
 export const run = query.get("run") ?? "by-hand";
 export const scheme = location.protocol.slice(0, -1);
@@ -267,29 +269,8 @@ async function media(kind, constraints) {
   }
 }
 
-async function makePasskey() {
-  if (!window.PublicKeyCredential) return no("not there");
-  const bytes = (length) => crypto.getRandomValues(new Uint8Array(length));
-  await navigator.credentials.create({
-    publicKey: {
-      challenge: bytes(32),
-      rp: { name: "Sign-in test site" },
-      user: { id: bytes(16), name: "ada", displayName: "Ada, who is made up" },
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
-      // Longer than the wait for an answer, since a browser says "refused" when this ends.
-      timeout: QUESTION * 2,
-    },
-    signal: AbortSignal.timeout(QUESTION + 1000),
-  });
-  return yes("made");
-}
-
-async function passkeySupport() {
-  const { PublicKeyCredential } = window;
-  if (!PublicKeyCredential) return no("not there");
-  const has = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
-  return has ? yes("there, and this computer can make them") : unknown("there, but this computer has none of its own");
-}
+// A person answering the system's question by hand gets more time than a runner.
+export const keys = passkeys(run === "by-hand" ? 90_000 : QUESTION);
 
 async function agent() {
   const brands = await navigator.userAgentData?.getHighEntropyValues(["fullVersionList"]).catch(() => undefined);
@@ -402,7 +383,8 @@ export const STEPS = {
       const answer = await Notification.requestPermission();
       return answer === "granted" ? yes("allowed") : no("refused", `the browser answered ${answer}`);
     }),
-  "passkey-support": passkeySupport,
-  passkey: () => asked(makePasskey),
+  "passkey-support": keys.support,
+  passkey: keys.make,
+  "passkey-use": keys.use,
   agent,
 };

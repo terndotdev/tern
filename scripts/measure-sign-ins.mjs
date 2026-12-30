@@ -134,7 +134,18 @@ async function measure(subject, { site, disposable, only, google }) {
 
   async function pressed(driver, scheme, ids) {
     for (const id of ids) {
-      const error = await driver.open(site.page(scheme, name)).then(() => driver.press(`#try-${id}`)).then(() => undefined, (failure) => failure.message);
+      // Only this page knows the id of the passkey it just made.
+      if (id === "passkey-use" && !results[key(scheme, "passkey")]?.ok) {
+        note(scheme, id, null, "not tried: no passkey was made");
+        continue;
+      }
+      let error;
+      try {
+        if (id !== "passkey-use") await driver.open(site.page(scheme, name));
+        await driver.press(`#try-${id}`);
+      } catch (failure) {
+        error = failure.message;
+      }
       await settle(driver, scheme, id, error);
       await driver.tidy();
     }

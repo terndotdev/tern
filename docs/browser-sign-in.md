@@ -43,7 +43,7 @@ No CI job runs this. It takes a few minutes for each browser, and what it finds 
 
 Measured on GitHub's runners, each four times with the same results but for one cell, which says both. Google's sign-in page was opened once by each browser, as far as it asks who signs in: nobody signed in, and whether Google refuses a browser later is not known.
 
-The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None` has `Secure` with it, `Insecure` is a `None` without it, and `Partitioned` is a `None` that also says so. ✓ is what a page hopes for, ✗ is not, and – cannot be judged. "No answer in 10 s" is a question that waits for the person, whom a runner does not have.
+The names under Cookies are the cookies' `SameSite`: `unmarked` has none, `None` has `Secure` with it, `Insecure` is a `None` without it, and `Partitioned` is a `None` that also says so. ✓ is what a page hopes for, ✗ is not, and – cannot be judged. "No answer in 10 s" means the measurement stopped waiting. It cannot tell whether a prompt appeared.
 
 ### macOS
 
@@ -294,9 +294,28 @@ WebKit checks [transient activation and clipboard changes](https://github.com/We
 
 ### Passkeys
 
-- **Windows:** WebView2 has them, and making one waits for an answer, as in Edge and Chrome. *Measured.* What waits is *supposed* to be the system's own question.
-- **macOS:** a page is told that they are there, and making one is refused at once, where Safari waits for an answer. *Measured.* The entitlement `com.apple.developer.web-browser.public-key-credential`, which Apple gives browsers on request, is *supposed* to be why.
-- **Linux:** WebKitGTK has none, and a page is told so. *Measured,* the same in GNOME Web.
+The tab leaves WebAuthn to the web view. A page can check for `PublicKeyCredential` and `navigator.credentials.create` and `get` before offering a passkey. If they are missing, offer another sign-in right away. Keep that option available if a request fails or the person cancels. A [platform authenticator check](https://www.w3.org/TR/webauthn-3/#sctn-isUserVerifyingPlatformAuthenticatorAvailable) of `false` still leaves room for a phone or a security key. A [`NotAllowedError`](https://www.w3.org/TR/webauthn-3/#sctn-getAssertion) can have several causes, including cancellation.
+
+An agent can read the page and press a site's sign-in button. Only the person can answer a system prompt. The tab has no tool to approve it, handle a PIN or retrieve a private key. After a sign-in the agent can still work with the signed-in page.
+
+**Step 1, from the tables above.** WebView2 158 on Windows exposed the API. Creation had no answer in ten seconds, as in Edge. That alone cannot show whether a system prompt appeared. On macOS 26.7.3, WKWebView exposed the API but immediately rejected creation with `NotAllowedError`. Safari waited. WebKitGTK 2.52.6 on Linux exposed no `PublicKeyCredential`, as in GNOME Web. Step 1 did not try using a passkey.
+
+[Apple describes WebKit handling page requests](https://developer.apple.com/documentation/authenticationservices/passkey-use-in-web-browsers) and a [managed entitlement for browser apps](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) to request credentials for arbitrary relying parties. tern's `scripts/tern.entitlements` does not include it. The cause of the refusal is unconfirmed. No change to signing or JavaScript bridge was needed to let the page see the refusal.
+
+**Checked again for #1703.** Two runs each in the tab's `browser_probe` on a secure `http://localhost` page, using only the local provider. Both runs on each system gave the same results.
+
+- **Linux, WebKitGTK 2.54.6 under Xvfb.** Before and after the test page change, the constructor and both methods were absent. The new registration and use rows both reported the missing API without a request. **Sign in by redirect** signed in the made-up account.
+- **Windows 11, WebView2 159.0.4402.78 in an offline VM.** The constructor and both methods were present. `isUserVerifyingPlatformAuthenticatorAvailable()` returned `false`. **Sign in by redirect** worked. Neither registration nor use was requested.
+- **macOS** was not measured again. A system prompt, its cancellation and a completed registration and assertion still need a person on a supporting device. The tests in `scripts/test_sign_in_site.py` use stand-ins for these answers.
+
+#### Trying a passkey by hand
+
+1. Use a disposable system with a test authenticator and no personal accounts or sync. Run `node scripts/sign-in-site.mjs` and open the printed HTTP address on `localhost` in the tab. Leave the system's trust settings alone. The authenticator may keep a test passkey even after clearing the tab's data.
+2. Under **Questions**, try **Passkeys, as the page is told**, then **Making a passkey** for Ada. Only the person answers the system. After it says **made**, try **Using the passkey just made** in the same page. Repeat that row to request a fresh assertion. Try cancelling the system prompt as well.
+3. If support is absent, a request is refused or cancelled, or no answer comes, press **Sign in by redirect**. Check **By redirect** under **Sign-ins**. This uses the site's made-up provider and requires no password.
+4. **Forget the results** or leave the page to drop the credential ID. To repeat from the start, make a new test passkey. Remove test passkeys from the test authenticator when finished.
+
+The page requests a discoverable credential with user verification. Each use has a fresh challenge and allows only the ID just returned. The page checks that an assertion came back for that ID. It does no server-side signature verification and grants no session for that result. Only the outcome goes to the measurement table. The page stops waiting after 90 seconds by hand or ten seconds under measurement. On a disposable runner, `--only passkey-support,passkey-use` includes creation and skips use if creation did not succeed. The measurement tool never answers the system prompt.
 
 ### What a closed tab and a restart leave
 

@@ -1,7 +1,7 @@
 // The app's page: it lists the cases, does those its address names one after another, and does one
 // when its button is pressed. What came of each is on the site, so it outlives the page.
 import { CASES, triedOn } from "/cases.mjs";
-import { STEPS, app, call, origins, query, run, scheme } from "/steps.mjs";
+import { STEPS, app, call, keys, origins, query, run, scheme } from "/steps.mjs";
 
 const rows = new Map();
 const row = (cells) => {
@@ -51,15 +51,32 @@ async function start(it, rest = []) {
   let outcome;
   try {
     // A step with nothing to look up first starts at once, while the press still counts.
-    outcome = it.needs && (await missing(it.needs));
+    if (isPasskeyRequest(id)) outcome = await askPasskey(id);
+    else if (it.needs) outcome = await missing(it.needs);
     outcome ??= await STEPS[id]({ id, key: keyOf(id), back: back.href });
     await begun;
   } catch (error) {
     // The step broke, which says nothing of what the browser allows.
-    outcome = { ok: null, said: "failed", detail: `${error.name}: ${error.message}` };
+    outcome = { ok: null, said: "failed" };
+    if (!id.startsWith("passkey")) outcome.detail = `${error.name}: ${error.message}`;
   }
   await fetch(`/record?${new URLSearchParams({ run, key: keyOf(id) })}`, { method: "POST", body: JSON.stringify(outcome) });
   await show();
+}
+
+const isPasskeyRequest = (id) => id === "passkey" || id === "passkey-use";
+
+// Check the id in this page while the press still counts. A past result has no id.
+async function askPasskey(id) {
+  // Keep the two rows together. A new registration replaces the previous one, even on failure.
+  const buttons = document.querySelectorAll("#try-passkey, #try-passkey-use, #forget");
+  for (const button of buttons) button.disabled = true;
+  try {
+    const [outcome] = await Promise.all([STEPS[id](), id === "passkey" && begin("passkey-use")]);
+    return outcome;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+  }
 }
 
 const tried = CASES.filter((it) => triedOn(it, scheme));
@@ -71,6 +88,15 @@ for (const it of tried) {
     const head = cell("th", group);
     head.colSpan = 4;
     table.append(row([head]));
+  }
+  if (it.id === "passkey-support") {
+    const fallback = cell("button", "Sign in by redirect");
+    fallback.id = "passkey-fallback";
+    fallback.addEventListener("click", () => start(known.get("redirect")));
+    const note = cell("td", "Use a disposable system only. Making a passkey can save it for Ada on your device. ",
+      "Try using it here before leaving the page. To try another way, press ", fallback, " and see By redirect above.");
+    note.colSpan = 4;
+    table.append(row([note]));
   }
   const button = cell("button", "Try");
   button.id = `try-${it.id}`;
@@ -90,12 +116,15 @@ document.getElementById("all").addEventListener("click", () => {
   location.search = new URLSearchParams({ run, cases: cases.join() });
 });
 document.getElementById("forget").addEventListener("click", async () => {
+  keys.forget();
   for (const { id } of tried) await begin(id);
   await show();
 });
 
+addEventListener("pagehide", keys.forget);
 await show();
-const left = (query.get("cases") ?? "").split(",").filter((id) => id in STEPS);
+// A link to the site cannot start a passkey request.
+const left = (query.get("cases") ?? "").split(",").filter((id) => id in STEPS && !isPasskeyRequest(id));
 // What is left goes on after a reload by hand only when asked again.
 if (left.length > 0) history.replaceState(null, "", `/?${new URLSearchParams({ run })}`);
 while (left.length > 0) await start(known.get(left.shift()), left);

@@ -97,6 +97,152 @@ class Site(unittest.TestCase):
         self.assertEqual(needed, ["agent", "cookies-visit", "frame", "kept-restart", "store"])
         self.assertTrue(ordered)
 
+    def test_passkeys_need_both_methods_but_no_platform_authenticator(self):
+        support, create, use, partial, available, unknown = self.answer("""
+            import { passkeys } from "./sign-in-site/page/passkeys.mjs";
+            const credentials = { create() { throw Error("unexpected"); }, get() { throw Error("unexpected"); } };
+            const browser = { navigator: { credentials } };
+            const keys = passkeys(1000, browser);
+            const absent = [await keys.support(), await keys.make(), await keys.use()];
+            browser.PublicKeyCredential = { isUserVerifyingPlatformAuthenticatorAvailable: async () => false };
+            const partial = await passkeys(1000, { ...browser, navigator: { credentials: { create() {} } } }).support();
+            const available = await keys.support();
+            browser.PublicKeyCredential = {};
+            say([...absent, partial, available, await keys.support()]);
+        """)
+        for result in (support, create, use, partial):
+            self.assertEqual(result, {"ok": False, "said": "not there"})
+        self.assertIsNone(available["ok"])
+        self.assertIn("no user-verifying platform", available["said"])
+        self.assertIsNone(unknown["ok"])
+
+    def test_only_the_passkey_just_made_can_answer_and_nothing_of_it_is_recorded(self):
+        results = self.answer("""
+            import { passkeys } from "./sign-in-site/page/passkeys.mjs";
+            const id = new Uint8Array([42, 17]);
+            const data = new ArrayBuffer(1);
+            const answer = (rawId, fields) => ({
+              type: "public-key", rawId, response: { clientDataJSON: data, ...fields }
+            });
+            let registered, used, calls = 0;
+            const credentials = {
+              create({ publicKey }) {
+                registered = publicKey;
+                return answer(id.buffer, { attestationObject: data });
+              },
+              get({ publicKey }) {
+                calls++;
+                used = publicKey;
+                return answer(id.buffer, { authenticatorData: data, signature: data });
+              },
+            };
+            const keys = passkeys(1000, {
+              PublicKeyCredential: { isUserVerifyingPlatformAuthenticatorAvailable: async () => false },
+              navigator: { credentials },
+            });
+            await keys.support();
+            const before = await keys.use();
+            const made = await keys.make();
+            const usedOnce = await keys.use();
+            const first = used;
+            const usedTwice = await keys.use();
+            const allowed = first.allowCredentials;
+            const same = allowed.length === 1 && allowed[0].type === "public-key"
+              && String(allowed[0].id) === String(id);
+            const distinct = new Set([registered, first, used].map((it) => String(it.challenge))).size;
+            credentials.get = () => answer(new Uint8Array([42, 18]).buffer, { authenticatorData: data, signature: data });
+            const different = await keys.use();
+            credentials.get = () => null;
+            const empty = await keys.use();
+            keys.forget();
+            const forgotten = await keys.use();
+            say({ before, made, usedOnce, usedTwice, same, distinct, calls, different, empty, forgotten,
+              discoverable: registered.authenticatorSelection.residentKey });
+        """)
+        self.assertTrue(results["same"])
+        self.assertEqual(results["distinct"], 3)
+        self.assertEqual(results["calls"], 2)
+        self.assertEqual(results["discoverable"], "required")
+        self.assertEqual(results["made"], {"ok": True, "said": "made"})
+        for name in ("usedOnce", "usedTwice"):
+            self.assertEqual(results[name], {"ok": True, "said": "assertion returned for the passkey just made"})
+        self.assertFalse(results["different"]["ok"])
+        self.assertIsNone(results["empty"]["ok"])
+        self.assertEqual(results["before"], results["forgotten"])
+        self.assertIsNone(results["before"]["ok"])
+
+    def test_passkey_refusals_cancellation_and_no_answer_leave_no_stale_registration(self):
+        results = self.answer("""
+            import { passkeys } from "./sign-in-site/page/passkeys.mjs";
+            const data = new ArrayBuffer(1);
+            const credential = { type: "public-key", rawId: data, response: { clientDataJSON: data, attestationObject: data } };
+            const credentials = { create: () => credential, get() {} };
+            const keys = passkeys(20, { PublicKeyCredential: {}, navigator: { credentials } });
+            await keys.make();
+            const results = [];
+            for (const name of ["NotAllowedError", "AbortError", "NotSupportedError", "private details"]) {
+              credentials.get = () => { throw new DOMException("private details", name); };
+              results.push(await keys.use());
+            }
+            let signal, finish;
+            credentials.create = (options) => {
+              signal = options.signal;
+              return new Promise((resolve) => { finish = resolve; });
+            };
+            results.push(await keys.make());
+            finish(credential);
+            results.push(signal.aborted, await keys.use());
+            say(results);
+        """)
+        self.assertNotIn("private details", json.dumps(results))
+        self.assertIn("NotAllowedError", results[0]["said"])
+        self.assertIn("AbortError", results[1]["said"])
+        self.assertIn("NotSupportedError", results[2]["said"])
+        self.assertIn("no answer", results[4]["said"])
+        self.assertTrue(results[5])
+        self.assertIn("first", results[6]["said"])
+        for result in results[:5] + results[6:]:
+            self.assertIsNot(result["ok"], True)
+
+    @unittest.skipUnless(sys.platform == "linux", "the stand-in uses the Linux probe protocol")
+    def test_the_probe_uses_a_passkey_in_the_page_that_made_it_or_skips_use(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        probe = Path(folder.name) / "probe"
+        probe.write_text(
+            f"#!{NODE}\n" + """
+            const readline = require("node:readline");
+            async function run() {
+              let page, made = false;
+              console.log(JSON.stringify({ ready: true, engine: "Stand-in" }));
+              for await (const line of readline.createInterface({ input: process.stdin })) {
+                const request = JSON.parse(line);
+                if (request.do === "open") {
+                  page = new URL(request.url);
+                  made = false;
+                }
+                if (request.do === "press") {
+                  const key = request.locator.slice("#try-".length);
+                  const at = new URLSearchParams({ run: page.searchParams.get("run"), key: "http:" + key });
+                  if (key === "passkey") made = process.env.MAKE === "yes";
+                  const said = key === "passkey" ? "creation" : "use";
+                  await fetch(page.origin + "/record?" + at, {
+                    method: "POST", body: JSON.stringify({ ok: made, said }),
+                  });
+                }
+                console.log(JSON.stringify({ id: request.id, ok: null }));
+              }
+            }
+            run();
+            """,
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+        for make, expected in (("yes", "✓ use"), ("no", "– not tried: no passkey was made")):
+            done = run(MEASURE, "--probe", probe, "--only", "passkey-use", "--disposable", MAKE=make)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn(f"| Using the passkey just made | {expected} |", done.stdout)
+
     def test_a_command_that_never_ends_is_ended(self):
         code = self.answer("""
             import { tried } from "./measure-sign-ins/program.mjs";
@@ -187,7 +333,7 @@ class Site(unittest.TestCase):
             (folder / name).chmod(0o755)
         done = run(
             "--import", 'data:text/javascript,Object.defineProperty(process, "platform", { value: "darwin" })',
-            MEASURE, "--probe", folder / "probe", "--only", "kept-tab,camera,clipboard-write,certificate",
+            MEASURE, "--probe", folder / "probe", "--only", "kept-tab,camera,clipboard-write,certificate,passkey-use",
             PATH=f"{folder}{os.pathsep}{os.environ['PATH']}", CLAUDE_CONFIG_DIR="/person/.claude",
         )
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -203,7 +349,7 @@ class Site(unittest.TestCase):
         self.assertFalse([url for url in opened if "kept-tab" in url or "camera" in url])
         self.assertFalse([line for line in lines if line.get("do") in ("press", "close", "newTab")])
         self.assertIn("| Stored by the page | ✓ done |", done.stdout)
-        for title in ("There after the tab was closed", "Camera", "Writing the clipboard"):
+        for title in ("There after the tab was closed", "Camera", "Writing the clipboard", "Making a passkey", "Using the passkey just made"):
             self.assertIn(f"| {title} | – not measured: it takes a computer to throw away |", done.stdout)
 
     def test_the_table_says_where_runs_and_schemes_differ(self):
