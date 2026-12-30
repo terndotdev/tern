@@ -58,8 +58,10 @@ pub fn pick<'a>(accounts: &'a [Account], active: Option<&str>, now: Timestamp) -
     }
 }
 
-/// The accounts other than `active`, as a switch menu lists them: the one
-/// [`pick`] chooses first, then the rest in the user's order.
+/// The accounts Claude can switch to other than `active`, as a switch menu
+/// lists them: the first with room, which an automatic switch goes to, then
+/// the rest in the user's order. One that needs signing in is left out before
+/// the first is chosen, so it does not take that place from one with room.
 pub fn others<'a>(
     accounts: &'a [Account],
     active: Option<&str>,
@@ -67,13 +69,10 @@ pub fn others<'a>(
 ) -> Vec<&'a Account> {
     let mut others: Vec<&Account> = accounts
         .iter()
-        .filter(|account| Some(account.id.as_str()) != active)
+        .filter(|account| account.signed_in() && Some(account.id.as_str()) != active)
         .collect();
-    if let Pick::Switch(best) = pick(accounts, active, now)
-        && let Some(at) = others.iter().position(|account| account.id == best.id)
-    {
-        let best = others.remove(at);
-        others.insert(0, best);
+    if let Some(at) = others.iter().position(|account| account.has_room(now)) {
+        others[..=at].rotate_right(1);
     }
     others
 }
@@ -463,7 +462,7 @@ impl<R: PartialEq> Pending<R> {
 
 #[cfg(test)]
 mod tests {
-    use crate::claude_accounts::{KnownLimits, KnownWindow};
+    use crate::claude_accounts::{Accounts, KnownLimits, KnownWindow};
     use serde_json::json;
     use tern_protocol::shell::ShellThreadStatus;
 
@@ -585,6 +584,34 @@ mod tests {
             .map(|account| account.id.as_str())
             .collect();
         assert_eq!(listed, ["b", "a", "c"]);
+    }
+
+    /// A signed-out account above the others, whose limits tern had not seen,
+    /// used to be chosen and then left out, so a full one came first.
+    #[test]
+    fn a_signed_out_account_does_not_leave_a_full_one_first_in_the_menu() {
+        let signed_out = Account {
+            home: crate::claude_accounts::Home::SignedOut,
+            ..account("out", &[])
+        };
+        let accounts = Accounts {
+            accounts: vec![
+                signed_out,
+                account("full", &[(100., Some(LATER))]),
+                account("room", &[(40., None)]),
+                account("active", &[]),
+            ],
+            ..Accounts::default()
+        };
+        let now = at(NOW);
+        let listed = others(&accounts.accounts, Some("active"), now);
+        let listed: Vec<&str> = listed.iter().map(|account| account.id.as_str()).collect();
+        assert_eq!(listed, ["room", "full"]);
+        // An automatic switch goes to the same one.
+        assert_eq!(
+            picked(pick(&accounts.switchable(), Some("active"), now)),
+            Some("room")
+        );
     }
 
     #[test]

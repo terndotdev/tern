@@ -342,9 +342,6 @@ impl AccountsShown {
     /// first with room before the rest, which are in the user's order.
     pub fn others(&self) -> Vec<&Account> {
         switching::others(&self.accounts, self.signed_in.as_deref(), Timestamp::now())
-            .into_iter()
-            .filter(|account| account.signed_in())
-            .collect()
     }
 }
 
