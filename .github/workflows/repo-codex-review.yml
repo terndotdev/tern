@@ -21,6 +21,10 @@ name: "Repo: Codex review"
 # it would hold the draft's required checks until it is marked ready. It still
 # gets success when a clean review covers its head.
 #
+# Codex's summary comment holds the verdict. Once that comment is deleted, Codex
+# does not post a new one, and a clean review leaves only its receipt comment.
+# So a pull request without a summary takes the verdict from the receipt.
+#
 # The pull request Release: Cut opens gets success without a review: it changes
 # only the release version, the release workflow builds and tests that commit
 # on its tag, and Codex does not review a pull request an app opened.
@@ -46,8 +50,10 @@ jobs:
   publish:
     name: Publish review status
     # A comment runs the job only when it can change the verdict: Codex's
-    # summary reaching a finished code review, or the summary being deleted.
-    # Its edits while a review runs, its receipt and anyone else's comments are
+    # summary reaching a finished code review, the summary being deleted, or
+    # Codex's receipt, which counts when there is no summary. This condition
+    # cannot see whether there is one, so every receipt runs the job. The
+    # summary's edits while a review runs and anyone else's comments are
     # skipped. GitHub still lists a skipped run for each, but none takes a
     # runner. CI's runs for pushes to `main` are skipped the same way.
     # CI's runs for queue entries publish the entry's status.
@@ -57,8 +63,9 @@ jobs:
       (github.event_name == 'workflow_run' && contains(fromJSON('["pull_request","merge_group"]'), github.event.workflow_run.event)) ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
       github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
-      startsWith(github.event.comment.body, '<!-- codex-pull-request-review-summary -->') &&
-      (github.event.action == 'deleted' || contains(github.event.comment.body, '"status":"completed"'))))
+      (startsWith(github.event.comment.body, '<!-- codex-review-receipt:v1 -->') ||
+      (startsWith(github.event.comment.body, '<!-- codex-pull-request-review-summary -->') &&
+      (github.event.action == 'deleted' || contains(github.event.comment.body, '"status":"completed"'))))))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     concurrency:
@@ -121,7 +128,7 @@ jobs:
             // gets success when a clean review covers its head, as after a rebase that changes
             // nothing, and pending only in place of a status its head already has, such as a
             // clean one whose summary was deleted. Marking it ready asks Codex for a review,
-            // and until that review's summary publishes the status, `main` holds the merge
+            // and until that review's verdict publishes the status, `main` holds the merge
             // with `codex-review` expected.
             let holdHead = !pr.draft;
             if (pr.draft) {
@@ -141,15 +148,24 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...repo, issue_number: pullNumber, per_page: 100,
             });
-            const summary = comments.findLast(comment =>
+            const latestFromCodex = marker => comments.findLast(comment =>
               comment.performed_via_github_app?.slug === 'chatgpt-codex-connector'
               && comment.user?.login === 'chatgpt-codex-connector[bot]'
-              && comment.body?.startsWith('<!-- codex-pull-request-review-summary -->')
+              && comment.body?.startsWith(marker)
             );
-            // The visible Completed label can accompany findings. Read the code review verdict.
-            const snapshot = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]*\}) -->\r?$/m);
-            if (!snapshot) return;
-            const review = JSON.parse(snapshot[1]).code_review;
+            // While there is a summary it alone decides, even one that cannot be read, so a
+            // receipt never overrules a summary that has findings or is still running.
+            const summary = latestFromCodex('<!-- codex-pull-request-review-summary -->');
+            const receipt = summary ? undefined : latestFromCodex('<!-- codex-review-receipt:v1 -->');
+            let review;
+            if (receipt) {
+              review = await readReceipt(receipt);
+            } else {
+              // The visible Completed label can accompany findings. Read the code review verdict.
+              const snapshot = summary?.body.match(/^<!-- codex-review-state:v1 (\{[^\r\n]*\}) -->\r?$/m);
+              if (!snapshot) return;
+              review = JSON.parse(snapshot[1]).code_review;
+            }
             if (review?.status !== 'completed' || typeof review.commit_sha !== 'string'
                 || review.has_unresolved_findings !== false) return;
             // `has_any_findings` can stay true after a clean follow-up review once an earlier
@@ -228,8 +244,54 @@ jobs:
             if (current.state !== 'open' || current.base.ref !== 'main'
                 || current.head.sha !== head) return;
             await github.rest.repos.createCommitStatus({
-              ...status, state: 'success', description, target_url: summary.html_url,
+              ...status, state: 'success', description, target_url: (summary ?? receipt).html_url,
             });
+
+            // What a receipt says, in the shape of the summary's `code_review`, or null when it
+            // does not say that Codex found the pull request's head clean. The praise after the
+            // verdict differs from one receipt to the next.
+            async function readReceipt({ body }) {
+              const match = /^<!-- codex-review-receipt:v1 -->\s+Codex Review: Didn't find any major issues\.[^\r\n]*\s+\*\*Reviewed commit:\*\* `([0-9a-f]{10,40})`\s/.exec(body);
+              if (!match || !head.startsWith(match[1])) return null;
+              // The receipt shortens the commit to ten digits, few enough to make a second commit
+              // that starts with the same ones. GitHub refuses digits that fit more than one
+              // commit, which fails this run and leaves the status pending.
+              const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: match[1] });
+              if (commit.sha !== head) return null;
+              return {
+                status: 'completed',
+                commit_sha: head,
+                // A receipt is about its own review only. Leaving this unknown makes the caller
+                // look for findings that another review left on the same commit.
+                has_any_findings: null,
+                has_unresolved_findings: await hasUnresolvedCodexThread(),
+              };
+            }
+
+            // Whether a review thread that Codex opened is unresolved, on any commit, as the
+            // summary's `has_unresolved_findings` says. Only GraphQL tells whether a thread is
+            // resolved, and there the app's login has no `[bot]`.
+            async function hasUnresolvedCodexThread() {
+              let after = null;
+              do {
+                const { repository } = await github.graphql(`
+                  query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) {
+                        reviewThreads(first: 100, after: $after) {
+                          pageInfo { hasNextPage endCursor }
+                          nodes { isResolved comments(first: 1) { nodes { author { login } } } }
+                        }
+                      }
+                    }
+                  }`, { ...repo, number: pullNumber, after });
+                const { nodes, pageInfo } = repository.pullRequest.reviewThreads;
+                if (nodes.some(thread => !thread.isResolved
+                    && thread.comments.nodes[0]?.author?.login === 'chatgpt-codex-connector')) return true;
+                after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+              } while (after);
+              return false;
+            }
 
             // Whether a pull request is one that Release: Cut opened. The release app opened it
             // from its branch in this repository, and it changes nothing but
