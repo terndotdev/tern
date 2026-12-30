@@ -241,3 +241,6 @@ fn only_browser_tabs_share_storage() {
         assert_eq!(shows.storage(), Storage::None);
     }
 }
+
+#[cfg(windows)]
+pub use windows::clear_certificate_actions;
