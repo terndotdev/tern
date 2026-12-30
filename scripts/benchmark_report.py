@@ -17,10 +17,17 @@ apart any two of a side are, and most have none. A change is called slower or fa
 or more or less, only when it is larger than the noise and every run of one side is on
 the same side of every run of the other.
 
+Only a count that rose is a warning, and it is named at the top. A time or the memory of
+a process also changes with whatever else the machine does, so those are for reference.
+
 The exit code is 1 when anything could not be compared. A slower candidate is no
 failure: the numbers are for a person to judge.
 
+With --changes it also keeps the numbers of the tables, without any text of the results,
+as JSON for scripts/ci-benchmarks-comment.py. When nothing was compared, it writes no file.
+
 usage: scripts/benchmark_report.py --reference <result>... --candidate <result>...
+                                   [--changes <file>]
 """
 
 import argparse
@@ -52,6 +59,8 @@ CHANGES = {
     "share": ("**less**", "**more**"),
 }
 SYSTEMS = {"Darwin": "macOS"}
+# The shape of what --changes keeps.
+CHANGES_FORMAT = 1
 
 
 class Refused(Exception):
@@ -189,13 +198,32 @@ class Change:
             return "within noise"
         return CHANGES[self.unit][self.change > 0]
 
+    def rose(self):
+        """Whether it is a count that went up, which is the one change that warns."""
+        return self.counted and self.assessment() == CHANGES[self.unit][True]
+
+    def kept(self):
+        """What --changes keeps of it."""
+        return {
+            "benchmark": self.benchmark,
+            "workload": self.workload,
+            "table": self.table,
+            "reference": self.reference.median,
+            "candidate": self.candidate.median,
+            "noise": self.noisier.noise,
+            "assessment": self.assessment().strip("*"),
+        }
+
+    def difference(self):
+        sign = "-" if self.change < 0 else "+"
+        return f"{sign}{benchmark.amount(abs(self.change), self.unit)}"
+
     def of_reference(self, value, form):
         """The value against the reference's, which may be nothing: a workload may have allocated
         none before, and no frame may have been late."""
         return format(value / self.reference.median, form) if self.reference.median else "-"
 
     def row(self):
-        before, sign = self.reference.median, "-" if self.change < 0 else "+"
         if self.counted:
             noise = benchmark.varies(self.noisier.samples)
         else:
@@ -203,9 +231,9 @@ class Change:
         cells = [
             self.benchmark,
             self.workload,
-            benchmark.amount(before, self.unit),
+            benchmark.amount(self.reference.median, self.unit),
             benchmark.amount(self.candidate.median, self.unit),
-            f"{sign}{benchmark.amount(abs(self.change), self.unit)}",
+            self.difference(),
             self.of_reference(self.change, "+.1%"),
             noise,
             f"{len(self.reference.samples)} + {len(self.candidate.samples)}",
@@ -302,6 +330,54 @@ def drawn(on):
     return ["", f"Display: {display}. Drawn by: {gpu}."]
 
 
+def warned(changes, refused):
+    """The lines above the tables that name every count that rose, or say that none did."""
+    counts = [change for change in changes if change.counted]
+    rose = [change for change in counts if change.rose()]
+    settled = ("the same", "**fewer**", "**less**")
+    unsettled = sum(change.assessment() not in settled for change in counts) - len(rose)
+    if not counts:
+        said = "No count was compared, so all of this is for reference and none of it a warning."
+    elif rose:
+        said = f"**Warning: {len(rose)} of {len(counts)} counts rose.**"
+    else:
+        said = f"None of the {len(counts)} counts that were compared rose."
+    if unsettled:
+        said += f" For {unsettled} it cannot be told."
+    if refused:
+        said += " What could not be compared is named at the end."
+    lines = ["", said, ""] if rose else ["", said]
+    for change in rose:
+        before, after = (
+            benchmark.amount(side.median, change.unit)
+            for side in (change.reference, change.candidate)
+        )
+        share = change.of_reference(change.change, "+.1%")
+        lines.append(
+            f"- {change.table} of {change.benchmark} {change.workload}: {before} to {after}, "
+            f"{change.difference()}" + (f" ({share})" if share != "-" else "")
+        )
+    return lines
+
+
+def tables(changes):
+    """A table for each measure, so that no two units stand below each other."""
+    rows, lines = {}, []
+    for change in changes:
+        rows.setdefault(change.table, []).append(change.row())
+    for heading, found in rows.items():
+        lines += [
+            "",
+            f"### {heading}",
+            "",
+            "| Benchmark | Workload | Reference | Candidate | Change | Change, % | Noise "
+            "| Samples | Assessment |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+            *found,
+        ]
+    return lines
+
+
 def report(reference, candidate, changes, refused):
     on = reference[0].on
     system, _, release = on["os"].partition(" ")
@@ -315,21 +391,18 @@ def report(reference, candidate, changes, refused):
         "",
         described("Reference", reference),
         described("Candidate", candidate),
+        *warned(changes, refused),
     ]
-    # A table for each measure, so that no two units stand below each other.
-    rows = {}
-    for change in changes:
-        rows.setdefault(change.table, []).append(change.row())
-    for heading, found in rows.items():
+    counts = [change for change in changes if change.counted]
+    others = [change for change in changes if not change.counted]
+    lines += tables(counts)
+    if counts and others:
         lines += [
             "",
-            f"### {heading}",
-            "",
-            "| Benchmark | Workload | Reference | Candidate | Change | Change, % | Noise "
-            "| Samples | Assessment |",
-            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
-            *found,
+            "The rest is for reference. It also changes with whatever else the machine does, so "
+            "none of it is a warning by itself.",
         ]
+    lines += tables(others)
     lines += benchmark.measured(change.work for change in changes)
     if refused:
         lines += ["", "Not compared, so these have no numbers:", ""]
@@ -349,6 +422,9 @@ def main():
             metavar="result",
             help=f"the results of the {side} ({letter})",
         )
+    parser.add_argument(
+        "--changes", metavar="file", help="also keep the numbers of the tables here, as JSON"
+    )
     options = parser.parse_args()
     try:
         reference = read("reference", options.reference)
@@ -358,6 +434,14 @@ def main():
         print(f"## Benchmarks\n\nNothing was compared. {problem}.")
         return 1
     print(report(reference, candidate, changes, refused), end="")
+    if options.changes and changes:
+        kept = {
+            "format": CHANGES_FORMAT,
+            "changes": [change.kept() for change in changes],
+            "not_compared": [name for name, _ in refused],
+        }
+        with open(options.changes, "w", encoding="utf-8") as file:
+            json.dump(kept, file)
     return 1 if refused else 0
 
 
