@@ -1,11 +1,11 @@
-//! A dialog that asks for a new title of something, as the menus and the rename
+//! A dialog that asks for the title of something, as the menus and the rename
 //! key open it. What the title is of, and where it is kept, is the caller's.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{DialogDescription, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::*;
 use gpui_kit::*;
@@ -15,6 +15,8 @@ use crate::surfaces;
 /// What the dialog says.
 pub struct Words {
     pub heading: &'static str,
+    /// What a title has to be, over the field.
+    pub help: Option<&'static str>,
     pub save: &'static str,
     pub cancel: &'static str,
     /// What shows in the field once it is empty.
@@ -22,13 +24,17 @@ pub struct Words {
 }
 
 /// Asks for a new title, with `title` selected, and passes what the user saves
-/// to `save`.
+/// to `save`, which answers whether the dialog closes. After a `false` it stays
+/// with what was typed, and the caller says what is wrong with it.
+///
+/// `closes_outside` lets a press beside the dialog, or on its ×, put it away.
 pub fn open(
     words: Words,
     title: SharedString,
+    closes_outside: bool,
     window: &mut Window,
     cx: &mut App,
-    save: impl Fn(&str, &mut App) + 'static,
+    save: impl Fn(&str, &mut Window, &mut App) -> bool + 'static,
 ) {
     let input = cx.new(|cx| {
         InputState::new(window, cx)
@@ -48,21 +54,26 @@ pub fn open(
             // Typing replaces the old title, as in other rename fields.
             input.update(cx, |input, cx| input.select_all(window, cx));
         }
-        let field = div()
+        let field = v_flex()
+            .gap_2()
             .capture_key_up({
                 let held = held.clone();
                 move |_, _, _| held.set(false)
             })
+            .children(words.help.map(|help| DialogDescription::new().child(help)))
             .child(Input::new(&input));
         let held = held.clone();
         let (input, save) = (input.clone(), save.clone());
         let confirm = move |window: &mut Window, cx: &mut App| {
             let value = input.read(cx).value();
-            save(&value, cx);
-            window.close_dialog(cx);
+            if save(&value, window, cx) {
+                window.close_dialog(cx);
+            }
         };
         let on_button = confirm.clone();
         surfaces::dialog(dialog, words.heading, field, cx)
+            .close_button(closes_outside)
+            .overlay_closable(closes_outside)
             // A plain dialog draws no buttons of its own, but Enter confirms it.
             .on_ok(move |_, window, cx| {
                 if !held.get() {
@@ -82,3 +93,6 @@ pub fn open(
             )
     });
 }
+
+#[cfg(test)]
+mod tests;

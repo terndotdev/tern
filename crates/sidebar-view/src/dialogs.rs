@@ -42,11 +42,15 @@ fn rename(
     let t = t(cx);
     let words = Words {
         heading,
+        help: None,
         save: t.save,
         cancel: t.cancel,
         placeholder: SharedString::default(),
     };
-    rename_dialog::open(words, title, window, cx, save);
+    rename_dialog::open(words, title, true, window, cx, move |title, _, cx| {
+        save(title, cx);
+        true
+    });
 }
 
 /// Asks before the thread titled `title` is deleted, and calls `delete` when
