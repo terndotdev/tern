@@ -9,6 +9,9 @@ use super::*;
 impl PreviewPanel {
     #[cfg(target_os = "linux")]
     pub(super) fn release_for_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<crate::host::linux::reset::ReleaseViews>().id != self.profile() {
+            return;
+        }
         if self.events.is_some() && !self.is_popup() {
             self.close_popups(cx);
             self.session.borrow_mut().answer_dialog(false, None);
@@ -28,6 +31,9 @@ impl PreviewPanel {
     /// old session even after removing its cookies. Release every view that
     /// owns it, including a blank tab and any windows opened by the page.
     pub(super) fn reload_after_site_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.global::<crate::data::SitesCleared>().0 != self.profile() {
+            return;
+        }
         if self.idle.resetting {
             self.idle.resetting = false;
             let target = self.session.borrow().resume_target();

@@ -308,6 +308,44 @@ fn beside_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(count(&workspace, cx), 0);
     workspace.update(cx, |this, cx| this.select(Some(ThreadId("a".into())), cx));
     assert_eq!(count(&workspace, cx), 6);
+
+    // A deliberate menu choice changes subsequent agent opens in this
+    // thread. A link from another profile still follows its own opener.
+    use tern_preview::profiles::Profile;
+    let selected = cx.update(|window, cx| {
+        workspace.update(cx, |this, cx| {
+            let opener = this.preview(&second.tab).unwrap();
+            this.open_beside(&opener, None, false, Some(Profile::Incognito), window, cx);
+            this.next_preview
+        })
+    });
+    let latest = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |this, cx| {
+            this.panel.previews.last().unwrap().1.read(cx).profile()
+        })
+    };
+    assert_eq!(latest(cx), Profile::Incognito);
+    ask(&first, true, cx);
+    assert_eq!(latest(cx), Profile::Original);
+    let new_agent_tab = |cx: &mut VisualTestContext| {
+        ask_as_agent(
+            &workspace,
+            None,
+            Operation::Open {
+                address: None,
+                show: false,
+                reuse: false,
+            },
+            cx,
+        )
+        .unwrap();
+        latest(cx)
+    };
+    assert_eq!(new_agent_tab(cx), Profile::Incognito);
+    workspace.update(cx, |this, cx| {
+        this.close_panel_tab(&PanelTab::Preview(selected), cx)
+    });
+    assert_eq!(new_agent_tab(cx), Profile::Original);
 }
 
 /// Does `operation` on the page `tab` names, as an agent of the thread `a`, and

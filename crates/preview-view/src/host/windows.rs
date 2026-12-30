@@ -15,7 +15,7 @@ mod viewport;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui_kit::{App, Task, Window};
+use gpui_kit::{App, BackgroundExecutor, Task, Window};
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
@@ -37,17 +37,120 @@ use webview2_com::{
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{WebViewBuilderExtWindows as _, WebViewExtWindows as _};
 
+use super::{Profile, Shows, webview_folder::Folder};
+use windows::core::Interface as _;
+
+thread_local! {
+    static PRIVATE: RefCell<Option<(String, BackgroundExecutor)>> = const { RefCell::new(None) };
+}
+
+fn owned(key: &str) -> Option<Folder> {
+    Folder::new(tern_core_dir()?.parent()?, key)
+}
+
+fn exited(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: request only the right to observe exit. No wait blocks a
+    // thread and we close the returned handle exactly once.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Err(error) => error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+            Ok(process) => {
+                let done = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                done
+            }
+        }
+    }
+}
+
+fn reclaim(folder: Folder, executor: &BackgroundExecutor) -> Task<bool> {
+    let timer = executor.clone();
+    executor.spawn(async move {
+        for _ in 0..50 {
+            if folder.remove(exited).is_ok() {
+                return true;
+            }
+            timer.timer(std::time::Duration::from_millis(100)).await;
+        }
+        false
+    })
+}
+
+pub(super) fn forget_private() {
+    if let Some((key, executor)) = PRIVATE.take()
+        && let Some(folder) = owned(&key)
+    {
+        reclaim(folder, &executor).detach();
+    }
+}
+
+// Quit can interrupt a cleanup. Never sweep named profiles, even if the
+// profile list cannot be read. Active private sessions hold a shared lock.
+pub(crate) fn retry_private(cx: &App) {
+    let Some(original) = tern_core_dir() else {
+        return;
+    };
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(parent) = original.parent() {
+                for folder in Folder::abandoned(parent) {
+                    reclaim(folder, &executor).await;
+                }
+            }
+        })
+        .detach();
+}
+
+fn profile_name(shows: Shows, cx: &App) -> Option<String> {
+    match shows {
+        Shows::Tab(Profile::Named(bytes)) => {
+            Some(format!("tern-{}", uuid::Uuid::from_bytes(bytes).simple()))
+        }
+        Shows::Tab(Profile::Incognito) => Some(PRIVATE.with_borrow_mut(|name| {
+            name.get_or_insert_with(|| {
+                (
+                    format!("private-{}", uuid::Uuid::new_v4().simple()),
+                    cx.background_executor().clone(),
+                )
+            })
+            .0
+            .clone()
+        })),
+        _ => None,
+    }
+}
+
 const WEBVIEW2_NOT_FOUND: u32 = 0x8007_0002;
 
 /// Start a hidden, unnavigated tab so the same profile is available even
 /// before the first tab opens. Keep its controller alive until WebView2 replies.
 pub(super) fn clear(
+    id: Profile,
     data: super::BrowserData,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Task<Result<(), super::ClearError>>> {
+    if data == super::BrowserData::Remove {
+        let Profile::Named(_) = id else { return None };
+        let folder = owned(&profile_name(Shows::Tab(id), cx)?)?;
+        // Opening a controller here would keep the very process we must
+        // wait for alive. Delete the dedicated UDF, not just one profile.
+        let removed = reclaim(folder, cx.background_executor());
+        let decisions = super::Decisions::for_profile(id);
+        return Some(cx.spawn(async move |cx| {
+            let cleared = removed.await;
+            cx.update(|cx| super::after_clear(id, &decisions, data, cleared, cx))
+                .await
+        }));
+    }
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
-    let view = WindowsWebView::open(window, cx, sender, super::Shows::Tab, None).ok()?;
+    let view = WindowsWebView::open(window, cx, sender, Shows::Tab(id), None).ok()?;
+    let decisions = super::Decisions::for_profile(id);
     Some(cx.spawn(async move |cx| {
         while let Some(event) = events.recv().await {
             match event {
@@ -57,7 +160,7 @@ pub(super) fn clear(
                         return Err(super::ClearError::Data);
                     }
                     let cleared = result.await.unwrap_or(false);
-                    cx.update(|cx| super::after_clear(data, cleared, cx))
+                    cx.update(|cx| super::after_clear(id, &decisions, data, cleared, cx))
                         .await?;
                     if data == super::BrowserData::Sites
                         && !access::clear_certificate_actions(&view.page()).await
@@ -80,8 +183,12 @@ fn clear_profile(
     done: tokio::sync::oneshot::Sender<bool>,
 ) -> windows::core::Result<()> {
     use webview2_com::ClearBrowsingDataCompletedHandler;
-    use windows::core::Interface as _;
     let kinds = match data {
+        super::BrowserData::Remove => {
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_INVALIDARG,
+            ));
+        }
         super::BrowserData::Sites => {
             COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE
                 | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
@@ -164,6 +271,9 @@ impl Drop for PendingDialog {
 }
 
 struct State {
+    shows: Shows,
+    profile: Option<String>,
+    _lease: Option<std::fs::File>,
     events: HostEvents,
     inline: Option<Rc<inline::Surface>>,
     files: files::Files,
@@ -178,6 +288,17 @@ struct State {
 }
 
 impl State {
+    // WebView2 caches certificate decisions across an environment. Keep
+    // the original folder, and give each other session its own process.
+    fn folder(&self) -> Result<std::path::PathBuf, OpenError> {
+        let original = tern_core_dir().ok_or(OpenError::Unavailable)?;
+        Ok(match (&self.profile, &self.inline) {
+            (Some(name), _) => owned(name).ok_or(OpenError::Unavailable)?.data(),
+            (_, Some(_)) => original.with_file_name("preview-inline"),
+            _ => original,
+        })
+    }
+
     fn send(&self, event: HostEvent) {
         let _ = self.events.send(event);
     }
@@ -253,7 +374,20 @@ impl WindowsWebView {
         }
         let native = Rc::new(OnceCell::new());
         let (inline, raster) = inline::Surface::new(shows, &native, events.clone(), cx);
+        let profile = profile_name(shows, cx);
+        let lease = profile
+            .as_deref()
+            .map(|key| {
+                owned(key)
+                    .ok_or(OpenError::Unavailable)?
+                    .acquire()
+                    .map_err(|_| OpenError::Unavailable)
+            })
+            .transpose()?;
         let state = Rc::new(State {
+            shows,
+            profile,
+            _lease: lease,
             inline,
             events,
             files: files::Files::default(),
@@ -267,7 +401,10 @@ impl WindowsWebView {
             document: Rc::new(Cell::new(0)),
             covered: Cell::new(false),
             dialog: PendingDialog::default(),
-            site: access::Site::default(),
+            site: access::Site {
+                access: shows.access(),
+                ..Default::default()
+            },
         });
         let pending = Rc::downgrade(&native);
         let ready = state.clone();
@@ -335,7 +472,18 @@ impl WindowsWebView {
     ) -> Result<wry::WebView, OpenError> {
         // WebView2 defaults to the executable's folder, which can be
         // read-only. Keep its profile under tern's Windows data directory.
-        let data = tern_core_dir().ok_or(OpenError::Unavailable)?;
+        let data = state.folder()?;
+        if state.inline.is_some() {
+            use std::os::windows::fs::MetadataExt as _;
+            const REPARSE_POINT: u32 = 0x400;
+            for dir in [data.parent().ok_or(OpenError::Unavailable)?, data.as_path()] {
+                std::fs::create_dir_all(dir).map_err(|_| OpenError::Unavailable)?;
+                let meta = dir.symlink_metadata().map_err(|_| OpenError::Unavailable)?;
+                if !meta.is_dir() || meta.file_attributes() & REPARSE_POINT != 0 {
+                    return Err(OpenError::Unavailable);
+                }
+            }
+        }
         let mut context = wry::WebContext::new(Some(data));
         let builder = wry::WebViewBuilder::new_with_web_context(&mut context)
             .with_visible(false)
@@ -348,6 +496,12 @@ impl WindowsWebView {
             .with_download_started_handler(|_, _| false);
         let builder = match environment {
             Some(environment) => builder.with_environment(environment),
+            None => builder,
+        };
+        let builder = match &state.profile {
+            Some(name) => builder
+                .with_profile_name(name.clone())
+                .with_incognito(state.shows == Shows::Tab(Profile::Incognito)),
             None => builder,
         };
         let builder = match &state.inline {
@@ -370,6 +524,56 @@ impl WindowsWebView {
         let page = native.raw().webview();
         // SAFETY: The controller was built for this window on this thread.
         unsafe {
+            // Policy can override a requested data folder. Refuse a shared
+            // environment before the first navigation, even in inline views.
+            let mut folder = Default::default();
+            page.cast::<ICoreWebView2_2>()
+                .and_then(|page| page.Environment())
+                .and_then(|env| env.cast::<ICoreWebView2Environment7>())
+                .and_then(|env| env.UserDataFolder(&mut folder))
+                .map_err(|_| OpenError::Unavailable)?;
+            let actual = std::path::PathBuf::from(CoTaskMemPWSTR::from(folder).to_string());
+            if actual.canonicalize().map_err(|_| OpenError::Unavailable)?
+                != state
+                    .folder()?
+                    .canonicalize()
+                    .map_err(|_| OpenError::Unavailable)?
+            {
+                return Err(OpenError::Unavailable);
+            }
+            // Older runtimes can silently ignore controller options. Never
+            // navigate, hand off a popup or clear data in a fallback profile.
+            if let Some(expected) = &state.profile {
+                let mut pid = 0;
+                page.BrowserProcessId(&mut pid)
+                    .map_err(|_| OpenError::Unavailable)?;
+                if pid == 0 {
+                    return Err(OpenError::Unavailable);
+                }
+                owned(expected)
+                    .ok_or(OpenError::Unavailable)?
+                    .record(pid)
+                    .map_err(|_| OpenError::Unavailable)?;
+                let profile = page
+                    .cast::<ICoreWebView2_13>()
+                    .and_then(|page| page.Profile())
+                    .map_err(|_| OpenError::Unavailable)?;
+                let mut private = Default::default();
+                profile
+                    .IsInPrivateModeEnabled(&mut private)
+                    .map_err(|_| OpenError::Unavailable)?;
+                let mut name = Default::default();
+                profile
+                    .ProfileName(&mut name)
+                    .map_err(|_| OpenError::Unavailable)?;
+                if !CoTaskMemPWSTR::from(name)
+                    .to_string()
+                    .eq_ignore_ascii_case(expected)
+                    || private.as_bool() != (state.shows == Shows::Tab(Profile::Incognito))
+                {
+                    return Err(OpenError::Unavailable);
+                }
+            }
             let settings = page.Settings().map_err(|_| OpenError::Unavailable)?;
             settings
                 .SetAreHostObjectsAllowed(false)
@@ -746,7 +950,6 @@ impl WebView for WindowsWebView {
 
     fn set_dark(&mut self, dark: bool) {
         if let Some(surface) = &self.state.inline {
-            // Only inline pages own a private profile.
             surface.set_dark(dark);
         } else {
             scripts::set_dark(&self.page(), dark, None);

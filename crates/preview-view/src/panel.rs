@@ -51,7 +51,9 @@ use tern_protocol::preview_automation::{ColorScheme, Dialog, Viewport};
 use tern_ui::look::{self, Lucide};
 use tern_ui::text;
 
+use crate::profiles::{self, Life};
 use crate::text::t;
+use tern_preview::profiles::Profile;
 
 pub use automation::TabState;
 pub use idle::AgentUse;
@@ -150,6 +152,11 @@ pub enum PreviewPanelEvent {
     /// The page asked for `target` in a tab of its own, behind this one when
     /// `background` says so.
     NewTab { target: Target, background: bool },
+    /// Only the tab menu emits this, never a page or an automation call.
+    InProfile {
+        target: Option<Target>,
+        profile: Profile,
+    },
     /// The windows its page opened changed, or what they show did.
     Popups,
     /// The page closed the window this is in.
@@ -159,6 +166,7 @@ pub enum PreviewPanelEvent {
 impl EventEmitter<PreviewPanelEvent> for PreviewPanel {}
 
 pub struct PreviewPanel {
+    life: Rc<Life>,
     session: Rc<RefCell<Session>>,
     focus: FocusHandle,
     address: Entity<InputState>,
@@ -235,9 +243,22 @@ impl Focusable for PreviewPanel {
 impl PreviewPanel {
     /// A blank tab over the platform's web view.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::in_profile(profiles::list(cx).chosen(), window, cx)
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.life.0
+    }
+
+    pub fn in_profile(id: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let life = Life::tab(id);
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let host = crate::host::open(window, cx, sender, crate::host::Shows::Tab);
-        let panel = Self::with_view(host.web_view, host.page, receiver, window, cx);
+        let host = if profiles::available(id, cx) {
+            crate::host::open(window, cx, sender, crate::host::Shows::Tab(id))
+        } else {
+            crate::host::Host::over(Box::new(crate::host::Unavailable::new(sender)))
+        };
+        let panel = Self::build(life, host.web_view, host.page, receiver, None, window, cx);
         #[cfg(target_os = "linux")]
         let panel = {
             let mut panel = panel;
@@ -256,11 +277,20 @@ impl PreviewPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(view, page, receiver, None, window, cx)
+        Self::build(
+            Life::tab(Profile::Original),
+            view,
+            page,
+            receiver,
+            None,
+            window,
+            cx,
+        )
     }
 
     /// `inside` makes it the page of a window rather than of a tab.
     fn build(
+        life: Rc<Life>,
         view: Box<dyn tern_preview::host::WebView>,
         page: Option<NativeView>,
         receiver: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
@@ -298,6 +328,7 @@ impl PreviewPanel {
             session.adopt_page();
         }
         let mut panel = Self {
+            life,
             session: Rc::new(RefCell::new(session)),
             focus,
             address,
@@ -369,10 +400,17 @@ impl PreviewPanel {
     /// What the tab is called: the page's title, else its host or file,
     /// else "Browser".
     pub fn title(&self, cx: &App) -> SharedString {
-        self.session
+        let title = self
+            .session
             .borrow()
             .title()
-            .map_or_else(|| t(cx).browser.into(), SharedString::from)
+            .unwrap_or_else(|| t(cx).browser.into());
+        let id = self.profile();
+        if id != profiles::list(cx).chosen() || id == Profile::Incognito {
+            format!("[{}] {title}", profiles::label(id, cx)).into()
+        } else {
+            title.into()
+        }
     }
 
     /// Tells the tab where it is, and the backend of the server the window
@@ -860,11 +898,8 @@ impl PreviewPanel {
         let t = t(cx);
         let session = self.session.borrow();
         #[cfg(target_os = "linux")]
-        if crate::host::linux::reset::blocked() {
-            let message = if cx
-                .global::<crate::host::linux::reset::ReleaseViews>()
-                .restart
-            {
+        if let Some(restart) = crate::host::linux::reset::restart_required(self.profile()) {
+            let message = if restart {
                 t.restart_after_clear
             } else {
                 t.resetting_certificates

@@ -130,6 +130,7 @@ impl PreviewPanel {
             window_min_size: Some(size(px(LEAST.0), px(LEAST.1))),
             ..Default::default()
         };
+        let life = self.life.clone();
         let made = gpui_kit::open_window(options, cx, |window, cx| {
             #[cfg(any(target_os = "macos", windows))]
             system::keep_over(window, over);
@@ -142,7 +143,7 @@ impl PreviewPanel {
                 true
             });
             let (host, events) = opened.attach(window, cx);
-            cx.new(|cx| Self::in_popup(host, events, focus, window, cx))
+            cx.new(|cx| Self::in_popup(life, host, events, focus, window, cx))
         });
         let Ok((opened, panel)) = made else {
             // The web view went with it, so the page finds its window closed.
@@ -155,7 +156,9 @@ impl PreviewPanel {
                 this.close_popup(number, cx);
             }
             // It opens neither.
-            PreviewPanelEvent::Popups | PreviewPanelEvent::NewTab { .. } => {}
+            PreviewPanelEvent::Popups
+            | PreviewPanelEvent::NewTab { .. }
+            | PreviewPanelEvent::InProfile { .. } => {}
         });
         cx.default_global::<Open>().0.push(opened);
         self.popups.push(Popup {
@@ -173,6 +176,7 @@ impl PreviewPanel {
     }
 
     fn in_popup(
+        life: Rc<Life>,
         host: crate::host::Host,
         events: tokio::sync::mpsc::UnboundedReceiver<HostEvent>,
         focus: bool,
@@ -218,6 +222,7 @@ impl PreviewPanel {
         #[cfg(target_os = "linux")]
         let raster = host.raster;
         let mut panel = Self::build(
+            life,
             host.web_view,
             host.page,
             events,

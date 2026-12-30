@@ -14,7 +14,7 @@ use tern_preview::host::HostEvent;
 use tern_preview::opening::{Asked, By, From, NewWindow, Opens};
 use webkit6::{NavigationAction, NavigationType, WebView, prelude::*};
 
-use super::super::{Host, Opened, Shows};
+use super::super::{Host, Opened};
 use super::LinuxWebView;
 use super::display::Display;
 use super::signals::State;
@@ -94,10 +94,17 @@ fn window(opener: &Rc<State>, page: &WebView) -> WebView {
     let view = related.build();
     let (events, received) = tokio::sync::mpsc::unbounded_channel();
     // It loads no file, and its page is told the addresses of those as a tab's.
-    let state = State::connect(&view, opener.files.clone(), events, From::Window);
+    let state = State::connect(
+        &view,
+        opener.files.clone(),
+        events,
+        From::Window,
+        opener.shows,
+    );
+    let shows = opener.shows;
     let made = view.clone();
     let attach = move |_: &mut Window, cx: &mut App| {
-        let (web_view, raster) = LinuxWebView::draw(made, state, Shows::Tab, Display::open()?, cx)?;
+        let (web_view, raster) = LinuxWebView::draw(made, state, shows, Display::open()?, cx)?;
         Some(Host {
             raster: Some(raster),
             ..Host::over(Box::new(web_view))

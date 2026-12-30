@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use super::GENERATION;
+use super::{Access, Decisions, Profile, Rc};
 
 /// Only errors an engine identified as recoverable belong here. Never map
 /// revocation, weak algorithms or an unknown verification failure to one.
@@ -22,25 +22,38 @@ pub struct Certificate {
     pub(super) problem: Problem,
     leaf: String,
     generation: u64,
+    pub(super) decisions: Rc<Decisions>,
 }
 
-impl Certificate {
-    pub fn new(url: &str, problem: Problem, leaf: String) -> Option<Self> {
+impl Access {
+    pub fn leaf(&self, url: &str, problem: Problem, leaf: String) -> Option<Certificate> {
         let host = host(url)?;
-        (!leaf.is_empty() && leaf.len() <= 128 * 1024).then_some(Self {
+        (!leaf.is_empty() && leaf.len() <= 128 * 1024).then_some(Certificate {
             host,
             leaf,
-            generation: GENERATION.get(),
+            generation: self.decisions.generation.get(),
+            decisions: self.decisions.clone(),
             problem,
         })
     }
+}
+
+impl Certificate {
+    pub(super) fn current(&self) -> bool {
+        self.decisions.active() && self.generation == self.decisions.generation.get()
+    }
 
     pub fn matches(&self, url: &str) -> bool {
-        self.generation == GENERATION.get() && host(url).as_ref() == Some(&self.host)
+        self.current() && host(url).as_ref() == Some(&self.host)
     }
 
     pub fn trusted(&self) -> bool {
-        self.generation == GENERATION.get() && path().is_ok_and(|path| self.trusted_at(&path))
+        self.current()
+            && if self.decisions.profile == Profile::Incognito {
+                self.decisions.private.borrow().get(&self.host) == Some(&self.leaf)
+            } else {
+                path(self.decisions.profile).is_ok_and(|path| self.trusted_at(&path))
+            }
     }
 
     fn trusted_at(&self, path: &Path) -> bool {
@@ -48,7 +61,14 @@ impl Certificate {
     }
 
     pub(super) fn save(&self) -> io::Result<()> {
-        self.save_at(&path()?)
+        if self.decisions.profile == Profile::Incognito {
+            self.decisions
+                .private
+                .borrow_mut()
+                .insert(self.host.clone(), self.leaf.clone());
+            return Ok(());
+        }
+        self.save_at(&path(self.decisions.profile)?)
     }
 
     fn save_at(&self, path: &Path) -> io::Result<()> {
@@ -78,12 +98,24 @@ fn host(url: &str) -> Option<String> {
     Some(url.host_str()?.to_owned())
 }
 
-fn path() -> io::Result<PathBuf> {
+fn path(profile: Profile) -> io::Result<PathBuf> {
     let dir = tern_core::dirs::data().ok_or_else(|| io::Error::other(tern_core::dirs::UNKNOWN))?;
-    Ok(dir.join("preview-certificates.json"))
+    match profile {
+        Profile::Original => Ok(dir.join("preview-certificates.json")),
+        Profile::Named(id) => Ok(dir.join(format!(
+            "preview-certificates-{:032x}.json",
+            u128::from_be_bytes(id)
+        ))),
+        Profile::Incognito => Err(ErrorKind::InvalidInput.into()),
+    }
 }
 
 fn read(path: &Path) -> io::Result<BTreeMap<String, String>> {
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && !metadata.is_file()
+    {
+        return Err(ErrorKind::InvalidInput.into());
+    }
     match fs::read(path) {
         Ok(data) => Ok(serde_json::from_slice(&data)?),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -91,14 +123,23 @@ fn read(path: &Path) -> io::Result<BTreeMap<String, String>> {
     }
 }
 
-/// Call on the UI thread after clearing site data, before replacing the
-/// engines' sessions. Clearing the HTTP cache alone preserves every decision.
-pub fn clear_certificates() -> io::Result<()> {
-    clear_at(&path()?)
+impl Decisions {
+    /// Call on the UI thread after clearing site data, before replacing the
+    /// engines' sessions. Clearing the HTTP cache alone preserves every decision.
+    pub fn clear_certificates(&self) -> io::Result<()> {
+        if !self.active() {
+            return Ok(());
+        }
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if self.profile == Profile::Incognito {
+            self.private.take();
+            return Ok(());
+        }
+        clear_at(&path(self.profile)?)
+    }
 }
 
 fn clear_at(path: &Path) -> io::Result<()> {
-    GENERATION.set(GENERATION.get().wrapping_add(1));
     match fs::remove_file(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         result => result,
@@ -113,8 +154,11 @@ mod tests {
     fn a_hosts_leaf_covers_its_socket_but_not_a_replacement_or_another_host() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("exceptions");
-        let certificate =
-            |url, leaf: &str| Certificate::new(url, Problem::Untrusted, leaf.into()).unwrap();
+        let certificate = |url, leaf: &str| {
+            Access::default()
+                .leaf(url, Problem::Untrusted, leaf.into())
+                .unwrap()
+        };
         let first = certificate("https://localhost:4443", "leaf");
         assert!(!first.trusted_at(&path));
         first.save_at(&path).unwrap();
@@ -139,15 +183,15 @@ fn clearing_site_data_invalidates_a_button_drawn_before_it_finished() {
     use crate::access::Access;
     use crate::host::HostEvent;
     let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let scratch = tempfile::tempdir().unwrap();
-    let access = Access::default();
+
+    let access = Access::new(Profile::Incognito);
     let url = "https://localhost";
-    let cert = Certificate::new(url, Problem::Expired, "old".into()).unwrap();
+    let cert = access.leaf(url, Problem::Expired, "old".into()).unwrap();
     access.certificate(&events, url, cert, |allow| assert!(!allow));
     let HostEvent::Question(q) = rx.try_recv().unwrap() else {
         panic!()
     };
     assert!(q.pending());
-    clear_at(&scratch.path().join("exceptions")).unwrap();
+    access.decisions.clear_certificates().unwrap();
     assert!(!q.pending());
 }

@@ -167,7 +167,7 @@ mod mac {
         let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
         for (shows, grows) in [
             (Shows::Conversation, false),
-            (Shows::Tab, true),
+            (Shows::Tab(Default::default()), true),
             (Shows::WholeWindow, true),
         ] {
             let page = page_view(shows, mtm);
@@ -221,7 +221,7 @@ mod mac {
         let mtm = MainThreadMarker::new().ok_or("this is not the main thread")?;
         let (sender, mut events) = unbounded_channel();
         let delegate = page_delegate(sender, mtm);
-        let page = page_view(Shows::Tab, mtm);
+        let page = page_view(Shows::Tab(Default::default()), mtm);
         let load = || {
             // SAFETY: a WKWebView method, on the main thread, with no address.
             unsafe { page.loadHTMLString_baseURL(&NSString::from_str(UPLOADS), None) };

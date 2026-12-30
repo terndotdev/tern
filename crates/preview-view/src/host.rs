@@ -13,8 +13,12 @@ mod mac;
 #[cfg(any(windows, test))]
 mod png;
 mod unavailable;
+#[cfg(any(windows, test))]
+mod webview_folder;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::retry_private;
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux as raster;
@@ -29,7 +33,9 @@ pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE;
 pub(crate) const REUSE_PAINTER: bool = !cfg!(windows);
 
 use gpui_kit::{App, NativeView, Task, Window};
+use tern_preview::access::Decisions;
 use tern_preview::host::{HostEvent, HostEvents, WebView};
+use tern_preview::profiles::Profile;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 /// For `tests/mac_web_view.rs`, which has web views of its own.
@@ -54,39 +60,49 @@ pub const SIZED_HIDDEN: bool = SUPPORTED;
 /// when each view has its own display. Never use that setting for a tab.
 pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
 
-/// The two kinds of shared data the person can clear. A site's own Cache
+/// WebView2 keeps InPrivate data until its last controller closes.
+pub(crate) const USES_WEBVIEW2: bool = cfg!(windows);
+
+/// What the person can remove from one browser profile. A site's own Cache
 /// Storage (used by service workers) belongs to the site, not the HTTP cache.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BrowserData {
     Sites,
     Cache,
+    Remove,
 }
 
 /// Starts clearing only the browser tabs' store. The engine may need a live
 /// event loop or controller even when the last tab has closed.
 pub(crate) fn clear(
+    id: Profile,
     data: BrowserData,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Task<Result<(), ClearError>>> {
+    if data == BrowserData::Remove && !matches!(id, Profile::Named(_)) {
+        return None;
+    }
     #[cfg(windows)]
-    return windows::clear(data, window, cx);
+    return windows::clear(id, data, window, cx);
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let _ = window;
         #[cfg(target_os = "linux")]
-        let work = linux::clear(data, cx)?;
+        let work = linux::clear(id, data, cx)?;
         #[cfg(target_os = "macos")]
-        let work = mac::clear(data, cx)?;
+        let work = mac::clear(id, data, cx)?;
+        let decisions = Decisions::for_profile(id);
         Some(cx.spawn(async move |cx| {
             let cleared = work.await;
-            cx.update(|cx| after_clear(data, cleared, cx)).await
+            cx.update(|cx| after_clear(id, &decisions, data, cleared, cx))
+                .await
         }))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        let _ = (data, window, cx);
+        let _ = (id, data, window, cx);
         None
     }
 }
@@ -101,18 +117,27 @@ pub(crate) enum ClearError {
 
 /// The native cookie store has finished. A cancelled or failed clear and
 /// an HTTP cache clear must leave both disk and live exceptions untouched.
-fn after_clear(data: BrowserData, cleared: bool, cx: &mut App) -> Task<Result<(), ClearError>> {
+fn after_clear(
+    id: Profile,
+    decisions: &Decisions,
+    data: BrowserData,
+    cleared: bool,
+    cx: &mut App,
+) -> Task<Result<(), ClearError>> {
     if !cleared {
         return Task::ready(Err(ClearError::Data));
     }
-    if data == BrowserData::Cache {
+    if data == BrowserData::Cache || !decisions.active() {
         return Task::ready(Ok(()));
     }
-    if tern_preview::access::clear_certificates().is_err() {
+    if decisions.clear_certificates().is_err() {
         return Task::ready(Err(ClearError::Storage));
     }
+    if data == BrowserData::Remove {
+        Decisions::forget(id);
+    }
     #[cfg(target_os = "linux")]
-    return linux::reset::release(cx);
+    return linux::reset::release(id, cx);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = cx;
@@ -125,12 +150,14 @@ fn after_clear(data: BrowserData, cleared: bool, cx: &mut App) -> Task<Result<()
 async fn cache_and_failed_site_clears_keep_the_pending_certificate(
     cx: &mut gpui_kit::TestAppContext,
 ) {
-    use tern_preview::access::{Access, Certificate, Problem};
+    use tern_preview::access::{Access, Problem};
+    let id = Profile::Original;
+    let decisions = Decisions::for_profile(id);
 
     let (events, mut rx) = unbounded_channel();
     let access = Access::default();
     let url = "https://example.test";
-    let leaf = Certificate::new(url, Problem::Untrusted, "leaf".into()).unwrap();
+    let leaf = access.leaf(url, Problem::Untrusted, "leaf".into()).unwrap();
     access.certificate(&events, url, leaf, |allow| assert!(!allow));
     let HostEvent::Question(question) = rx.try_recv().unwrap() else {
         panic!()
@@ -140,11 +167,29 @@ async fn cache_and_failed_site_clears_keep_the_pending_certificate(
         (BrowserData::Cache, true, Ok(())),
     ] {
         assert_eq!(
-            cx.update(|cx| after_clear(data, cleared, cx)).await,
+            cx.update(|cx| after_clear(id, &decisions, data, cleared, cx))
+                .await,
             expected
         );
         assert!(question.pending());
     }
+}
+
+pub(crate) fn supports_named() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2::available!(macos = 14.0);
+    #[cfg(not(target_os = "macos"))]
+    SUPPORTED
+}
+
+pub(crate) fn forget_private() {
+    Decisions::forget(Profile::Incognito);
+    #[cfg(target_os = "linux")]
+    linux::storage::release(Profile::Incognito);
+    #[cfg(target_os = "macos")]
+    mac::forget_private();
+    #[cfg(windows)]
+    windows::forget_private();
 }
 
 /// A tab's web view, and the handle that shows it in the window when the
@@ -212,7 +257,7 @@ impl Opened {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shows {
     /// A tab of the browser panel.
-    Tab,
+    Tab(Profile),
     /// A page of an agent's among the text of the conversation.
     Conversation,
     /// A page of an agent's over the whole window.
@@ -222,13 +267,21 @@ pub enum Shows {
 }
 
 impl Shows {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn access(self) -> tern_preview::access::Access {
+        match self {
+            Self::Tab(id) => tern_preview::access::Access::new(id),
+            _ => tern_preview::access::Access::isolated(),
+        }
+    }
+
     /// Whether a pinch makes all that it shows larger, as in a browser, where
     /// nothing but the page is there to be made larger. A page among the text
     /// of the conversation looks like part of it, so it keeps its size.
     #[cfg(target_os = "macos")]
     fn grows(self) -> bool {
         match self {
-            Self::Tab | Self::WholeWindow => true,
+            Self::Tab(_) | Self::WholeWindow => true,
             Self::Conversation | Self::Unseen => false,
         }
     }
@@ -237,7 +290,7 @@ impl Shows {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn storage(self) -> Storage {
         match self {
-            Self::Tab => Storage::Shared,
+            Self::Tab(id) => Storage::Shared(id),
             Self::Conversation | Self::WholeWindow | Self::Unseen => Storage::None,
         }
     }
@@ -247,8 +300,8 @@ impl Shows {
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Storage {
-    /// With every tab's.
-    Shared,
+    /// With tabs and windows of this profile only.
+    Shared(Profile),
     /// Nowhere: it starts with nothing and leaves nothing.
     None,
 }
@@ -299,7 +352,10 @@ pub fn open(window: &mut Window, cx: &mut App, events: HostEvents, shows: Shows)
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
 fn only_browser_tabs_share_storage() {
-    assert_eq!(Shows::Tab.storage(), Storage::Shared);
+    assert_eq!(
+        Shows::Tab(Profile::Original).storage(),
+        Storage::Shared(Profile::Original)
+    );
     for shows in [Shows::Unseen, Shows::Conversation, Shows::WholeWindow] {
         assert_eq!(shows.storage(), Storage::None);
     }

@@ -14,7 +14,7 @@ mod page;
 pub(crate) use page::PendingPage;
 pub(crate) mod reset;
 mod signals;
-mod storage;
+pub(super) mod storage;
 mod zoom;
 
 use super::Shows;
@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-use gpui_kit::App;
+use gpui_kit::{App, AppContext as _};
 use gtk::glib;
 use tern_preview::address::Target;
 use tern_preview::automation::World;
@@ -87,9 +87,17 @@ fn gtk_pump(cx: &mut App) -> Option<Rc<()>> {
     })
 }
 
-pub(super) fn clear(data: super::BrowserData, cx: &mut App) -> Option<gpui_kit::Task<bool>> {
+pub(super) fn clear(
+    id: super::Profile,
+    data: super::BrowserData,
+    cx: &mut App,
+) -> Option<gpui_kit::Task<bool>> {
+    if data == super::BrowserData::Remove {
+        storage::release(id);
+        return Some(cx.background_spawn(async move { storage::remove(id) }));
+    }
     let pump = gtk_pump(cx)?;
-    let session = storage::session(super::Storage::Shared)?;
+    let session = storage::session(super::Storage::Shared(id))?;
     let manager = session.website_data_manager()?;
     let (done, result) = tokio::sync::oneshot::channel();
     manager.clear(
@@ -123,15 +131,14 @@ impl LinuxWebView {
         let _pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
         let context = webkit6::WebContext::new();
+        reset::reap_private();
         let network = storage::session(shows.storage())?;
         let files = files::Files::register(&context)?;
         let view = webkit6::WebView::builder()
             .web_context(&context)
             .network_session(&network)
             .build();
-        if network.is_ephemeral() {
-            isolation::attach(&view)?;
-        }
+        isolation::attach(&view)?;
         let settings = WebViewExt::settings(&view)?;
         settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
@@ -152,7 +159,7 @@ impl LinuxWebView {
                 &[],
             ));
         }
-        let state = signals::State::connect(&view, files, events, From::Tab);
+        let state = signals::State::connect(&view, files, events, From::Tab, shows);
         Self::draw(view, state, shows, display, cx)
     }
 
@@ -168,7 +175,7 @@ impl LinuxWebView {
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
         let presses = state.presses.clone();
         let surface = Rc::new(page::Surface::new(view, display, damage, shows, presses));
-        if shows == Shows::Tab {
+        if matches!(shows, Shows::Tab(_)) {
             menu::Menu::connect(&surface, state.clone());
         } else {
             surface.view.connect_context_menu(|_, _, _| true);
@@ -269,7 +276,7 @@ impl WebView for LinuxWebView {
         // WebKitGTK applies the desktop text DPI as an additional zoom.
         // Only an explicit CSS viewport needs to cancel it. Leave pages
         // that fill their tab at the user's preferred scale.
-        let scale = if size.is_some() && self.shows == Shows::Tab {
+        let scale = if size.is_some() && matches!(self.shows, Shows::Tab(_)) {
             let dpi = gtk::Settings::default().map_or(-1, |settings| settings.gtk_xft_dpi());
             css_scale(scale, dpi)
         } else {

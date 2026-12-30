@@ -23,6 +23,12 @@ pub(super) struct Site {
 }
 
 impl Site {
+    pub fn new(shows: Shows) -> Self {
+        Self {
+            access: shows.access(),
+            ..Self::default()
+        }
+    }
     pub fn leave(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.failed.take();
@@ -53,7 +59,7 @@ impl Delegate {
     ) {
         let state = self.ivars();
         // SAFETY: WebKit supplied both objects for this delegate call.
-        if state.shows != Shows::Tab || !unsafe { frame.isMainFrame() } {
+        if !matches!(state.shows, Shows::Tab(_)) || !unsafe { frame.isMainFrame() } {
             answer.call((WKPermissionDecision::Deny,));
             return;
         }
@@ -86,7 +92,8 @@ impl Delegate {
             let trust: *const SecTrust = property(space, sel!(serverTrust));
             (host.as_ref().map(ToString::to_string), trust)
         };
-        let Some(host) = host.filter(|_| !trust.is_null() && self.ivars().shows == Shows::Tab)
+        let Some(host) =
+            host.filter(|_| !trust.is_null() && matches!(self.ivars().shows, Shows::Tab(_)))
         else {
             answer.call((Disposition::PerformDefaultHandling, null_mut()));
             return;
@@ -101,7 +108,7 @@ impl Delegate {
                     && let Some(site) = site
                         .upgrade()
                         .filter(|site| site.generation.get() == generation)
-                    && let Some(certificate) = recoverable(&url, trust, error)
+                    && let Some(certificate) = recoverable(&site.access, &url, trust, error)
                 {
                     if certificate.trusted() {
                         // SAFETY: a credential for the trust Security supplied
@@ -178,7 +185,12 @@ unsafe extern "C" {
     fn CFRelease(value: *const c_void);
 }
 
-fn recoverable(url: &str, trust: *const SecTrust, error: *const c_void) -> Option<Certificate> {
+fn recoverable(
+    access: &Access,
+    url: &str,
+    trust: *const SecTrust,
+    error: *const c_void,
+) -> Option<Certificate> {
     let mut result = 0;
     // SAFETY: both arguments come from Security's evaluation callback and
     // are alive for it. Copy functions return one reference for us to release.
@@ -215,6 +227,6 @@ fn recoverable(url: &str, trust: *const SecTrust, error: *const c_void) -> Optio
         let leaf = (!bytes.is_null() && (1..=96 * 1024).contains(&length))
             .then(|| STANDARD.encode(std::slice::from_raw_parts(bytes, length as usize)));
         CFRelease(data);
-        Certificate::new(url, problem, leaf?)
+        access.leaf(url, problem, leaf?)
     }
 }

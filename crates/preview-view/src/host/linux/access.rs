@@ -5,18 +5,33 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::{gio, prelude::*};
-use tern_preview::access::{Access, Certificate, Permission, Problem};
+use tern_preview::access::{Access, Permission, Problem};
 use tern_preview::host::{HostEvent, HostEvents};
+use tern_preview::profiles::Profile;
 use webkit6::{PermissionRequest, UserMediaPermissionRequest, WebView, prelude::*};
 
 #[derive(Default)]
 pub(super) struct Site {
     access: Access,
+    profile: Option<Profile>,
     retried: Cell<bool>,
     generation: Cell<u64>,
 }
 
 impl Site {
+    pub fn new(shows: super::Shows) -> Self {
+        Self {
+            access: shows.access(),
+            profile: match shows {
+                super::Shows::Tab(id) => Some(id),
+                _ => None,
+            },
+            ..Self::default()
+        }
+    }
+    fn available(&self) -> bool {
+        self.profile.is_some_and(|id| !super::reset::blocked(id))
+    }
     pub fn leave(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.access.leave();
@@ -29,7 +44,7 @@ impl Site {
     }
 
     pub fn permission(&self, events: &HostEvents, view: &WebView, request: &PermissionRequest) {
-        let Some(kind) = permission(request).filter(|_| shared(view)) else {
+        let Some(kind) = permission(request).filter(|_| self.available()) else {
             request.deny();
             return;
         };
@@ -54,18 +69,20 @@ impl Site {
     ) {
         self.leave();
         let offer = problem(errors)
-            .filter(|_| shared(view))
+            .filter(|_| self.available())
             .and_then(|problem| {
-                let certificate = Certificate::new(url, problem, tls.certificate_pem()?.into())?;
+                let certificate = self
+                    .access
+                    .leaf(url, problem, tls.certificate_pem()?.into())?;
                 let uri = url::Url::parse(url).ok()?;
                 let host = uri.host_str()?.to_owned();
-                Some((certificate, host, view.network_session()?))
+                Some((certificate, host, view.network_session()?, self.profile?))
             });
         let failure = HostEvent::Failed {
             url: url.into(),
             failure: tern_preview::failure::Failure::Certificate,
         };
-        let Some((certificate, host, session)) = offer else {
+        let Some((certificate, host, session, profile)) = offer else {
             let _ = events.send(failure);
             return;
         };
@@ -76,11 +93,14 @@ impl Site {
         let url = url.to_owned();
         let tls = tls.clone();
         gtk::glib::spawn_future_local(async move {
-            let guard = super::isolation::Guard::prepare(&host).await;
+            let guard = super::isolation::Guard::prepare(&host, profile, &session).await;
             let (Some(view), Some(site)) = (view.upgrade(), site.upgrade()) else {
                 return;
             };
-            if site.generation.get() != generation || !shared(&view) {
+            if site.generation.get() != generation
+                || !site.available()
+                || !certificate.matches(&url)
+            {
                 return;
             }
             let Some(guard) = guard else {
@@ -89,7 +109,7 @@ impl Site {
             };
             let trust = move || {
                 guard.keep();
-                super::reset::trusting();
+                super::reset::trusting(profile);
                 session.allow_tls_certificate_for_host(&tls, host.trim_matches(['[', ']']));
             };
             if certificate.trusted() && !site.retried.replace(true) {
@@ -106,13 +126,6 @@ impl Site {
                 });
         });
     }
-}
-
-fn shared(view: &WebView) -> bool {
-    !super::reset::blocked()
-        && view
-            .network_session()
-            .is_some_and(|session| !session.is_ephemeral())
 }
 
 fn permission(request: &PermissionRequest) -> Option<Permission> {

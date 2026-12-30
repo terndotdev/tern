@@ -399,7 +399,19 @@ impl Workspace {
     ) -> Result<u64, String> {
         let mut opened = None;
         self.on_agents_panel(thread, cx, |this, cx| {
-            let tab = kept.unwrap_or_else(|| this.add_preview(window, cx));
+            let selected = this
+                .panel
+                .previews
+                .iter()
+                .find(|(id, ..)| this.state.picked_profile(*id))
+                .map(|(_, panel, _)| panel.read(cx).profile())
+                .unwrap_or_else(|| tern_preview_view::settings::chosen(cx));
+            let tab = kept
+                .filter(|id| {
+                    this.preview(&PanelTab::Preview(*id))
+                        .is_some_and(|panel| panel.read(cx).profile() == selected)
+                })
+                .unwrap_or_else(|| this.add_in_profile(selected, window, cx));
             let in_panel = PanelTab::Preview(tab);
             if show {
                 this.panel.tabs.open(in_panel, &prefs::get(cx).panel_tools);

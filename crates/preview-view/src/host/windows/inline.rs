@@ -83,7 +83,7 @@ impl Surface {
         events: HostEvents,
         cx: &App,
     ) -> (Option<Rc<Self>>, Option<PendingPage>) {
-        if shows.storage() == Storage::Shared {
+        if matches!(shows.storage(), Storage::Shared(_)) {
             return (None, None);
         }
         let (send, receive) = mpsc::channel(2);

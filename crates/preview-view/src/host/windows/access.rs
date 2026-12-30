@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use tern_preview::access::{Access, Certificate, Permission, Problem};
+use tern_preview::access::{Access, Permission, Problem};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, PermissionRequestedEventHandler, ServerCertificateErrorDetectedEventHandler,
@@ -96,7 +96,9 @@ pub(super) fn connect(page: &ICoreWebView2, state: &Rc<State>) -> webview2_com::
                     let mut pem = Default::default();
                     args.ServerCertificate()?.ToPemEncoding(&mut pem)?;
                     let Some(certificate) =
-                        Certificate::new(&url, problem, CoTaskMemPWSTR::from(pem).to_string())
+                        tls.site
+                            .access
+                            .leaf(&url, problem, CoTaskMemPWSTR::from(pem).to_string())
                     else {
                         return Ok(());
                     };

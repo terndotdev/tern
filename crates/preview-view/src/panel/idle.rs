@@ -143,6 +143,8 @@ impl PreviewPanel {
     fn can_discard(&self) -> bool {
         let session = self.session.borrow();
         !self.idle.selected
+            // WebView2 ends InPrivate when the last controller closes.
+            && !(crate::host::USES_WEBVIEW2 && self.profile() == tern_preview::profiles::Profile::Incognito)
             // A page that waits for its window, or is in one, would come back as
             // another, which the other cannot hear.
             && self.popups.is_empty()
@@ -200,7 +202,7 @@ impl PreviewPanel {
             return;
         }
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let host = crate::host::open(window, cx, sender, crate::host::Shows::Tab);
+        let host = crate::host::open(window, cx, sender, crate::host::Shows::Tab(self.profile()));
         self.attach(host, receiver, restore, window, cx);
     }
 
