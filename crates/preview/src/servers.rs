@@ -8,7 +8,7 @@ use tern_protocol::ids::ThreadId;
 use tern_protocol::preview::DiscoveredLocalServer;
 use url::{Host, Url};
 
-use crate::address::is_loopback;
+use crate::address::{is_loopback, is_loopback_url};
 
 /// The servers to list, in order: those the thread's terminals or agent
 /// started first, then the rest, each group by port. A server listening on
@@ -86,6 +86,14 @@ pub fn reachable(url: &str, server_host: Option<&str>) -> String {
         Ok(()) => parsed.into(),
         Err(_) => url.to_owned(),
     }
+}
+
+/// `url` is a page of this machine or of its private network, as one a person
+/// is developing is.
+pub fn is_local_url(url: &str) -> bool {
+    is_loopback_url(url)
+        || Url::parse(url)
+            .is_ok_and(|url| url.host().is_some_and(|host| is_private(&host.to_owned())))
 }
 
 fn as_ref(host: &Host<String>) -> Host<&str> {
@@ -168,6 +176,31 @@ mod tests {
             None,
         );
         assert_eq!(listed.len(), 1);
+    }
+
+    #[test]
+    fn only_a_page_of_this_machine_or_its_network_is_local() {
+        for url in [
+            "http://localhost:3000/a",
+            "https://app.localhost/",
+            "http://127.0.0.1:8080/",
+            "http://[::1]:8080/",
+            "http://192.168.0.10:5173/",
+            "https://studio.local/",
+            "http://box.tail1234.ts.net:3000/",
+        ] {
+            assert!(is_local_url(url), "{url}");
+        }
+        for url in [
+            "https://example.com/",
+            "https://localhost.example.com/",
+            "http://8.8.8.8/",
+            "about:blank",
+            "file:///home/me/page.html",
+            "",
+        ] {
+            assert!(!is_local_url(url), "{url}");
+        }
     }
 
     #[test]

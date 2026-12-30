@@ -16,6 +16,7 @@ use webkit6::{
 };
 
 use super::files::Files;
+use super::storage::Developed;
 
 pub(super) struct State {
     pub events: HostEvents,
@@ -26,6 +27,10 @@ pub(super) struct State {
     navigation: RefCell<Navigation>,
     /// The dialog the page waits on, which WebKit holds until it closes.
     dialog: RefCell<Option<ScriptDialog>>,
+    /// There while the page is one a person is developing.
+    developed: RefCell<Option<Developed>>,
+    /// The same for the page that is about to take its place, if it comes.
+    next_developed: RefCell<Option<Developed>>,
 }
 
 impl State {
@@ -37,6 +42,8 @@ impl State {
             stays: Cell::default(),
             navigation: RefCell::default(),
             dialog: RefCell::default(),
+            developed: RefCell::default(),
+            next_developed: RefCell::default(),
         });
         let policy = state.clone();
         view.connect_decide_policy(move |view, decision, kind| policy.policy(view, decision, kind));
@@ -48,8 +55,12 @@ impl State {
             }
             load.report(view);
             if change == LoadEvent::Committed {
+                let url = view.uri().unwrap_or_default();
+                load.developed.replace(Developed::page(view, &url));
                 let _ = load.events.send(HostEvent::Committed);
             }
+            // The page came or did not.
+            load.next_developed.take();
         });
         let observed = ["uri", "title", "is-loading", "estimated-load-progress"];
         for property in observed {
@@ -220,6 +231,12 @@ impl State {
                             == Decision::Allow
                     });
             if allow {
+                if response.is_main_frame_main_resource() {
+                    // Before the page is there to ask another site for anything.
+                    let url = response.request().and_then(|request| request.uri());
+                    let next = url.and_then(|url| Developed::page(view, &url));
+                    self.next_developed.replace(next);
+                }
                 if response.is_main_frame_main_resource()
                     && response
                         .request()

@@ -15,6 +15,8 @@
 //! says what it relies on.
 #![allow(unsafe_code)]
 
+mod cookies;
+
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -97,6 +99,10 @@ struct State {
     stays: Cell<bool>,
     /// The dialog the page waits on.
     dialog: RefCell<Option<Waiting>>,
+    /// Whether the page was told that a frame of it has no cookies
+    /// (`cookies`). Each page has its own, so what is still being looked up
+    /// for the one before does not count for it.
+    told_of_cookies: RefCell<Rc<Cell<bool>>>,
 }
 
 /// What WebKit calls with the answer to a page's dialog. It must be called
@@ -181,6 +187,7 @@ define_class!(
 
         #[unsafe(method(webView:didCommitNavigation:))]
         fn committed(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().told_of_cookies.take();
             let _ = self.ivars().events.send(HostEvent::Committed);
         }
 
@@ -462,6 +469,7 @@ impl Delegate {
             file_root: RefCell::new(None),
             stays: Cell::new(false),
             dialog: RefCell::new(None),
+            told_of_cookies: RefCell::default(),
         });
         // SAFETY: `init` is NSObject's initializer, which `Delegate` keeps.
         unsafe { msg_send![super(this), init] }
@@ -552,6 +560,8 @@ impl MacWebView {
     ) -> Option<(Self, NativeView)> {
         let mtm = MainThreadMarker::new()?;
         let delegate = Delegate::new(events.clone(), mtm);
+        // SAFETY: a WKContentWorld class method, on the main thread.
+        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str("tern"), mtm) };
         // SAFETY: a new configuration, on the main thread, which copies the
         // name it is given and keeps the store.
         let configuration = unsafe {
@@ -563,6 +573,9 @@ impl MacWebView {
             }
             configuration
         };
+        if shows == Shows::Tab {
+            cookies::watch(&configuration, &world, mtm);
+        }
         let view = PageView::new(&configuration, shows, mtm);
         // SAFETY: WKWebView methods taking the delegate, which `MacWebView`
         // keeps alive as long as the web view, and booleans. WebKit holds
@@ -597,8 +610,6 @@ impl MacWebView {
                 );
             }
         }
-        // SAFETY: a WKContentWorld class method, on the main thread.
-        let world = unsafe { WKContentWorld::worldWithName(&NSString::from_str("tern"), mtm) };
         let _ = events.send(HostEvent::Ready);
         Some((
             Self {
