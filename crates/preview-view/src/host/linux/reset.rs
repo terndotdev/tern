@@ -11,7 +11,7 @@ use gpui_kit::{App, Global, Task};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use crate::host::ResetError;
+use crate::host::ClearError;
 
 pub(crate) struct ReleaseViews {
     pub restart: bool,
@@ -82,9 +82,9 @@ pub(super) fn trusting() {
     });
 }
 
-pub(in crate::host) fn release(cx: &mut App) -> Task<Result<(), ResetError>> {
+pub(in crate::host) fn release(cx: &mut App) -> Task<Result<(), ClearError>> {
     if BLOCKED.get() {
-        return Task::ready(Err(ResetError::Restart));
+        return Task::ready(Err(ClearError::Restart));
     }
     let trust = TRUST.replace(Trust::Unused);
     if matches!(trust, Trust::Unused) {
@@ -116,7 +116,7 @@ pub(in crate::host) fn release(cx: &mut App) -> Task<Result<(), ResetError>> {
             }
         }
         cx.update(|cx| cx.set_global(ReleaseViews { restart: true }));
-        Err(ResetError::Restart)
+        Err(ClearError::Restart)
     })
 }
 
@@ -130,10 +130,10 @@ mod tests {
         assert_eq!(cx.update(release).await, Ok(()));
         assert!(!blocked());
         TRUST.set(Trust::Unknown);
-        assert_eq!(cx.update(release).await, Err(ResetError::Restart));
+        assert_eq!(cx.update(release).await, Err(ClearError::Restart));
         assert!(blocked());
         assert!(super::super::storage::session(crate::host::Storage::Shared).is_none());
-        assert_eq!(cx.update(release).await, Err(ResetError::Restart));
+        assert_eq!(cx.update(release).await, Err(ClearError::Restart));
         BLOCKED.set(false);
     }
 }

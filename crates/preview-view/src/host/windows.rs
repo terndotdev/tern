@@ -4,7 +4,6 @@
 #![allow(unsafe_code)] // WebView2 interfaces are UI-thread-only and COM owns their callbacks.
 
 mod access;
-pub use access::clear_certificate_actions;
 mod files;
 pub(crate) mod inline;
 mod keyboard;
@@ -46,24 +45,32 @@ pub(super) fn clear(
     data: super::BrowserData,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Task<bool>> {
+) -> Option<Task<Result<(), super::ClearError>>> {
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let view = WindowsWebView::open(window, cx, sender, super::Shows::Tab, None).ok()?;
-    Some(cx.spawn(async move |_| {
+    Some(cx.spawn(async move |cx| {
         while let Some(event) = events.recv().await {
             match event {
                 HostEvent::Ready => {
                     let (done, result) = tokio::sync::oneshot::channel();
                     if clear_profile(&view.page(), data, done).is_err() {
-                        return false;
+                        return Err(super::ClearError::Data);
                     }
-                    return result.await.unwrap_or(false);
+                    let cleared = result.await.unwrap_or(false);
+                    cx.update(|cx| super::after_clear(data, cleared, cx))
+                        .await?;
+                    if data == super::BrowserData::Sites
+                        && !access::clear_certificate_actions(&view.page()).await
+                    {
+                        return Err(super::ClearError::Restart);
+                    }
+                    return Ok(());
                 }
                 HostEvent::Unavailable | HostEvent::WebView2Missing => break,
                 _ => {}
             }
         }
-        false
+        Err(super::ClearError::Data)
     }))
 }
 

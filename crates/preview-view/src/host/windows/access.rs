@@ -132,7 +132,7 @@ pub(super) fn connect(page: &ICoreWebView2, state: &Rc<State>) -> webview2_com::
 
 /// Called on the same controller that cleared the site's cookies. Keep it
 /// alive until WebView2 has actually dropped its environment-wide exceptions.
-pub async fn clear_certificate_actions(page: &ICoreWebView2) -> bool {
+pub(super) async fn clear_certificate_actions(page: &ICoreWebView2) -> bool {
     use webview2_com::ClearServerCertificateErrorActionsCompletedHandler;
     let Ok(tls) = page.cast::<ICoreWebView2_14>() else {
         return false;

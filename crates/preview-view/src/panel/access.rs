@@ -27,7 +27,7 @@ impl PreviewPanel {
     /// After a successful site-data clear. WebKitGTK retains trust in the
     /// old session even after removing its cookies. Release every view that
     /// owns it, including a blank tab and any windows opened by the page.
-    pub fn reload_after_site_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_after_site_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.idle.resetting {
             self.idle.resetting = false;
             let target = self.session.borrow().resume_target();

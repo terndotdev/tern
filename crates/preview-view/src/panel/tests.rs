@@ -584,7 +584,7 @@ fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
     cx: &mut TestAppContext,
 ) {
     use crate::data::finished;
-    use crate::host::BrowserData;
+    use crate::host::{BrowserData, ClearError};
 
     init(cx);
     let (first, visible, cx) = fixture(cx, Some(HostEvent::Ready));
@@ -608,10 +608,12 @@ fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
             .count()
     };
     for (data, cleared, expected) in [
-        (BrowserData::Cache, true, 0),
-        (BrowserData::Sites, false, 0),
-        (BrowserData::Sites, true, 1),
-        (BrowserData::Sites, true, 2),
+        (BrowserData::Cache, Ok(()), 0),
+        (BrowserData::Sites, Err(ClearError::Data), 0),
+        (BrowserData::Sites, Err(ClearError::Storage), 0),
+        (BrowserData::Sites, Err(ClearError::Restart), 0),
+        (BrowserData::Sites, Ok(()), 1),
+        (BrowserData::Sites, Ok(()), 2),
     ] {
         cx.update(|_, cx| finished(data, cleared, cx));
         assert_eq!(reloads(&visible), expected);
