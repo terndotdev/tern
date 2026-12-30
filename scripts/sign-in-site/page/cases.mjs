@@ -49,6 +49,7 @@ export const CASES = [
   { group: "Questions", id: "notifications", title: "Notifications", press: true, asks: true, once: true },
   { group: "Questions", id: "passkey-support", title: "Passkeys, as the page is told", once: true },
   { group: "Questions", id: "passkey", title: "Making a passkey", press: true, asks: true, once: true },
+  { group: "Questions", id: "passkey-use", title: "Using the passkey just made", press: true, asks: true, once: true, needs: "passkey" },
 
   { group: "Names itself", id: "agent", title: "User agent", once: true },
 ];
