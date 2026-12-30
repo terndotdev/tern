@@ -810,6 +810,106 @@ fn local_agents_open_their_own_page_and_leave_it_when_removed(cx: &mut TestAppCo
     });
 }
 
+/// Esc left a focus ring on the row of the agent whose page it closed, so the
+/// row looked as if it were still selected.
+#[gpui_kit::test]
+fn going_back_to_the_list_with_a_key_shows_no_ring_until_the_focus_moves(cx: &mut TestAppContext) {
+    use gpui_kit::base::test_support::find;
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::{KeyUpEvent, Keystroke, VisualTestContext};
+    use serde_json::json;
+
+    /// Presses a button that has the focus, which acts as the key comes up.
+    fn press_enter(visual: &mut VisualTestContext) {
+        visual.simulate_keystrokes("enter");
+        let keystroke = Keystroke::parse("enter").unwrap();
+        visual.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    /// Whether a ring is drawn, and that `id` is the control that has the focus.
+    fn ring_on(id: &'static str, visual: &mut VisualTestContext) -> bool {
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            let control = find(window, &[], &id.into()).unwrap();
+            assert_eq!(control.focused(), Some(true), "{id}");
+            // The band around a button is a paler shade of the ring's color.
+            let ring = cx.theme().ring.alpha(1.);
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.border_color.alpha(1.) == ring)
+        })
+    }
+
+    init(cx);
+    let mut view = None;
+    let (_, visual) = cx.add_window_view(|window, cx| {
+        let providers = cx.new(|cx| ProvidersView::new(window, cx));
+        view = Some(providers.clone());
+        Root::new(providers, window, cx)
+    });
+    let view = view.unwrap();
+    visual.simulate_resize(size(px(760.), px(820.)));
+    let mut state = ProvidersState {
+        origin: "test".into(),
+        local: true,
+        connected: true,
+        providers: Some(tern_providers::testing::providers()),
+        ..Default::default()
+    };
+    state.saved.insert(
+        "agent".into(),
+        json!({
+            "driver":"acpRegistry", "displayName":"Fake agent", "enabled":false,
+            "config":{"source":"local","commandPath":"/fake/agent"}
+        }),
+    );
+    publish_overview(visual, &state);
+
+    // Each row, with the control that Tab goes to from it and the key that
+    // comes back from there.
+    for (row, neighbor, there, back) in [
+        ("accounts-codex", "accounts-claudeAgent", "tab", "shift-tab"),
+        (
+            "local-agent-agent",
+            "accounts-antigravity",
+            "shift-tab",
+            "tab",
+        ),
+    ] {
+        for opened_with_pointer in [true, false] {
+            for back_button in [false, true] {
+                if opened_with_pointer {
+                    let at = visual.update(|window, _| {
+                        find(window, &[], &row.into()).unwrap().bounds().center()
+                    });
+                    visual.simulate_click(at, Default::default());
+                    assert!(!ring_on("back-to-providers", visual), "{row}");
+                } else {
+                    // The row still has the focus from going back before.
+                    press_enter(visual);
+                    assert!(ring_on("back-to-providers", visual), "{row}");
+                }
+                if back_button {
+                    press_enter(visual);
+                } else {
+                    // The settings page takes Esc and asks the view to go back.
+                    visual.simulate_keystrokes("escape");
+                    visual.update(|window, cx| {
+                        assert!(view.update(cx, |view, cx| view.back_to_overview(window, cx)));
+                    });
+                }
+                let case = format!("{row}, {opened_with_pointer}, {back_button}");
+                assert!(!ring_on(row, visual), "{case}");
+                visual.simulate_keystrokes(there);
+                assert!(ring_on(neighbor, visual), "{case}");
+                visual.simulate_keystrokes(back);
+                assert!(ring_on(row, visual), "{case}");
+            }
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn local_agent_grips_move_only_the_local_display_order(cx: &mut TestAppContext) {
     use crate::prefs::AccountOrderPrefs;
