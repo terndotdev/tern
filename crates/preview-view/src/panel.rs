@@ -281,6 +281,13 @@ impl PreviewPanel {
             cx.on_blur(&focus, window, |this, _, _| {
                 this.session.borrow_mut().blur()
             }),
+            cx.observe_global_in::<crate::data::SitesCleared>(window, |this, window, cx| {
+                // A discarded tab has no page left. Waking it will load anew.
+                if this.events.is_some() && !this.session.borrow().is_blank() {
+                    this.session.borrow_mut().answer_dialog(false, None);
+                    this.reload(window, cx);
+                }
+            }),
             cx.on_release(Self::close_popups),
         ];
         let mut session = Session::new(view);
