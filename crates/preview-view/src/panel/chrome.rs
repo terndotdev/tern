@@ -4,11 +4,12 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Input};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_preview::host::Navigation;
+use tern_preview::profiles::Profile;
 use tern_ui::look;
 
 use super::{PreviewPanel, PreviewPanelEvent};
@@ -27,6 +28,45 @@ pub(super) fn progress(navigation: &Navigation, cx: &App) -> Option<Div> {
             .rounded_r_full()
             .bg(cx.theme().primary)
     })
+}
+
+fn profile_menu(
+    menu: PopupMenu,
+    id: Profile,
+    panel: &WeakEntity<PreviewPanel>,
+    cx: &App,
+) -> PopupMenu {
+    let t = t(cx);
+    let mut menu = menu.scrollable(true).max_h(px(420.));
+    for profile in profiles::list(cx)
+        .all()
+        .filter(|other| *other != id && profiles::available(*other, cx))
+    {
+        let panel = panel.clone();
+        menu = menu.item(
+            PopupMenuItem::new(profiles::label(profile, cx).to_owned()).on_click(
+                move |_, _, cx| {
+                    let _ = panel.update(cx, |this, cx| {
+                        if !profiles::available(profile, cx) {
+                            return;
+                        }
+                        let session = this.session.borrow();
+                        let target = session.resume_target();
+                        if target.is_none() && !session.is_blank() {
+                            this.address_error = Some(t.window_failed.into());
+                            cx.notify();
+                            return;
+                        }
+                        cx.emit(PreviewPanelEvent::InProfile { target, profile });
+                    });
+                },
+            ),
+        );
+    }
+    if !crate::host::supports_named() {
+        menu = menu.label(t.old_mac);
+    }
+    menu
 }
 
 impl PreviewPanel {
@@ -111,51 +151,26 @@ impl PreviewPanel {
             .icon(Icon::new(IconName::Ellipsis).size_3p5())
             .tooltip(t.more)
             .accessibility_label(t.more)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let t = crate::text::t(cx);
-                let mut menu = menu
-                    .scrollable(true)
-                    .max_h(px(420.))
-                    .label(profiles::label(id, cx).to_owned())
-                    .item(
-                        PopupMenuItem::new(t.clear_cookies)
-                            .on_click(move |_, window, cx| crate::data::cookies(id, window, cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new(t.clear_cache)
-                            .on_click(move |_, window, cx| crate::data::cache(id, window, cx)),
-                    )
-                    .separator()
-                    .label(t.open_as);
-                for profile in profiles::list(cx)
-                    .all()
-                    .filter(|other| *other != id && profiles::available(*other, cx))
-                {
-                    let panel = panel.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(profiles::label(profile, cx).to_owned()).on_click(
-                            move |_, _, cx| {
-                                let _ = panel.update(cx, |this, cx| {
-                                    if !profiles::available(profile, cx) {
-                                        return;
-                                    }
-                                    let session = this.session.borrow();
-                                    let target = session.resume_target();
-                                    if target.is_none() && !session.is_blank() {
-                                        this.address_error = Some(t.window_failed.into());
-                                        cx.notify();
-                                        return;
-                                    }
-                                    cx.emit(PreviewPanelEvent::InProfile { target, profile });
-                                });
-                            },
-                        ),
-                    );
-                }
-                if !crate::host::supports_named() {
-                    menu = menu.label(t.old_mac);
-                }
-                menu
+                let panel = panel.clone();
+                menu.label(format!(
+                    "{}: {}",
+                    t.current_profile,
+                    profiles::label(id, cx)
+                ))
+                .item(
+                    PopupMenuItem::new(t.clear_cookies)
+                        .on_click(move |_, window, cx| crate::data::cookies(id, window, cx)),
+                )
+                .item(
+                    PopupMenuItem::new(t.clear_cache)
+                        .on_click(move |_, window, cx| crate::data::cache(id, window, cx)),
+                )
+                .separator()
+                .submenu(t.open_as, window, cx, move |menu, _, cx| {
+                    profile_menu(menu, id, &panel, cx)
+                })
             });
         let progress = progress(&navigation, cx);
         let error = self.render_address_error(cx);
@@ -164,7 +179,7 @@ impl PreviewPanel {
         } else if !profiles::available(id, cx) {
             Some(t.old_mac)
         } else if crate::host::USES_WEBVIEW2
-            && id != tern_preview::profiles::Profile::Original
+            && id != Profile::Original
             && self.session.borrow().readiness() == tern_preview::session::Readiness::Unavailable
         {
             Some(t.update_webview)
@@ -208,8 +223,7 @@ impl PreviewPanel {
                             .children(open_in_browser),
                     )
                     .when(
-                        id != profiles::list(cx).chosen()
-                            || id == tern_preview::profiles::Profile::Incognito,
+                        id != profiles::list(cx).chosen() || id == Profile::Incognito,
                         |row| {
                             row.child(
                                 div()

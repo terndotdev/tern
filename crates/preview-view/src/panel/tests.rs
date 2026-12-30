@@ -622,6 +622,74 @@ fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
     }
 }
 
+#[gpui_kit::test]
+fn the_profile_menu_offers_only_other_profiles_and_keeps_the_opener(cx: &mut TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::test::TestWindowExt as _;
+    use tern_preview::profiles::Profile;
+
+    use super::PreviewPanelEvent;
+
+    init(cx);
+    let (panel, _, cx) = fixture(cx, Some(HostEvent::Ready));
+    panel.update_in(cx, |panel, window, cx| {
+        panel.set_shown(true, cx);
+        panel.open(target(), window, cx);
+    });
+    let picked = Rc::new(RefCell::new(None));
+    let heard = picked.clone();
+    cx.update(|window, cx| {
+        cx.subscribe(&panel, move |_, event, _| {
+            if let PreviewPanelEvent::InProfile { profile, target } = event {
+                *heard.borrow_mut() = Some((*profile, target.clone()));
+            }
+        })
+        .detach();
+        window.draw(cx).clear(cx);
+        window.click("preview-more", cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let mut menu = window.within("popup-menu");
+        for (index, label) in [
+            Some("Profile: Default"),
+            Some("Clear cookies"),
+            Some("Clear cache"),
+            None,
+            Some("Open in another profile"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(menu.find(index).label(), label);
+        }
+        assert!(menu.try_find(5usize).is_none());
+        menu.click(0usize, cx);
+    });
+    cx.run_until_parked();
+    assert!(picked.borrow().is_none());
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.within("popup-menu").click(4usize, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let mut other = window.within("submenu");
+        assert_eq!(other.find(0usize).label(), Some("Incognito"));
+        assert!(other.try_find(1usize).is_none());
+        other.click(0usize, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*picked.borrow(), Some((Profile::Incognito, Some(target()))));
+    assert_eq!(
+        panel.read_with(cx, |panel, _| panel.profile()),
+        Profile::Original
+    );
+}
+
 mod overlay;
 
 #[gpui_kit::test]
