@@ -330,7 +330,7 @@ fn windows_leave_each_other_in_sight_until_the_screen_ends() {
     let mut windows = 1;
     while next(Some(at)).origin != middle {
         assert_eq!(next(Some(at)).origin, at + step);
-        at = at + step;
+        at += step;
         windows += 1;
     }
     let past = at + step + next(None).size.into();

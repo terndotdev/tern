@@ -1,11 +1,14 @@
 //! The windows and tabs a page asks for. WebKit takes a web view that is related
 //! to the page's own, which ties the two together: they hear each other and
 //! share cookies.
+// Taking back a reference WebKit leaves behind needs its raw pointer.
+#![allow(unsafe_code)]
 
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::{App, Window};
+use gtk::glib::translate::from_glib_full;
 use gtk::prelude::*;
 use tern_preview::host::HostEvent;
 use tern_preview::opening::{Asked, By, From, NewWindow, Opens};
@@ -43,7 +46,11 @@ fn create(state: &Rc<State>, values: &[gtk::glib::Value]) -> Option<gtk::Widget>
     let uri = action.request().and_then(|request| request.uri());
     let uri = uri.unwrap_or_default();
     let event = match state.opens(&uri, &mut action) {
-        Opens::Window => return Some(window(state, &view).upcast()),
+        Opens::Window => {
+            let made = window(state, &view);
+            let_go_once(&made);
+            return Some(made.upcast());
+        }
         Opens::Here => {
             view.load_uri(&uri);
             return None;
@@ -57,6 +64,19 @@ fn create(state: &Rc<State>, values: &[gtk::glib::Value]) -> Option<gtk::Widget>
     };
     let _ = state.events.send(event);
     None
+}
+
+/// WebKit never lets go of the reference it gets for its answer: in C that is the
+/// one a new widget starts with, which whoever shows it takes, but the binding has
+/// taken that already. This drops it once WebKit has the answer. Without it a page
+/// would live on after its window closed, unseen, and its opener would wait.
+fn let_go_once(made: &WebView) {
+    let left = made.as_ptr();
+    gtk::glib::idle_add_local_once(move || {
+        // SAFETY: `made` lives until now by the reference that is left, which
+        // nothing else drops, and this runs on GTK's thread as its web views do.
+        drop::<WebView>(unsafe { from_glib_full(left) });
+    });
 }
 
 /// A web view for a window of `opener`, which the tab hears of once WebKit says
