@@ -920,6 +920,28 @@ class Keeping(Days):
         with self.assertRaisesRegex(script.Problem, "not allowed"):
             self.run_now()
 
+    def test_a_git_that_does_not_end_is_stopped_and_a_problem(self):
+        folder = self.scratch / "stalled"
+        folder.mkdir()
+        (folder / "git").write_text("#!/bin/sh\nexec sleep 600\n")
+        (folder / "git").chmod(0o755)
+        path = f"{folder}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, PATH=path), mock.patch.object(script, "GIT_SECONDS", 0.2):
+            with self.assertRaisesRegex(script.Problem, "did not end within 0.2 seconds"):
+                self.store.tip()
+
+    def test_a_push_that_arrived_without_an_answer_is_kept_once(self):
+        self.commit()
+        found = self.plan()["plan"]
+        hook = self.scratch / "remote" / "hooks" / "post-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexec sleep 600\n")
+        hook.chmod(0o755)
+        with mock.patch.object(script, "GIT_SECONDS", 5):
+            self.record(found)
+        self.assertEqual(self.points(), [("01", "measured")])
+        self.assertEqual(self.git("rev-list", "--count", self.store.tip()), "1")
+
     def test_a_history_of_another_format_is_left_alone(self):
         for text in ('{"format": 2}', "[]", "not JSON"):
             with self.subTest(text), self.assertRaises(state.Unreadable):

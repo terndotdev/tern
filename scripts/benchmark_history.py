@@ -42,6 +42,7 @@ sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
+import benchmark  # noqa: E402
 import benchmark_history_pages as pages  # noqa: E402
 import benchmark_history_state as state  # noqa: E402
 import benchmark_report  # noqa: E402
@@ -57,6 +58,8 @@ RUNS_A_DAY = 3
 RELEASE = re.compile(r"v1\.\d{8}\.\d+")
 # How often a change is tried on the newest history, when others move it meanwhile.
 PUSHES = 5
+# How long one git command may take. The slowest, a push or a fetch, takes a few seconds.
+GIT_SECONDS = 60
 # Seconds before each further try when GitHub does not answer.
 WAITS = (10, 60)
 # GitHub asks for a second between two things that are written.
@@ -84,18 +87,25 @@ class Store:
     def __init__(self, root=ROOT, remote="origin"):
         self.root, self.remote = root, remote
 
-    def git(self, *args, env=None, text=None):
-        done = subprocess.run(
-            ["git", *args],
-            cwd=self.root,
-            env={**os.environ, **(env or {})},
-            input=text,
-            capture_output=True,
-            encoding="utf-8",
-        )
-        if done.returncode != 0:
-            raise Problem(f"git {args[0]} failed: {done.stderr.strip()}")
-        return done.stdout
+    def git(self, *args, env=None):
+        try:
+            # It also ends the programs git started, which a stalled connection hangs in.
+            code, output, errors = benchmark.seed_target.finish(
+                ["git", *args],
+                GIT_SECONDS,
+                cwd=self.root,
+                # Nobody is there to answer when a server asks for a password.
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+            )
+        except benchmark.Problem as problem:
+            raise Problem(str(problem)) from None
+        if code != 0:
+            raise Problem(f"git {args[0]} failed: {errors.strip()}")
+        return output
 
     def tip(self):
         """The commit the ref is at, fetched, or None before the first."""
@@ -125,7 +135,10 @@ class Store:
             }
             self.git("read-tree", *([tip] if tip else ["--empty"]), env=env)
             for path, text in files.items():
-                blob = self.git("hash-object", "-w", "--stdin", text=text).strip()
+                kept = os.path.join(scratch, "file")
+                with open(kept, "w", encoding="utf-8", newline="") as file:
+                    file.write(text)
+                blob = self.git("hash-object", "-w", "--no-filters", kept).strip()
                 self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
             tree = self.git("write-tree", env=env).strip()
             parent = ("-p", tip) if tip else ()
@@ -135,6 +148,8 @@ class Store:
             lease = f"--force-with-lease={REF}:{tip or ''}"
             self.git("push", "--quiet", lease, self.remote, f"{commit}:{REF}")
         except Problem:
+            # Also when the push arrived and only its answer did not. What it added is then
+            # found there, and nothing is added twice.
             if self.tip() == tip:
                 raise
             return None
