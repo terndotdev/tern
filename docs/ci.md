@@ -2,7 +2,7 @@
 
 CI is tern's last line of defense. Whatever can break what a user installs is caught by CI, not by the person who installs a build, and not by a thread remembering to run something locally. A kind of break CI cannot catch is written down below, with who checks it instead.
 
-`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/ci-macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/repo-merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/release-cut.yml` runs by hand and `.github/workflows/release-tag.yml` after a push to `main` ([Release: Cut and Release: Tag](#release-cut-and-release-tag)). `.github/workflows/ci-benchmarks.yml` runs by hand and calls `.github/workflows/ci-benchmark-tries.yml` ([CI: Benchmarks](#ci-benchmarks)). `.github/workflows/ci-benchmark-label.yml` calls it for a pull request with the `benchmark` label, and `.github/workflows/repo-benchmark-comment.yml` comments there what it showed ([The benchmark label](#the-benchmark-label)).
+`.github/workflows/ci.yml` runs on pull requests targeting `main`, on each entry of `main`'s merge queue (`merge_group`), and on every push to `main`. It calls `.github/workflows/ci-macos.yml` for its macOS checks, which also runs on `main` by itself once a day. `.github/workflows/repo-merge-queue-cleanup.yml` cancels its runs for queue entries that are gone ([Runs of destroyed entries](#runs-of-destroyed-entries)). Upper pull requests in a stack whose base is still a lower branch skip CI until they target `main`. `.github/workflows/release.yml` and the platform workflows it calls run on `v*` release tags and by hand ([Release workflow](#release-workflow)). `.github/workflows/release-cut.yml` runs by hand and `.github/workflows/release-tag.yml` after a push to `main` ([Release: Cut and Release: Tag](#release-cut-and-release-tag)). `.github/workflows/ci-benchmarks.yml` runs by hand and calls `.github/workflows/ci-benchmark-tries.yml` ([CI: Benchmarks](#ci-benchmarks)). `.github/workflows/ci-benchmark-label.yml` calls it for a pull request with the `benchmark` label, and `.github/workflows/repo-benchmark-comment.yml` comments there what it showed ([The benchmark label](#the-benchmark-label)). `.github/workflows/ci-benchmark-history.yml` calls it once a day for `main` and keeps the numbers ([The benchmark history](#the-benchmark-history)).
 
 ## Workflow names
 
@@ -10,7 +10,7 @@ Every workflow under `.github/workflows/` belongs to one of three categories, wh
 
 | Category | File | `name:` | Workflows |
 | --- | --- | --- | --- |
-| CI: checks, builds and measurements of a change | `ci-<role>.yml` | `CI: <Role>` | `ci-macos.yml`, `ci-windows-package.yml`, `ci-benchmarks.yml`, `ci-benchmark-tries.yml`, `ci-benchmark-label.yml` |
+| CI: checks, builds and measurements of a change | `ci-<role>.yml` | `CI: <Role>` | `ci-macos.yml`, `ci-windows-package.yml`, `ci-benchmarks.yml`, `ci-benchmark-tries.yml`, `ci-benchmark-label.yml`, `ci-benchmark-history.yml` |
 | Release: cutting a release and building what it ships | `release-<role>.yml` | `Release: <Role>` | `release-cut.yml`, `release-tag.yml`, `release-macos.yml`, `release-linux.yml`, `release-windows.yml` |
 | Repo: automation that keeps the repository itself in order | `repo-<role>.yml` | `Repo: <Role>` | `repo-codex-review.yml`, `repo-merge-queue-cleanup.yml`, `repo-crate-map.yml`, `repo-benchmark-comment.yml` |
 
@@ -187,10 +187,10 @@ Linux, macOS and Windows check the same crates for the same change. A change to 
 | `scripts/bundle-bridge.sh`, `scripts/check-bridge.sh`, `scripts/smoke-server.mjs` | common-bridge |
 | `scripts/bundle-web.sh`, `scripts/bundle-macos.sh`, `scripts/bundle-linux.sh`, `scripts/check-linux-installation.sh`, `scripts/check-linux-packages.sh`, `packaging/linux/` | common-bridge, which smoke-tests a staged web build beside the server. The native package checks run in the platform release workflows |
 | `scripts/fetch-upstream.sh`, `UPSTREAM_REF` | none; only porting reads them |
-| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/old-state.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `scripts/benchmark-server*`, `scripts/ci-benchmarks-retry.py`, `scripts/ci-benchmarks-comment.py`, `scripts/sign-in-site*`, `scripts/measure-sign-ins*`, `.claude/` | common-lint |
+| `scripts/base_commit.py`, `scripts/cargo-path.sh`, `scripts/check-colors.sh`, `scripts/check-layers.py`, `scripts/check-schema.py`, `scripts/protocol-ts.py`, `scripts/cargo_path.py`, `scripts/crate_size.py`, `scripts/hubs.txt`, `scripts/layers-allowed.txt`, `scripts/old-state.txt`, `scripts/sizes-allowed.txt`, `scripts/test_*.py`, `scripts/wire_compat.py`, `scripts/wire_schema.py`, `scripts/verify`, `scripts/cargo-slot`, `scripts/cargo_slot.py`, `scripts/claude-cargo-guard.py`, `scripts/seed-target.py`, `scripts/measure-loop.py`, `scripts/benchmark.py`, `scripts/benchmark_report.py`, `scripts/benchmark_history*.py`, `scripts/benchmark-server*`, `scripts/ci-benchmarks-retry.py`, `scripts/ci-benchmarks-comment.py`, `scripts/sign-in-site*`, `scripts/measure-sign-ins*`, `.claude/` | common-lint |
 | `.github/release-platforms.json`, `scripts/sign-macos-release.sh`, `scripts/sign-release-checksums.sh`, `scripts/bump-version.sh` | common-lint, which runs their tests in `scripts/test_release_workflow.py` |
 | `scripts/benchmark-desktop.py`, `scripts/desktop_*.py` | common-lint |
-| the workflows CI does not use: `repo-*.yml`, `release.yml`, `release-*.yml`, `ci-benchmarks.yml`, `ci-benchmark-tries.yml`, `ci-benchmark-label.yml`, `ci-windows-package.yml` | common-lint, which runs the scripts' tests, the only ones that read any of them |
+| the workflows CI does not use: `repo-*.yml`, `release.yml`, `release-*.yml`, `ci-benchmarks.yml`, `ci-benchmark-tries.yml`, `ci-benchmark-label.yml`, `ci-benchmark-history.yml`, `ci-windows-package.yml` | common-lint, which runs the scripts' tests, the only ones that read any of them |
 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `ci.yml`, `ci-macos.yml` and any other file in `.github/workflows/`, `scripts/ci-changes.py`, `scripts/ci-rust.sh`, `scripts/macos_code.py`, `scripts/workspace_crates.py`, `scripts/ci-gpui-packages.sh` | every crate and every job |
 | a folder in `crates/` no crate claims, anything else | every crate and every job |
 
@@ -273,7 +273,7 @@ gh workflow run ci-benchmarks.yml -f system=Windows -f candidate=<branch> -f des
 
 1. `scripts/benchmark.py --ab` builds both with `--locked`, optimized as a release is, and runs them by turns ([Comparing two builds](performance.md#comparing-two-builds)). The scripts are the ones of the branch the run was started on, `main` unless **Use workflow from** says otherwise, and with the label the pull request's own. When the candidate changes the result format as well, start the run on its branch.
 2. `scripts/benchmark_report.py` writes a table for each measure to the run's summary, the time, [what is allocated](performance.md#what-it-allocates) and [what the server's database does](performance.md#what-the-database-does): each workload's number in the reference and the candidate, the change, the samples behind it and whether it is more than noise. Counts come first, and each one that rose is named above the tables as a warning, however small the rise. Times and memory follow for reference, and none of them is a warning by itself. How long building and measuring took stands above them, apart.
-3. The raw results of every turn and the tables are kept as the artifact `benchmarks-<system>`, for as long as the repository keeps artifacts. The numbers of the tables alone are `benchmark-changes-<system>`, for the [comment](#the-benchmark-label).
+3. The raw results of every turn and the tables are kept as the artifact `benchmarks-<system>` for 90 days. The numbers of the tables alone are `benchmark-changes-<system>`, for the [comment](#the-benchmark-label).
 
 Nothing compares one system with another: the tables of a job hold two builds from one runner. A job fails when a benchmark fails, or when something could not be compared, such as a workload whose version differs or that only one side has. The tables still show the rest, and what is missing is named under them with the reason. A slower candidate does not fail the job. A reference from before a `[[bench]]` target was added has nothing to compare it with, so name a later one. One from before [#1208](https://github.com/terndotdev/tern/issues/1208), when the benchmarks began to count allocations, has them in [another version](performance.md#what-it-allocates), so none of theirs is compared. The [server benchmarks](performance.md#server-benchmarks) have no such limit: the scripts of the run's branch drive the `tern-server` of both sides. Only the statements and steps of its database are missing for one from before [#1704](https://github.com/terndotdev/tern/issues/1704), which does not count them, so the job fails with the times compared.
 
@@ -281,7 +281,7 @@ Nothing compares one system with another: the tables of a job hold two builds fr
 
 Once GitHub had no runner for a try, it marks the whole run as failed, even when a later try succeeds, as it did when the macOS retry [passed](https://github.com/terndotdev/tern/actions/runs/50989496577). Read the mark of the last try, `compare (<system>) / try <number>` or `desktop (<system>) / try <number>`, instead. `continue-on-error` does not help: it covers a job that failed, not one that got no runner. Starting the failed job again from outside the run would replace the mark, but that takes a token that can write to Actions, which this workflow does without.
 
-The workflow runs code from the revisions it is given, so the token of the jobs that build them has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). The job that reads why a try has no result may read the run and its checks as well, and builds neither of those revisions: its script is the one of the branch the run was started on, or of the labeled pull request. The workflow neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each job compiles everything twice. With `tern-protocol/decode` alone a job took about four minutes, half of them building. On 2026-12-29 the benchmarks Cargo runs took 17 minutes of a job on Linux, 19 on macOS and 26 on Windows, more than half of them building, and counting the allocations was about half a minute of that. Those of `tern-server` add two builds of it as it ships, which took 19 minutes on Linux, 20 on macOS and 30 on Windows. It is not part of `check`, and it starts only by hand, from someone who can write to the repository, or for a pull request someone put the label on, whose author's pushes then start it too. GitHub lists it once it is on `main`.
+The workflow runs code from the revisions it is given, so the token of the jobs that build them has `contents: read` alone, no checkout keeps that token, and it uses no secret and no environment ([Security Policy](../SECURITY.md#trust-boundaries)). The job that reads why a try has no result may read the run and its checks as well, and builds neither of those revisions: its script is the one of the branch the run was started on, or of the labeled pull request. The workflow neither saves nor restores a cache: one saved on `main` would reach the jobs that build what ships. So each job compiles everything twice. With `tern-protocol/decode` alone a job took about four minutes, half of them building. On 2026-12-29 the benchmarks Cargo runs took 17 minutes of a job on Linux, 19 on macOS and 26 on Windows, more than half of them building, and counting the allocations was about half a minute of that. Those of `tern-server` add two builds of it as it ships, which took 19 minutes on Linux, 20 on macOS and 30 on Windows. It is not part of `check`, and it starts only once a day [for `main`](#the-benchmark-history), by hand, from someone who can write to the repository, or for a pull request someone put the label on, whose author's pushes then start it too. GitHub lists it once it is on `main`.
 
 The runners share their hardware, so what a run can see depends on the system. A build compared with itself four times on one runner of each on 2026-12-25, when `tern-protocol/decode` was the only benchmark, which is 24 rows a system, was within noise in every row:
 
@@ -309,7 +309,7 @@ Those two changes also made four workloads on Linux up to a tenth faster whose c
 
 ### The benchmark label
 
-Put the `benchmark` label on a pull request into `main` that could change how fast tern is or what it allocates, such as one to a [benchmarked](performance.md#benchmarks) path, a query of the server or how a conversation is drawn. Leave it off everything else: a run takes six jobs that each build tern twice, and other pull requests wait for the same runners. What an unlabeled pull request makes slower, no benchmark says for now ([#1211](https://github.com/terndotdev/tern/issues/1211)).
+Put the `benchmark` label on a pull request into `main` that could change how fast tern is or what it allocates, such as one to a [benchmarked](performance.md#benchmarks) path, a query of the server or how a conversation is drawn. Leave it off everything else: a run takes six jobs that each build tern twice, and other pull requests wait for the same runners. What an unlabeled pull request makes do more work shows [the day after it merged](#the-benchmark-history).
 
 ```sh
 gh pr edit <number> --add-label benchmark
@@ -327,6 +327,42 @@ gh pr edit <number> --add-label benchmark
 **Who may do what.** The run builds the pull request, a fork's too, with the pull request's own copy of the workflows, so its token only reads and it cannot comment. `repo-benchmark-comment.yml` can, so it runs `main`'s copy of itself and of `scripts/ci-benchmarks-comment.py`, once the run has ended (`workflow_run`), and never checks out or runs the pull request ([Security Policy](../SECURITY.md#trust-boundaries)). From the run it takes only the small JSON files `benchmark-changes-<system>` and `benchmark-changes-desktop-<system>`. It reads at most 256 KiB of each and 1 MiB unpacked, and refuses a file whole when it holds anything but known fields, numbers, and names of letters, digits and a few signs that mean nothing in Markdown. That system then has no result. Why something was not compared is text the pull request can write, so only the run has it. Which pull request it is and whether it still has the label come from GitHub. A pull request can still hand over false numbers about itself.
 
 A change to `ci-benchmark-label.yml` shows on its own pull request once that has the label. One to `repo-benchmark-comment.yml` or its script takes effect only on `main`.
+
+### The benchmark history
+
+`ci-benchmark-history.yml` measures `main` once a day against an accepted release, on macOS, Linux and Windows alike, with all the benchmarks, and keeps the numbers. So it shows what an unlabeled pull request changed, and a slow drift that no single change shows. How a number is judged, what the history holds and how to read it are in [The history of `main`](performance.md#the-history-of-main).
+
+```sh
+git fetch origin refs/benchmarks/history && git show FETCH_HEAD:README.md     # the history, to read
+gh workflow run ci-benchmark-history.yml                                      # what is due now, without waiting for the time
+gh workflow run ci-benchmark-history.yml -f baseline=v1.20270102.0 -f reason="<why>"
+```
+
+A run has three jobs. `plan` reads the history and says what is due, `measure` calls `ci-benchmarks.yml` for it, and `record` (**Keep the results**) adds what came of it to the history and opens the issues. The first run of a day measures `main` when it changed since a system's last result, and otherwise ends at once. A run that accepts another release measures `main` beside it right away. The later two are for what the first could not do:
+
+- **A system without a runner** is measured again alone, with the same commit, by both later runs of the day. So is one of which GitHub does not say why it has no result. Each run tries three times, as [every benchmark run does](#ci-benchmarks). After that the day stays empty for that system, which is no failure and no regression, and the results of the others count as usual. GitHub still marks a run in which a job got no runner as failed, and one in which something could not be compared. The summary of `record` says what came of it.
+- **A count that rose** is measured once more, together with the last commit that did not have the rise, on one runner. On a system that still lacks its result of the day, that waits. Only what this confirms becomes an issue.
+
+**When.** At 12:17, 15:17 and 17:47 in Korea, since macOS runners are the easiest to get then. These are the macOS jobs of CI and the benchmarks from 2026-12-23 to 30, by the hour in Korea they were asked for:
+
+| Hours (KST) | macOS jobs | Cancelled after 14 minutes or more without a runner | Longest wait for Windows |
+| --- | ---: | ---: | ---: |
+| 0 to 3 | 87 | 54% | 2 min |
+| 3 to 6 | 23 | 52% | under 1 min |
+| 6 to 9 | 17 | 24% | under 1 min |
+| 9 to 12 | 84 | 39% | 3 min |
+| 12 to 15 | 82 | 24% | 1 min |
+| 15 to 18 | 105 | 30% | 3 min |
+| 18 to 21 | 95 | 38% | 3 min |
+| 21 to 24 | 60 | 45% | under 1 min |
+
+All benchmarks take under two hours on every system at once, so they are not split over days. They wait in the same line as [every other benchmark run](#ci-benchmarks), and a run of the history waits for the one before it.
+
+**What it may do.** Every job runs `main`'s code, and a run started on another branch does nothing. Only `record` can write, to the ref and to issues, and it builds nothing. The ref `refs/benchmarks/history` is outside `refs/heads`, like the [screenshots](git.md#screenshots), so it is in no branch list and no clone fetches it, and no ruleset covers it. Two runs that add to it at once both get in: a push that finds the ref moved is made again on top of what is there.
+
+**When something goes wrong.** What to measure next follows from what the history holds, not from which run it is. So a run that was dropped, failed or was cancelled is made up for by the next one, and starting one again adds nothing twice. Only a run that was to accept a release has to be started again, with the release and the reason. To keep it from measuring for a while, turn the workflow off (`gh workflow disable ci-benchmark-history.yml`).
+
+`scripts/test_benchmark_history.py` runs days of a small repository through it, with written results and answers of GitHub. A change to the workflow itself shows only on `main`, since GitHub runs a schedule from there alone.
 
 ### The desktop benchmarks
 
@@ -366,7 +402,7 @@ Until 2026-12-12 a `harnesses` job ran the `own_*` differential harnesses, which
 - **The recorded fixtures** in `crates/server/tests/fixtures/own-*.json`. Nothing records them again since the harnesses are gone, so a pull request that changes what own mode answers on purpose updates the fixture by hand and says why.
 - **The two tests that write fixtures to `TERN_SEED_DIR`** (`crates/server-files/tests/it/reads.rs` and `refs.rs`), which record a seed rather than check one.
 - **Recorded sessions** (`own_recorded`), which replay the user's own provider sessions and so run only on the user's Mac ([Recorded sessions](bridge-to-rust.md#recorded-sessions)).
-- **Speed at run time.** `check` compiles the benchmarks and does not run them. The [CI: Benchmarks workflow](#ci-benchmarks) compares two builds when someone starts it or puts the [`benchmark` label](#the-benchmark-label) on a pull request.
+- **Speed at run time.** `check` compiles the benchmarks and does not run them. The [CI: Benchmarks workflow](#ci-benchmarks) compares two builds when someone starts it or puts the [`benchmark` label](#the-benchmark-label) on a pull request, and [once a day](#the-benchmark-history) for `main`.
 - **What the browser tab does with CORS, cookies and sign-ins.** It changes with each system's web view rather than with tern, so `scripts/measure-sign-ins.mjs` measures it when someone runs it ([CORS, cookies and sign-ins in the browser tab](browser-sign-in.md)).
 - **Real providers.** No job signs in to a provider or sends a paid model message; the tests run fake providers and stand-ins.
 - **Signing with a certificate.** Pull requests and manual runs sign the bundle and the disk image ad hoc. Only a release tag signs them with the Developer ID certificate and notarizes them, after a maintainer approves the `release` environment ([Signing in CI](release.md#signing-in-ci)). The installation guide says what macOS asks on first launch ([macOS](install.en.md#macos)).
