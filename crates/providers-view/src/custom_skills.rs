@@ -239,6 +239,7 @@ impl SkillsView {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(skill.description.clone()),
                     ),
             )
@@ -329,6 +330,7 @@ impl SkillsView {
                 .text_color(theme.muted_foreground)
                 .font_family(theme.mono_font_family.clone())
                 .line_clamp(3)
+                .text_ellipsis()
                 .child(skills.join(", "))
                 .into_any_element()
         });

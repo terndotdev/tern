@@ -443,6 +443,7 @@ impl AgentSkills {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(about)
                     })),
             )

@@ -256,6 +256,7 @@ impl HooksView {
                             .text_color(theme.muted_foreground)
                             .font_family(theme.mono_font_family.clone())
                             .line_clamp(2)
+                            .text_ellipsis()
                             .child(hook.command.clone()),
                     ),
             )
