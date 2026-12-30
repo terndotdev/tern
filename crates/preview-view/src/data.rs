@@ -141,7 +141,6 @@ fn clear(id: Profile, data: BrowserData, window: &mut Window, cx: &mut App) {
             let Err(error) = cleared else {
                 let t = t(cx);
                 let message = match data {
-                    BrowserData::Remove if host::USES_WEBVIEW2 => t.deferred_removal,
                     BrowserData::Remove => t.removed,
                     BrowserData::Sites => t.sites_cleared,
                     BrowserData::Cache => t.cache_cleared,

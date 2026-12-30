@@ -20,6 +20,8 @@ pub(crate) struct Book {
 impl Global for Book {}
 
 pub(crate) fn init(cx: &mut App) {
+    #[cfg(windows)]
+    host::retry_private(cx);
     let list = Catalog::here().and_then(|catalog| catalog.load().ok());
     cx.set_global(Book {
         failed: list.is_none(),

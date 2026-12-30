@@ -15,7 +15,7 @@ mod viewport;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
-use gpui_kit::{App, Task, Window};
+use gpui_kit::{App, BackgroundExecutor, Task, Window};
 use tern_preview::address::Target;
 use tern_preview::automation::World;
 use tern_preview::failure::Failure;
@@ -37,25 +37,89 @@ use webview2_com::{
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{WebViewBuilderExtWindows as _, WebViewExtWindows as _};
 
-use super::{Profile, Shows};
+use super::{Profile, Shows, webview_folder::Folder};
 use windows::core::Interface as _;
 
 thread_local! {
-    static PRIVATE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PRIVATE: RefCell<Option<(String, BackgroundExecutor)>> = const { RefCell::new(None) };
+}
+
+fn owned(key: &str) -> Option<Folder> {
+    Folder::new(tern_core_dir()?.parent()?, key)
+}
+
+fn exited(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: request only the right to observe exit. No wait blocks a
+    // thread and we close the returned handle exactly once.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Err(error) => error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+            Ok(process) => {
+                let done = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                done
+            }
+        }
+    }
+}
+
+fn reclaim(folder: Folder, executor: &BackgroundExecutor) -> Task<bool> {
+    let timer = executor.clone();
+    executor.spawn(async move {
+        for _ in 0..50 {
+            if folder.remove(exited).is_ok() {
+                return true;
+            }
+            timer.timer(std::time::Duration::from_millis(100)).await;
+        }
+        false
+    })
 }
 
 pub(super) fn forget_private() {
-    PRIVATE.with_borrow_mut(Option::take);
+    if let Some((key, executor)) = PRIVATE.take()
+        && let Some(folder) = owned(&key)
+    {
+        reclaim(folder, &executor).detach();
+    }
 }
 
-fn profile_name(shows: Shows) -> Option<String> {
+// Quit can interrupt a cleanup. Never sweep named profiles, even if the
+// profile list cannot be read. Active private sessions hold a shared lock.
+pub(crate) fn retry_private(cx: &App) {
+    let Some(original) = tern_core_dir() else {
+        return;
+    };
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Some(parent) = original.parent() {
+                for folder in Folder::abandoned(parent) {
+                    reclaim(folder, &executor).await;
+                }
+            }
+        })
+        .detach();
+}
+
+fn profile_name(shows: Shows, cx: &App) -> Option<String> {
     match shows {
         Shows::Tab(Profile::Named(bytes)) => {
             Some(format!("tern-{}", uuid::Uuid::from_bytes(bytes).simple()))
         }
         Shows::Tab(Profile::Incognito) => Some(PRIVATE.with_borrow_mut(|name| {
-            name.get_or_insert_with(|| format!("private-{}", uuid::Uuid::new_v4().simple()))
-                .clone()
+            name.get_or_insert_with(|| {
+                (
+                    format!("private-{}", uuid::Uuid::new_v4().simple()),
+                    cx.background_executor().clone(),
+                )
+            })
+            .0
+            .clone()
         })),
         _ => None,
     }
@@ -71,6 +135,19 @@ pub(super) fn clear(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Task<Result<(), super::ClearError>>> {
+    if data == super::BrowserData::Remove {
+        let Profile::Named(_) = id else { return None };
+        let folder = owned(&profile_name(Shows::Tab(id), cx)?)?;
+        // Opening a controller here would keep the very process we must
+        // wait for alive. Delete the dedicated UDF, not just one profile.
+        let removed = reclaim(folder, cx.background_executor());
+        let decisions = super::Decisions::for_profile(id);
+        return Some(cx.spawn(async move |cx| {
+            let cleared = removed.await;
+            cx.update(|cx| super::after_clear(id, &decisions, data, cleared, cx))
+                .await
+        }));
+    }
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let view = WindowsWebView::open(window, cx, sender, Shows::Tab(id), None).ok()?;
     let decisions = super::Decisions::for_profile(id);
@@ -106,26 +183,6 @@ fn clear_profile(
     done: tokio::sync::oneshot::Sender<bool>,
 ) -> windows::core::Result<()> {
     use webview2_com::ClearBrowsingDataCompletedHandler;
-    if data == super::BrowserData::Remove {
-        let done = Cell::new(Some(done));
-        let deleted = webview2_com::ProfileDeletedEventHandler::create(Box::new(move |_, _| {
-            if let Some(done) = done.take() {
-                let _ = done.send(true);
-            }
-            Ok(())
-        }));
-        // SAFETY: the controller was checked against the requested profile
-        // before Ready. WebView2 owns the handler until deletion completes.
-        unsafe {
-            let profile = page
-                .cast::<ICoreWebView2_13>()?
-                .Profile()?
-                .cast::<ICoreWebView2Profile8>()?;
-            let mut token = 0;
-            profile.add_Deleted(&deleted, &mut token)?;
-            return profile.Delete();
-        }
-    }
     let kinds = match data {
         super::BrowserData::Remove => {
             return Err(windows::core::Error::from(
@@ -216,6 +273,7 @@ impl Drop for PendingDialog {
 struct State {
     shows: Shows,
     profile: Option<String>,
+    _lease: Option<std::fs::File>,
     events: HostEvents,
     inline: Option<Rc<inline::Surface>>,
     files: files::Files,
@@ -235,7 +293,7 @@ impl State {
     fn folder(&self) -> Result<std::path::PathBuf, OpenError> {
         let original = tern_core_dir().ok_or(OpenError::Unavailable)?;
         Ok(match (&self.profile, &self.inline) {
-            (Some(name), _) => original.with_file_name(format!("preview-{name}")),
+            (Some(name), _) => owned(name).ok_or(OpenError::Unavailable)?.data(),
             (_, Some(_)) => original.with_file_name("preview-inline"),
             _ => original,
         })
@@ -316,9 +374,20 @@ impl WindowsWebView {
         }
         let native = Rc::new(OnceCell::new());
         let (inline, raster) = inline::Surface::new(shows, &native, events.clone(), cx);
+        let profile = profile_name(shows, cx);
+        let lease = profile
+            .as_deref()
+            .map(|key| {
+                owned(key)
+                    .ok_or(OpenError::Unavailable)?
+                    .acquire()
+                    .map_err(|_| OpenError::Unavailable)
+            })
+            .transpose()?;
         let state = Rc::new(State {
             shows,
-            profile: profile_name(shows),
+            profile,
+            _lease: lease,
             inline,
             events,
             files: files::Files::default(),
@@ -404,7 +473,7 @@ impl WindowsWebView {
         // WebView2 defaults to the executable's folder, which can be
         // read-only. Keep its profile under tern's Windows data directory.
         let data = state.folder()?;
-        if state.profile.is_some() || state.inline.is_some() {
+        if state.inline.is_some() {
             use std::os::windows::fs::MetadataExt as _;
             const REPARSE_POINT: u32 = 0x400;
             for dir in [data.parent().ok_or(OpenError::Unavailable)?, data.as_path()] {
@@ -475,6 +544,16 @@ impl WindowsWebView {
             // Older runtimes can silently ignore controller options. Never
             // navigate, hand off a popup or clear data in a fallback profile.
             if let Some(expected) = &state.profile {
+                let mut pid = 0;
+                page.BrowserProcessId(&mut pid)
+                    .map_err(|_| OpenError::Unavailable)?;
+                if pid == 0 {
+                    return Err(OpenError::Unavailable);
+                }
+                owned(expected)
+                    .ok_or(OpenError::Unavailable)?
+                    .record(pid)
+                    .map_err(|_| OpenError::Unavailable)?;
                 let profile = page
                     .cast::<ICoreWebView2_13>()
                     .and_then(|page| page.Profile())

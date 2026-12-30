@@ -13,8 +13,12 @@ mod mac;
 #[cfg(any(windows, test))]
 mod png;
 mod unavailable;
+#[cfg(any(windows, test))]
+mod webview_folder;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub(crate) use windows::retry_private;
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux as raster;
@@ -56,8 +60,7 @@ pub const SIZED_HIDDEN: bool = SUPPORTED;
 /// when each view has its own display. Never use that setting for a tab.
 pub const PAGE_APPEARANCE: bool = cfg!(any(target_os = "macos", windows));
 
-/// WebView2 closes a deleted profile right away and reclaims its files
-/// when the browser process exits.
+/// WebView2 keeps InPrivate data until its last controller closes.
 pub(crate) const USES_WEBVIEW2: bool = cfg!(windows);
 
 /// What the person can remove from one browser profile. A site's own Cache
