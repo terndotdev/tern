@@ -22,6 +22,7 @@ use super::storage::Developed;
 
 pub(super) struct State {
     pub events: HostEvents,
+    site: Rc<super::access::Site>,
     pub files: Rc<Files>,
     pub find_ticket: Cell<u64>,
     /// The page is one an agent wrote, and stays.
@@ -50,6 +51,7 @@ impl State {
     ) -> Rc<Self> {
         let state = Rc::new(Self {
             files,
+            site: Rc::default(),
             events,
             find_ticket: Cell::default(),
             stays: Cell::default(),
@@ -68,11 +70,13 @@ impl State {
         let load = state.clone();
         view.connect_load_changed(move |view, change| {
             if change == LoadEvent::Started {
+                load.site.leave();
                 load.next_find();
             }
             load.report(view);
             if change == LoadEvent::Committed {
                 let url = view.uri().unwrap_or_default();
+                load.site.commit(&url);
                 load.developed.replace(Developed::page(view, &url));
                 let _ = load.events.send(HostEvent::Committed);
             }
@@ -101,8 +105,10 @@ impl State {
             true
         });
         let tls_failed = state.clone();
-        view.connect_load_failed_with_tls_errors(move |_, uri, _, _| {
-            tls_failed.failed(uri, Failure::Certificate);
+        view.connect_load_failed_with_tls_errors(move |view, uri, tls, flags| {
+            tls_failed
+                .site
+                .failed(&tls_failed.events, view, uri, tls, flags);
             true
         });
         let crashed = state.clone();
@@ -118,9 +124,11 @@ impl State {
             chooser.choose(request);
             true
         });
-        // The preview has no UI to grant native resources.
-        view.connect_permission_request(|_, request| {
-            request.deny();
+        let permissions = state.clone();
+        view.connect_permission_request(move |view, request| {
+            permissions
+                .site
+                .permission(&permissions.events, view, request);
             true
         });
         state
@@ -215,6 +223,7 @@ impl State {
     }
 
     fn failed(&self, uri: &str, failure: Failure) {
+        self.site.leave();
         let _ = self.events.send(HostEvent::Failed {
             url: self.address(uri),
             failure,
@@ -248,6 +257,11 @@ impl State {
                             == Decision::Allow
                     });
             if allow {
+                if !response.is_main_frame_main_resource() {
+                    // WebKitGTK does not name the frame asking for access.
+                    // Stop using the top origin before a subframe can run.
+                    self.site.leave();
+                }
                 if response.is_main_frame_main_resource() {
                     // Before the page is there to ask another site for anything.
                     let url = response.request().and_then(|request| request.uri());

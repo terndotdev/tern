@@ -18,11 +18,18 @@ impl PreviewPanel {
     pub(super) fn render_servers(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let servers = listed(&self.servers, self.surroundings.thread.as_ref());
+        let hint = |message: &'static str| -> SharedString {
+            if t.permission_hint.is_empty() {
+                message.into()
+            } else {
+                format!("{message}\n{}", t.permission_hint).into()
+            }
+        };
         if servers.is_empty() {
             return look::empty_state(
                 Lucide::Globe,
                 t.no_preview,
-                Some(t.no_preview_hint.into()),
+                Some(hint(t.no_preview_hint)),
                 cx,
             )
             .into_any_element();
@@ -68,7 +75,7 @@ impl PreviewPanel {
                             .px_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(t.local_servers_hint),
+                            .child(hint(t.local_servers_hint)),
                     )
                     .when_some(self.stop_error.clone(), |list, error| {
                         list.child(div().px_1().text_xs().text_color(theme.danger).child(error))

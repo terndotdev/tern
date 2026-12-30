@@ -3,7 +3,8 @@
 //! upstream's preview panel's. `docs/l10n.md` governs how it reads.
 
 use gpui_kit::App;
-use tern_l10n::{Locale, mac_or};
+use tern_l10n::{Locale, by_platform, mac_or};
+use tern_preview::access::{Permission, Problem};
 use tern_preview::address::AddressError;
 use tern_preview::discovery::StopFailure;
 use tern_preview::failure::Failure;
@@ -39,6 +40,13 @@ pub struct Text {
     pub next_match: &'static str,
     pub close_find: &'static str,
     pub no_preview: &'static str,
+    pub resetting_certificates: &'static str,
+    pub restart_after_clear: &'static str,
+    pub clear_certificates_failed: &'static str,
+    pub reset_storage_failed: &'static str,
+    pub isolated_pages: &'static str,
+    pub cannot_restore: &'static str,
+    pub permission_hint: &'static str,
     pub no_preview_hint: &'static str,
     pub local_servers: &'static str,
     pub local_servers_hint: &'static str,
@@ -70,6 +78,19 @@ pub struct Text {
     pub zoom_reset: &'static str,
     pub zoom_in: &'static str,
     /// Over what a page asks, with its site.
+    pub allow: &'static str,
+    pub deny: &'static str,
+    pub open_anyway: &'static str,
+    pub kept_until_quit: &'static str,
+    pub location: &'static str,
+    pub clipboard: &'static str,
+    pub camera: &'static str,
+    pub microphone: &'static str,
+    pub both: &'static str,
+    pub expired: &'static str,
+    pub wrong_name: &'static str,
+    pub certificate_scope: &'static str,
+    pub save_certificate_failed: &'static str,
     pub page_asks: &'static str,
     pub accept: &'static str,
     pub dismiss: &'static str,
@@ -124,6 +145,24 @@ pub struct Text {
 }
 
 impl Text {
+    pub fn permission(&self, permission: Permission) -> &'static str {
+        match permission {
+            Permission::Location => self.location,
+            Permission::ReadClipboard => self.clipboard,
+            Permission::Camera => self.camera,
+            Permission::Microphone => self.microphone,
+            Permission::CameraAndMicrophone => self.both,
+        }
+    }
+
+    pub fn certificate_problem(&self, problem: Problem) -> &'static str {
+        match problem {
+            Problem::Untrusted => self.certificate,
+            Problem::Expired => self.expired,
+            Problem::WrongName => self.wrong_name,
+        }
+    }
+
     /// Why a page did not load, as a sentence after its host.
     pub fn failure(&self, failure: &Failure) -> String {
         match failure {
@@ -198,6 +237,21 @@ static EN: Text = Text {
     next_match: "Next match",
     close_find: "Close find",
     no_preview: "No preview yet",
+    resetting_certificates: "Clearing certificate exceptions…",
+    restart_after_clear: "Site data and saved exceptions were deleted. Restart tern before opening another browser tab so the previous connection cannot be reused.",
+    clear_certificates_failed: "Couldn’t finish clearing certificate exceptions",
+    reset_storage_failed: "Site data was cleared, but the certificate exceptions could not be deleted. Check the data folder and try again.",
+    isolated_pages: by_platform(
+        "",
+        "",
+        "While the exception is active, pages shown in a conversation cannot use HTTPS or WSS on this host.",
+    ),
+    cannot_restore: "The old page cannot be restored after clearing site data. Open the site again.",
+    permission_hint: by_platform(
+        "Location requests require macOS 27 or later. WebKit controls clipboard access.",
+        "",
+        "On Linux, pages with embedded sites cannot request access. Clipboard requests need WebKitGTK 2.42 or later.",
+    ),
     no_preview_hint: "Type a URL above, or run a dev script. Local servers this thread starts will show up here automatically.",
     local_servers: "Local servers",
     local_servers_hint: "Select a live local server to open it in this browser tab.",
@@ -222,6 +276,19 @@ static EN: Text = Text {
     zoom_out: "Zoom out",
     zoom_reset: "Reset zoom",
     zoom_in: "Zoom in",
+    allow: "Allow",
+    deny: "Deny",
+    open_anyway: "Open anyway",
+    kept_until_quit: "Your choice lasts until you quit tern.",
+    location: "Allow this site to use your location?",
+    clipboard: "Allow this site to read your clipboard?",
+    camera: "Allow this site to use your camera?",
+    microphone: "Allow this site to use your microphone?",
+    both: "Allow this site to use your camera and microphone?",
+    expired: "The certificate has expired",
+    wrong_name: "The certificate is for a different site",
+    certificate_scope: "Only continue if you trust this site. Until you clear cookies, tern will accept this certificate on every port of this host.",
+    save_certificate_failed: "Could not save the certificate exception. Check the data folder and reload.",
     page_asks: "{site} says",
     accept: "OK",
     dismiss: "Cancel",
@@ -261,16 +328,16 @@ static EN: Text = Text {
     clear_cookies: "Clear cookies",
     clear_cache: "Clear cache",
     clear_sites_title: "Clear cookies and site data?",
-    clear_sites_body: "This signs you out of websites in all tern browser tabs and removes data those sites saved in tern. Open tabs will reload. Unsaved changes may be lost.",
-    sites_cleared: "Cleared cookies and site data.",
+    clear_sites_body: "This signs you out of websites in all tern browser tabs and removes their stored data and certificate exceptions. Open tabs will reload. Unsaved changes may be lost.",
+    sites_cleared: "Cleared cookies, site data and certificate exceptions.",
     cache_cleared: "Cleared the browser cache.",
     clear_sites_failed: "Couldn’t clear cookies and site data",
     clear_cache_failed: "Couldn’t clear the browser cache",
     clear_waiting: "The browser hasn’t finished yet. If it doesn’t respond, restart tern and try again.",
     clear_retry: "Restart tern and try again.",
     setting_data: "Browser data",
-    setting_data_help: "Clearing cookies also removes site data from all tern tabs. Clearing the cache keeps you signed in.",
-    setting_data_keywords: "clear cookies cache sign out storage localStorage IndexedDB service workers",
+    setting_data_help: "Clearing cookies removes site data and certificate exceptions from all tabs. Clearing the cache preserves both.",
+    setting_data_keywords: "clear cookies cache certificates sign out storage localStorage IndexedDB service workers",
     setting_open_links: "Open links",
     setting_open_links_help: "Where web links open in conversations and on the Issues and Pull Requests pages. In tern, they open in a browser tab in the panel. Shift-click a link to open just that link the other way.",
     setting_open_links_keywords: "web url http https link browser default preview panel tab shift",
@@ -297,6 +364,21 @@ static KO: Text = Text {
     next_match: "다음 결과",
     close_find: "찾기 닫기",
     no_preview: "아직 미리보기가 없어요",
+    resetting_certificates: "인증서 예외를 지우는 중이에요…",
+    restart_after_clear: "사이트 데이터와 저장된 인증서 예외를 지웠어요. 이전 연결을 다시 사용하지 않도록 tern을 재시작한 후 브라우저 탭을 여세요.",
+    clear_certificates_failed: "인증서 예외 초기화를 끝내지 못했어요",
+    reset_storage_failed: "사이트 데이터를 지웠지만 인증서 예외는 지우지 못했어요. 데이터 폴더를 확인하고 다시 시도하세요.",
+    isolated_pages: by_platform(
+        "",
+        "",
+        "예외가 적용되는 동안 대화에 표시되는 페이지는 이 호스트의 HTTPS와 WSS를 사용할 수 없어요.",
+    ),
+    cannot_restore: "사이트 데이터를 지워서 이전 페이지를 복원할 수 없어요. 사이트를 다시 여세요.",
+    permission_hint: by_platform(
+        "위치 요청은 macOS 27 이상에서 지원해요. 클립보드 접근은 WebKit이 관리해요.",
+        "",
+        "Linux에서는 다른 사이트를 포함한 페이지의 권한 요청을 차단해요. 클립보드 요청은 WebKitGTK 2.42 이상에서 지원해요.",
+    ),
     no_preview_hint: "위에 URL을 입력하거나 개발 스크립트를 실행하세요. 이 스레드가 시작한 로컬 서버가 여기에 자동으로 나타나요.",
     local_servers: "로컬 서버",
     local_servers_hint: "실행 중인 로컬 서버를 선택하면 이 브라우저 탭에서 열려요.",
@@ -321,6 +403,19 @@ static KO: Text = Text {
     zoom_out: "축소",
     zoom_reset: "원래 크기로",
     zoom_in: "확대",
+    allow: "허용",
+    deny: "거부",
+    open_anyway: "그래도 열기",
+    kept_until_quit: "tern을 종료할 때까지 이 선택을 기억해요.",
+    location: "이 사이트에서 내 위치를 사용하도록 허용할까요?",
+    clipboard: "이 사이트에서 클립보드를 읽도록 허용할까요?",
+    camera: "이 사이트에서 카메라를 사용하도록 허용할까요?",
+    microphone: "이 사이트에서 마이크를 사용하도록 허용할까요?",
+    both: "이 사이트에서 카메라와 마이크를 사용하도록 허용할까요?",
+    expired: "인증서가 만료됐어요",
+    wrong_name: "다른 사이트의 인증서예요",
+    certificate_scope: "신뢰하는 사이트일 때만 여세요. 쿠키를 지울 때까지 이 호스트의 모든 포트에서 이 인증서를 허용해요.",
+    save_certificate_failed: "인증서 예외를 저장하지 못했어요. 데이터 폴더를 확인하고 새로고침하세요.",
     page_asks: "{site} 내용:",
     accept: "확인",
     dismiss: "취소",
@@ -360,16 +455,16 @@ static KO: Text = Text {
     clear_cookies: "쿠키 지우기",
     clear_cache: "캐시 지우기",
     clear_sites_title: "쿠키와 사이트 데이터를 지울까요?",
-    clear_sites_body: "모든 브라우저 탭에서 로그아웃되고 사이트가 tern에 저장한 데이터가 지워져요. 열린 탭을 모두 새로고침하므로 저장하지 않은 내용은 사라질 수 있어요.",
-    sites_cleared: "쿠키와 사이트 데이터를 지웠어요.",
+    clear_sites_body: "모든 브라우저 탭에서 로그아웃되고 사이트가 저장한 데이터와 인증서 예외가 지워져요. 열린 탭을 모두 새로고침하므로 저장하지 않은 내용은 사라질 수 있어요.",
+    sites_cleared: "쿠키와 사이트 데이터, 인증서 예외를 지웠어요.",
     cache_cleared: "브라우저 캐시를 지웠어요.",
     clear_sites_failed: "쿠키와 사이트 데이터를 지우지 못했어요",
     clear_cache_failed: "브라우저 캐시를 지우지 못했어요",
     clear_waiting: "브라우저가 아직 처리를 끝내지 못했어요. 계속 응답이 없으면 tern을 다시 시작하고 다시 시도하세요.",
     clear_retry: "tern을 다시 시작한 뒤 다시 시도하세요.",
     setting_data: "브라우저 데이터",
-    setting_data_help: "쿠키를 지우면 모든 브라우저 탭의 사이트 데이터도 지워져요. 캐시만 지우면 로그인 상태는 유지돼요.",
-    setting_data_keywords: "쿠키 지우기 캐시 지우기 로그아웃 저장소 cookies cache localStorage IndexedDB 서비스 워커",
+    setting_data_help: "쿠키를 지우면 모든 브라우저 탭의 사이트 데이터와 인증서 예외가 지워져요. 캐시만 지우면 둘 다 유지돼요.",
+    setting_data_keywords: "쿠키 지우기 캐시 지우기 인증서 로그아웃 저장소 cookies cache localStorage IndexedDB 서비스 워커",
     setting_open_links: "링크 열기",
     setting_open_links_help: "대화와 이슈, 풀 리퀘스트 페이지에서 웹 링크를 어디에 열지 정해요. tern에서 열면 패널의 브라우저 탭에 열려요. Shift 키를 누른 채 링크를 클릭하면 그 링크만 반대쪽에서 열려요.",
     setting_open_links_keywords: "웹 URL 주소 링크 브라우저 기본 브라우저 미리 보기 패널 탭 web url link browser shift",

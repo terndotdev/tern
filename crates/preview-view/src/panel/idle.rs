@@ -20,6 +20,7 @@ pub(super) struct Idle {
     users: usize,
     scroll: Option<(f64, f64)>,
     parked: Option<Target>,
+    pub(super) resetting: bool,
     pub(super) restoring: bool,
     pub(super) renewing: Option<Task<()>>,
     pub(super) source: Option<(Backend, CreateAssetUrlInput)>,
@@ -149,6 +150,7 @@ impl PreviewPanel {
             && self.idle.users == 0
             && self.events.is_some()
             && session.dialog().is_none()
+            && session.question().is_none()
             && !session.asks_for_files()
             && session.readiness() == Readiness::Ready
     }
@@ -194,7 +196,7 @@ impl PreviewPanel {
     /// An explicit navigation replaces the old page without loading it first.
     pub(super) fn wake(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
         // A window that is closing gets no other web view.
-        if self.events.is_some() || self.is_popup() {
+        if self.events.is_some() || self.is_popup() || self.idle.resetting {
             return;
         }
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();

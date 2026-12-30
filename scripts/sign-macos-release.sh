@@ -246,7 +246,7 @@ for code in "${nested[@]}"; do
 	sign "$code"
 	check_signature "$code" code
 done
-sign "$app"
+sign --entitlements "$root/scripts/tern.entitlements" "$app"
 if ! codesign --verify --deep --strict "$app"; then
 	fail "$app does not pass codesign --verify --deep after signing."
 fi

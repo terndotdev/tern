@@ -15,6 +15,7 @@
 //! says what it relies on.
 #![allow(unsafe_code)]
 
+mod access;
 mod cookies;
 
 use std::cell::{Cell, RefCell};
@@ -129,6 +130,7 @@ pub struct MacWebView {
 
 struct State {
     events: HostEvents,
+    site: Rc<access::Site>,
     shows: Shows,
     /// Whether it is a tab's page or that of a window a page opened.
     from: From,
@@ -230,8 +232,22 @@ define_class!(
             handler.call((policy,));
         }
 
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn started(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.ivars().site.leave();
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn authenticate(&self, _view: &WKWebView, challenge: &AnyObject, answer: &access::AnswerTrust) {
+            self.challenge(challenge, answer);
+        }
+
         #[unsafe(method(webView:didCommitNavigation:))]
-        fn committed(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+        fn committed(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            let site = &self.ivars().site;
+            site.leave();
+            // SAFETY: the main-frame URL at commit, on the main thread.
+            site.access.commit(&url_string(unsafe { web_view.URL() }.as_deref()));
             self.ivars().told_of_cookies.take();
             let _ = self.ivars().events.send(HostEvent::Committed);
         }
@@ -260,6 +276,7 @@ define_class!(
         fn page_crashed(&self, web_view: &WKWebView) {
             // SAFETY: `URL` is a WKWebView property, read on the main thread.
             let url = url_string(unsafe { web_view.URL() }.as_deref());
+            self.ivars().site.leave();
             let failure = Failure::Crashed;
             let _ = self.ivars().events.send(HostEvent::Failed { url, failure });
         }
@@ -267,6 +284,20 @@ define_class!(
 
     // SAFETY: the signature is the protocol's, as objc2-web-kit declares it.
     unsafe impl WKUIDelegate for Delegate {
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media(&self, _view: &WKWebView, origin: &objc2_web_kit::WKSecurityOrigin, frame: &WKFrameInfo,
+            kind: objc2_web_kit::WKMediaCaptureType, answer: &DynBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>) {
+            use objc2_web_kit::WKMediaCaptureType as Media;
+            use tern_preview::access::Permission;
+            let permission = match kind {
+                Media::Camera => Permission::Camera,
+                Media::Microphone => Permission::Microphone,
+                Media::CameraAndMicrophone => Permission::CameraAndMicrophone,
+                _ => return answer.call((objc2_web_kit::WKPermissionDecision::Deny,)),
+            };
+            self.permission(origin, frame, permission, answer);
+        }
+
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
@@ -345,6 +376,14 @@ define_class!(
     }
 
     impl Delegate {
+        // SAFETY: WKUIDelegate's macOS 27 signature. Older systems never
+        // send it, and the pinned bindings predate the public selector.
+        #[unsafe(method(webView:requestGeolocationPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn location(&self, _view: &WKWebView, origin: &objc2_web_kit::WKSecurityOrigin,
+            frame: &WKFrameInfo, answer: &DynBlock<dyn Fn(objc2_web_kit::WKPermissionDecision)>) {
+            self.permission(origin, frame, tern_preview::access::Permission::Location, answer);
+        }
+
         // SAFETY: This matches Foundation's KVO callback signature. The
         // change dictionary and context go unused, and we check the
         // observed object's class before reading web view properties.
@@ -537,6 +576,7 @@ impl Delegate {
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(State {
             events,
+            site: Rc::default(),
             shows,
             from,
             presses,
@@ -701,7 +741,9 @@ impl Delegate {
             // SAFETY: `URL` is a WKWebView property, read on the main thread.
             None => url_string(unsafe { web_view.URL() }.as_deref()),
         };
-        let _ = self.ivars().events.send(HostEvent::Failed { url, failure });
+        self.ivars()
+            .site
+            .failed(&self.ivars().events, &url, failure);
     }
 }
 
@@ -1239,6 +1281,7 @@ impl WebView for MacWebView {
 
 impl Drop for MacWebView {
     fn drop(&mut self) {
+        self.delegate.ivars().site.leave();
         self.delegate.answer_dialog(false, None);
         for key in OBSERVED {
             // SAFETY: `open` added the delegate as an observer of each key,

@@ -3,6 +3,7 @@
 
 #![allow(unsafe_code)] // WebView2 interfaces are UI-thread-only and COM owns their callbacks.
 
+mod access;
 mod files;
 pub(crate) mod inline;
 mod keyboard;
@@ -44,24 +45,32 @@ pub(super) fn clear(
     data: super::BrowserData,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Task<bool>> {
+) -> Option<Task<Result<(), super::ClearError>>> {
     let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
     let view = WindowsWebView::open(window, cx, sender, super::Shows::Tab, None).ok()?;
-    Some(cx.spawn(async move |_| {
+    Some(cx.spawn(async move |cx| {
         while let Some(event) = events.recv().await {
             match event {
                 HostEvent::Ready => {
                     let (done, result) = tokio::sync::oneshot::channel();
                     if clear_profile(&view.page(), data, done).is_err() {
-                        return false;
+                        return Err(super::ClearError::Data);
                     }
-                    return result.await.unwrap_or(false);
+                    let cleared = result.await.unwrap_or(false);
+                    cx.update(|cx| super::after_clear(data, cleared, cx))
+                        .await?;
+                    if data == super::BrowserData::Sites
+                        && !access::clear_certificate_actions(&view.page()).await
+                    {
+                        return Err(super::ClearError::Restart);
+                    }
+                    return Ok(());
                 }
                 HostEvent::Unavailable | HostEvent::WebView2Missing => break,
                 _ => {}
             }
         }
-        false
+        Err(super::ClearError::Data)
     }))
 }
 
@@ -165,6 +174,7 @@ struct State {
     document: Rc<Cell<u64>>,
     covered: Cell<bool>,
     dialog: PendingDialog,
+    site: access::Site,
 }
 
 impl State {
@@ -257,6 +267,7 @@ impl WindowsWebView {
             document: Rc::new(Cell::new(0)),
             covered: Cell::new(false),
             dialog: PendingDialog::default(),
+            site: access::Site::default(),
         });
         let pending = Rc::downgrade(&native);
         let ready = state.clone();
@@ -334,8 +345,7 @@ impl WindowsWebView {
             .with_hotkeys_zoom(false)
             .with_general_autofill_enabled(false)
             .with_drag_drop_handler(|_| true)
-            .with_download_started_handler(|_, _| false)
-            .with_permission_handler(|_| wry::PermissionResponse::Deny);
+            .with_download_started_handler(|_, _| false);
         let builder = match environment {
             Some(environment) => builder.with_environment(environment),
             None => builder,
@@ -372,6 +382,7 @@ impl WindowsWebView {
                 .map_err(|_| OpenError::Unavailable)?;
         }
         connect(&page, state.clone()).map_err(|_| OpenError::Unavailable)?;
+        access::connect(&page, state).map_err(|_| OpenError::Unavailable)?;
         opening::connect(&page, state).map_err(|_| OpenError::Unavailable)?;
         if let Some(surface) = &state.inline {
             surface.prepare(&page).map_err(|_| OpenError::Unavailable)?;
@@ -533,6 +544,7 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
                             if start.loading.get() != Some(id) {
                                 start.document.set(start.document.get().wrapping_add(1));
                             }
+                            start.site.leave();
                             start.loading.set(Some(id));
                             start.requested.replace(Some(uri));
                             start.report(&page, None);
@@ -571,6 +583,9 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
                     args.NavigationId(&mut id)?;
                     args.IsErrorPage(&mut error_page)?;
                     if !error_page.as_bool() && loading.loading.get() == Some(id) {
+                        if let Some(uri) = loading.requested.borrow().as_deref() {
+                            loading.site.access.commit(uri);
+                        }
                         loading.send(HostEvent::Committed);
                     }
                 }
@@ -604,6 +619,12 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
                         if let Some(failure) = failure(status)
                             && let Some(uri) = requested
                         {
+                            finished.site.leave();
+                            if failure == Failure::Certificate
+                                && status != COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+                            {
+                                finished.site.failed.replace(Some((id, uri.clone())));
+                            }
                             finished.failed(&uri, failure);
                         }
                     }
@@ -664,6 +685,7 @@ fn connect(page: &ICoreWebView2, state: Rc<State>) -> webview2_com::Result<()> {
                 if let Some(page) = page {
                     let mut uri = Default::default();
                     page.Source(&mut uri)?;
+                    state.site.leave();
                     state.failed(&CoTaskMemPWSTR::from(uri).to_string(), Failure::Crashed);
                 }
                 Ok(())
@@ -873,6 +895,7 @@ impl Drop for WindowsWebView {
         self.state
             .document
             .set(self.state.document.get().wrapping_add(1));
+        self.state.site.leave();
         self.state.dialog.answer(false, None);
         if let Some(surface) = &self.state.inline {
             surface.close();

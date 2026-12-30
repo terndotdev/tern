@@ -28,7 +28,7 @@ pub(crate) const INLINE_APPEARANCE: bool = PAGE_APPEARANCE;
 /// lifetime, including navigations to other attachments at PAGE_URL.
 pub(crate) const REUSE_PAINTER: bool = !cfg!(windows);
 
-use gpui_kit::{App, NativeView, Window};
+use gpui_kit::{App, NativeView, Task, Window};
 use tern_preview::host::{HostEvent, HostEvents, WebView};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -68,19 +68,82 @@ pub(crate) fn clear(
     data: BrowserData,
     window: &mut Window,
     cx: &mut App,
-) -> Option<gpui_kit::Task<bool>> {
-    #[cfg(not(windows))]
-    let _ = window;
-    #[cfg(target_os = "linux")]
-    return linux::clear(data, cx);
-    #[cfg(target_os = "macos")]
-    return mac::clear(data, cx);
+) -> Option<Task<Result<(), ClearError>>> {
     #[cfg(windows)]
     return windows::clear(data, window, cx);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let _ = window;
+        #[cfg(target_os = "linux")]
+        let work = linux::clear(data, cx)?;
+        #[cfg(target_os = "macos")]
+        let work = mac::clear(data, cx)?;
+        Some(cx.spawn(async move |cx| {
+            let cleared = work.await;
+            cx.update(|cx| after_clear(data, cleared, cx)).await
+        }))
+    }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        let _ = (data, cx);
+        let _ = (data, window, cx);
         None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClearError {
+    Data,
+    Storage,
+    #[cfg(any(target_os = "linux", windows, test))]
+    Restart,
+}
+
+/// The native cookie store has finished. A cancelled or failed clear and
+/// an HTTP cache clear must leave both disk and live exceptions untouched.
+fn after_clear(data: BrowserData, cleared: bool, cx: &mut App) -> Task<Result<(), ClearError>> {
+    if !cleared {
+        return Task::ready(Err(ClearError::Data));
+    }
+    if data == BrowserData::Cache {
+        return Task::ready(Ok(()));
+    }
+    if tern_preview::access::clear_certificates().is_err() {
+        return Task::ready(Err(ClearError::Storage));
+    }
+    #[cfg(target_os = "linux")]
+    return linux::reset::release(cx);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        Task::ready(Ok(()))
+    }
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+async fn cache_and_failed_site_clears_keep_the_pending_certificate(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use tern_preview::access::{Access, Certificate, Problem};
+
+    let (events, mut rx) = unbounded_channel();
+    let access = Access::default();
+    let url = "https://example.test";
+    let leaf = Certificate::new(url, Problem::Untrusted, "leaf".into()).unwrap();
+    access.certificate(&events, url, leaf, |allow| assert!(!allow));
+    let HostEvent::Question(question) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    for (data, cleared, expected) in [
+        (BrowserData::Sites, false, Err(ClearError::Data)),
+        (BrowserData::Cache, true, Ok(())),
+    ] {
+        assert_eq!(
+            cx.update(|cx| after_clear(data, cleared, cx)).await,
+            expected
+        );
+        assert!(question.pending());
     }
 }
 

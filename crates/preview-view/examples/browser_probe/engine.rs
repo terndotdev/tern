@@ -94,7 +94,7 @@ mod mac {
 
     use block2::DynBlock;
     use objc2::encode::{Encoding, RefEncode};
-    use objc2::ffi::{class_addMethod, objc_msgSend};
+    use objc2::ffi::{class_replaceMethod, objc_msgSend};
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_foundation::{
@@ -115,8 +115,8 @@ mod mac {
 
     type Answer = DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>;
 
-    /// Gives the class of tern's delegate the method that lets a certificate
-    /// through, which it does not have. The first web view must come after,
+    /// Only in the disposable probe process, replace the tab's challenge
+    /// handler before the first web view,
     /// since WebKit looks once at which methods its delegate has.
     pub fn prepare(trust: bool) {
         let Some(mtm) = MainThreadMarker::new().filter(|_| trust) else {
@@ -131,21 +131,21 @@ mod mac {
         };
         // SAFETY: the method takes and gives what its types say, which are
         // those of `webView:didReceiveAuthenticationChallenge:completionHandler:`
-        // in `WKNavigationDelegate`, and the class has none of that name.
-        let added = unsafe {
+        // in `WKNavigationDelegate`. This affects only the probe's delegate.
+        let previous = unsafe {
             let method = std::mem::transmute::<
                 unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, &AnyObject, &Answer),
                 Imp,
             >(answer_challenge);
-            class_addMethod(
+            class_replaceMethod(
                 std::ptr::from_ref(class).cast_mut(),
                 sel!(webView:didReceiveAuthenticationChallenge:completionHandler:),
                 method,
                 c"v@:@@@?".as_ptr(),
             )
         };
-        if !added.as_bool() {
-            eprintln!("tern answers certificates itself now, so the probe leaves them to it.");
+        if previous.is_none() {
+            eprintln!("The probe found no previous certificate handler.");
         }
     }
 

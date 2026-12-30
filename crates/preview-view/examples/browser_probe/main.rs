@@ -12,7 +12,7 @@
 //!   Library, whatever `HOME` says, so pass it where nothing is to be kept
 //!   safe, such as a CI runner.
 //! - `--trust` lets pages of `localhost` and `127.0.0.1` load that are signed
-//!   by themselves, which tern has no way to do. WebView2 takes that from its
+//!   by themselves without waiting for a person. WebView2 takes that from its
 //!   environment instead (`WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`).
 
 mod engine;

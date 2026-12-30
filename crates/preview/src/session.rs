@@ -17,6 +17,7 @@ use std::time::SystemTime;
 use tern_protocol::preview_automation::{Dialog, Screenshot};
 use tokio::sync::oneshot;
 
+use crate::access::{Pending, Question, Wants, origin};
 use crate::address::Target;
 use crate::automation::World;
 use crate::failure::Failure;
@@ -117,6 +118,7 @@ pub struct Session {
     failure: Option<(String, Failure)>,
     /// What the page waits on, and runs no script until it is answered.
     dialog: Option<Dialog>,
+    question: Pending,
     /// The files the page asks for, until they are picked or it is left.
     files: Option<Rc<FileRequest>>,
     find: FindBar,
@@ -149,6 +151,7 @@ impl Session {
             viewport: (None, 1.),
             failure: None,
             dialog: None,
+            question: Pending::default(),
             files: None,
             find: FindBar::default(),
             search_again: false,
@@ -158,6 +161,7 @@ impl Session {
     /// Disconnects a hidden browser. Keep the address, title and last
     /// landing for tab matching while no document is attached.
     pub fn replace_view(&mut self, view: Box<dyn WebView>) {
+        self.question.clear();
         self.view = view;
         self.readiness = Readiness::Starting;
         self.pending.clear();
@@ -219,6 +223,7 @@ impl Session {
                 }
             }
             HostEvent::Unavailable | HostEvent::WebView2Missing => {
+                self.question.clear();
                 self.readiness = if event == HostEvent::WebView2Missing {
                     Readiness::WebView2Missing
                 } else {
@@ -228,10 +233,18 @@ impl Session {
             }
             HostEvent::Navigation(navigation) => {
                 if navigation.url != self.navigation.url {
+                    if let Some(question) = self.question.get()
+                        && matches!(question.wants, Wants::Permission(_))
+                        && navigation.url.as_deref().and_then(origin).as_ref()
+                            != Some(&question.site)
+                    {
+                        self.question.clear();
+                    }
                     self.find.found = None;
                     self.search_again = self.find.open && !self.find.query.is_empty();
                 }
                 if navigation.loading && !self.navigation.loading {
+                    self.question.clear();
                     // A load the page started itself, as a link, clears an
                     // earlier failure.
                     self.failure = None;
@@ -261,10 +274,34 @@ impl Session {
                 }
                 self.sync_visible();
             }
-            HostEvent::Dialog(dialog) => self.dialog = Some(dialog),
+            HostEvent::Question(question) => {
+                let current = match question.wants {
+                    Wants::Permission(_) => {
+                        self.document
+                            && self.failure.is_none()
+                            && self.navigation.url.as_deref().and_then(origin).as_ref()
+                                == Some(&question.site)
+                    }
+                    Wants::Certificate(_) => self.failure().is_some_and(|(url, why)| {
+                        *why == Failure::Certificate
+                            && url::Url::parse(url)
+                                .is_ok_and(|u| u.host_str() == Some(&question.site))
+                    }),
+                };
+                if current && self.dialog.is_none() {
+                    self.question.show(question);
+                } else {
+                    question.cancel();
+                }
+            }
+            HostEvent::Dialog(dialog) => {
+                self.question.clear();
+                self.dialog = Some(dialog);
+            }
             HostEvent::Files(request) => self.files = Some(request),
             HostEvent::NonGet => self.history.keep_native(),
             HostEvent::Committed => {
+                self.question.clear();
                 self.files = None;
                 if self.landing == Landing::Pending {
                     let url = self.navigation.url.clone();
@@ -283,6 +320,7 @@ impl Session {
                 self.sync_visible();
             }
             HostEvent::Failed { url, failure } => {
+                self.question.clear();
                 self.answer_dialog(false, None);
                 self.files = None;
                 self.failure = Some((url, failure));
@@ -296,8 +334,8 @@ impl Session {
             HostEvent::Focused
             | HostEvent::Wheel(_)
             | HostEvent::Opened(_)
-            | HostEvent::NewTab { .. }
-            | HostEvent::Closed => {}
+            | HostEvent::NewTab { .. } => {}
+            HostEvent::Closed => self.question.clear(),
             HostEvent::Found(found) => {
                 if self.find.open {
                     self.find.found = Some(found.unwrap_or_default());
@@ -462,6 +500,22 @@ impl Session {
         let (answer, answered) = oneshot::channel();
         self.view.presented(answer);
         answered
+    }
+
+    pub fn question(&self) -> Option<&Rc<Question>> {
+        self.question.get()
+    }
+
+    /// Check what the button was drawn for again at the time of the click.
+    pub fn answer_question(&mut self, drawn: &Question, allow: bool) -> std::io::Result<()> {
+        if self.question.answer(drawn, allow)?
+            && allow
+            && matches!(drawn.wants, Wants::Certificate(_))
+            && let Some((url, Failure::Certificate)) = self.failure.take()
+        {
+            self.load(Target::Web(url));
+        }
+        Ok(())
     }
 
     pub fn dialog(&self) -> Option<&Dialog> {
@@ -768,6 +822,7 @@ impl Session {
 
     fn call(&mut self, call: Call) {
         if !matches!(call, Call::Find(..) | Call::Focus) {
+            self.question.clear();
             // A page that waits for an answer cannot be left.
             self.answer_dialog(false, None);
         }

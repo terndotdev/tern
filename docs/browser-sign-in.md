@@ -255,6 +255,8 @@ What opens is one rule for every system (`crates/preview/src/opening.rs`, [ui](u
 
 ### A certificate of its own
 
+The following measurements of certificates and questions describe step 1, before [the changes to the tab](#the-tabs-questions-after-step-1).
+
 tern refuses the page on every system, with no way on. *Measured.* The other browsers show a warning that a person can pass. What changes it is tern's:
 
 - macOS: `webView:didReceiveAuthenticationChallenge:completionHandler:`. Its challenge is a stand-in of WebKit's that `msg_send!` refuses in a debug build (`examples/browser_probe/engine.rs`).
@@ -273,6 +275,22 @@ The probe lets the test site's pages into the tab by the first two, *measured.*
 - **Reading the clipboard:** refused on every system, on Linux and Windows by the same signal and event. *Measured.* On macOS WebKit refuses it, and why is not known.
 - **Writing the clipboard** works on every system after a press. *Measured.*
 - **Notifications** are refused on every system. *Measured.*
+
+### The tab's questions after step 1
+
+**How far an answer goes.** A tab asks for its committed HTTP or HTTPS origin. The tab's own UI takes the answer. A script, a page dialog and a tool cannot grant it. The choice lasts until quit. A certificate exception instead keeps the host and exact public leaf in the app's data directory. It covers HTTPS and WSS on all ports. The engine must identify an eligible error. A reported revocation always fails. This does not add a system trust anchor or perform independent online revocation checks.
+
+**Measured again on Linux.** WebKitGTK 2.54.6, an isolated Xvfb display, the loopback test site, mock capture devices and a synthetic clipboard. Before this change the probe refused the site's own certificate, camera, microphone, location, clipboard read and notifications. Writing the clipboard worked. The probe used the tab menu and, with no tabs open, the browser data row from settings. Pointer presses in the virtual display chose the actions and confirmed or cancelled the dialog.
+
+- The page waited for approval, then loaded again and after a restart, and opened a secure WebSocket. A replacement certificate prompted again. Cancelling the dialog and clearing only the HTTP cache both retained the exception, cookies and local storage. Clearing site data and waiting for the network process to exit blocked both the original page and its socket until another approval. This also worked with no tab open.
+- Camera, microphone and reading the clipboard followed both choices. Camera and clipboard read followed the same choice on a second request without a question. Reading used a pointer press in the virtual display. A scripted press could still be refused. Denying location gave a refusal. Allowing it reached the unavailable location service, so this run obtained no coordinates. Writing still worked. Notifications were denied.
+- [WebKitGTK's exception](https://webkitgtk.org/reference/webkitgtk/stable/method.NetworkSession.allow_tls_certificate_for_host.html) lives in a network session. A fresh session alone still resumed TLS in the same [network process](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/WebsiteData/WebsiteDataStore.cpp#L302-L316). A filter limited to one port let an isolated page connect through the second port. The tab now waits for filters on existing isolated pages, and new ones get them before loading. With the filter on the host, neither a new nor an existing isolated page reached its HTTPS resources or secure sockets on either port. Ordinary HTTP on the site continued to work.
+- After granting an exception, tern tracks its own network child by a Linux pidfd. On clearing site data, tabs release their views and popups before waiting for that handle to report exit. A missing handle or an isolated page keeping the process alive can require restarting tern. Saved exceptions are removed, the isolated pages keep their filters and browser tabs stay blocked. No process is signalled. With no used exception, clearing site data needs no such wait.
+- WebKitGTK does not identify a requesting frame, so the tab declines permissions once it has seen a subframe response. Clipboard requests first appeared in 2.42.
+
+**Other systems, from public APIs.** No new Windows or macOS runtime measurements were made here. On Windows, WebView2 supplies the requesting URI and a permission deferral. The tab disables saving the decision in the profile. [Certificate actions](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2_14) have their own asynchronous clear operation. On macOS, the [public WebKit delegate](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKUIDelegate.h) supports media and adds location in macOS 27. The bundle has a [location purpose string](https://developer.apple.com/documentation/bundleresources/information-property-list/nslocationusagedescription). Whether a hardened, unsandboxed bundle also needs the location entitlement still needs a Mac.
+
+WebKit checks [transient activation and clipboard changes](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/async-clipboard/Clipboard.cpp#L118-L159) and on macOS handles [paste access itself](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/mac/WebViewImpl.mm#L5191-L5238). There is no corresponding public permission delegate to override that decision. Which check refused the step 1 read remains unknown. The tab uses no private preference or injected clipboard bridge.
 
 ### Passkeys
 

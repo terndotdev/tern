@@ -12,6 +12,7 @@
 //! something is open over it ([`PreviewPanel::set_visibility`]). A picture
 //! stands in for the child under a menu. A script dialog clips it instead.
 
+mod access;
 mod automation;
 mod chrome;
 mod dialog;
@@ -281,13 +282,15 @@ impl PreviewPanel {
             cx.on_blur(&focus, window, |this, _, _| {
                 this.session.borrow_mut().blur()
             }),
-            cx.observe_global_in::<crate::data::SitesCleared>(window, |this, window, cx| {
-                // A discarded tab has no page left. Waking it will load anew.
-                if this.events.is_some() && !this.session.borrow().is_blank() {
-                    this.session.borrow_mut().answer_dialog(false, None);
-                    this.reload(window, cx);
-                }
-            }),
+            cx.observe_global_in::<crate::data::SitesCleared>(
+                window,
+                Self::reload_after_site_clear,
+            ),
+            #[cfg(target_os = "linux")]
+            cx.observe_global_in::<crate::host::linux::reset::ReleaseViews>(
+                window,
+                Self::release_for_reset,
+            ),
             cx.on_release(Self::close_popups),
         ];
         let mut session = Session::new(view);
@@ -560,6 +563,7 @@ impl PreviewPanel {
             }
         }
         match &event {
+            HostEvent::Question(question) => self.expire_question(question, cx),
             HostEvent::Files(request) => self.pick_files(request, cx),
             HostEvent::Opened(asked) => self.open_popup(asked, window, cx),
             HostEvent::NewTab { url, background } => {
@@ -745,6 +749,15 @@ impl PreviewPanel {
             cx.emit(PreviewPanelEvent::Closed);
             return;
         }
+        if !modifiers.modified()
+            && keystroke.key == "escape"
+            && let Some(question) = self.session.borrow().question().cloned()
+        {
+            question.cancel();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if !modifiers.modified() && keystroke.key == "escape" && self.session.borrow().find().open {
             cx.stop_propagation();
             self.close_find(window, cx);
@@ -846,6 +859,19 @@ impl PreviewPanel {
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
+        #[cfg(target_os = "linux")]
+        if crate::host::linux::reset::blocked() {
+            let message = if cx
+                .global::<crate::host::linux::reset::ReleaseViews>()
+                .restart
+            {
+                t.restart_after_clear
+            } else {
+                t.resetting_certificates
+            };
+            return look::empty_state(Lucide::Globe, t.browser, Some(message.into()), cx)
+                .into_any_element();
+        }
         if session.readiness() == Readiness::WebView2Missing {
             return look::empty_state(
                 Lucide::Globe,
@@ -941,6 +967,7 @@ impl Render for PreviewPanel {
             .on_action(cx.listener(|this, _: &PagePaste, _, _| this.edit(Edit::Paste)))
             .on_action(cx.listener(|this, _: &PageSelectAll, _, _| this.edit(Edit::SelectAll)))
             .child(chrome)
+            .children(self.render_permission(cx))
             .children(overrides)
             .children(find_bar)
             .child(
