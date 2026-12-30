@@ -1,7 +1,8 @@
 name: "CI: Benchmark tries"
 
 # Compares two builds of tern on one system for ci-benchmarks.yml, which calls it
-# once for the benchmarks of tern's parts and once for those of the desktop app.
+# for each system, once for the benchmarks of tern's parts and once for those of
+# the desktop app.
 # GitHub is at times short of runners, macOS's most of all, and cancels a job it
 # has had none for after about 15 minutes. That try says nothing about either
 # build, so it starts again in the same run, three tries in all (docs/ci.md, "CI:
@@ -40,7 +41,7 @@ jobs:
   try-1:
     # Plain text, since GitHub shows an expression as it is written in the name of
     # a job that is skipped, which most second and third tries are. The name of the
-    # call stands before it, and the run's name says the system.
+    # call, with the system, stands before it.
     name: try 1
     # Spelled out rather than -latest, so moving to a new image is a change here:
     # what ci.yml's macOS and Windows labels name today, and the Linux image
@@ -59,7 +60,8 @@ jobs:
       # benchmarks count the bytes of their fixtures.
       - run: git config --global core.autocrlf false
       # Both builds are measured by the scripts of the branch the run was started
-      # on, so the way of measuring never differs between them.
+      # on, or of the labeled pull request, so the way of measuring never differs
+      # between them.
       - uses: actions/checkout@v7
         with:
           path: tools
@@ -105,7 +107,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           ${{ inputs.system == 'Windows' && 'python' || 'python3' }} tools/scripts/benchmark_report.py \
-            --reference results/*-reference.json --candidate results/*-candidate.json |
+            --reference results/*-reference.json --candidate results/*-candidate.json \
+            --changes changes.json |
             tee results.md "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
@@ -115,12 +118,22 @@ jobs:
             results/
             results.md
           if-no-files-found: error
+      # The numbers alone, which are all repo-benchmark-comment.yml reads. There is
+      # no file when nothing could be compared, and the comment then says that this
+      # system has no result.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: benchmark-changes-${{ inputs.desktop && 'desktop-' || '' }}${{ inputs.system }}
+          path: changes.json
+          if-no-files-found: ignore
 
   # Whether GitHub had a runner for the try. `needs` has called a job that never
   # got one abandoned, which GitHub's documentation does not name. So the script
   # looks at every end but a plain one, and reads why from the run itself. The job
-  # may, since it takes nothing of the two revisions: the script is the one of the
-  # branch the run was started on.
+  # may, since that is all its token allows and it builds neither revision: the
+  # script is the one of the branch the run was started on, or of the labeled pull
+  # request.
   why-1:
     name: Why try 1 has no result
     needs: try-1
@@ -145,7 +158,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SYSTEM: ${{ inputs.system }}
           # The job of ci-benchmarks.yml that called this, whose name GitHub puts
-          # before a try's. Nothing in here knows it.
+          # before a try's, with the system. Nothing in here knows it.
           CALL: ${{ inputs.desktop && 'desktop' || 'compare' }}
         run: python3 -I scripts/ci-benchmarks-retry.py
 

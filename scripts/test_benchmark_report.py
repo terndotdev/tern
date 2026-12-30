@@ -98,9 +98,9 @@ class Report(unittest.TestCase):
         self.reference = [kept(STEADY), kept(STEADY)]
         self.candidate = [kept(STEADY, "b" * 40), kept(STEADY, "b" * 40)]
 
-    def report(self):
+    def report(self, *options):
         """The exit code and what the script printed about the two sides."""
-        arguments = ["benchmark_report.py"]
+        arguments = ["benchmark_report.py", *options]
         for side, runs in (("reference", self.reference), ("candidate", self.candidate)):
             arguments.append(f"--{side}")
             for number, run in enumerate(runs, 1):
@@ -120,7 +120,7 @@ class Assessments(Report):
         self.candidate = [kept(samples, "b" * 40) for samples in candidate]
         code, printed = self.report()
         self.assertEqual(code, 0)
-        [row] = [line for line in printed.splitlines() if WORKLOAD in line]
+        [row] = [line for line in printed.splitlines() if f"| {WORKLOAD} |" in line]
         return row.split(" | ")[-1].removesuffix(" |")
 
     def test_a_build_compared_with_itself_changed_nothing(self):
@@ -177,7 +177,7 @@ class Counts(Report):
             workload_of(run).update(kind)
         code, printed = self.report()
         self.assertEqual(code, 0)
-        [row] = [line for line in printed.splitlines() if WORKLOAD in line]
+        [row] = [line for line in printed.splitlines() if f"| {WORKLOAD} |" in line]
         return row.removesuffix(" |").split(" | ")[2:]
 
     def test_one_more_allocation_shows(self):
@@ -225,6 +225,81 @@ class Counts(Report):
         self.assertEqual((cells[4], cells[-1]), ("varies by 1.0%", "**more**"))
 
 
+class Warnings(Report):
+    """What stands above the tables, and what --changes keeps for the comment."""
+
+    def compared(self, count, time=1):
+        """What the script prints when the candidate allocates `count` times for the reference's
+        1,000 and takes `time` times as long."""
+        self.reference, self.candidate = ([kept(STEADY, letter * 40) for _ in "12"] for letter in "ab")
+        for runs, factor, allocated in ((self.reference, 1, 1_000), (self.candidate, time, count)):
+            for run in runs:
+                made = copy.deepcopy(workload_of(run))
+                made.update(id=f"{WORKLOAD}/allocations", unit="allocations", passes=1)
+                benchmark_of(run)["workloads"].append({**made, "samples": [allocated] * 3})
+                workload_of(run)["samples"] = times(factor)
+        return self.report()[1]
+
+    def test_one_more_allocation_is_a_warning_above_every_table(self):
+        printed = self.compared(1_001)
+        top = printed.split("\n### ")[0]
+        self.assertIn("\n**Warning: 1 of 1 counts rose.**\n", top)
+        self.assertIn(
+            f"\n- Allocations of {NAME} {WORKLOAD}/allocations: 1,000 to 1,001, +1 (+0.1%)\n", top
+        )
+
+    def test_a_slower_time_alone_is_none(self):
+        printed = self.compared(1_000, time=3)
+        self.assertNotIn("Warning", printed)
+        self.assertIn("\nNone of the 1 counts that were compared rose.\n", printed)
+        counts, rest = printed.split("\nThe rest is for reference.")
+        self.assertNotIn("**slower**", counts)
+        self.assertIn("| **slower** |", rest)
+
+    def test_a_count_that_fell_is_none(self):
+        self.assertNotIn("Warning", self.compared(999))
+
+    def test_a_count_that_was_not_settled_does_not_pass_for_one_that_did_not_rise(self):
+        self.compared(1_001)
+        del self.reference[1], self.candidate[1]
+        printed = self.report()[1]
+        self.assertNotIn("Warning", printed)
+        self.assertIn("compared rose. For 1 it cannot be told.\n", printed)
+
+    def test_times_alone_say_that_no_count_was_compared(self):
+        self.assertIn("\nNo count was compared, so all of this is", self.report()[1])
+
+    def test_the_numbers_are_kept_without_any_text_of_the_results(self):
+        self.compared(1_001)
+        for run in self.candidate:
+            reason = "it failed: @someone, read https://example.com"
+            run["invalid"] = [{"benchmark": NAME, "workload": "gone", "reason": reason}]
+        path = self.folder / "changes.json"
+        self.assertEqual(self.report("--changes", str(path))[0], 1)
+        count = {
+            "benchmark": NAME,
+            "workload": f"{WORKLOAD}/allocations",
+            "table": "Allocations",
+            "reference": 1_000,
+            "candidate": 1_001,
+            "noise": 0,
+            "assessment": "more",
+        }
+        text = path.read_text(encoding="utf-8")
+        found = json.loads(text)
+        self.assertEqual((found["format"], found["not_compared"]), (1, [f"{NAME} gone"]))
+        self.assertEqual(found["changes"][1], count)
+        self.assertEqual(found["changes"][0]["assessment"], "within noise")
+        self.assertNotIn("someone", text)
+
+    def test_nothing_is_kept_when_nothing_was_compared(self):
+        for run in self.candidate:
+            benchmark_of(run)["version"] = 2
+        path = self.folder / "changes.json"
+        self.assertEqual(self.report("--changes", str(path))[0], 1)
+        self.assertFalse(path.exists())
+
+
 class Tables(Report):
     def test_each_measure_has_a_table_of_its_own(self):
         for run in (*self.reference, *self.candidate):
@@ -233,7 +308,8 @@ class Tables(Report):
             benchmark_of(run)["workloads"].append({**made, "passes": 1})
         code, printed = self.report()
         self.assertEqual(code, 0)
-        _, time, allocations = printed.split("\n### ")
+        # The count first, and the time under it.
+        _, allocations, time = printed.split("\n### ")
         self.assertTrue(time.startswith("Time\n\n| Benchmark |"))
         self.assertIn(f"| {WORKLOAD} | 1.00 us |", time)
         self.assertTrue(allocations.startswith("Allocations\n\n| Benchmark |"))

@@ -8,7 +8,7 @@ cancelled and an answer of GitHub's that leaves a doubt start nothing.
 It asks for the next try with `again=true` in the step's output, and otherwise
 exits with 1. The run's summary says which, and why.
 
-CALL is the job of ci-benchmarks.yml the try belongs to.
+CALL is the job of ci-benchmarks.yml the try belongs to, which has one for each SYSTEM.
 
 usage: CALL=<compare|desktop> SYSTEM=<macOS|Linux|Windows> TRY=<1|2|3>
        scripts/ci-benchmarks-retry.py
@@ -31,9 +31,16 @@ TRIES = 3
 
 
 def had_no_runner(get, env, name):
-    """Whether GitHub had no runner for the try of this name, in this attempt of the run."""
+    """Whether GitHub had no runner for the try of this name, in this attempt of the run.
+
+    When another workflow called ci-benchmarks.yml, its job's name stands before this one.
+    """
     attempt = f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}"
-    jobs = [job for job in get(f"{attempt}/jobs?per_page=100")["jobs"] if job["name"] == name]
+    jobs = [
+        job
+        for job in get(f"{attempt}/jobs?per_page=100")["jobs"]
+        if f" / {job['name']}".endswith(f" / {name}")
+    ]
     if len(jobs) != 1:
         raise ValueError(f"the run has {len(jobs)} jobs named {name}")
     return missing_runner.gave_up(get, env["GITHUB_REPOSITORY"], jobs[0])
@@ -42,7 +49,7 @@ def had_no_runner(get, env, name):
 def main():
     env = os.environ
     system, number = env["SYSTEM"], int(env["TRY"])
-    name = f"{env['CALL']} / try {number}"
+    name = f"{env['CALL']} ({system}) / try {number}"
     try:
         get = missing_runner.reader(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"])
         missed = had_no_runner(get, env, name)
