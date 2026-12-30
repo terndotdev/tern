@@ -3,7 +3,9 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_preview::access::Wants;
 use tern_preview::failure::Failure;
 use tern_ui::look::Lucide;
 
@@ -32,6 +34,19 @@ impl PreviewPanel {
                 }),
             })
             .unwrap_or_else(|| url.to_owned());
+        let certificate =
+            self.session
+                .borrow()
+                .question()
+                .cloned()
+                .and_then(|asked| match asked.wants {
+                    Wants::Certificate(problem) => Some((asked, problem)),
+                    Wants::Permission(_) => None,
+                });
+        let reason = certificate.as_ref().map_or_else(
+            || t.failure(failure),
+            |(_, problem)| t.certificate_problem(*problem).to_string(),
+        );
         let details = self.details_open.then(|| {
             v_flex()
                 .mt_6()
@@ -89,17 +104,28 @@ impl PreviewPanel {
                             .line_height(relative(1.625))
                             .text_color(theme.muted_foreground)
                             .child(
-                                StyledText::new(format!("{host}: {}.", t.failure(failure)))
-                                    .with_highlights([(
-                                        0..host.len(),
-                                        HighlightStyle {
-                                            color: Some(theme.foreground),
-                                            font_weight: Some(FontWeight::SEMIBOLD),
-                                            ..HighlightStyle::default()
-                                        },
-                                    )]),
+                                StyledText::new(format!("{host}: {reason}.")).with_highlights([(
+                                    0..host.len(),
+                                    HighlightStyle {
+                                        color: Some(theme.foreground),
+                                        font_weight: Some(FontWeight::SEMIBOLD),
+                                        ..HighlightStyle::default()
+                                    },
+                                )]),
                             ),
                     )
+                    .when(certificate.is_some(), |page| {
+                        page.child(
+                            div()
+                                .mt_3()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(t.certificate_scope)
+                                .when(!t.isolated_pages.is_empty(), |note| {
+                                    note.child(format!(" {}", t.isolated_pages))
+                                }),
+                        )
+                    })
                     .children(details)
                     .child(
                         h_flex()
@@ -120,7 +146,19 @@ impl PreviewPanel {
                                         cx.notify();
                                     })),
                             )
+                            .flex_wrap()
                             .child(div().flex_1())
+                            .when_some(certificate, |row, (question, _)| {
+                                row.child(
+                                    Button::new("preview-trust")
+                                        .outline()
+                                        .small()
+                                        .label(t.open_anyway)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.decide(&question, true, cx)
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("preview-reload")
                                     .primary()

@@ -21,6 +21,7 @@ use super::*;
 
 const CLOSED: &str = "The tab was closed before this finished.";
 const STARTUP_TIMEOUT: &str = "The preview browser did not finish starting in time.";
+const PERSON: &str = "This tab is waiting for the person to answer a certificate or site permission question. Only they can answer in the browser tab.";
 const DIALOG: &str = "The page has a dialog open and does nothing until it is answered. Read it with preview_status and answer it with preview_dialog.";
 /// A page busy in a script of its own may not answer at all.
 const BUSY: &str = "The page did not answer in time.";
@@ -49,10 +50,17 @@ type Panel = WeakEntity<PreviewPanel>;
 impl PreviewPanel {
     pub fn state(&self) -> TabState {
         let session = self.session.borrow();
-        let load_error = session.failure().map(|(url, failure)| LoadError {
-            url: url.to_owned(),
-            description: said(failure),
-        });
+        let load_error = if session.question().is_some() {
+            Some(LoadError {
+                url: session.page_url().unwrap_or_default().to_owned(),
+                description: PERSON.into(),
+            })
+        } else {
+            session.failure().map(|(url, failure)| LoadError {
+                url: url.to_owned(),
+                description: said(failure),
+            })
+        };
         TabState {
             url: session.page_url().map(str::to_owned),
             title: session.title(),
@@ -263,6 +271,7 @@ impl PreviewPanel {
                         Acted::Done { selected } => {
                             // What it set off, such as a load, shows in the status.
                             cx.background_executor().timer(POLL).await;
+                            asks(&this, cx)?;
                             return Ok(selected);
                         }
                         Acted::Wait(why) => why,
@@ -413,6 +422,9 @@ impl PreviewPanel {
         let session = self.session.borrow();
         if let Some(why) = unavailable(session.readiness()) {
             return Err(why.to_owned());
+        }
+        if session.question().is_some() {
+            return Err(PERSON.into());
         }
         if let Some((url, failure)) = session.failure() {
             return Err(format!("{url} did not load: {}", said(failure)));
@@ -603,8 +615,15 @@ async fn run(
 
 /// Whether the page waits on a dialog.
 fn asks(this: &Panel, cx: &mut AsyncApp) -> Result<bool, String> {
-    this.update(cx, |this, _| this.session.borrow().dialog().is_some())
-        .map_err(|_| CLOSED.to_owned())
+    this.read_with(cx, |this, _| {
+        let session = this.session.borrow();
+        if session.question().is_some() {
+            Err(PERSON.to_owned())
+        } else {
+            Ok(session.dialog().is_some())
+        }
+    })
+    .map_err(|_| CLOSED.to_owned())?
 }
 
 /// What the web view answers by `deadline`. A page busy in a script of its own

@@ -149,6 +149,7 @@ impl PreviewPanel {
             && self.idle.users == 0
             && self.events.is_some()
             && session.dialog().is_none()
+            && session.question().is_none()
             && !session.asks_for_files()
             && session.readiness() == Readiness::Ready
     }

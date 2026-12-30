@@ -620,3 +620,69 @@ fn clearing_sites_reloads_all_live_tabs_but_clearing_cache_or_failing_does_not(
 }
 
 mod overlay;
+
+#[gpui_kit::test]
+fn only_a_person_can_answer_and_a_timeout_does_not_remember_a_refusal(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use tern_preview::access::{Access, Permission, TIMEOUT};
+
+    init(cx);
+    let (panel, _, cx) = fixture(cx, Some(HostEvent::Ready));
+    let access = Access::default();
+    let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let replies = Rc::new(Cell::new(0));
+    let ask = || {
+        let replies = replies.clone();
+        access.request(
+            &events,
+            &target().address(),
+            Permission::Location,
+            move |yes| {
+                assert!(!yes);
+                replies.set(replies.get() + 1);
+            },
+        );
+    };
+    panel.update_in(cx, |panel, window, cx| {
+        panel.open(target(), window, cx);
+        panel.receive(
+            HostEvent::Navigation(tern_preview::host::Navigation {
+                url: Some(target().address()),
+                ..Default::default()
+            }),
+            window,
+            cx,
+        );
+        panel.receive(HostEvent::Committed, window, cx);
+        access.commit(&target().address());
+        ask();
+        panel.receive(rx.try_recv().unwrap(), window, cx);
+        let state = panel.state();
+        assert!(
+            state
+                .load_error
+                .unwrap()
+                .description
+                .contains("waiting for the person")
+        );
+        assert_eq!(state.dialog, None);
+        assert!(!panel.answer_dialog(true, None, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(replies.get(), 0);
+    cx.executor().advance_clock(TIMEOUT);
+    cx.run_until_parked();
+    assert_eq!(replies.get(), 1);
+    panel.update_in(cx, |panel, window, cx| {
+        assert!(panel.state().load_error.is_none());
+        ask();
+        panel.receive(rx.try_recv().unwrap(), window, cx);
+        let question = panel.session.borrow().question().unwrap().clone();
+        panel.decide(&question, false, cx);
+        panel.decide(&question, true, cx);
+        ask();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(replies.get(), 3);
+    });
+}

@@ -12,6 +12,7 @@
 //! something is open over it ([`PreviewPanel::set_visibility`]). A picture
 //! stands in for the child under a menu. A script dialog clips it instead.
 
+mod access;
 mod automation;
 mod chrome;
 mod dialog;
@@ -560,6 +561,7 @@ impl PreviewPanel {
             }
         }
         match &event {
+            HostEvent::Question(question) => self.expire_question(question, cx),
             HostEvent::Files(request) => self.pick_files(request, cx),
             HostEvent::Opened(asked) => self.open_popup(asked, window, cx),
             HostEvent::NewTab { url, background } => {
@@ -743,6 +745,15 @@ impl PreviewPanel {
         if self.is_popup() && is_close_chord(keystroke) {
             cx.stop_propagation();
             cx.emit(PreviewPanelEvent::Closed);
+            return;
+        }
+        if !modifiers.modified()
+            && keystroke.key == "escape"
+            && let Some(question) = self.session.borrow().question().cloned()
+        {
+            question.cancel();
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if !modifiers.modified() && keystroke.key == "escape" && self.session.borrow().find().open {
@@ -941,6 +952,7 @@ impl Render for PreviewPanel {
             .on_action(cx.listener(|this, _: &PagePaste, _, _| this.edit(Edit::Paste)))
             .on_action(cx.listener(|this, _: &PageSelectAll, _, _| this.edit(Edit::SelectAll)))
             .child(chrome)
+            .children(self.render_permission(cx))
             .children(overrides)
             .children(find_bar)
             .child(
