@@ -367,6 +367,31 @@ class Selection(unittest.TestCase):
         self.assertEqual(selection["crates"], set(FAKE))
         self.assertTrue(selection["lint"] and selection["bridge"] and selection["node"])
 
+    def test_a_workflow_ci_does_not_use_runs_only_lint(self):
+        for name in (
+            "ci-benchmark-tries.yml",
+            "ci-benchmarks.yml",
+            "ci-windows-package.yml",
+            "release.yml",
+            "release-cut.yml",
+            "release-linux.yml",
+            "repo-codex-review.yml",
+            "repo-merge-queue-cleanup.yml",
+        ):
+            with self.subTest(name=name):
+                selection = ci_changes.select([f".github/workflows/{name}", "docs/ci.md"], fake_graph)
+                self.assertEqual(ci_changes.job_names(selection), ["common-lint"])
+
+    def test_a_workflow_ci_does_not_use_leaves_the_files_beside_it_what_they_need(self):
+        view = "crates/usage-view/src/lib.rs"
+        self.assertEqual(self.outputs(".github/workflows/release.yml", view), self.outputs(view))
+
+    def test_the_workflows_of_ci_and_unknown_ones_select_every_crate(self):
+        for name in ("ci.yml", "ci-macos.yml", "ci-new-role.yml", "deploy.yml"):
+            with self.subTest(name=name):
+                selection = ci_changes.select([f".github/workflows/{name}"], fake_graph)
+                self.assertEqual(selection, ci_changes.everything(fake_graph))
+
     def test_an_unknown_path_selects_everything(self):
         selection = ci_changes.select(["Makefile"], fake_graph)
         self.assertEqual(selection["crates"], set(FAKE))
@@ -418,7 +443,7 @@ class PullRequest(unittest.TestCase):
             "bridge/src/claude/main.ts",
             "rustfmt.toml",
             "scripts/ci-gpui-packages.sh",
-            ".github/workflows/release.yml",
+            ".github/workflows/ci-new-role.yml",
         ):
             self.assertFalse(self.macos(path, "a", "b"), path)
 
@@ -488,6 +513,18 @@ class Workflow(unittest.TestCase):
     def test_the_script_names_every_job(self):
         names = ci_changes.job_names(ci_changes.everything(fake_graph))
         self.assertEqual(sorted(names), sorted(set(self.jobs) - self.OTHERS))
+
+    def test_a_workflow_that_ci_calls_selects_every_crate(self):
+        # A workflow that selects only common-lint has to lose that rule once CI uses it.
+        found, unread = set(), ["ci.yml"]
+        while unread:
+            text = (self.WORKFLOW.parent / unread.pop()).read_text(encoding="utf-8")
+            called = set(re.findall(r"uses: \./\.github/workflows/([\w-]+\.yml)", text)) - found
+            found |= called
+            unread += called
+        self.assertIn("ci-macos.yml", found)
+        for name in found:
+            self.assertIn(ci_changes.EVERY, ci_changes.needs_of(f".github/workflows/{name}"), name)
 
     def test_the_required_status_needs_every_other_job(self):
         needs = re.search(r"^    needs: \[(.*)\]$", self.jobs["check"], flags=re.MULTILINE)
