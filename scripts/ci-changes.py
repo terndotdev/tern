@@ -200,6 +200,21 @@ RULES = [
         ),
         (LINT,),
     ),
+    # The workflows CI does not use: `ci.yml` and `ci-macos.yml` call none of them, and
+    # nothing but the scripts' own tests, which common-lint runs, reads any of them. One
+    # that stops being so has to leave this list. They come before
+    # `.github/workflows/*` below, so a workflow not named here selects every crate.
+    (
+        (
+            ".github/workflows/ci-benchmark-tries.yml",
+            ".github/workflows/ci-benchmarks.yml",
+            ".github/workflows/ci-windows-package.yml",
+            ".github/workflows/release.yml",
+            ".github/workflows/release-*.yml",
+            ".github/workflows/repo-*.yml",
+        ),
+        (LINT,),
+    ),
     # The toolchain, CI itself and how it selects: everything.
     (
         (
