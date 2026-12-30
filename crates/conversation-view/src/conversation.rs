@@ -448,6 +448,13 @@ impl Conversation {
     }
 }
 
+/// What gets long answers ready to be read, to go before [`body`], and while
+/// there is none, so the thread that opens next shows without a wait. It draws
+/// nothing.
+pub fn prepare_texts<V: Host + rows::Host>(view: &V, cx: &Context<V>) -> AnyElement {
+    view.conversation().texts.prepare(cx.weak_entity())
+}
+
 /// The conversation, in a list that scrolls, each row centered in a lane
 /// `width` wide, with `over` drawn over it, as is the status of older rows.
 /// The list alone reaches out `beside` further right, under what shows there,

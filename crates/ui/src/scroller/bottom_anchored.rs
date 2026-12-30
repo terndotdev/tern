@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use super::{Prepend, ScrollbarMoves, ScrollerState};
+use super::{ScrollbarMoves, ScrollerState, travel};
 
 /// Lays out a short list at the bottom of its slot before its first paint.
 /// The list stays top-aligned so its scroll anchors and row bounds agree.
@@ -12,6 +12,7 @@ pub(super) fn bottom_anchored_list(
     mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     let wheeled = state.clone();
+    let (pressed, typed) = (state.clone(), state.clone());
     canvas(
         move |mut bounds, window, cx| {
             // The rows' own room from here on. The list takes the rest of the
@@ -24,6 +25,7 @@ pub(super) fn bottom_anchored_list(
                 // The rows wrap anew. Keep the part of a long one that shows.
                 if std::mem::replace(&mut state.row_width, width) != width {
                     state.list_state.remeasure();
+                    state.release_end();
                 }
             });
             let scroller = state.read(cx);
@@ -65,75 +67,8 @@ pub(super) fn bottom_anchored_list(
                 }
             }
             let padding = window.rem_size() * 0.5;
-            // A wheel can cross rows the list never laid out, whose heights
-            // it only guessed. Go as far over their real ones.
-            if let Some(travel) = state.update(cx, |state, _| state.travel.take())
-                && travel.distance < px(0.)
-                && travel.to == list_state.logical_scroll_top()
-            {
-                let mut top = travel.from;
-                top.offset_in_item += travel.distance;
-                let lost_padding = state.update(cx, |state, _| {
-                    let prepended = &mut state.prepended;
-                    prepended
-                        .take_if(|it| it.visible.is_none() && it.top == travel.from)
-                        .is_some()
-                });
-                if lost_padding {
-                    top.offset_in_item -= padding;
-                }
-                let mut unseen = None;
-                while top.offset_in_item < px(0.) && top.item_ix > 0 {
-                    top.item_ix -= 1;
-                    let seen = list_state.bounds_for_item(top.item_ix);
-                    let height = seen.map_or_else(
-                        || {
-                            let mut row = render_row(top.item_ix, window, cx);
-                            let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
-                            row.layout_as_root(space, window, cx).height
-                        },
-                        |bounds| bounds.size.height,
-                    );
-                    unseen = seen.is_none().then_some(-top.offset_in_item);
-                    top.offset_in_item += height;
-                }
-                top.offset_in_item = top.offset_in_item.max(px(0.));
-                list_state.scroll_to(top);
-                // Its Markdown can still be parsing, as a new predecessor's.
-                if let Some(visible) = unseen {
-                    let visible = Some(visible);
-                    state.update(cx, |state, _| {
-                        state.prepended = Some(Prepend { top, visible })
-                    });
-                }
-            }
-            // The old first row lost its pt_2. If that padding was still
-            // visible, put the bottom of its new predecessor in its place.
-            // Only do this while the reader is still at that anchor.
-            let mut previous = None;
-            if let Some(mut anchor) = state.update(cx, |state, _| state.prepended.take())
-                && anchor.top == list_state.logical_scroll_top()
-                && !list_state.is_following_tail()
-            {
-                if anchor.visible.is_none() {
-                    anchor.top.offset_in_item -= padding;
-                    if anchor.top.offset_in_item < px(0.) {
-                        anchor.top.item_ix -= 1;
-                        anchor.visible = Some(-anchor.top.offset_in_item);
-                    }
-                }
-                if let Some(visible) = anchor.visible {
-                    let mut row = render_row(anchor.top.item_ix, window, cx);
-                    let space = size(bounds.size.width.into(), AvailableSpace::MinContent);
-                    anchor.top.offset_in_item =
-                        (row.layout_as_root(space, window, cx).height - visible).max(px(0.));
-                    previous = Some((anchor.top.item_ix, row));
-                }
-                list_state.scroll_to(anchor.top);
-                if anchor.visible.is_some() {
-                    state.update(cx, |state, _| state.prepended = Some(anchor));
-                }
-            }
+            let mut drawn =
+                travel::settle(&state, bounds.size, padding, &mut render_row, window, cx);
             let scrollbar = ScrollbarMoves::of(state.read(cx));
             let mut target = None;
             scrollbar.before_layout(bounds.size, padding, estimate.as_deref(), |index| {
@@ -148,7 +83,7 @@ pub(super) fn bottom_anchored_list(
                 if let Some((_, row)) = target.take_if(|(ix, _)| *ix == index) {
                     return row;
                 }
-                if let Some((_, row)) = previous.take_if(|(ix, _)| *ix == index) {
+                if let Some(row) = drawn.remove(&index) {
                     return row;
                 }
                 measured
@@ -178,6 +113,17 @@ pub(super) fn bottom_anchored_list(
                 } else {
                     let delta = event.delta.pixel_delta(px(20.)).y;
                     wheeled.update(cx, |state, cx| state.wheel(from, delta, cx));
+                }
+            });
+            window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    pressed.update(cx, |state, _| state.release_end());
+                }
+            });
+            // A click opens a step, and so does Enter on a focused one.
+            window.on_key_event(move |_: &KeyDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    typed.update(cx, |state, _| state.release_end());
                 }
             });
             list.paint(window, cx);

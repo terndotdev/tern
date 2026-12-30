@@ -308,6 +308,10 @@ fn turns(range: std::ops::Range<usize>) -> Vec<Value> {
             }
             text += "\n\n";
             text += &"- An item of a list\n".repeat(1 + n % 5);
+            // One long enough to be parsed beside the window.
+            if n % 9 == 4 {
+                text = [text.as_str(); 12].join("\n");
+            }
             let row = |position: usize, id: String, mut item: Value| {
                 item["id"] = json!(id);
                 item["messageId"] = json!(id);
@@ -387,6 +391,7 @@ fn marks(cx: &mut VisualTestContext) -> Vec<(Bounds<Pixels>, bool)> {
 }
 
 // Eighty questions from the newest to the first, in a flick and with a wheel.
+// The frame that reached a long answer once went a few pixels less (#1736).
 // Events that come once a page landed and before the list is laid out with it
 // are where the reader once jumped several questions. The rail stays as it was
 // when the thread opened, and its lit marks only go up.
@@ -395,7 +400,13 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
     let trackpad = ScrollDelta::Pixels(point(px(0.), px(90.)));
     let wheel = ScrollDelta::Lines(point(0., 4.5));
     let position = point(px(400.), px(300.));
-    for (name, delta) in [("a trackpad", trackpad), ("a wheel", wheel)] {
+    // The answers that are parsed beside the window are done after each frame,
+    // or only some frames later.
+    for (name, delta, parsed_every) in [
+        ("a trackpad", trackpad, 1),
+        ("a wheel", wheel, 1),
+        ("a slow computer", trackpad, 4),
+    ] {
         let (view, asked, _subscription, cx) =
             listed_thread(cx, turns(71..81), Some(listed_questions()), Some("c1"));
         let rail = |cx: &mut VisualTestContext| {
@@ -435,7 +446,9 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
                     window.dispatch_event(event.clone(), cx);
                 }
             });
-            cx.run_until_parked();
+            if frame % parsed_every == 0 {
+                cx.run_until_parked();
+            }
             let (_, after) = place(&view, Some(&row), cx);
             let moved = after - before - px(90.) * events as f32;
             let (bounds, first_lit, last) = rail(cx);

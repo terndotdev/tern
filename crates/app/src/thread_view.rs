@@ -824,6 +824,7 @@ impl Render for ThreadView {
             }
         };
 
+        let texts = conversation::prepare_texts(self, cx);
         self.tick_while_working(cx);
         v_flex()
             .id("thread-view")
@@ -850,6 +851,7 @@ impl Render for ThreadView {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    .child(texts)
                     .child(body)
                     .children(self.render_find_bar(window, cx)),
             )

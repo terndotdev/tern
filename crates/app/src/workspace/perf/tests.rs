@@ -30,7 +30,7 @@ fn a_request_that_is_not_whole_asks_for_nothing() {
 fn a_scroll_is_read_off_a_row_both_frames_show() {
     let rows = |shown: &[(&'static str, f32)]| -> Vec<_> {
         (shown.iter())
-            .map(|(id, top)| ((*id).into(), px(*top)))
+            .map(|(id, end)| ((*id).into(), px(*end)))
             .collect()
     };
     let before = rows(&[("a", -80.), ("b", 40.), ("c", 300.)]);
@@ -99,7 +99,7 @@ fn scrolled_in_scratch(cx: &mut TestAppContext) {
     let at = |workspace: &Entity<Workspace>, cx: &VisualTestContext| -> Vec<Pixels> {
         workspace.read_with(cx, |this, cx| {
             let rows = this.thread_view.read(cx).rows_in_view(cx);
-            rows.into_iter().map(|(_, top)| top).collect()
+            rows.into_iter().map(|(_, end)| end).collect()
         })
     };
     let bottom = at(&workspace, cx);

@@ -520,6 +520,7 @@ impl answers::Host for Example {
 
 impl Render for Example {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let texts = conversation::prepare_texts(self, cx);
         let body = conversation::body(self, Some(px(680.)), px(0.), None, cx);
         let rail = conversation::message_rail(Some(px(680.)), px(0.), cx);
         let bar = self.conversation.find_bar(Empty, cx);
@@ -541,6 +542,7 @@ impl Render for Example {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    .child(texts)
                     .child(body)
                     .children(bar),
             )

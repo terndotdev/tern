@@ -46,6 +46,9 @@ FILLED = re.compile(MARK + "conversation filled$")
 SCROLLED = re.compile(MARK + "scrolled$")
 # The end of a scroll to the first message, or why there is none.
 READ = re.compile(MARK + "(?:scrolled|could not read the older messages: (.+))$")
+# After a frame on the way there that ended at the first row loaded so far. What a build from
+# before #1736 does not say, and every other one does at the first message at the latest.
+AT_FIRST_ROW = re.compile(MARK + "at the first loaded row$")
 OLDER_ASKED = re.compile(MARK + "older page asked for$")
 OLDER_CAME = re.compile(MARK + r"older page, \d+ rows$")
 STEP = re.compile(r"tern-step ([\d.]+) ([\d.]+) (-?[\d.]+) (\d+)$")
@@ -238,15 +241,13 @@ class App:
         and gives what tern says of each."""
         after = self.ask(f"scroll {pixels} {frames}")
         end = self.wait("the end of the scroll", SCROLLED, after, LAUNCH_SECONDS)[0]
-        found = filter(None, (STEP.match(text) for _, text in self.lines[after:end]))
-        return [
-            Step(*(float(part) for part in step.groups()[:3]), int(step.group(4)))
-            for step in found
-        ]
+        return [step for _, text in self.lines[after:end] if (step := read_step(text))]
 
     def scroll_to_top(self, pixels):
         """Scrolls up to the first message of the thread, and gives how long each page of
-        older ones took: from tern asking for it to the first frame with it."""
+        older ones took, from tern asking for it to the first frame with it, and each frame
+        with whether it ended at the first row loaded by then, or None if tern does not say
+        which did."""
         after = self.ask(f"scroll {pixels} top")
         end, _, read = self.wait("the first message", READ, after, LAUNCH_SECONDS)
         if read.group(2):
@@ -254,8 +255,14 @@ class App:
         # When tern asked for the page on its way, and for the one no frame shows yet. The frame
         # that shows a page may ask for the next one before it is done.
         took, asked, landed = [], None, None
+        steps, says = [], False
         for _, text in self.lines[after:end]:
-            if found := OLDER_ASKED.match(text):
+            if step := read_step(text):
+                steps.append((step, False))
+            elif AT_FIRST_ROW.match(text):
+                steps[-1] = (steps[-1][0], True)
+                says = True
+            elif found := OLDER_ASKED.match(text):
                 asked = float(found.group(1))
             elif OLDER_CAME.match(text):
                 asked, landed = None, asked
@@ -264,7 +271,7 @@ class App:
                 landed = None
         if not took:
             raise benchmark.Invalid("tern read no older messages on the way to the first")
-        return took
+        return took, steps if says else None
 
     def shown(self):
         """What the conversation shows now (`shown` in crates/app/src/thread_view/perf.rs)."""
@@ -362,6 +369,14 @@ class App:
         """Whether the process it started still runs. The system may have given its id to
         another program since."""
         return [reading[pid][1] for reading in self.processes.read(pid)] == [name]
+
+
+def read_step(text):
+    """The frame of a scroll a line of the log tells of, or None for another line."""
+    if found := STEP.match(text):
+        at, work, moved, missing = found.groups()
+        return Step(float(at), float(work), float(moved), int(missing))
+    return None
 
 
 def lacking(row):

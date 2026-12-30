@@ -42,7 +42,13 @@ class Pass:
             self.check(app, conversation, "unfolded")
         self.older_pages = []
         if conversation.reads:
-            self.older_pages = app.scroll_to_top(READING)
+            self.older_pages, steps = app.scroll_to_top(READING)
+            # A long answer can still be on its way to being parsed there, so not every row
+            # has to be whole.
+            for number, (step, at_first_row) in enumerate(steps or [], 1):
+                # There it goes only as far as there are rows.
+                if not (at_first_row and READING < step.moved <= 0):
+                    check_distance(step, READING, f"{number} on the way to the first message")
             self.check(app, conversation, "read to its first message")
         # How long each frame took, and how long after the one before it was done.
         self.frames, self.gaps = [], []
@@ -196,11 +202,14 @@ def check_steps(steps, pixels, frames):
                 f"tern drew frame {number} of {frames} with {step.missing} rows that did not show "
                 "all they hold"
             )
-        if abs(step.moved - pixels) > NEAR:
-            raise Invalid(
-                f"tern moved the conversation {step.moved:.0f} pixels in frame {number} of "
-                f"{frames}, not {pixels}"
-            )
+        check_distance(step, pixels, f"{number} of {frames}")
+
+
+def check_distance(step, pixels, which):
+    if abs(step.moved - pixels) > NEAR:
+        raise Invalid(
+            f"tern moved the conversation {step.moved:.0f} pixels in frame {which}, not {pixels}"
+        )
 
 
 def check_back(before, after):

@@ -71,7 +71,7 @@ struct Scroll {
     left: Option<usize>,
     /// When the wheel turned for the frame that is drawn next.
     turned: Option<Instant>,
-    /// The rows in view at the last frame and where each started.
+    /// The rows in view at the last frame and where each ended.
     rows: Vec<(SharedString, Pixels)>,
 }
 
@@ -250,6 +250,10 @@ pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
             };
             let rows = view.rows_in_view(cx);
             crate::perf::step(turned, at, moved(&scroll.rows, &rows), view.missing(cx));
+            if scroll.left.is_none() && view.is_at_top(cx) {
+                // It went as far as there were rows, not as the wheel turned.
+                crate::perf::mark_at(at, "at the first loaded row");
+            }
             scroll.rows = rows;
             if let Some(left) = &mut scroll.left {
                 *left -= 1;
@@ -268,9 +272,9 @@ pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
 /// that is in view in both. A step shows none twice only when it is longer than
 /// the view, which reads as no movement.
 fn moved(before: &[(SharedString, Pixels)], now: &[(SharedString, Pixels)]) -> Pixels {
-    let both = before.iter().find_map(|(id, top)| {
+    let both = before.iter().find_map(|(id, end)| {
         let (_, later) = now.iter().find(|(known, _)| known == id)?;
-        Some(*top - *later)
+        Some(*end - *later)
     });
     both.unwrap_or_default()
 }

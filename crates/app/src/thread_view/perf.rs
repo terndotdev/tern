@@ -97,11 +97,12 @@ impl ThreadView {
             .collect()
     }
 
-    /// The rows in view, and where each starts.
+    /// The rows in view, and where each ends. The first loaded row loses the
+    /// room above it as a page lands, so its top moves and its text does not.
     pub(crate) fn rows_in_view(&self, cx: &App) -> Vec<(SharedString, Pixels)> {
         let rows = self.conversation.rows();
         (self.in_view(cx).into_iter())
-            .map(|(at, bounds)| (rows[at].id().clone(), bounds.top()))
+            .map(|(at, bounds)| (rows[at].id().clone(), bounds.bottom()))
             .collect()
     }
 

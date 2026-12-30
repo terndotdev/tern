@@ -315,14 +315,27 @@ class Scrolling(StandIns):
             self.assertEqual(steps[1], app.Step(36.7, 3.5, -120.0, 0))
             self.assertEqual(len(steps), 2)
             # From the request to the frame after the page landed.
-            self.assertEqual(tern.scroll_to_top(-120), [25.5])
+            took, steps = tern.scroll_to_top(-120)
+            self.assertEqual(took, [25.5])
+            # A build from before #1736.
+            self.assertIsNone(steps)
             tern.stop()
+
+    def test_a_frame_that_ended_at_the_first_row_is_told_apart(self):
+        end = "tern-mark 70.0 scrolled"
+        last = f"tern-step 69.0 3.500 -7.00 0\ntern-mark 69.0 at the first loaded row\n{end}"
+        with self.made({end: last}).start() as tern:
+            tern.thread_list(THREADS)
+            took, steps = tern.scroll_to_top(-120)
+            self.assertEqual(took, [25.5])
+            moved = [(step.moved, at_first_row) for step, at_first_row in steps]
+            self.assertEqual(moved, [(-120.0, False), (-120.0, False), (-7.0, True)])
 
     def test_a_page_asked_for_in_the_frame_of_the_last_one_does_not_shorten_it(self):
         frame = "tern-frame 65.5 3.0"
         with self.made({frame: f"tern-mark 65.0 older page asked for\n{frame}"}).start() as tern:
             tern.thread_list(THREADS)
-            self.assertEqual(tern.scroll_to_top(-120), [25.5])
+            self.assertEqual(tern.scroll_to_top(-120)[0], [25.5])
 
     def test_older_messages_that_do_not_load_end_the_wait_at_once(self):
         failed = "tern-mark 70.0 could not read the older messages: the server is gone"
@@ -432,6 +445,7 @@ class Drawn:
     changes what it says it shows."""
 
     TOP, HEIGHT = 50, 600
+    at_first_row = False
 
     def __init__(
         self,
@@ -456,7 +470,8 @@ class Drawn:
 
     def scroll_to_top(self, pixels):
         self.at = 0
-        return [20.0]
+        steps = [self.step(app.Step(16.7 * at, 5.0, pixels, 1)) for at in range(4)]
+        return [20.0], [(step, self.at_first_row) for step in steps]
 
     def scroll(self, pixels, frames):
         self.at += pixels * frames
@@ -635,6 +650,20 @@ class WhatTernShows(unittest.TestCase):
         slower = "moved the conversation -60 pixels in frame 3 of 500, not -120"
         self.refused(self.work, slower, step=third(moved=-60.0))
 
+    def test_a_frame_on_the_way_to_the_first_message_goes_as_far_as_the_wheel(self):
+        def third(moved):
+            # Only the frames on the way there may lack a row's text.
+            on_the_way = lambda step: step.missing and step.at > 33
+            return lambda step: step._replace(moved=moved) if on_the_way(step) else step
+
+        # Where a long answer came into view, #1736.
+        shorter = "moved the conversation -356 pixels in frame 3 on the way to the first message"
+        self.refused(self.messages, shorter, step=third(-356.0))
+        # No rows are left above the first, but it is no further away than the wheel turned.
+        with mock.patch.object(Drawn, "at_first_row", True):
+            scroll.Pass(Drawn(self.messages, step=third(-356.0)), self.messages)
+            self.refused(self.messages, "conversation -500 pixels", step=third(-500.0))
+
     def test_a_scroll_that_ends_elsewhere_is_refused(self):
         class Drifts(Drawn):
             def scroll(self, pixels, frames):
@@ -782,6 +811,16 @@ class Profiles(StandIns):
         [left] = Path(self.side.profile.home).rglob("window.json")
         window = json.loads(left.read_text())
         self.assertEqual((window["display"], window["x"], window["y"]), ("a-display", 1960, 60))
+
+    def test_the_window_opens_the_same_whatever_the_last_start_made_of_it(self):
+        self.side.profile.empty()
+        [left] = Path(self.side.profile.home).rglob("window.json")
+        window = left.read_text()
+        self.assertIsNone(json.loads(window)["display"])
+        left.write_text(window.replace("1200", "1024"))
+        self.side.profile.keep("moved")
+        self.side.profile.restore("moved")
+        self.assertEqual(left.read_text(), window)
 
     def database(self):
         folder = Path(self.side.profile.home, "data", "server", "userdata")

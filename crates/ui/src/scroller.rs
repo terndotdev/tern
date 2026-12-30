@@ -16,6 +16,7 @@ mod bottom_anchored;
 mod drag;
 mod paging;
 mod scrollbar;
+mod travel;
 mod whole;
 
 use std::cell::{Cell, RefCell};
@@ -31,6 +32,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use scrollbar::ScrollbarMoves;
+use travel::{Anchor, Travel};
 
 /// How far past the viewport rows are laid out, as `MessageScroller`'s.
 const LIST_OVERDRAW: Pixels = px(400.);
@@ -57,27 +59,12 @@ pub struct ScrollerState {
     scrolls: Rc<Cell<usize>>,
     scrollbar: Rc<RefCell<scrollbar::Position>>,
     row_width: Pixels,
-    /// The former first row whose top padding went away on prepend.
-    prepended: Option<Prepend>,
     /// How far a wheel or a trackpad scrolled since the last layout.
     travel: Option<Travel>,
+    /// What stays in place at the top though its row changes.
+    anchor: Option<Anchor>,
     /// Set when the list took a wheel event.
     wheeled: Rc<Cell<bool>>,
-}
-
-struct Prepend {
-    top: ListOffset,
-    // How much of the new predecessor is in view. Its height can change
-    // again when its Markdown finishes parsing.
-    visible: Option<Pixels>,
-}
-
-/// A scroll from `from` that the list, which guesses the height of a row it
-/// has not laid out, put at `to`. The next layout measures the rows it crossed.
-struct Travel {
-    from: ListOffset,
-    distance: Pixels,
-    to: ListOffset,
 }
 
 impl ScrollerState {
@@ -114,8 +101,8 @@ impl ScrollerState {
             scrolls: Rc::default(),
             scrollbar: Rc::default(),
             row_width: px(0.),
-            prepended: None,
             travel: None,
+            anchor: None,
             wheeled,
         }
     }
@@ -224,7 +211,7 @@ impl ScrollerState {
             }
         }
         self.rows_changed();
-        self.travel = None;
+        self.splice_travel(&old_range, count);
         let prepend = old_range == (0..0) && count > 0 && self.item_count() > 0;
         let new_page = touches_start && count > 0;
         self.list_state.splice(old_range.clone(), count);
@@ -232,9 +219,6 @@ impl ScrollerState {
         scrollbar.rows_changed(new_page, if prepend { count } else { 0 });
         scrollbar.splice(old_range, count, self.list_state.item_count());
         drop(scrollbar);
-        let top = self.list_state.logical_scroll_top();
-        self.prepended = (prepend && top.item_ix == count && !self.is_following_tail())
-            .then_some(Prepend { top, visible: None });
         // Every row but the last keeps room below it, and the first room
         // above it, so the rows next to the change measure again.
         if let Some(last) = self.list_state.item_count().checked_sub(1) {
@@ -257,6 +241,7 @@ impl ScrollerState {
     /// Measures every row again.
     pub fn remeasure(&mut self, cx: &mut Context<Self>) {
         self.rows_changed();
+        self.release_end();
         self.list_state.remeasure();
         self.scrollbar.borrow_mut().forget(0..self.item_count());
         cx.notify();
@@ -269,6 +254,7 @@ impl ScrollerState {
             return false;
         }
         self.rows_changed();
+        self.release_end_in(&range);
         self.list_state.remeasure_items(range.clone());
         self.scrollbar.borrow_mut().forget(range);
         cx.notify();

@@ -13,6 +13,7 @@ use tern_protocol::ids::{RunId, ThreadId};
 use super::{Host, markdown};
 use crate::find_marks::{Marks, RowMarks, marked_state};
 use crate::images::{ImageHost, Items, SentImages, ViewerItem, preload};
+use crate::rows::{Row, Texts};
 
 /// What an answer's text is drawn from.
 #[derive(Clone, Copy, Debug)]
@@ -177,4 +178,78 @@ fn an_image_right_under_its_label_starts_at_the_left_edge(cx: &mut TestAppContex
     let cx = window("Before ![](shot.png) after", folder.path(), From::Own, cx);
     let (answer, image) = places(cx);
     assert!(image.left() > answer.left() + px(1.));
+}
+
+/// A window that keeps the texts of rows, and draws one of them once asked.
+struct Reader {
+    thread: Entity<Thread>,
+    texts: Texts,
+    drawn: Option<SharedString>,
+}
+
+impl Render for Reader {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let thread = self.thread.downgrade();
+        let color = cx.theme().foreground;
+        div()
+            .child(self.texts.prepare(thread.clone()))
+            .children(self.drawn.clone().map(|id| {
+                let kept = self.texts.get(&id);
+                self.thread.update(cx, |thread, _| thread.kept = kept);
+                markdown(id, "".into(), color, false, &thread, None, cx)
+            }))
+    }
+}
+
+// A long answer was parsed as plain Markdown as it arrived, and again with the
+// code as tern draws it once its row came near the view. It got a few pixels
+// lower then, under the eyes of who scrolled into it (#1736).
+#[gpui_kit::test]
+fn a_long_text_is_parsed_once_and_without_a_wait(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::component::init);
+    let (reader, cx) = cx.add_window_view(|_, cx| Reader {
+        thread: cx.new(|_| Thread {
+            folder: "/".into(),
+            kept: None,
+            images: SentImages::default(),
+        }),
+        texts: Texts::default(),
+        drawn: None,
+    });
+    cx.run_until_parked();
+    let long = "Some text.\n\n```rust\nlet a = 1;\n```\n\n".repeat(150);
+    let rows: Vec<Row> = (0..6)
+        .map(|n| Row::Plan {
+            id: format!("{n}").into(),
+            markdown: long.clone().into(),
+        })
+        .collect();
+    let read = |id: &str, cx: &VisualTestContext| {
+        reader.read_with(cx, |reader, cx| {
+            let state = reader.texts.get(&id.to_owned().into()).unwrap();
+            state.read(cx).rendered_text()
+        })
+    };
+
+    // The newest, which show first, need no frame before they are parsed.
+    let waiting = reader.update(cx, |reader, cx| {
+        reader.texts.keep(&rows, cx);
+        reader.texts.waiting()
+    });
+    assert_eq!(waiting, ["0", "1"]);
+    cx.run_until_parked();
+    for id in 0..6 {
+        assert!(!read(&id.to_string(), cx).is_empty(), "{id}");
+    }
+
+    // Drawing one does not have it parsed again.
+    for id in ["0", "5"] {
+        let before = read(id, cx);
+        reader.update(cx, |reader, cx| {
+            reader.drawn = Some(id.to_owned().into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(before == read(id, cx), "{id}");
+    }
 }
