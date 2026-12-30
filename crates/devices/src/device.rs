@@ -623,7 +623,7 @@ pub enum TouchPhase {
     End,
 }
 
-fn tagged(tag: u8, payload: serde_json::Value) -> Vec<u8> {
+pub(crate) fn tagged(tag: u8, payload: serde_json::Value) -> Vec<u8> {
     let mut message = vec![tag];
     message.extend(payload.to_string().into_bytes());
     message

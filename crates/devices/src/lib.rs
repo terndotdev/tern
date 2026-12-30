@@ -25,6 +25,7 @@ pub mod mac_app;
 pub mod mini_player;
 pub mod seat;
 pub mod server;
+pub mod simulator_keys;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tools;
