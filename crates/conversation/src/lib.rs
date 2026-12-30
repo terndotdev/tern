@@ -2,7 +2,7 @@
 //! timeline and work log, messages, tool output, MCP notices, the MCP
 //! servers settings' form as a draft, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, the context meter, the image
-//! viewer, links to files and where they open, links to threads, which files show as a picture, the HTML images of a Markdown file, its Mermaid diagrams, when the agent may
+//! viewer, links to files and where they open, links to threads, which files show as a picture, the minimap beside a file's code, the HTML images of a Markdown file, its Mermaid diagrams, when the agent may
 //! have changed the thread's files, side chats, how wide it grows, the commands
 //! the conversation sends, and made-up MCP rows for a debug build.
 //!
@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod mcp_servers;
 pub mod mermaid;
 pub mod message_context;
+pub mod minimap;
 pub mod open_in;
 pub mod outbox;
 pub mod own_tools;
