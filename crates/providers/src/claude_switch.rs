@@ -498,7 +498,6 @@ mod tests {
                         label: "Session".to_owned(),
                         used_percent: *used,
                         resets_at: resets.map(str::to_owned),
-                        burn: None,
                         checked_at: None,
                     })
                     .collect(),

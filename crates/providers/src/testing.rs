@@ -441,7 +441,6 @@ pub fn claude_accounts(now: Timestamp) -> Vec<Account> {
         label: label.into(),
         used_percent,
         resets_at: Some((now + hours.hours()).to_string()),
-        burn: None,
         checked_at: None,
     };
     let session = |used, hours| window("five_hour", "session", "Session", used, hours);

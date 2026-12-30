@@ -174,7 +174,7 @@ fn account(
         .plan
         .as_deref()
         .and_then(|plan| match source.service {
-            Service::Claude => Some(plan_size(Some(plan))),
+            Service::Claude => Some(plan_size(plan)),
             Service::Codex => codex_capacity(plan),
             Service::Google => None,
         });
