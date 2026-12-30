@@ -1,0 +1,46 @@
+name: "Repo: Benchmark comment"
+
+# Comments on a pull request with the `benchmark` label what its benchmarks
+# showed, or that they have no result (docs/ci.md, "The benchmark label").
+#
+# The benchmarks run the pull request's code, so they cannot write. This runs
+# `main`'s code once they have ended, with a token that can. It never checks out
+# or runs anything of the pull request: scripts/ci-benchmarks-comment.py reads the
+# numbers the run handed over, up to a size, and refuses any that are not what it
+# expects.
+on:
+  workflow_run:
+    workflows: ["CI: Benchmark label"]
+    types: [completed]
+
+permissions: {}
+
+# One at a time for each pull request, whose number a fork's run does not say. None
+# is dropped, since each may have something to say.
+concurrency:
+  group: repo-benchmark-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  queue: max
+
+jobs:
+  comment:
+    name: Comment on the pull request
+    # Without the label the run is skipped, and so is this, which takes no runner.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('["success", "failure", "cancelled", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: write
+    steps:
+      # The head of `main`, which is this event's own commit.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Write or update the comment
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci-benchmarks-comment.py
