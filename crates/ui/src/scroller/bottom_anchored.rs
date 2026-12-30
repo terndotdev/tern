@@ -1,5 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui_kit::*;
 
+use super::ahead::{self, Laid, Lasts};
 use super::{ScrollbarMoves, ScrollerState, travel};
 
 /// Lays out a short list at the bottom of its slot before its first paint.
@@ -7,12 +11,17 @@ use super::{ScrollbarMoves, ScrollerState, travel};
 pub(super) fn bottom_anchored_list(
     state: Entity<ScrollerState>,
     estimate: Option<Box<super::RowEstimate>>,
+    lasts: Box<Lasts>,
     gutter: Rems,
     beside: Pixels,
-    mut render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+    render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement {
     let wheeled = state.clone();
     let (pressed, typed) = (state.clone(), state.clone());
+    // The list holds on to one, and rows are drawn after it is laid out too.
+    let render_row = Rc::new(RefCell::new(render_row));
+    let mut render_row =
+        move |index, window: &mut Window, cx: &mut App| render_row.borrow_mut()(index, window, cx);
     canvas(
         move |mut bounds, window, cx| {
             // The rows' own room from here on. The list takes the rest of the
@@ -79,7 +88,10 @@ pub(super) fn bottom_anchored_list(
                 target = Some((index, row));
                 height
             });
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let (list_asked, list_row) = (asked.clone(), render_row.clone());
             let mut list = list(list_state, move |index, window, cx| {
+                list_asked.borrow_mut().push(index);
                 if let Some((_, row)) = target.take_if(|(ix, _)| *ix == index) {
                     return row;
                 }
@@ -89,7 +101,7 @@ pub(super) fn bottom_anchored_list(
                 measured
                     .get_mut(count - 1 - index)
                     .and_then(Option::take)
-                    .unwrap_or_else(|| render_row(index, window, cx))
+                    .unwrap_or_else(|| list_row(index, window, cx))
             })
             .size_full()
             .min_h_0()
@@ -101,6 +113,12 @@ pub(super) fn bottom_anchored_list(
             if scrollbar.after_layout(bounds.size.width, window, cx) {
                 tell_observers(&state, cx);
             }
+            let laid = Laid {
+                bounds: Bounds::new(origin, size),
+                row_width: bounds.size.width,
+                asked: asked.take(),
+            };
+            ahead::place(&state, laid, &*lasts, &mut render_row, window, cx);
             list
         },
         move |_, mut list, window, cx| {
