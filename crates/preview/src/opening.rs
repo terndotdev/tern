@@ -226,17 +226,52 @@ pub fn site_and_rest(address: &str) -> (String, String) {
     (site, rest.to_owned())
 }
 
-/// The most of a site that a window's title has room for.
-const TITLE: usize = 36;
+/// The most letters of a site's end that count as short.
+const SHORT: usize = 32;
 
-/// What a window at `address` is called: its site. The system cuts the end of a
-/// long title, which says whose site it is, so it loses its start here instead.
-pub fn window_title(address: &str) -> String {
+/// Splits `site` where its middle is cut when it is too long to show whole. The
+/// second part always shows: the port and the name somebody registered, which
+/// say whose site it is however much comes before them, and about `least`
+/// letters when there are more.
+///
+/// tern has no list of the endings many sites share. It takes a second label as
+/// short as in `co.uk` for part of one, and keeps the third in any case when that
+/// is short, as in `name.github.io`.
+pub fn split_site(site: &str, least: usize) -> (&str, &str) {
+    let host = site.rsplit_once(':').map_or(site, |(host, _)| host);
+    // A name may end in a dot, which names the same site.
+    let host = host.trim_end_matches('.');
+    let mut dots = host.rmatch_indices('.').map(|(at, _)| at);
+    let (last, second) = (dots.next(), dots.next());
+    let third = dots.next().map_or(0, |dot| dot + 1);
+    let shared = last.zip(second).is_some_and(|(last, at)| last - at <= 4);
+    let registered = match second {
+        Some(second) if !shared && site.len() - third > SHORT => second + 1,
+        _ => third,
+    };
+    let least = site.char_indices().nth_back(least).map_or(0, |(at, _)| at);
+    let at = registered.min(least);
+    // No dot beside the "…".
+    site.split_at(at + usize::from(site[at..].starts_with('.')))
+}
+
+/// What a window at `address` is called: its site, in `room` letters. The system
+/// cuts the end of a longer title, which says whose site it is, so the middle is
+/// cut here instead.
+pub fn window_title(address: &str, room: usize) -> String {
     let (site, _) = site_and_rest(address);
-    match site.char_indices().rev().nth(TITLE - 1) {
-        Some((start, _)) if start > 0 => format!("…{}", &site[start..]),
-        _ => site,
+    if site.chars().count() <= room {
+        return site;
     }
+    let (start, end) = split_site(&site, room * 3 / 5);
+    // One "…", with no dot beside it. A registered name that has no room itself
+    // loses its start.
+    let room = room.saturating_sub(1);
+    let over = end.chars().count().saturating_sub(room);
+    let end: String = end.chars().skip(over).collect();
+    let start: String = start.chars().take(room - end.chars().count()).collect();
+    let (start, end) = (start.trim_end_matches('.'), end.trim_start_matches('.'));
+    format!("{start}…{end}")
 }
 
 /// Whether both addresses are of one site a script may move between without a
@@ -387,7 +422,7 @@ mod tests {
             let address = format!("{address}{fake}");
             assert_eq!(site_and_rest(&address).0, site);
             assert!(site_and_rest(&address).1.ends_with(&fake));
-            assert_eq!(window_title(&address), site);
+            assert_eq!(window_title(&address, 36), site);
         }
     }
 
@@ -414,12 +449,41 @@ mod tests {
     }
 
     #[test]
-    fn a_long_title_keeps_the_end_that_says_whose_site_it_is() {
-        assert_eq!(window_title(SIGN_IN), "accounts.example.com");
-        let long = "https://accounts.google.com.sign-in.a-long-name.evil.example/a";
-        let title = window_title(long);
-        assert!(title.starts_with('…') && title.ends_with(".evil.example"));
-        assert!(title.chars().count() == TITLE + 1 && !title.contains("google"));
+    fn a_long_site_loses_its_middle_and_never_the_name_it_belongs_to() {
+        let title = |site: &str| window_title(&format!("https://{site}/a"), 36);
+        assert_eq!(title("accounts.example.com"), "accounts.example.com");
+        assert_eq!(
+            title("accounts.google.com.sign-in.a-long-name.evil.example:8443"),
+            "accoun…a-long-name.evil.example:8443"
+        );
+        // Names as long as they can be, before what somebody registered.
+        let before = format!("accounts.google.com.{0}.{0}.{0}", "a".repeat(63));
+        for registered in [
+            "evil.example",
+            "evil.example:65535",
+            "evil.example.",
+            "evil.co.uk:65535",
+            "a-long-tenant-name.github.io",
+            "a-name-that-is-long-as-well.co.uk",
+            "a-name-that-is-long-as-well.example",
+        ] {
+            let site = format!("{before}.{registered}");
+            assert!(split_site(&site, 1).1.ends_with(registered), "{registered}");
+            let title = title(&site);
+            assert!(title.ends_with(registered), "{title}");
+            assert!(title.chars().count() <= 36, "{title}");
+            assert!(!title.contains(".…") && !title.contains("…."), "{title}");
+        }
+        // One that has no room itself.
+        let alone = title(&format!("{}.example", "a".repeat(60)));
+        assert!(alone.starts_with("…a") && alone.ends_with("a.example"));
+        // Neither part keeps a dot beside the "…".
+        let dots = "accounts.example.com.a-name-that-does-not-fit-at-all.tern-demo.localhost:4599";
+        assert_eq!(split_site(dots, 24).1, "tern-demo.localhost:4599");
+        assert_eq!(title(dots), "accounts.ex…tern-demo.localhost:4599");
+        for whole in ["127.0.0.1:4480", "[2001:db8::1]:8443", BLANK, ""] {
+            assert_eq!(split_site(whole, 24), ("", whole));
+        }
     }
 
     #[test]

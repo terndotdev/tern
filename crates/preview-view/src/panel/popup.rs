@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme};
 use tern_preview::automation::World;
-use tern_preview::opening::{BLANK, NewWindow, site_and_rest, window_title};
+use tern_preview::opening::{BLANK, NewWindow, site_and_rest, split_site, window_title};
 
 use super::*;
 use crate::host::Opened;
@@ -53,8 +53,8 @@ pub(super) struct Popup {
 }
 
 /// What the panel in such a window keeps: what closes it when it stays empty,
-/// and what follows the theme.
-pub(super) type Inside = (Task<()>, Subscription);
+/// and what follows the theme and the window's size.
+pub(super) type Inside = (Task<()>, [Subscription; 2]);
 
 impl PreviewPanel {
     /// The windows the page opened, with the number each has in this tab.
@@ -185,13 +185,21 @@ impl PreviewPanel {
         });
         #[cfg(any(target_os = "macos", windows))]
         system::set_dark(window, cx.theme().is_dark());
+        let mut width = window.viewport_size().width;
+        // It hears of every step of a window that is dragged, too.
+        let sized = cx.observe_window_bounds(window, move |this, window, _| {
+            let now = window.viewport_size().width;
+            if std::mem::replace(&mut width, now) != now {
+                this.name_popup(window);
+            }
+        });
         #[cfg(target_os = "linux")]
         let raster = host.raster;
         let mut panel = Self::build(
             host.web_view,
             host.page,
             events,
-            Some((empty, theme)),
+            Some((empty, [theme, sized])),
             window,
             cx,
         );
@@ -244,18 +252,24 @@ impl PreviewPanel {
         self.discard(None, cx);
     }
 
-    /// Names the window after the site that shows.
+    /// Names the window after the site that shows, in as many letters as its
+    /// title bar has room for beside the buttons of any system. A wide window
+    /// gets no more, since letters as wide as `m` would not fit.
     pub(super) fn name_popup(&self, window: &mut Window) {
         let session = self.session.borrow();
-        window.set_window_title(&window_title(session.shown_address()));
+        let width = f32::from(window.viewport_size().width);
+        let room = ((width - 190.) / 7.5).clamp(20., 36.) as usize;
+        window.set_window_title(&window_title(session.shown_address(), room));
     }
 
     /// The window's bar: the site, then as much of the rest of the address as
-    /// there is room for. A site too long loses its start, as in the title.
+    /// there is room for. A site too long loses its middle, as in the title.
     pub(super) fn render_popup_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let session = self.session.borrow();
         let address = session.shown_address();
         let (site, rest) = site_and_rest(address);
+        let (start, end) = split_site(&site, 24);
+        let (start, end) = (start.to_owned(), end.to_owned());
         let icon = if address.starts_with("https://") && session.failure().is_none() {
             Lucide::Lock
         } else {
@@ -277,6 +291,8 @@ impl PreviewPanel {
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .text_color(theme.foreground)
+                    .child(div().min_w_0().truncate().text_right().child(start))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -284,8 +300,7 @@ impl PreviewPanel {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_start()
-                            .text_color(theme.foreground)
-                            .child(site),
+                            .child(end),
                     )
                     .child(
                         div()
