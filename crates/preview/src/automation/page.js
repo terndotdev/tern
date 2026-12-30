@@ -400,6 +400,15 @@ const setValue = (element, value) => {
   changed(element);
 };
 
+// In a window a page opened, such as a sign-in's, only the person types a
+// password. `request.inWindow` says that this is one.
+const leavePassword = (element) => {
+  // A field whose password is shown says so only here.
+  const password = element.type === "password" || /\b(current|new)-password\b/.test(element.autocomplete || "");
+  if (!request.inWindow || !password) return;
+  fail("Only the user types a password in a window a page opened. Ask them to sign in there, then go on.");
+};
+
 const type = ({ locator, text, clear }) => {
   const element = locator === null ? focused() : one(locator);
   if (!editable(element)) {
@@ -410,6 +419,7 @@ const type = ({ locator, text, clear }) => {
     );
   }
   if (disabled(element) || element.readOnly) wait(`${named(element)} cannot be edited.`);
+  leavePassword(element);
   const page = element.ownerDocument;
   const picked = ["date", "datetime-local", "month", "time", "week"].includes(element.type);
   if (picked && text) {
@@ -624,6 +634,7 @@ const press = ({ key: asked, modifiers }) => {
   if (!single && !/^[A-Z][A-Za-z0-9]+$/.test(key)) fail(`${JSON.stringify(asked)} is not one key. Use type for text.`);
   if (single && modifiers.includes("Shift")) key = key.toUpperCase();
   const element = focused();
+  if (single) leavePassword(element);
   const { KeyboardEvent } = viewOf(element);
   const held = {
     altKey: modifiers.includes("Alt"), ctrlKey: modifiers.includes("Control"),

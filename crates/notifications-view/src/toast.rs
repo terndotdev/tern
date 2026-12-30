@@ -53,11 +53,14 @@ pub fn set_main_window(window: AnyWindowHandle, cx: &mut App) {
     cx.global_mut::<Routing>().main = Some(window);
 }
 
+/// A toast shows in the window in front, unless that is one of `passing`, such
+/// as a sign-in's, which closes by itself and would take it along.
 pub fn show(
     alerts: &[Alert],
     scoped_key: impl Fn(&About) -> String,
     focus: impl Fn(&About) -> Focus,
     viewing_page: bool,
+    passing: &[AnyWindowHandle],
     cx: &mut App,
 ) {
     if alerts.is_empty() || !prefs::get(cx).in_app {
@@ -66,7 +69,10 @@ pub fn show(
     let Some(routing) = cx.try_global::<Routing>() else {
         return;
     };
-    let Some(target) = cx.active_window().or(routing.main) else {
+    let active = cx
+        .active_window()
+        .filter(|window| !passing.contains(window));
+    let Some(target) = active.or(routing.main) else {
         return;
     };
     let alerts = alerts

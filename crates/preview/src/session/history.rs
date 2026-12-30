@@ -92,6 +92,12 @@ impl Session {
         if url == target.address() {
             return Some(target.clone());
         }
+        self.reachable(url)
+    }
+
+    /// What loads `url`, an address the page has or names. A file is one its
+    /// page may read, by its path alone.
+    pub(super) fn reachable(&self, url: &str) -> Option<Target> {
         let parsed = url::Url::parse(url).ok()?;
         match parsed.scheme() {
             "http" | "https" => Some(Target::Web(url.to_owned())),
@@ -100,7 +106,7 @@ impl Session {
                 if parsed.query().is_some() || parsed.fragment().is_some() {
                     return None;
                 }
-                let root = target.file_root()?;
+                let root = self.target.as_ref()?.file_root()?;
                 let path = crate::address::file_path(url)?;
                 let place = crate::address::Place {
                     folder: Some(root),

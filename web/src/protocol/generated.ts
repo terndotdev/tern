@@ -1114,6 +1114,7 @@ export type preview_automation$Tab = {
   "url": string | null;
   "title": string | null;
   "visible": boolean;
+  "openedBy"?: string;
 };
 export type preview_automation$Target = { "locator": string; } | { "x": number; "y": number; };
 export type preview_automation$Viewport = { "_tag": "fill"; } | ({ "_tag": "freeform"; } & ({ "width": number; "height": number; })) | ({ "_tag": "preset"; } & ({

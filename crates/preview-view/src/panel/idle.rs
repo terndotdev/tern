@@ -31,6 +31,12 @@ impl Idle {
         self.restoring = false;
         self.renewing = None;
     }
+
+    /// Waits for nothing any more.
+    pub(super) fn stop(&mut self) {
+        self.timer = None;
+        self.cancel_restore();
+    }
 }
 
 /// While held, this tab cannot be discarded.
@@ -136,6 +142,10 @@ impl PreviewPanel {
     fn can_discard(&self) -> bool {
         let session = self.session.borrow();
         !self.idle.selected
+            // A page that waits for its window, or is in one, would come back as
+            // another, which the other cannot hear.
+            && self.popups.is_empty()
+            && !self.is_popup()
             && self.idle.users == 0
             && self.events.is_some()
             && session.dialog().is_none()
@@ -143,7 +153,7 @@ impl PreviewPanel {
             && session.readiness() == Readiness::Ready
     }
 
-    fn discard(&mut self, scroll: Option<(f64, f64)>, cx: &mut Context<Self>) {
+    pub(super) fn discard(&mut self, scroll: Option<(f64, f64)>, cx: &mut Context<Self>) {
         self.events = None;
         self.idle.cancel_restore();
         self.idle.scroll = scroll;
@@ -183,7 +193,8 @@ impl PreviewPanel {
 
     /// An explicit navigation replaces the old page without loading it first.
     pub(super) fn wake(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.events.is_some() {
+        // A window that is closing gets no other web view.
+        if self.events.is_some() || self.is_popup() {
             return;
         }
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();

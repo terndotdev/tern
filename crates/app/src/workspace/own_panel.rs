@@ -46,8 +46,9 @@ pub(super) struct ThreadPanel {
         Entity<tern_preview_view::panel::PreviewPanel>,
         Subscription,
     )>,
-    /// The browser tab the thread's agent worked in last.
-    pub(super) agent_preview: Option<u64>,
+    /// The browser tab, or the window of its page, that the thread's agent
+    /// worked in last.
+    pub(super) agent_preview: Option<preview_agents::AgentsPage>,
     /// The search of the thread's files, while its tab is open.
     pub(super) project_search: Option<(Entity<SearchPanel>, Subscription)>,
     /// The server's devices to pick one from, while the tab of that list is

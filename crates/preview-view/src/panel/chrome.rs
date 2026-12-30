@@ -7,12 +7,42 @@ use gpui_kit::component::input::{self, Input};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_preview::host::Navigation;
 use tern_ui::look;
 
 use super::PreviewPanel;
 use crate::text::t;
 
+/// How far a load is, along the bottom edge of the row over the page.
+pub(super) fn progress(navigation: &Navigation, cx: &App) -> Option<Div> {
+    navigation.loading.then(|| {
+        div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .h(px(2.))
+            .w(relative(navigation.progress.clamp(0.05, 1.) as f32))
+            .rounded_r_full()
+            .bg(cx.theme().primary)
+    })
+}
+
 impl PreviewPanel {
+    /// Why something did not open, in a row under the bar.
+    pub(super) fn render_address_error(&self, cx: &App) -> Option<Div> {
+        let theme = cx.theme();
+        self.address_error.clone().map(|error| {
+            div()
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(error)
+        })
+    }
+
     pub(super) fn render_chrome(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = t(cx);
         let session = self.session.borrow();
@@ -71,28 +101,9 @@ impl PreviewPanel {
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&address)))
                 .tooltip(t.open_in_browser)
         });
+        let progress = progress(&navigation, cx);
+        let error = self.render_address_error(cx);
         let theme = cx.theme();
-        let progress = loading.then(|| {
-            let fraction = navigation.progress.clamp(0.05, 1.) as f32;
-            div()
-                .absolute()
-                .left_0()
-                .bottom_0()
-                .h(px(2.))
-                .w(relative(fraction))
-                .rounded_r_full()
-                .bg(theme.primary)
-        });
-        let error = self.address_error.clone().map(|error| {
-            div()
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(theme.danger)
-                .border_b_1()
-                .border_color(theme.border)
-                .child(error)
-        });
         v_flex()
             .flex_none()
             .child(

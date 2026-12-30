@@ -650,6 +650,10 @@ impl PageFrame {
             | HostEvent::NonGet
             | HostEvent::OpenElsewhere(_)
             | HostEvent::Found(_)
+            // A page of an agent's opens neither window nor tab.
+            | HostEvent::Opened(_)
+            | HostEvent::NewTab { .. }
+            | HostEvent::Closed
             | HostEvent::Focused => {}
         }
     }

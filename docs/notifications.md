@@ -67,7 +67,7 @@ The notification mode in Settings, Notifications picks a sound, a desktop banner
 
 **In-app notifications** in Settings, Notifications is a separate switch, off by default as upstream's `inAppNotificationsEnabled`. It works with every desktop notification mode, including Off and Sound only, and requires no system permission.
 
-With the switch on, a toast appears in the front tern window when the user is on another thread, on a page or in a separate tern window. Its icon and title distinguish completion, failure, usage limit, approval and input. The second line names the thread. A completion closes after five seconds. Its timer pauses when the window is inactive or the stack is hovered or focused. The other alerts stay until dismissed.
+With the switch on, a toast appears in the front tern window when the user is on another thread, on a page or in a separate tern window. A window that a page of the browser tab opened, such as a sign-in's, closes by itself, so while one is in front the toast appears in the main window. Its icon and title distinguish completion, failure, usage limit, approval and input. The second line names the thread. A completion closes after five seconds. Its timer pauses when the window is inactive or the stack is hovered or focused. The other alerts stay until dismissed.
 
 The toasts stack downward from the top right, under the top bar. While find is open over a conversation (Cmd-F) and its bar is in their way, they stack below the bar, so it can still be typed in and closed, and they move back up when it closes (`toast::keep_clear`).
 

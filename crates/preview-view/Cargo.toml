@@ -47,7 +47,9 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSAppearance", "NSBitmapImageRep", "NSEvent", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage", "objc2"] }
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSError", "NSGeometry", "NSHTTPCookie", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSSet", "NSString", "NSURL", "NSURLRequest", "NSValue", "NSDictionary"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKOpenPanelParameters", "WKScriptMessage", "WKScriptMessageHandlerWithReply", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "WKWindowFeatures"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKHTTPCookieStore", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKOpenPanelParameters", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandlerWithReply", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataRecord", "WKWebsiteDataStore", "WKWindowFeatures"] }
+# The window a page opens goes over tern's.
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSGraphics"] }
@@ -55,10 +57,13 @@ objc2-foundation = { version = "0.3", features = ["NSDate", "NSRunLoop"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
+# X11 is asked to put the window a page opens over tern's.
+raw-window-handle = "0.6"
 rustix = { version = "1", features = ["fs"] }
 smithay = { version = "0.7", default-features = false, features = ["wayland_frontend"] }
 tempfile = "3"
 webkit6 = "0.5"
+x11rb = { version = "0.13.2", features = ["allow-unsafe-code", "randr"] }
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 mime_guess = "2"
@@ -68,8 +73,9 @@ uuid.workspace = true
 # Use the same GPUI backend as the application. This revision is also the
 # workspace's gpui-kit pin (see the patch entries in the root manifest).
 gpui-webview = { git = "https://github.com/terndotdev/gpui-kit", rev = "9600f2eeeb09534a5a2b30cdede2bfde14b2befc" }
+raw-window-handle = "0.6"
 webview2-com = "0.39.1"
-windows = { version = "0.62.2", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62.2", features = ["Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 wry = "0.57.3"
 
 [lints]

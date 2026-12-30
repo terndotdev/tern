@@ -6,6 +6,7 @@ mod display;
 mod files;
 mod input;
 mod menu;
+mod opening;
 mod options;
 mod page;
 pub(crate) use page::PendingPage;
@@ -29,6 +30,7 @@ use tern_preview::host::{
     Answer, Detail, Edit, Frame, HostEvent, HostEvents, Pointer, Still, WebView,
 };
 use tern_preview::navigation::PAGE_URL;
+use tern_preview::opening::From;
 use tern_preview::wheel::SharedWheel;
 use tern_protocol::preview_automation::Screenshot;
 use webkit6::prelude::WebViewExt;
@@ -95,7 +97,8 @@ impl LinuxWebView {
         events: HostEvents,
         shows: Shows,
     ) -> Option<(Self, PendingPage)> {
-        let pump = gtk_pump(cx)?;
+        // GTK starts with it. A web view made with no display crashes.
+        let _pump = gtk_pump(cx)?;
         let display = display::Display::open()?;
         let context = webkit6::WebContext::new();
         let network = storage::session(shows.storage())?;
@@ -108,6 +111,9 @@ impl LinuxWebView {
         settings.set_hardware_acceleration_policy(webkit6::HardwareAccelerationPolicy::Never);
         settings.set_allow_file_access_from_file_urls(false);
         settings.set_allow_universal_access_from_file_urls(false);
+        // WebKitGTK starts with it off, and then a page opens windows and tabs
+        // only after a press.
+        settings.set_javascript_can_open_windows_automatically(false);
         // WebKit drops a world nothing holds, with all that its scripts left in
         // the page. A script registered for it holds it as long as the view.
         let scripts = view.user_content_manager()?;
@@ -121,9 +127,22 @@ impl LinuxWebView {
                 &[],
             ));
         }
-        let state = signals::State::connect(&view, files, events);
+        let state = signals::State::connect(&view, files, events, From::Tab);
+        Self::draw(view, state, shows, display, cx)
+    }
+
+    /// Draws `view` for the window, and says that it can take calls.
+    fn draw(
+        view: webkit6::WebView,
+        state: Rc<signals::State>,
+        shows: Shows,
+        display: display::Display,
+        cx: &mut App,
+    ) -> Option<(Self, PendingPage)> {
+        let pump = gtk_pump(cx)?;
         let (damage, invalidated) = tokio::sync::mpsc::channel(1);
-        let surface = Rc::new(page::Surface::new(view, display, damage, shows));
+        let presses = state.presses.clone();
+        let surface = Rc::new(page::Surface::new(view, display, damage, shows, presses));
         if shows == Shows::Tab {
             menu::Menu::connect(&surface, state.clone());
         } else {
@@ -244,17 +263,22 @@ impl WebView for LinuxWebView {
     }
 
     fn evaluate(&mut self, script: &str, world: World, answer: Answer<String>) {
-        let world = match world {
-            World::Tern => Some(TERN_WORLD),
+        let frame_world = match world {
+            World::Tern | World::Touch | World::Press => Some(TERN_WORLD),
             World::Page => None,
         };
+        let presses = self.state.presses.clone();
+        let counts = presses.starts(world, Instant::now());
         self.surface.view.call_async_javascript_function(
             script,
             None,
-            world,
+            frame_world,
             None,
             gtk::gio::Cancellable::NONE,
             move |value| {
+                if counts {
+                    presses.ended(Instant::now());
+                }
                 let _ = answer.send(match value {
                     Ok(value) if value.is_string() => Ok(value.to_string()),
                     Ok(_) => Err("The page answered nothing.".to_owned()),

@@ -243,9 +243,16 @@ fn thread_file(path: &Path, place: Place<'_>) -> Result<Target, String> {
 /// Which of the page's scripts see what a script leaves behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum World {
-    /// None: tern's own.
+    /// None: tern's own, which only reads the page or moves it where the user
+    /// had it.
     Tern,
-    /// All of them.
+    /// None, and what the script does reaches the page as a pointer or a wheel
+    /// would, which is no press: an agent's hover or scroll.
+    Touch,
+    /// None, and what the script does counts as a person's press, without which
+    /// a page opens no window: an agent's click or key.
+    Press,
+    /// All of them. What it does is no press.
     Page,
 }
 
@@ -263,11 +270,28 @@ pub enum Ask {
         url_includes: Option<String>,
     },
     /// Does it, once the page can take it. Answers an [`Acted`].
-    Act(Action),
+    Act {
+        action: Action,
+        /// The page is in a window that a page opened, where an agent types no
+        /// password.
+        in_window: bool,
+    },
 }
 
 impl Ask {
-    /// The body of the function that asks it, to run in [`World::Tern`].
+    /// Where it runs. Moving the pointer or the wheel is no press.
+    pub fn world(&self) -> World {
+        match self {
+            Self::Act {
+                action: Action::Hover { .. } | Action::Scroll { .. },
+                ..
+            } => World::Touch,
+            Self::Act { .. } => World::Press,
+            Self::State | Self::Snapshot | Self::Matches { .. } => World::Tern,
+        }
+    }
+
+    /// The body of the function that asks it, to run in [`Self::world`].
     pub fn script(&self) -> String {
         let request = match self {
             Self::State => json!({ "run": "state" }),
@@ -279,7 +303,9 @@ impl Ask {
             } => json!({
                 "run": "matches", "locator": locator, "text": text, "urlIncludes": url_includes,
             }),
-            Self::Act(action) => json!({ "run": "act", "action": action }),
+            Self::Act { action, in_window } => {
+                json!({ "run": "act", "action": action, "inWindow": in_window })
+            }
         };
         // JSON is a JavaScript expression, so nothing an agent passes is code.
         format!("const request = {request};\n{SCRIPT}")
@@ -671,6 +697,23 @@ mod tests {
             script.contains(r#""locator":"\"; alert(1); \"""#),
             "{script}"
         );
+    }
+
+    #[test]
+    fn only_a_click_or_a_key_of_an_agent_counts_as_a_press() {
+        let world = |action| {
+            let in_window = false;
+            Ask::Act { action, in_window }.world()
+        };
+        let (key, modifiers) = ("Enter".into(), Vec::new());
+        assert_eq!(world(Action::Press { key, modifiers }), World::Press);
+        // A page must not get a window because an agent looked at it.
+        let scroll = Action::Scroll {
+            locator: None,
+            delta_x: 0.,
+            delta_y: 10.,
+        };
+        assert_eq!(world(scroll), World::Touch);
     }
 
     #[test]

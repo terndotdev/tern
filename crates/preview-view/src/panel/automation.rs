@@ -26,6 +26,11 @@ const DIALOG: &str = "The page has a dialog open and does nothing until it is an
 const BUSY: &str = "The page did not answer in time.";
 const BLANK: &str = "The tab has no page yet. Open one with preview_navigate.";
 
+/// How long after an agent's press what the page opens is taken for its doing.
+/// A page may ask its server first, and no engine lets it open anything for
+/// much longer.
+const AGENTS_DOING: Duration = Duration::from_secs(5);
+
 /// How far the tab's state was looked at: what a status says of it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TabState {
@@ -235,10 +240,25 @@ impl PreviewPanel {
         if let Err(why) = self.has_page() {
             return Task::ready(Err(why));
         }
+        let action = Ask::Act {
+            action,
+            in_window: self.is_popup(),
+        };
+        let presses = action.world() == World::Press;
         cx.spawn(async move |this, cx| {
-            let action = Ask::Act(action);
+            let note_press = |cx: &mut AsyncApp| {
+                if presses {
+                    let now = cx.background_executor().now();
+                    // The tab may have closed, which the page's answer tells.
+                    let _ = this.update(cx, |this, _| this.agent_pressed = Some(now));
+                }
+            };
             loop {
-                let why = match read(&this, &action, deadline, cx).await {
+                note_press(cx);
+                let answer = read(&this, &action, deadline, cx).await;
+                // The page may have kept it waiting.
+                note_press(cx);
+                let why = match answer {
                     Ok(answer) => match parse::<Acted>(&answer)? {
                         Acted::Done { selected } => {
                             // What it set off, such as a load, shows in the status.
@@ -262,6 +282,14 @@ impl PreviewPanel {
                     .map_err(|_| CLOSED)??;
             }
         })
+    }
+
+    /// Whether what the page opens now is an agent's doing, who leaves the user
+    /// the keys and the page they look at.
+    pub(super) fn agent_presses(&self, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.agent_pressed
+            .is_some_and(|pressed| now.saturating_duration_since(pressed) < AGENTS_DOING)
     }
 
     /// Runs `expression` in the page and answers its value.
@@ -526,7 +554,7 @@ async fn read(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
-    run(this, &ask.script(), World::Tern, deadline, cx).await
+    run(this, &ask.script(), ask.world(), deadline, cx).await
 }
 
 async fn run(

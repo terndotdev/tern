@@ -56,12 +56,69 @@ impl Workspace {
         self.next_preview += 1;
         let id = self.next_preview;
         let panel = cx.new(|cx| PreviewPanel::new(window, cx));
-        let events = cx.subscribe(&panel, |_, _, event: &PreviewPanelEvent, cx| match event {
-            // The tab's name in the strip follows the page.
-            PreviewPanelEvent::Renamed => cx.notify(),
-        });
+        let events = cx.subscribe_in(&panel, window, Self::preview_event);
         self.panel.previews.push((id, panel, events));
         id
+    }
+
+    fn preview_event(
+        &mut self,
+        panel: &Entity<PreviewPanel>,
+        event: &PreviewPanelEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // The tab's name in the strip follows the page, and the next frame
+            // tells the server of the windows its agents reach.
+            PreviewPanelEvent::Renamed | PreviewPanelEvent::Popups => cx.notify(),
+            PreviewPanelEvent::NewTab { target, background } => {
+                self.open_beside(panel, target.clone(), *background, window, cx);
+            }
+            // Only the page of a window closes itself.
+            PreviewPanelEvent::Closed => {}
+        }
+    }
+
+    /// Opens `target`, which the page of the browser tab `opener` asked for, in
+    /// a new tab of the same thread's panel. It comes to the front when the page
+    /// is in front of the user and `background` does not say otherwise.
+    fn open_beside(
+        &mut self,
+        opener: &Entity<PreviewPanel>,
+        target: Target,
+        background: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self.panels_by_owner().find_map(|(owner, panel)| {
+            let (id, ..) = panel.previews.iter().find(|(_, tab, _)| tab == opener)?;
+            Some((owner.clone(), PanelTab::Preview(*id)))
+        });
+        // The tab may have closed since.
+        let Some((owner, opener)) = found else {
+            return;
+        };
+        let in_sight = *self.panels.on_screen() == owner && self.panel.tabs.is_active(&opener);
+        self.on_panel_of(owner, cx, |this, cx| {
+            let tab = PanelTab::Preview(this.add_preview(window, cx));
+            let in_front = in_sight && !background;
+            if in_front {
+                this.show_preview(tab.clone(), window, cx);
+            } else {
+                this.panel.tabs.open_behind(tab.clone());
+            }
+            if let Some(panel) = this.preview(&tab) {
+                panel.update(cx, |panel, cx| {
+                    if in_front {
+                        panel.show(target, Reopen::Load, window, cx);
+                    } else {
+                        panel.open(target, window, cx);
+                    }
+                });
+            }
+        });
+        cx.notify();
     }
 
     /// Shows `target`, such as a link from the conversation or an HTML file
