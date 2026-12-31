@@ -1,3 +1,6 @@
+use std::ops::Deref;
+use std::sync::Arc;
+
 use crate::Unique;
 
 /// A value with a fresh revision on every mutable borrow. Do not keep a value
@@ -33,6 +36,70 @@ impl<T> Kept<T> {
     pub fn change(&mut self) -> &mut T {
         self.revision = Unique::fresh();
         &mut self.value
+    }
+}
+
+/// A large value that others hold too, compared by when it was changed. Whoever holds one
+/// from before keeps that as it was. So changing it copies it while someone does.
+#[derive(Debug, Default)]
+pub struct Shared<T> {
+    value: Arc<T>,
+    revision: Revision,
+}
+
+/// Another one for each value that was made, also by `Default`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Revision(Unique);
+
+impl Default for Revision {
+    fn default() -> Self {
+        Self(Unique::fresh())
+    }
+}
+
+impl<T> Shared<T> {
+    pub fn new(value: T) -> Self {
+        Self {
+            value: Arc::new(value),
+            revision: Revision::default(),
+        }
+    }
+
+    /// Another one after each [`Self::change`].
+    pub fn revision(&self) -> Unique {
+        self.revision.0
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    pub fn change(&mut self) -> &mut T {
+        self.revision = Revision::default();
+        Arc::make_mut(&mut self.value)
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Self {
+            value: self.value.clone(),
+            revision: self.revision,
+        }
+    }
+}
+
+impl<T> PartialEq for Shared<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
+}
+
+impl<T> Eq for Shared<T> {}
+
+impl<T> Deref for Shared<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
     }
 }
 
@@ -127,6 +194,17 @@ mod tests {
         *a.change() = 0;
         assert_ne!(a.revision, first);
         assert_ne!(a.revision, b.revision);
+    }
+
+    #[test]
+    fn a_shared_value_is_another_once_changed_and_whoever_holds_the_last_keeps_it() {
+        let mut list = Shared::new(vec![1]);
+        let held = list.clone();
+        assert_eq!(held, list);
+        list.change().push(2);
+        assert_ne!(held, list);
+        assert_eq!((held.as_slice(), list.as_slice()), (&[1][..], &[1, 2][..]));
+        assert_ne!(Shared::new(1), Shared::new(1), "two that were made are two");
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub mod usage_pace;
 
 pub use asked::{Answer, Asked, Job, Ticket};
 pub use connection::{ConnectError, Connection, Endpoint, RpcError, Subscription};
-pub use memo::{Inputs, Kept, Memo};
+pub use memo::{Inputs, Kept, Memo, Shared};
 pub use shell::{
     Shell, ThreadActivity, has_unseen_completion, is_settled, is_usage_limited, matches_query,
     waits_on_background_work,
