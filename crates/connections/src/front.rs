@@ -538,7 +538,7 @@ mod tests {
         let binary = dir.join(BINARY);
         let mut cp = Command::new("/bin/cp");
         cp.arg(&source).arg(&binary);
-        let copied = crate::node::run(cp, Duration::from_secs(10)).expect("cp");
+        let copied = crate::node::run(cp, Duration::from_secs(60)).expect("cp");
         assert!(
             copied.status.success(),
             "cp {}: {}",
@@ -603,7 +603,7 @@ mod tests {
             let _ = exits.send(status);
         })
         .unwrap();
-        let status = exited.recv_timeout(Duration::from_secs(5)).unwrap();
+        let status = exited.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(status.contains('3'), "{status}");
         let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     }

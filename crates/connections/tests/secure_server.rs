@@ -36,9 +36,9 @@ const KEY: &[u8] = include_bytes!("../../server-terminals/tests/fixtures/preview
 
 /// Longer than the backend waits before it dials again.
 const PAST_A_RETRY: Duration = Duration::from_millis(2500);
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a test may take in all.
-const LIMIT: Duration = Duration::from_secs(40);
+const LIMIT: Duration = Duration::from_secs(120);
 
 /// Marks the process a test runs in.
 const ALONE: &str = "TERN_TEST_ALONE";

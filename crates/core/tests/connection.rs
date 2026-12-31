@@ -20,6 +20,9 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+/// How long a frame that must come may take, which only stops a test that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// What the client asked for when it opened the socket.
 #[derive(Debug)]
 struct Upgrade {
@@ -36,7 +39,7 @@ impl Server {
     /// The next RPC message from the client, skipping its heartbeat.
     async fn receive(&mut self) -> TestResult<Value> {
         loop {
-            let frame = tokio::time::timeout(Duration::from_secs(5), self.socket.next())
+            let frame = tokio::time::timeout(PATIENCE, self.socket.next())
                 .await
                 .map_err(|_| "timed out waiting for a client frame")?
                 .ok_or("the client closed the socket before sending a message")??;

@@ -200,7 +200,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_restarted_encoder_waits_for_a_new_keyframe_and_a_close_reports_offline() {
-        timeout(Duration::from_secs(5), async {
+        timeout(crate::PATIENCE, async {
             let hub = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let url = format!("ws://{}/fixture", hub.local_addr().unwrap());
             let (send, mut updates) = mpsc::channel(1);

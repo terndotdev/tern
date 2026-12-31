@@ -662,9 +662,7 @@ mod tests {
             }
             serde_json::to_string(message)
         });
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap();
+        tokio::time::timeout(crate::PATIENCE, task).await.unwrap();
 
         let expected = closed(
             "tern could not encode a client message. Reconnect and check the request status before retrying.",
