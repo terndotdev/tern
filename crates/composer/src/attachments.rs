@@ -2,6 +2,8 @@
 //!
 //! The limits are upstream's, from `chatAttachment.ts`.
 
+use std::sync::Arc;
+
 use base64::Engine;
 use tern_protocol::attachments::{Attachment, FileUpload, ImageUpload};
 
@@ -128,8 +130,13 @@ pub fn format_size(bytes: u64, locale: Locale) -> String {
 }
 
 /// What a file named `name` that holds `bytes` goes as: an image the provider
-/// sees, or a file the agent reads.
-pub fn attach(name: &str, bytes: Vec<u8>) -> Result<Attachment, AttachError> {
+/// sees, or a file the agent reads. It is shared, as the composer, a draft and
+/// a message on its way may each have it.
+pub fn attach(name: &str, bytes: Vec<u8>) -> Result<Arc<Attachment>, AttachError> {
+    encode(name, bytes).map(Arc::new)
+}
+
+fn encode(name: &str, bytes: Vec<u8>) -> Result<Attachment, AttachError> {
     if unsupported_image(name) {
         return Err(AttachError::Unsupported(name.to_owned()));
     }
@@ -202,21 +209,21 @@ mod tests {
 
     #[test]
     fn encodes_an_image_as_a_data_url() {
-        let upload = image_of(attach("Shot.PNG", b"abc".to_vec()).unwrap());
+        let upload = image_of(encode("Shot.PNG", b"abc".to_vec()).unwrap());
         assert_eq!(upload.mime_type, "image/png");
         assert_eq!(upload.size_bytes, 3);
         assert_eq!(upload.data_url, "data:image/png;base64,YWJj");
-        let jpeg = image_of(attach("photo.jpeg", b"x".to_vec()).unwrap());
+        let jpeg = image_of(encode("photo.jpeg", b"x".to_vec()).unwrap());
         assert_eq!(jpeg.mime_type, "image/jpeg");
     }
 
     #[test]
     fn any_other_file_goes_as_a_file() {
-        let Ok(Attachment::File(notes)) = attach("notes.md", b"# hi".to_vec()) else {
+        let Ok(Attachment::File(notes)) = encode("notes.md", b"# hi".to_vec()) else {
             panic!("expected a file");
         };
         assert_eq!(notes.mime_type, "text/markdown");
-        let Ok(Attachment::File(blob)) = attach("noextension", b"x".to_vec()) else {
+        let Ok(Attachment::File(blob)) = encode("noextension", b"x".to_vec()) else {
             panic!("expected a file");
         };
         assert_eq!(blob.mime_type, "application/octet-stream");
@@ -226,16 +233,16 @@ mod tests {
     fn refuses_what_is_too_big_or_empty() {
         let big = vec![0; MAX_IMAGE_BYTES as usize + 1];
         assert_eq!(
-            attach("big.png", big),
+            encode("big.png", big),
             Err(AttachError::TooLarge("big.png".into()))
         );
         let huge = vec![0; MAX_FILE_BYTES as usize + 1];
         assert_eq!(
-            attach("huge.zip", huge),
+            encode("huge.zip", huge),
             Err(AttachError::FileTooLarge("huge.zip".into()))
         );
         assert_eq!(
-            attach("empty.txt", Vec::new()),
+            encode("empty.txt", Vec::new()),
             Err(AttachError::Empty("empty.txt".into()))
         );
     }
@@ -244,13 +251,13 @@ mod tests {
     fn photos_no_provider_takes_are_turned_away() {
         assert!(is_image("IMG_0001.HEIC"));
         assert_eq!(
-            attach("IMG_0001.HEIC", b"x".to_vec()),
+            encode("IMG_0001.HEIC", b"x".to_vec()),
             Err(AttachError::Unsupported("IMG_0001.HEIC".into()))
         );
         // Other image types a provider cannot see still go, as files.
         assert!(!is_image("scan.tiff"));
         assert!(matches!(
-            attach("scan.tiff", b"x".to_vec()),
+            encode("scan.tiff", b"x".to_vec()),
             Ok(Attachment::File(_))
         ));
     }
@@ -280,7 +287,7 @@ mod tests {
 
     #[test]
     fn a_message_has_room_for_so_many_attachments() {
-        let one = attach("a.png", b"x".to_vec()).unwrap();
+        let one = encode("a.png", b"x".to_vec()).unwrap();
         assert_eq!(check_more(&[], &one), Ok(()));
         let full = vec![one.clone(); MAX_ATTACHMENTS];
         assert_eq!(check_more(&full, &one), Err(AttachError::TooMany));
@@ -290,7 +297,7 @@ mod tests {
         let eight = vec![Attachment::Image(heavy); 8];
         assert_eq!(check_more(&eight, &one), Err(AttachError::TooMuch));
         // Files do not count toward the image total.
-        let file = attach("big.log", vec![0; 1024]).unwrap();
+        let file = encode("big.log", vec![0; 1024]).unwrap();
         assert_eq!(check_more(&eight[..7], &file), Ok(()));
     }
 }

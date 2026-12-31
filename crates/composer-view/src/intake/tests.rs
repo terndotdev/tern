@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
     Context, Entity, Image, ImageFormat, IntoElement, Render, SharedString, TestAppContext,
@@ -46,7 +48,7 @@ impl Host for Composer {
     fn finish_elsewhere(
         &mut self,
         _: &str,
-        _: Result<Attachment, AttachError>,
+        _: Result<Arc<Attachment>, AttachError>,
         _: Option<Preview>,
         _: &mut Context<Self>,
     ) {

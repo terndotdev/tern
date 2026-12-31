@@ -3,6 +3,7 @@
 //! [`OnStream`].
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Instant;
 
 use jiff::Timestamp;
@@ -94,7 +95,7 @@ pub enum TalkChange {
     /// A file that left its composer as it was still read is read to its end.
     FileRead {
         file: String,
-        result: Result<Attachment, AttachError>,
+        result: Result<Arc<Attachment>, AttachError>,
         preview: Option<PictureId>,
     },
 }
