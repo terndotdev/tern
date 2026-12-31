@@ -4,6 +4,7 @@
 
 use std::time::Instant;
 
+use tern_conversation::file_save::SaveTarget;
 use tern_core::Unique;
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelMode, PanelTab, Tabs, ToolLayout, ToolTab};
@@ -12,6 +13,7 @@ use tern_devices::device_tabs::{DeviceTabs, Known, Opening};
 use tern_protocol::device::DeviceServiceState;
 use tern_protocol::ids::{ProjectId, ThreadId};
 
+use super::open_files::{FileId, FilesTab, OpenFile, OpenFileChange, OpenFiles};
 use super::place::{Place, Where};
 use super::{Effect, Out, Server, State};
 
@@ -30,6 +32,8 @@ pub struct Panel {
     mode: PanelMode,
     /// The folder of the stash that its Changes tab shows, if it shows one.
     stash_folder: Option<String>,
+    /// The files that its tabs show.
+    files: OpenFiles,
     /// What it knows of the devices with tabs of their own.
     device_tabs: DeviceTabs,
     /// For a thread that the lists leave out, the one it was opened from, which it goes
@@ -44,6 +48,7 @@ impl Keep for Panel {
             tabs: Tabs::default(),
             mode: PanelMode::default(),
             stash_folder: None,
+            files: OpenFiles::none(),
             device_tabs: DeviceTabs::default(),
             opened_from: None,
         }
@@ -69,6 +74,33 @@ impl Panel {
 
     pub fn device_tabs(&self) -> &DeviceTabs {
         &self.device_tabs
+    }
+
+    /// The file in `tab`, if that shows one.
+    pub fn file(&self, tab: &PanelTab) -> Option<&OpenFile> {
+        self.files.in_tab(tab)
+    }
+
+    /// The Files tabs, in the order they opened.
+    pub fn files_tabs(&self) -> &[FilesTab] {
+        self.files.trees()
+    }
+
+    /// The tab that the file at `path` goes to once it is read.
+    pub fn tab_for_file(&self, path: &str) -> PanelTab {
+        self.files.tab_for(path)
+    }
+
+    pub(super) fn files(&self) -> &OpenFiles {
+        &self.files
+    }
+
+    pub(super) fn files_mut(&mut self) -> &mut OpenFiles {
+        &mut self.files
+    }
+
+    pub(super) fn tabs_and_files(&mut self) -> (&mut Tabs, &mut OpenFiles) {
+        (&mut self.tabs, &mut self.files)
     }
 
     /// For a thread that the lists leave out, the one it was opened from.
@@ -127,6 +159,8 @@ impl Panel {
             }
             TabChange::Toggle => self.tabs.toggle_collapsed(),
             TabChange::Device(change) => self.change_device(change, hidden),
+            // The state does it, as the edits of files go with that.
+            TabChange::Files(_) => {}
         }
     }
 
@@ -179,6 +213,8 @@ pub enum PanelChange {
     /// The window left what the rows no longer have, so the panels of that go. For now
     /// the window says so, until the state leaves a thread that is gone by itself.
     RowsLeft,
+    /// A refresh found that the user may edit these files, at this place, or no longer.
+    Editable(Vec<FileId>, Option<SaveTarget>),
     /// This tab closes in every panel, as what it shows is one for the whole window.
     CloseEverywhere(PanelTab),
     /// The tabs of this panel change. Where there is no such panel, its thread or project
@@ -206,6 +242,7 @@ pub enum TabChange {
     /// Puts the panel away with its tabs, or brings it back.
     Toggle,
     Device(DeviceChange),
+    Files(OpenFileChange),
 }
 
 /// What becomes of the tabs of devices.
@@ -311,7 +348,7 @@ impl State {
         }
     }
 
-    pub(super) fn change_panels(&mut self, change: PanelChange) -> Out {
+    pub(super) fn change_panels(&mut self, change: PanelChange, now: Instant) -> Out {
         let mut out = Out::nothing();
         let hidden = self.window.panel_prefs().hidden;
         match change {
@@ -331,10 +368,14 @@ impl State {
                 let left: Vec<Slot> = self.panels().map(|(_, panel)| panel.slot).collect();
                 self.stop_search_if(|slot| !left.contains(&slot), &mut out);
             }
+            PanelChange::Editable(files, target) => self.set_editable(&files, target.as_ref()),
             PanelChange::CloseEverywhere(tab) => {
                 for (_, panel) in self.on_screen.panels_mut().iter_mut() {
                     panel.change(TabChange::Close(tab.clone()), &hidden);
                 }
+            }
+            PanelChange::In(slot, TabChange::Files(change)) => {
+                return self.change_open_files(slot, change, now);
             }
             PanelChange::In(slot, change) => {
                 // A terminal that the user is brought to gets the keys at once, so it
@@ -342,9 +383,24 @@ impl State {
                 let brings_keys = matches!(change, TabChange::Activate(PanelTab::Terminal(_)));
                 let ends_search =
                     matches!(change, TabChange::Close(PanelTab::Tool(ToolTab::Search)));
+                let closed = match &change {
+                    TabChange::Close(tab) => {
+                        self.panel_mut(slot).and_then(|panel| panel.close_file(tab))
+                    }
+                    TabChange::Open(_)
+                    | TabChange::OpenBehind(_)
+                    | TabChange::Activate(_)
+                    | TabChange::Turned(_)
+                    | TabChange::Replace { .. }
+                    | TabChange::SideChat(_)
+                    | TabChange::Toggle
+                    | TabChange::Device(_)
+                    | TabChange::Files(_) => None,
+                };
                 if let Some(panel) = self.panel_mut(slot) {
                     panel.change(change, &hidden);
                 }
+                self.leave_files(closed, now, &mut out);
                 if ends_search {
                     self.stop_search_if(|search| search == slot, &mut out);
                 }

@@ -143,7 +143,6 @@ impl Workspace {
         self.leave_page();
         self.take(Input::Draft { project, chosen }, cx);
         self.sync_project_search(cx);
-        self.sync_files_tabs(cx);
         self.stage.conversations.main.update(cx, |view, cx| {
             let project = (!without_project).then(|| title.into());
             view.start_draft(project, carried, cx)

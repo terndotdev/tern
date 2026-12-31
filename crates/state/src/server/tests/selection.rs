@@ -184,6 +184,7 @@ impl Window {
                     | Effect::Moved
                     | Effect::PanelCame(_)
                     | Effect::PanelTaken { .. }
+                    | Effect::TreesMoved
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed

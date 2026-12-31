@@ -372,6 +372,7 @@ impl Window {
                 | Effect::Moved
                 | Effect::PanelCame(_)
                 | Effect::PanelTaken { .. }
+                | Effect::TreesMoved
                 | Effect::VisitDue
                 | Effect::ThreadDeleted(_)
                 | Effect::OpenAfter(_)

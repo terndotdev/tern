@@ -78,10 +78,6 @@ pub enum SaveChange {
     },
     /// The user saves the file, with auto save on or off.
     Save(SaveTarget),
-    /// A tab of the file closes, or another file takes its place there. With auto save off
-    /// the edits stay for the user, who was asked before the last tab of the file closed,
-    /// and show again when it opens.
-    TabLeft(SaveTarget),
     /// The user chose not to save the edits.
     Discard(SaveTarget),
     /// The user chose to write the edits over the file, which changed on disk.
@@ -89,8 +85,6 @@ pub enum SaveChange {
     /// The user chose the file on disk, which changed, over the edits. [`Reply::Reloaded`]
     /// is what to show.
     Reload(SaveTarget),
-    /// No tab shows the file any more.
-    Unseen(SaveTarget),
     /// The server answered [`Request::WriteFile`], or can no longer.
     Answered(SaveTarget, Answer<Wrote>),
     /// tern is about to end, so with auto save on no edit waits any longer.
@@ -105,8 +99,6 @@ pub enum SaveEffect {
     Marked(SaveTarget),
     /// The same, as its write ended.
     Ended { target: SaveTarget, written: bool },
-    /// No edit of it is left. [`SaveChange::Unseen`] is to come unless a tab shows it.
-    Done(SaveTarget),
 }
 
 impl State {
@@ -171,11 +163,6 @@ impl State {
                 }
             }
             SaveChange::Save(target) => self.save_file(target, now, &mut out),
-            SaveChange::TabLeft(target) => {
-                if auto_save {
-                    self.save_file(target, now, &mut out);
-                }
-            }
             SaveChange::Discard(target) => {
                 if saves.discard(&target) {
                     out.mark(target.clone());
@@ -197,7 +184,6 @@ impl State {
                     self.pump_save(target, now, &mut out);
                 }
             }
-            SaveChange::Unseen(target) => saves.forget(&target),
             SaveChange::Answered(target, answer) => {
                 self.end_write(target, answer, now, &mut out);
             }
@@ -248,6 +234,16 @@ impl State {
             .collect()
     }
 
+    /// A tab lets go of the file at `target`, which no longer counts as shown there. With auto
+    /// save off the edits stay for the user, who was asked before the last tab of the file
+    /// closed, and show again when it opens.
+    pub(super) fn leave_file(&mut self, target: SaveTarget, now: Instant, out: &mut Out) {
+        if self.auto_save() {
+            self.save_file(target.clone(), now, out);
+        }
+        self.forget_unshown(&target);
+    }
+
     fn save_file(&mut self, target: SaveTarget, now: Instant, out: &mut Out) {
         if self.window.file_saves_mut().flush(&target) {
             self.pump_save(target, now, out);
@@ -263,7 +259,7 @@ impl State {
         };
         let Some(writer) = saves.writer_mut(&target) else {
             // The save went with its last edit.
-            out.effects.push(Effect::Save(SaveEffect::Done(target)));
+            self.forget_unshown(&target);
             return;
         };
         writer.due = None;

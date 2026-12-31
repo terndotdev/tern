@@ -94,7 +94,7 @@ fn own_panel_in_scratch(cx: &mut TestAppContext) {
             select(this, "a", cx);
             assert_eq!(*this.panel().tabs(), left);
             assert_eq!(this.views().unwrap().files.len(), 2);
-            assert_eq!(this.views().unwrap().files_tabs.len(), 1);
+            assert_eq!(this.views().unwrap().trees.len(), 1);
             assert!(this.views().unwrap().changes.is_some());
             assert_eq!(prefs::get(cx).panels.tools.mode, PanelMode::Maximized);
 
@@ -133,10 +133,8 @@ fn late_file_in_scratch(cx: &mut TestAppContext) {
 
 /// The views of the panel on screen, by what they are.
 fn views(this: &Workspace) -> Vec<EntityId> {
-    let trees = this.views().unwrap().files_tabs.iter().map(|tab| {
-        let tree = tab.panel.clone();
-        tree.entity_id()
-    });
+    let trees = this.views().unwrap().trees.iter();
+    let trees = trees.map(|tree| tree.view.entity_id());
     let changes = this
         .views()
         .unwrap()

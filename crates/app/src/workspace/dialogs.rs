@@ -62,7 +62,7 @@ pub(super) fn remove_server_dialog(
         let key = key.clone();
         let _ = workspace.update(cx, |this, cx| {
             let unsaved = if this.servers().is_active(&key) {
-                this.unsaved_shown()
+                this.state.unsaved_shown()
             } else {
                 Vec::new()
             };

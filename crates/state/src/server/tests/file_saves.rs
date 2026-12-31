@@ -92,13 +92,15 @@ fn an_edit_is_written_as_the_window_wakes_after_the_pause() {
     assert_eq!(next.contents, "abc");
     let ended = window.end_write(next, Ok(Wrote::Written));
     let [
-        Effect::Save(SaveEffect::Ended { written: true, .. }),
-        Effect::Save(SaveEffect::Done(done)),
+        Effect::Save(SaveEffect::Ended {
+            target,
+            written: true,
+        }),
     ] = &ended.effects[..]
     else {
         panic!("{:?}", ended.effects);
     };
-    assert_eq!(done, &one);
+    assert_eq!(target, &one);
     assert!(window.state.file_saves().targets().is_empty());
 }
 
@@ -201,7 +203,6 @@ fn with_auto_save_off_only_the_user_writes_an_edit() {
     window.save(SaveChange::AutoSave(false));
     assert!(writes(window.wake_after(DEBOUNCE)).is_empty());
     let leaves = [
-        Input::Saves(SaveChange::TabLeft(one.clone())),
         Input::Select(Some(ThreadId("a".into()))),
         Input::Saves(SaveChange::Ending),
         Input::ServerLeft,

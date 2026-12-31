@@ -100,7 +100,7 @@ fn button_and_keys_in_scratch(cx: &mut TestAppContext) {
                 workspace.update(cx, |this, cx| this.open_files_tab(window, cx))
             });
             // A click in the tree opens the file beside it.
-            let id = workspace.read_with(cx, |this, _| this.views().unwrap().files_tabs[0].id);
+            let id = workspace.read_with(cx, |this, _| this.panel().files_tabs()[0].id());
             let picked = tern_explorer_view::panel::FilesEvent::Open("one.rs".into());
             cx.update(|window, cx| {
                 workspace.update(cx, |this, cx| this.files_event(id, &picked, window, cx))
@@ -593,6 +593,46 @@ fn attachment_in_scratch(cx: &mut TestAppContext) {
     cx.update(|window, cx| workspace.update(cx, |this, cx| this.refresh_file(window, cx)));
     server.idle(cx);
     assert!(!refreshing(&workspace, cx));
+}
+
+#[test]
+fn a_tab_that_a_refresh_made_editable_keeps_its_edits_once_the_other_closed() {
+    run("editable_again_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn editable_again_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, mut server, cx) = open_file(cx);
+    let select = |id: &str, server: &mut Server, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| this.select(Some(ThreadId(id.into())), cx));
+        server.skip(cx);
+    };
+    turn_auto_save_off(cx);
+    // Too large at first, and whole again as another thread opens it.
+    click(REFRESH, cx);
+    server.call(READ_FILE, cx).answer(Ok(file("cut", true)));
+    draw(cx);
+    select("b", &mut server, cx);
+    workspace.update(cx, |this, cx| open(this, &path(), "whole", cx));
+    draw(cx);
+    click(REFRESH, cx);
+    server.reads("whole", cx);
+
+    let tab = PanelTab::File(path());
+    workspace.update(cx, |this, cx| this.close_panel_tab(&tab, cx));
+    select("a", &mut server, cx);
+    type_in_file(&workspace, " typed", cx);
+    assert_eq!(edits(&workspace, cx), (Some("whole typed".into()), false));
+    // A save looks at the file on disk before it writes.
+    workspace.update(cx, |this, cx| this.save_active_file(cx));
+    server.reads("theirs", cx);
+    assert_eq!(edits(&workspace, cx), (Some("whole typed".into()), true));
+    server.idle(cx);
+    // The user is asked before the last tab of the file closes.
+    workspace.update(cx, |this, cx| this.close_panel_tab(&tab, cx));
+    draw(cx);
+    assert_eq!(text(&workspace, cx), "whole typed");
 }
 
 #[test]

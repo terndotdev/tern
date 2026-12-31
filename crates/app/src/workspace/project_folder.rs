@@ -8,12 +8,8 @@
 //! the user left before the server refused it.
 
 use tern_connections_view::folder_change::Project;
-use tern_core::panel::PanelTab;
-use tern_core::paths;
 
-use super::files::FilesTab;
 use super::*;
-use crate::state::TabChange;
 
 impl Workspace {
     /// Asks where the folder of `project` is now, once the update that asks is done.
@@ -130,53 +126,8 @@ impl Workspace {
                 for view in [&self.stage.conversations.main, &self.side_view] {
                     view.update(cx, |view, cx| view.follow_folder(&old, &new, cx));
                 }
-                self.close_files_in(&old, cx);
             }
         }
-    }
-
-    /// Closes the files open from `folder`, in every thread's panel, since they are not there any
-    /// more. One with edits that are not saved stays, so they are not lost. A Files tab that shows
-    /// such a file becomes a tab of the file alone, as the tab lets go of its file once its tree is
-    /// of another folder.
-    fn close_files_in(&mut self, folder: &str, cx: &mut Context<Self>) {
-        let edited: Vec<String> = self
-            .all_open_files()
-            .filter(|file| self.file_pending(file.save_target()))
-            .map(|file| file.path().to_string())
-            .filter(|path| paths::is_inside(path, folder))
-            .collect();
-        let is_edited = |path: &str| edited.iter().any(|edited| edited == path);
-        let gone = |path: &str| paths::is_inside(path, folder) && !is_edited(path);
-        let mut changes = Vec::new();
-        for (_, panel) in self.state.panels() {
-            let slot = panel.slot();
-            let tabs = panel.tabs().tabs().iter();
-            let closed = tabs.filter(|tab| matches!(tab, PanelTab::File(path) if gone(path)));
-            changes.extend(closed.map(|tab| (slot, TabChange::Close(tab.clone()))));
-
-            let views = self.stage.panels.views_mut(slot);
-            views.files.retain(|path, _| !gone(path));
-            let shows_edited = |tab: &mut FilesTab| {
-                let file = tab.preview.as_ref();
-                file.is_some_and(|file| is_edited(&file.path()))
-            };
-            for tab in views.files_tabs.extract_if(.., shows_edited) {
-                let Some(file) = tab.preview else { continue };
-                let path = file.path().to_string();
-                let alone = TabChange::Replace {
-                    old: PanelTab::Files(tab.id),
-                    new: PanelTab::File(path.clone()),
-                };
-                changes.push((slot, alone));
-                // One text whichever tab it is typed in, so the one already there will do.
-                views.files.entry(path).or_insert(file);
-            }
-        }
-        for (slot, change) in changes {
-            self.change_tabs(slot, change, cx);
-        }
-        cx.notify();
     }
 }
 
