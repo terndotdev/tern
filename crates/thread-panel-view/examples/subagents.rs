@@ -15,11 +15,12 @@ use jiff::Timestamp;
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::Subagent;
-use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
+use tern_thread_panel::agents::{AgentGroups, Fold, SubagentsFold};
 use tern_thread_panel::card::CARD_WIDTH;
 use tern_thread_panel::testing;
-use tern_thread_panel_view::agents::{self, Agents};
+use tern_thread_panel_view::agents::{self, Agents, Asks, ShowSubagent, StopSubagent};
 use tern_thread_panel_view::subagent_tab;
+use tern_ui::Sends;
 use tern_ui::text;
 
 /// The window's content: the section on the left, a tab on the right.
@@ -28,31 +29,61 @@ struct Example {
     fold: SubagentsFold,
     /// The subagent whose tab shows, `None` for the tab that starts one.
     opened: Option<ThreadId>,
+    asks: Asks,
 }
 
-impl agents::Host for Example {
-    fn provider_mark(_: Option<&str>, size: f32, cx: &App) -> AnyElement {
-        Icon::new(IconName::Bot)
-            .size(px(size))
-            .text_color(cx.theme().muted_foreground)
-            .into_any_element()
-    }
+/// What a row asks for, which `act` does to the example once its click is over.
+fn asks<T: 'static>(act: fn(&mut Example, T), window: &Window, cx: &Context<Example>) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |ask| (act, ask),
+        |this, (act, ask), _, cx| {
+            act(this, ask);
+            cx.notify();
+        },
+    )
+}
 
-    fn subagents_fold(&mut self) -> &mut SubagentsFold {
-        &mut self.fold
-    }
+fn stop(command: &Command) {
+    println!("Would send: {command:?}");
+}
 
-    fn show_subagent(&mut self, child: ThreadId, _: &mut Window, cx: &mut Context<Self>) {
-        self.opened = Some(child);
-        cx.notify();
-    }
+fn mark(_: Option<&str>, size: f32, cx: &App) -> AnyElement {
+    Icon::new(IconName::Bot)
+        .size(px(size))
+        .text_color(cx.theme().muted_foreground)
+        .into_any_element()
+}
 
-    fn stop_subagent(&mut self, command: Command, _: &mut Context<Self>) {
-        println!("Would send: {command:?}");
+impl Example {
+    fn new(subagents: Vec<Subagent>, window: &Window, cx: &Context<Self>) -> Self {
+        Self {
+            subagents,
+            fold: SubagentsFold::default(),
+            opened: None,
+            asks: Asks::new(
+                asks(|this, fold: Fold| this.fold.take(fold), window, cx),
+                asks(
+                    |this, ShowSubagent(child)| this.opened = Some(child),
+                    window,
+                    cx,
+                ),
+                asks(|_, StopSubagent(command)| stop(&command), window, cx),
+            ),
+        }
     }
 }
 
 impl subagent_tab::Host for Example {
+    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
+        mark(driver, size, cx)
+    }
+
+    fn stop_subagent(&mut self, command: Command, _: &mut Context<Self>) {
+        stop(&command);
+    }
+
     fn show_in_main_view(&mut self, child: ThreadId, _: &mut Window, _: &mut Context<Self>) {
         println!("Would open {} in the main view", child.0);
     }
@@ -71,8 +102,9 @@ impl Render for Example {
             handoffs: vec![(None, "Codex".into())],
             providers: &[],
             fold: &self.fold,
+            mark,
         };
-        let section = agents::section(agents, false, cx).map(|(body, summary)| {
+        let section = agents::section(agents, &self.asks, false, cx).map(|(body, summary)| {
             v_flex()
                 .gap_2()
                 .child(div().px(px(10.)).text_sm().children(summary))
@@ -144,11 +176,7 @@ fn main() {
                 } else {
                     Theme::sync_system_appearance(Some(window), cx);
                 }
-                cx.new(|_| Example {
-                    subagents,
-                    fold: SubagentsFold::default(),
-                    opened: None,
-                })
+                cx.new(|cx| Example::new(subagents, window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

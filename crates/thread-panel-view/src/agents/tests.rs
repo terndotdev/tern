@@ -1,39 +1,54 @@
 use std::time::Duration;
 
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Empty, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Context, Empty, Entity, IntoElement, ParentElement as _, Pixels, Point, Render, Styled as _,
     TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use jiff::Timestamp;
-use tern_protocol::command::Command;
-use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::Subagent;
-use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
+use tern_thread_panel::agents::{AgentGroups, Fold, SubagentsFold};
 use tern_thread_panel::card::CARD_WIDTH;
 use tern_thread_panel::testing;
+use tern_ui::Sends;
 use tern_ui::look::THREAD_PANEL_ROW_HEIGHT;
 
-use super::{Agents, Host, RESULT_LINES, section};
+use super::{Agents, Asks, RESULT_LINES, ShowSubagent, StopSubagent, section};
 
 /// The agents section alone, at the panel's width, with one subagent under
 /// the row that counts them.
 struct Section {
     subagent: Subagent,
     fold: SubagentsFold,
+    asks: Asks,
+    /// What the section asked.
+    asked: Vec<String>,
 }
 
-impl Host for Section {
-    fn provider_mark(_: Option<&str>, _: f32, _: &App) -> AnyElement {
-        Empty.into_any_element()
+impl Section {
+    fn new(subagent: Subagent, window: &Window, cx: &Context<Self>) -> Self {
+        Self {
+            subagent,
+            fold: SubagentsFold::default(),
+            asks: Asks::new(
+                notes(|fold: Fold| format!("{fold:?}"), window, cx),
+                notes(
+                    |ShowSubagent(child)| format!("show {}", child.0),
+                    window,
+                    cx,
+                ),
+                notes(|StopSubagent(_)| "stop".into(), window, cx),
+            ),
+            asked: Vec::new(),
+        }
     }
+}
 
-    fn subagents_fold(&mut self) -> &mut SubagentsFold {
-        &mut self.fold
-    }
-
-    fn show_subagent(&mut self, _: ThreadId, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn stop_subagent(&mut self, _: Command, _: &mut Context<Self>) {}
+fn notes<T: 'static>(say: fn(T) -> String, window: &Window, cx: &Context<Section>) -> Sends<T> {
+    let window = window.window_handle();
+    Sends::new(cx.weak_entity(), window, say, |section, said, _, _| {
+        section.asked.push(said);
+    })
 }
 
 impl Render for Section {
@@ -47,8 +62,9 @@ impl Render for Section {
             handoffs: Vec::new(),
             providers: &[],
             fold: &self.fold,
+            mark: |_, _, _| Empty.into_any_element(),
         };
-        let body = section(agents, false, cx).map(|(body, _)| body);
+        let body = section(agents, &self.asks, false, cx).map(|(body, _)| body);
         // At the window's right edge, as the panel is, so the card has room
         // on its left.
         div()
@@ -77,37 +93,64 @@ fn result_height(
     f32::from(bounds.size.height)
 }
 
+/// A window on the section with a subagent at work, which keeps the group open.
+fn open_section(cx: &mut TestAppContext) -> (Entity<Section>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui_kit::component::init(cx);
+        cx.set_global(tern_ui::text::SystemLocale(tern_l10n::Locale::English));
+        cx.set_global(tern_ui::text::ChosenLocale(None));
+    });
+    let subagent = testing::subagents(Timestamp::now())
+        .expect("the fake subagents are well formed")
+        .swap_remove(0);
+    let (section, cx) = cx.add_window_view(|window, cx| {
+        tern_ui::theme::install(cx);
+        Section::new(subagent, window, cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (section, cx)
+}
+
+/// The middle of the `n`th row of the section.
+fn row(n: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+    let width = cx.update(|window, _| window.viewport_size().width);
+    point(
+        width - px(CARD_WIDTH / 2.),
+        px(THREAD_PANEL_ROW_HEIGHT * (n as f32 + 0.5)),
+    )
+}
+
+#[gpui_kit::test]
+fn a_click_asks_for_what_it_is_on_alone(cx: &mut TestAppContext) {
+    let (section, cx) = open_section(cx);
+    let child = section.read_with(cx, |section, _| {
+        let child = section.subagent.child_thread_id.clone();
+        child.expect("the subagent has its thread")
+    });
+    for at in [row(0, cx), row(1, cx)] {
+        cx.simulate_click(at, Default::default());
+    }
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("stop-subagent", cx);
+    });
+    cx.run_until_parked();
+    section.read_with(cx, |section, _| {
+        let show = format!("show {}", child.0);
+        assert_eq!(section.asked, ["Toggle { working: true }", &show, "stop"]);
+    });
+}
+
 /// The card grew past its six lines for a result of several paragraphs, and
 /// for one of six lines that ended in a line break. GPUI counts line breaks
 /// toward a line clamp only for a text with an overflow, which is also what
 /// ends a longer text in "…".
 #[gpui_kit::test]
 fn a_result_takes_at_most_six_lines_of_its_hover_card(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_kit::component::init(cx);
-        cx.set_global(tern_ui::text::SystemLocale(tern_l10n::Locale::English));
-        cx.set_global(tern_ui::text::ChosenLocale(None));
-    });
-    // One at work, which keeps the group open.
-    let subagent = testing::subagents(Timestamp::now())
-        .expect("the fake subagents are well formed")
-        .swap_remove(0);
-    let (section, cx) = cx.add_window_view(|_, cx| {
-        tern_ui::theme::install(cx);
-        Section {
-            subagent,
-            fold: SubagentsFold::default(),
-        }
-    });
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-
-    let width = cx.update(|window, _| window.viewport_size().width);
-    // The middle of the subagent's row, under the row that counts them.
-    let row = point(
-        width - px(CARD_WIDTH / 2.),
-        px(THREAD_PANEL_ROW_HEIGHT * 1.5),
-    );
+    let (section, cx) = open_section(cx);
+    // The subagent's row is under the one that counts them.
+    let row = row(1, cx);
     cx.simulate_mouse_move(row, None, Default::default());
     cx.executor().advance_clock(Duration::from_secs(1));
 
