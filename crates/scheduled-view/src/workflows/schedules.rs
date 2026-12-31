@@ -39,7 +39,7 @@ use super::question::failure_card;
 use super::rows::Move;
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
-use super::{Go, Host, ShownServer, library, list, marks, names, on_this_server, workflow_title};
+use super::{Go, Link, library, list, marks, names, on_this_server, workflow_title};
 use crate::{host, pickers};
 use text::t;
 
@@ -50,7 +50,7 @@ const TICK: Duration = Duration::from_secs(60);
 
 /// The schedule that is open on the page.
 pub(super) struct SchedulesPane {
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     open: Option<WorkflowTriggerId>,
     /// The open schedule's buttons.
     stops: Rc<Stops>,
@@ -76,7 +76,7 @@ pub(super) fn can_edit(trigger: &WorkflowTrigger) -> bool {
 
 /// Opens the form that changes `trigger`, which then opens from `pane`.
 pub(super) fn edit<P: EventEmitter<Go>>(
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     trigger: WorkflowTrigger,
     pane: WeakEntity<P>,
     window: &mut Window,
@@ -93,13 +93,13 @@ pub(super) fn edit<P: EventEmitter<Go>>(
 
 /// Asks before `trigger` is deleted.
 pub(super) fn confirm_delete(
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     trigger: &WorkflowTrigger,
     window: &mut Window,
     cx: &mut App,
 ) {
     let (id, name) = (trigger.trigger_id.clone(), trigger.title.clone());
-    let delete = on_this_server(app, move |app, cx| app.delete_schedule(&id, cx), cx);
+    let delete = on_this_server(app, move |app, cx| app.delete_schedule(&id, cx));
     window.open_alert_dialog(cx, move |alert, _, cx| {
         let text = t(cx);
         let delete = delete.clone();
@@ -120,13 +120,13 @@ pub(super) fn confirm_delete(
 /// What there is to say over the schedules, or in their place: that they may
 /// have changed since, that none starts while workflows are off, why they did
 /// not come, or that there are none.
-pub(super) fn notes(app: &Rc<dyn Host>, workflows: &Workflows, cx: &App) -> Vec<AnyElement> {
+pub(super) fn notes(app: &Rc<Link>, workflows: &Workflows, cx: &App) -> Vec<AnyElement> {
     let Some(schedules) = workflows.schedules() else {
         return Vec::new();
     };
     let text = t(cx);
     let again = || {
-        let ask = |app: &dyn Host, cx: &mut App| app.follow_schedules(cx);
+        let ask = |app: &Link, cx: &mut App| app.follow_schedules(cx);
         list::try_again("workflow-schedules-reload", app, ask, cx)
     };
     if schedules.held().is_none() {
@@ -151,7 +151,7 @@ pub(super) fn notes(app: &Rc<dyn Host>, workflows: &Workflows, cx: &App) -> Vec<
 /// The button that makes a schedule, for one of the workflows that can start on
 /// one.
 pub(super) fn add_button(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     workflows: &Workflows,
     pane: WeakEntity<SchedulesPane>,
     cx: &App,
@@ -164,7 +164,7 @@ pub(super) fn add_button(
         (entry.workflow().to_owned(), title)
     };
     let startable: Vec<_> = startable.map(workflow).collect();
-    let server = ShownServer::now(app, cx);
+    let server = app.clone();
     let app = app.clone();
     look::row_icon_button("workflow-new-schedule", IconName::Plus, t(cx).new)
         .debug_selector(|| "workflow-new-schedule".into())
@@ -187,7 +187,7 @@ pub(super) fn add_button(
 /// The line of a schedule: its name and when it starts its next run, or why it
 /// starts none.
 pub(super) fn row(
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     workflows: &Workflows,
     trigger: &WorkflowTrigger,
     (picked, focus): (bool, &FocusHandle),
@@ -244,7 +244,11 @@ pub(super) fn row(
 impl EventEmitter<Go> for SchedulesPane {}
 
 impl SchedulesPane {
-    pub(super) fn new(app: Rc<dyn Host>, cx: &Context<Self>) -> Self {
+    pub(super) fn ask_by(&mut self, link: Rc<Link>) {
+        self.app = link;
+    }
+
+    pub(super) fn new(app: Rc<Link>, cx: &Context<Self>) -> Self {
         Self {
             app,
             open: None,

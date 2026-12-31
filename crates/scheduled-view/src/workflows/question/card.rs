@@ -298,7 +298,7 @@ impl Decisions {
             let label = (text.open_thread)(&name);
             let button = look::row_icon_button(id("thread"), Lucide::MessageCircle, label.clone())
                 .accessibility_label(label)
-                .on_click(move |_, window, cx| app.open_thread(thread.clone(), window, cx));
+                .on_click(move |_, _, cx| app.open_thread(thread.clone(), cx));
             self.stops.button(id("thread"), button, cx)
         });
         let key = (question.question_id.clone(), step.to_owned());

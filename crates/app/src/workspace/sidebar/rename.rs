@@ -130,10 +130,12 @@ impl Workspace {
                 rename_thread_dialog(id, title, cx.weak_entity(), window, cx);
             }
             Selected::Run(run) => {
-                let app = Self::workflows_host(cx);
+                let Some(link) = self.stage.pages.workflows_link.clone() else {
+                    return;
+                };
                 // The dialog reads the workspace, which is busy with the key.
                 window.defer(cx, move |window, cx| {
-                    workflows_view::rename(app, run, window, cx)
+                    workflows_view::rename(link, run, window, cx)
                 });
             }
         }

@@ -17,14 +17,15 @@ use tern_protocol::coordination::{
 use tern_protocol::ids::{RuntimeRequestId, ThreadId};
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::testing::{coordination_config, coordination_thread};
-use tern_scheduled_view::workflows::Host as _;
+use tern_scheduled::workflows::doing::Doing;
+use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
 use crate::state::Layer;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, SERVER, open_window, thread};
-use crate::workspace::workflows::WorkspaceHost;
+use crate::workspace::workflows::tests::{ask as page_asks, does};
 
 const OTHER: &str = "wss://other.invalid";
 
@@ -132,18 +133,22 @@ fn every_thread_of_a_coordinator_opens_from_the_page() {
 fn page_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     coordinate(&workspace, SERVER, cx);
-    let host = WorkspaceHost(workspace.downgrade());
     let open = |id: &str, cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
             workspace.update(cx, |this, cx| this.open_workflows(window, cx));
-            host.open_graph(ThreadId("a".into()), cx);
-            let coordination = host.coordination(cx).unwrap();
+            does(
+                &workspace,
+                Doing::OpenWorkers(ThreadId("a".into())),
+                window,
+                cx,
+            );
+            let coordination = workspace.read(cx).state.coordination().unwrap();
             assert!(coordination.open_graph().is_some());
             let thread = WorkflowThread {
                 thread_id: ThreadId(id.into()),
                 environment_id: None,
             };
-            host.open_thread(thread, window, cx);
+            page_asks(&workspace, PageAsk::OpenThread(thread), window, cx);
         });
         // The page lets go of what was open on it.
         workspace.read_with(cx, |this, _| {
@@ -173,7 +178,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
             thread_id: ThreadId("gone".into()),
             environment_id: None,
         };
-        host.open_thread(thread, window, cx);
+        page_asks(&workspace, PageAsk::OpenThread(thread), window, cx);
     });
     workspace.read_with(cx, |this, _| assert!(this.state.failure().is_some()));
 }
@@ -240,15 +245,19 @@ fn open_in_scratch(cx: &mut TestAppContext) {
     coordinate(&workspace, SERVER, cx);
     let toast: &'static str = format!("toast-{SERVER}#part").leak();
     let shows = |cx: &mut VisualTestContext| cx.debug_bounds(toast).is_some();
-    let host = WorkspaceHost(workspace.downgrade());
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| this.open_workflows(window, cx));
-        host.open_graph(ThreadId("a".into()), cx);
+        does(
+            &workspace,
+            Doing::OpenWorkers(ThreadId("a".into())),
+            window,
+            cx,
+        );
     });
     ask(&workspace, SERVER, 1, cx);
     assert!(!shows(cx));
     // In the list alone it says nothing of what the worker asks for.
-    cx.update(|_, cx| host.open_run(None, cx));
+    cx.update(|window, cx| does(&workspace, Doing::OpenRun(None), window, cx));
     ask(&workspace, SERVER, 2, cx);
     assert!(shows(cx));
 }

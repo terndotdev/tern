@@ -320,7 +320,7 @@ impl WorkflowsPage {
             .small()
             .label(label)
             .accessibility_label(said.unwrap_or_else(|| label.into()))
-            .on_click(move |_, window, cx| app.open_thread(thread.clone(), window, cx));
+            .on_click(move |_, _, cx| app.open_thread(thread.clone(), cx));
         stops.button(id, button, cx)
     }
 
@@ -406,7 +406,7 @@ impl WorkflowsPage {
             .role(Role::ListItem)
             .aria_label(said.join(". "))
             .cursor_pointer()
-            .on_click(move |_, window, cx| app.open_thread(opened.clone(), window, cx));
+            .on_click(move |_, _, cx| app.open_thread(opened.clone(), cx));
         let detail = |icon: Lucide, name: String| {
             flow::line(cx)
                 .gap_1p5()

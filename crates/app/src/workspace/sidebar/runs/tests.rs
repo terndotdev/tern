@@ -8,6 +8,7 @@ use tern_connections::servers::{ServerKey, ServerRun};
 use tern_protocol::ids::{ThreadId, WorkflowRunId};
 use tern_protocol::workflow::{WorkflowRunStatus, WorkflowRunsSnapshot, WorkflowThread};
 use tern_scheduled::testing::{step_threads, workflow_runs};
+use tern_scheduled_view::workflows::PageAsk;
 use tern_sidebar_view::footer::Shown;
 use tern_sidebar_view::tabs::Tab;
 
@@ -15,6 +16,7 @@ use crate::workspace::Workspace;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
 };
+use crate::workspace::workflows::tests::ask;
 
 const THREADS: &str = "sidebar-tab-threads";
 const TAB: &str = "sidebar-tab-workflows";
@@ -351,14 +353,12 @@ fn hidden_in_scratch(cx: &mut TestAppContext) {
     // The thread of a step has the list beside it once the sidebar is back, as if
     // that had never been hidden.
     hide(true, &workspace, cx);
-    let host = Workspace::workflows_host;
     cx.update(|window, cx| {
-        let host = workspace.update(cx, |_, cx| host(cx));
         let thread = WorkflowThread {
             thread_id: ThreadId("run-2-first-answer".into()),
             environment_id: None,
         };
-        host.open_thread(thread, window, cx);
+        ask(&workspace, PageAsk::OpenThread(thread), window, cx);
     });
     let hidden = On {
         list: None,

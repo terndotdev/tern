@@ -5,13 +5,14 @@ use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, CoordinationEvent};
 use tern_core::RpcError;
 use tern_protocol::coordination::{CoordinationGraph, CoordinationItem, CoordinationStatus};
+use tern_protocol::ids::ThreadId;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing::{
     self, ASKING, asking_graph, coordination, coordination_config, coordination_thread,
 };
 use tern_scheduled::workflows::state::Workflows;
 
-use super::{ENDED, Shown, WorkflowsPage, loaded};
+use super::{ENDED, Fake, Shown, WorkflowsPage, loaded};
 
 const ASKING_ROW: &str = "workflow-graph-coordinator-1";
 const WATCHING_ROW: &str = "workflow-graph-coordinator-2";
@@ -326,15 +327,11 @@ fn places(shown: &mut Shown) -> Vec<Bounds<Pixels>> {
 fn a_coordinator_is_in_its_place_in_the_first_frame_that_has_it(cx: &mut TestAppContext) {
     for width in [1200., 420.] {
         let mut shown = beside_runs(width, cx);
-        let (page, fake) = (shown.page.clone(), shown.fake.clone());
-        shown.cx.update(|window, cx| {
-            fake.update(cx, |fake, _| {
-                let coordination = fake.coordination.as_mut().unwrap();
-                coordination.open(Some(tern_protocol::ids::ThreadId(ASKING.into())));
-            });
-            page.update(cx, WorkflowsPage::arrive);
-            window.draw(cx).clear(cx);
-        });
+        let open = |fake: &mut Fake| {
+            let coordination = fake.coordination.as_mut().unwrap();
+            coordination.open(Some(ThreadId(ASKING.into())));
+        };
+        shown.first_frame(open, true);
         let first = places(&mut shown);
         shown.draw();
         assert_eq!(first, places(&mut shown), "{width}");

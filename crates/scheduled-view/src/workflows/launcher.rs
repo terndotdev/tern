@@ -37,7 +37,7 @@ use tern_ui::surfaces;
 
 use super::question::aside;
 use super::run::{note, skeleton};
-use super::{Go, Host, names};
+use super::{Go, Link, names};
 use crate::host::{self, ServerId, TaskChoices};
 use crate::pickers;
 use crate::schedule_editor::{Changed, ScheduleEditor};
@@ -67,7 +67,7 @@ type Finish = Box<dyn Fn(Done, &mut App)>;
 /// Opens the dialog that has `workflow` run, which goes by `title`. The page
 /// then goes from `pane` to the run that started or the schedule it saved.
 pub(super) fn open<P: EventEmitter<Go>>(
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     workflow: String,
     title: SharedString,
     purpose: Purpose,
@@ -129,7 +129,7 @@ pub(super) fn open<P: EventEmitter<Go>>(
 }
 
 struct Launcher {
-    app: Rc<dyn Host>,
+    app: Rc<Link>,
     /// The server that is to run the workflow or keep the schedule.
     server: Option<ServerId>,
     /// The project of it that the user started from, or came from.

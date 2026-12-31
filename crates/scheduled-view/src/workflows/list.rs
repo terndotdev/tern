@@ -33,7 +33,7 @@ use super::menus::{self, Press};
 use super::rows::Place;
 use super::text::t;
 use super::{
-    CONTEXT, CloseWorkflows, Go, Host, LIST_WIDTH, Section, WorkflowsPage, coordination, names,
+    CONTEXT, CloseWorkflows, Go, LIST_WIDTH, Link, Section, WorkflowsPage, coordination, names,
     schedules, workflow_title,
 };
 use line::{Heading, Spot};
@@ -57,7 +57,7 @@ pub(super) fn is_on_its_way(workflows: &Workflows, coordination: Option<&Coordin
 /// What to say instead of the list. `None` when there is something on it.
 pub(super) fn state(
     workflows: &Workflows,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
     let text = t(cx);
@@ -109,26 +109,26 @@ fn unread(coordination: &Coordination) -> Option<&Failure> {
 }
 
 /// A button that asks for what did not come to the list.
-fn reload(app: &Rc<dyn Host>, cx: &App) -> Button {
+fn reload(app: &Rc<Link>, cx: &App) -> Button {
     try_again("workflows-reload", app, |app, cx| app.reload(cx), cx)
 }
 
 /// A button to the switch that turns workflows on.
-fn open_setting(app: &Rc<dyn Host>, cx: &App) -> Button {
+fn open_setting(app: &Rc<Link>, cx: &App) -> Button {
     let app = app.clone();
     Button::new("workflows-setting")
         .debug_selector(|| "workflows-setting".into())
         .outline()
         .small()
         .label(t(cx).open_setting)
-        .on_click(move |_, window, cx| app.open_setting(window, cx))
+        .on_click(move |_, _, cx| app.open_setting(cx))
 }
 
 /// A button that asks the server again.
 pub(super) fn try_again(
     id: &'static str,
-    app: &Rc<dyn Host>,
-    ask: impl Fn(&dyn Host, &mut App) + 'static,
+    app: &Rc<Link>,
+    ask: impl Fn(&Link, &mut App) + 'static,
     cx: &App,
 ) -> Button {
     let app = app.clone();
@@ -137,7 +137,7 @@ pub(super) fn try_again(
         .outline()
         .small()
         .label(t(cx).try_again)
-        .on_click(move |_, _, cx| ask(&*app, cx))
+        .on_click(move |_, _, cx| ask(&app, cx))
 }
 
 /// Stands for the rows of a list while they load.
@@ -238,7 +238,7 @@ impl Words {
 
 /// The line over what does not start while workflows are off, as `why` says,
 /// with the way to their switch.
-pub(super) fn off(why: &'static str, app: &Rc<dyn Host>, cx: &App) -> Div {
+pub(super) fn off(why: &'static str, app: &Rc<Link>, cx: &App) -> Div {
     notice_line(cx)
         .child(div().min_w_0().child(why))
         .child(open_setting(app, cx).xsmall())
@@ -248,7 +248,7 @@ pub(super) fn off(why: &'static str, app: &Rc<dyn Host>, cx: &App) -> Div {
 /// to date, or over runs that wait for the server's switch.
 pub(super) fn notice(
     workflows: &Workflows,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     cx: &Context<WorkflowsPage>,
 ) -> Option<AnyElement> {
     let graphs = app.coordination(cx);
@@ -572,7 +572,7 @@ impl WorkflowsPage {
         let app = self.app.clone();
         let text = t(cx);
         let graphs = app.coordination(cx);
-        let threads = app.shell(cx).map_or(&[][..], |shell| &shell.threads);
+        let threads = app.steps(cx).map_or(&[][..], |shell| &shell.threads);
         let projects = app.projects(cx);
         let place = |id: &ProjectId| projects.iter().position(|project| project.ids.contains(id));
         let query = self.search.read(cx).value();
@@ -622,7 +622,7 @@ impl WorkflowsPage {
             let (name, badge, first) = match group {
                 Some(group) => (
                     group.name.clone(),
-                    group.badge.as_ref().map(|badge| badge(cx)),
+                    app.badge(group, cx),
                     group.ids.first().cloned(),
                 ),
                 None => (text.elsewhere.into(), None, None),
@@ -642,7 +642,7 @@ impl WorkflowsPage {
                 let project = entry.project().and_then(|project| place(&project));
                 Spot::Shelf(project.and_then(|place| {
                     let project = &projects[place];
-                    let badge = project.badge.as_ref()?(cx);
+                    let badge = app.badge(project, cx)?;
                     Some((project.name.clone(), badge))
                 }))
             };
@@ -827,7 +827,7 @@ impl WorkflowsPage {
                     // What is opened takes the list's place.
                     page.focus.focus(window, cx);
                 }
-                page.open(to.clone(), window, cx);
+                page.open(to.clone(), cx);
             });
         })
     }
@@ -849,7 +849,7 @@ impl WorkflowsPage {
             _ => return false,
         };
         let app = self.app.clone();
-        cx.defer(move |cx| app.fold(fold, open, cx));
+        app.fold(fold, open, cx);
         true
     }
 
@@ -862,7 +862,7 @@ impl WorkflowsPage {
         let active = servers.iter().find(|server| server.active);
         let active = active.filter(|_| servers.len() > 1);
         let server = active.map(|active| active.name.clone()).map(|name| {
-            let app = self.app.clone();
+            let (app, servers) = (self.app.clone(), servers.to_vec());
             Button::new("workflows-server")
                 .debug_selector(|| "workflows-server".into())
                 .ghost()
@@ -877,7 +877,7 @@ impl WorkflowsPage {
                         menu.item(
                             PopupMenuItem::new(server.name.clone())
                                 .checked(server.active)
-                                .on_click(move |_, window, cx| app.show_server(&key, window, cx)),
+                                .on_click(move |_, _, cx| app.show_server(&key, cx)),
                         )
                     })
                 })

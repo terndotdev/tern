@@ -23,9 +23,7 @@ use tern_scheduled::workflows::sidebar::StepThread;
 use tern_scheduled::workflows::state::library::{DefinitionState, Entry};
 
 use super::launcher::{self, Purpose};
-use super::{
-    Go, Host, ShownServer, edits, environment_of, library, marks, names, question, schedules,
-};
+use super::{Go, Link, edits, environment_of, library, marks, names, question, schedules};
 use crate::thread_panel::WorkflowsHost;
 use text::t;
 
@@ -44,7 +42,7 @@ pub(crate) fn press(
 
 /// `does`, but nothing once another server than `server` is on screen.
 pub(crate) fn only_on<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
-    server: &ShownServer,
+    server: &Rc<Link>,
     does: F,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<F> {
     let server = server.clone();
@@ -58,7 +56,7 @@ pub(crate) fn only_on<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
 /// An item about something of `server`, the one its menu opened on.
 fn item(
     label: &'static str,
-    server: &ShownServer,
+    server: &Rc<Link>,
     does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
     PopupMenuItem::new(label).on_click(only_on(server, does))
@@ -75,7 +73,7 @@ fn copy(label: &'static str, text: impl Into<String>) -> PopupMenuItem {
 /// The menu of `run`, which `open` opens.
 pub(crate) fn of_run(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     run: &WorkflowRunId,
     open: &Press,
     window: &mut Window,
@@ -93,10 +91,10 @@ pub(crate) fn of_run(
     let (text, buttons) = (t(cx), question::text::t(cx));
     let title = names(&run.workflow, cx).title(&run).to_owned();
     let id = run.run_id;
-    let server = ShownServer::now(app, cx);
-    let act = |label, ready: bool, act: fn(&dyn Host, &WorkflowRunId, &mut App)| {
+    let server = app.clone();
+    let act = |label, ready: bool, act: fn(&Link, &WorkflowRunId, &mut App)| {
         let (app, id) = (app.clone(), id.clone());
-        item(label, &server, move |_, _, cx| act(&*app, &id, cx)).disabled(!ready)
+        item(label, &server, move |_, _, cx| act(&app, &id, cx)).disabled(!ready)
     };
     let about = run.subject.and_then(|subject| {
         let label = (text.subject_link)(&subject.kind);
@@ -151,7 +149,7 @@ pub(crate) fn of_run(
 }
 
 /// What asks about a run before anything is done.
-type Ask = fn(Rc<dyn Host>, WorkflowRunId, &mut Window, &mut App);
+type Ask = fn(Rc<Link>, WorkflowRunId, &mut Window, &mut App);
 
 /// What opens the thread of `row`, and what shows it as the step of its run, for
 /// the lists of such threads outside the page.
@@ -174,7 +172,7 @@ pub(crate) fn presses<H: WorkflowsHost>(row: &StepThread<'_>, cx: &Context<H>) -
 /// was archived, goes by the `name` of the step.
 pub(crate) fn of_thread(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     thread: &WorkflowThread,
     name: &str,
     [open, show]: &[Press; 2],
@@ -182,7 +180,7 @@ pub(crate) fn of_thread(
     cx: &mut App,
 ) -> PopupMenu {
     let text = t(cx);
-    let shell = app.shell(cx);
+    let shell = app.steps(cx);
     let listed = shell.and_then(|shell| {
         let mut threads = shell.threads.iter();
         let listed = threads.find(|listed| listed.id == thread.thread_id)?;
@@ -192,10 +190,10 @@ pub(crate) fn of_thread(
     });
     let (title, folder) = listed.unwrap_or_else(|| (name.to_owned(), None));
     let environment = thread.environment_id.clone();
-    let environment = environment.or_else(|| environment_of(&**app, cx));
+    let environment = environment.or_else(|| environment_of(app, cx));
     let revealed = folder.clone().filter(|_| app.is_local(cx));
     let copies = copies(&thread.thread_id, environment, &title, folder, window, cx);
-    let server = ShownServer::now(app, cx);
+    let server = app.clone();
     menu.item(item(text.open_thread, &server, press(open)))
         .item(item(text.show_in_run, &server, press(show)))
         .separator()
@@ -210,22 +208,22 @@ pub(crate) fn of_thread(
 /// opens.
 pub(super) fn of_coordinator(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     (id, title): (&ThreadId, &str),
     open: &Press,
     window: &mut Window,
     cx: &mut App,
 ) -> PopupMenu {
     let text = t(cx);
-    let copies = copies(id, environment_of(&**app, cx), title, None, window, cx);
-    let server = ShownServer::now(app, cx);
+    let copies = copies(id, environment_of(app, cx), title, None, window, cx);
+    let server = app.clone();
     let (app, id) = (app.clone(), id.clone());
-    let thread = item(text.open_thread, &server, move |_, window, cx| {
+    let thread = item(text.open_thread, &server, move |_, _, cx| {
         let thread = WorkflowThread {
             thread_id: id.clone(),
             environment_id: None,
         };
-        app.open_thread(thread, window, cx)
+        app.open_thread(thread, cx)
     });
     menu.item(item(text.open, &server, press(open)))
         .item(thread)
@@ -262,7 +260,7 @@ fn copies(
 /// opens from `pane`.
 pub(super) fn of_workflow<P: EventEmitter<Go>>(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     workflow: &str,
     open: &Press,
     pane: &WeakEntity<P>,
@@ -280,8 +278,8 @@ pub(super) fn of_workflow<P: EventEmitter<Go>>(
     let Some((title, name, delete)) = found else {
         return menu;
     };
-    let server = ShownServer::now(app, cx);
-    let start = library::starts(&**app, workflow, WorkflowStartKind::Manual, cx);
+    let server = app.clone();
+    let start = library::starts(app, workflow, WorkflowStartKind::Manual, cx);
     let start = start.map(|ready| {
         let (app, pane) = (app.clone(), pane.clone());
         let (workflow, title) = (workflow.to_owned(), SharedString::from(title.clone()));
@@ -310,7 +308,7 @@ pub(super) fn of_workflow<P: EventEmitter<Go>>(
 /// started opens from `pane`.
 pub(super) fn to_start<P: EventEmitter<Go>>(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     project: Option<&ProjectId>,
     pane: &WeakEntity<P>,
     cx: &App,
@@ -319,7 +317,7 @@ pub(super) fn to_start<P: EventEmitter<Go>>(
         return menu;
     };
     let text = library::text::t(cx);
-    let server = ShownServer::now(app, cx);
+    let server = app.clone();
     let leads = |to: Go| {
         let pane = pane.clone();
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -330,7 +328,7 @@ pub(super) fn to_start<P: EventEmitter<Go>>(
     let choice = |entry: &Entry| {
         let workflow = entry.workflow().to_owned();
         let title = SharedString::from(library::title(entry, cx));
-        let ready = library::starts(&**app, &workflow, WorkflowStartKind::Manual, cx);
+        let ready = library::starts(app, &workflow, WorkflowStartKind::Manual, cx);
         let Some(ready) = ready else {
             let Entry::Definition(definition) = entry else {
                 return None;
@@ -386,7 +384,7 @@ pub(super) fn to_start<P: EventEmitter<Go>>(
 /// from `pane`.
 pub(super) fn of_schedule<P: EventEmitter<Go>>(
     menu: PopupMenu,
-    app: &Rc<dyn Host>,
+    app: &Rc<Link>,
     id: &WorkflowTriggerId,
     open: &Press,
     pane: &WeakEntity<P>,
@@ -400,7 +398,7 @@ pub(super) fn of_schedule<P: EventEmitter<Go>>(
     let Some((trigger, ready)) = found else {
         return menu;
     };
-    let server = ShownServer::now(app, cx);
+    let server = app.clone();
     let edit = schedules::can_edit(&trigger).then(|| {
         let (app, pane, trigger) = (app.clone(), pane.clone(), trigger.clone());
         let edit = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
