@@ -150,7 +150,7 @@ impl Workspace {
         if let Some(index) = tabs.iter().position(|tab| tab.id == id) {
             let tab = tabs.remove(index);
             if let Some(file) = tab.preview {
-                self.flush_file(file.save_target(), cx);
+                self.leave_file(file.save_target(), cx);
             }
         }
     }
@@ -185,7 +185,7 @@ impl Workspace {
             return;
         }
         for file in left {
-            self.flush_file(file.save_target(), cx);
+            self.leave_file(file.save_target(), cx);
         }
         self.close_spare_files_tabs(cx);
     }
@@ -288,7 +288,7 @@ impl Workspace {
             }
         };
         if let Some(old) = old {
-            self.flush_file(old.save_target(), cx);
+            self.leave_file(old.save_target(), cx);
         }
         self.open_tab(slot, into, cx);
         if let Some(id) = spare {
@@ -413,7 +413,7 @@ impl Workspace {
             FilesEvent::Folder => {
                 let tab = self.files_tab_mut(id);
                 if let Some(file) = tab.and_then(|tab| tab.preview.take()) {
-                    self.flush_file(file.save_target(), cx);
+                    self.leave_file(file.save_target(), cx);
                 }
                 cx.notify();
             }

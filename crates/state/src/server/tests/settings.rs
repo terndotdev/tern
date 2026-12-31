@@ -61,7 +61,8 @@ impl Window {
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. }
-            | Request::Stash(_) => None,
+            | Request::Stash(_)
+            | Request::WriteFile(_) => None,
         });
         commands.collect()
     }

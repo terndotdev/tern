@@ -53,6 +53,9 @@ impl Workspace {
             changed,
             moved,
             opening,
+            // No server says these.
+            refreshed: _,
+            reloaded: _,
         } = match input {
             Some(input) => {
                 cx.notify();

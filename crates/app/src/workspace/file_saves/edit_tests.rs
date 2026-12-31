@@ -13,10 +13,7 @@ use tern_core::panel::PanelTab;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::project::{READ_FILE, WRITE_FILE};
 
-use super::{
-    Links, QUIT_WAIT, Workspace, auto_save_changed, close_when_saved, finish_file_saves,
-    leave_when_saved,
-};
+use super::{Links, QUIT_WAIT, Workspace, close_when_saved, finish_file_saves, leave_when_saved};
 use crate::prefs;
 use crate::workspace::test_support::open_file::{
     Server, draw, file, open, open_file, path, target, turn_auto_save_off,
@@ -47,13 +44,7 @@ fn edit_at(
 
 /// The user stops typing for as long as auto save waits for.
 fn pause(cx: &mut VisualTestContext) {
-    wait(DEBOUNCE, cx);
-}
-
-/// The user does nothing for `time`.
-fn wait(time: Duration, cx: &mut VisualTestContext) {
-    std::thread::sleep(time);
-    pass(time, cx);
+    pass(DEBOUNCE, cx);
 }
 
 /// Lets the timers of the window run for `time`.
@@ -64,10 +55,7 @@ fn pass(time: Duration, cx: &mut VisualTestContext) {
 
 /// The user turns auto save on or off in the settings.
 fn turn_auto_save(on: bool, cx: &mut VisualTestContext) {
-    cx.update(|_, cx| {
-        prefs::set_auto_save(on, cx);
-        auto_save_changed(cx);
-    });
+    cx.update(|_, cx| prefs::set_auto_save(on, cx));
     draw(cx);
 }
 
@@ -103,7 +91,7 @@ fn reopen(workspace: &Entity<Workspace>, contents: &str, cx: &mut VisualTestCont
 /// The edits that are not written yet.
 fn waiting(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
     workspace.read_with(cx, |this, _| {
-        let save = this.file_saves.standing(&target());
+        let save = this.state.file_saves().standing(&target());
         save.unconfirmed.map(str::to_owned)
     })
 }
@@ -111,14 +99,18 @@ fn waiting(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<
 /// Whether the last write of the edits failed.
 fn failed(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| {
-        this.file_saves.standing(&target()).failure.is_some()
+        this.state
+            .file_saves()
+            .standing(&target())
+            .failure
+            .is_some()
     })
 }
 
 /// Whether the user has to choose between the edits and the file on disk.
 fn changed_on_disk(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |this, _| {
-        this.file_saves.standing(&target()).changed_on_disk
+        this.state.file_saves().standing(&target()).changed_on_disk
     })
 }
 
@@ -161,11 +153,11 @@ fn paused_in_scratch(cx: &mut TestAppContext) {
     edit(&workspace, "a", cx);
     // Typing on puts the write off.
     let half = DEBOUNCE / 2;
-    wait(half, cx);
+    pass(half, cx);
     edit(&workspace, "ab", cx);
-    wait(half, cx);
+    pass(half, cx);
     server.idle(cx);
-    wait(half, cx);
+    pass(half, cx);
     assert_eq!(server.writes(cx), "ab");
     assert_eq!(waiting(&workspace, cx), None);
     pause(cx);

@@ -74,7 +74,8 @@ impl Window {
             | Request::Limits { .. }
             | Request::Accounts(_)
             | Request::ClaudeSetup { .. }
-            | Request::Stash(_) => panic!("only streams follow from it"),
+            | Request::Stash(_)
+            | Request::WriteFile(_) => panic!("only streams follow from it"),
         });
         let asked = asked.collect();
         assert!(!self.state.watches_lag(), "it is not asked again");

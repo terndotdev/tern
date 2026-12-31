@@ -251,10 +251,14 @@ fn edit_in_scratch(cx: &mut TestAppContext) {
     });
     cx.update(|_, cx| {
         workspace.update(cx, |this, cx| {
-            assert!(!this.writing_files());
+            let saves = this.state.file_saves();
+            let [target] = &saves.targets()[..] else {
+                panic!("one file is edited");
+            };
+            assert!(!saves.writing(target));
             select(this, "b", cx);
             // Without waiting for the pause in typing.
-            assert!(this.writing_files());
+            assert!(this.state.file_saves().writing(target));
         });
     });
 }

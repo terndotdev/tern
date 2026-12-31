@@ -1,9 +1,9 @@
 //! Saving the files the user edits in the file panel. Which edits wait, go
-//! or ask the user first is [`tern_conversation::file_saves`]'s, kept by the
-//! workspace so a tab that closes still finishes its last write, as
-//! upstream's `fileSaveSessions` keeps a session open until its flush
-//! settles. This sends its reads and writes to the server that read the
-//! file, runs its timers and tells the open panels.
+//! or ask the user first, the state knows, which keeps them so a tab that
+//! closes still finishes its last write, as upstream's `fileSaveSessions`
+//! keeps a session open until its flush settles. This sends the reads and
+//! writes it asks for, tells the open panels and has tern end once the
+//! edits are written.
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use tern_backend::Backend;
 use tern_conversation::file_save::SaveTarget;
-use tern_conversation::file_saves::{Newer, Step, Write, changed_since};
+use tern_conversation::file_saves::{Asked, Newer, Refreshed, changed_since};
 use tern_conversation_view::file_panel::{Saver, save_refusal};
 use tern_core::RpcError;
 use tern_core::panel::PanelTab;
@@ -19,28 +19,10 @@ use tern_protocol::project::{
     READ_FILE, ReadFileInput, ReadFileResult, WRITE_FILE, WriteFileInput, WriteFileResult,
 };
 
+use super::queue::After;
 use super::stage::PanelViews;
 use super::*;
-use crate::state::Slot;
-
-/// What writes one file: the server its writes go to and the timer that
-/// waits for the user to pause.
-pub(super) struct Writer {
-    backend: Backend,
-    timer: Option<Task<()>>,
-    /// Dropped as the write on its way ends, which tells who waits for it.
-    waiting: Vec<tokio::sync::oneshot::Sender<()>>,
-}
-
-impl Writer {
-    fn new(backend: Backend) -> Self {
-        Self {
-            backend,
-            timer: None,
-            waiting: Vec::new(),
-        }
-    }
-}
+use crate::state::{SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
 
 /// The server's answer to one write.
 type WriteAnswer = tokio::sync::oneshot::Receiver<Result<WriteFileResult, RpcError>>;
@@ -89,7 +71,7 @@ fn finish_update(cx: &mut App) {
         .try_global::<Links>()
         .and_then(|Links(w)| w.upgrade())
         .is_some_and(|workspace| {
-            let saves = &workspace.read(cx).file_saves;
+            let saves = workspace.read(cx).state.file_saves();
             saves.all_settled() && saves.unsaved().is_empty()
         });
     tern_updater_view::updater::after_save(saved, cx);
@@ -133,26 +115,13 @@ fn ask_before_leaving(leave: Leave, cx: &mut App) -> bool {
         return false;
     };
     workspace.update(cx, |workspace, cx| {
-        let unsaved = workspace.unsaved_files(cx);
+        let unsaved = workspace.unsaved_files();
         if unsaved.is_empty() {
             return false;
         }
         workspace.ask_unsaved(unsaved, move |_, cx| wait_then_leave(leave, cx), cx);
         true
     })
-}
-
-/// Writes the edits waiting, after auto save was turned back on, and lets
-/// the ones waiting for the pause wait no more when it was turned off.
-pub fn auto_save_changed(cx: &mut App) {
-    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
-        return;
-    };
-    workspace.update(cx, |workspace, cx| {
-        for target in workspace.file_saves.targets() {
-            workspace.pump_save(target, cx);
-        }
-    });
 }
 
 /// For a quit that did not ask first, such as logging out: sends the last
@@ -163,7 +132,7 @@ pub fn finish_file_saves(cx: &mut App) {
     let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
         return;
     };
-    let answers = workspace.update(cx, |workspace, _| workspace.last_writes());
+    let answers = workspace.update(cx, |workspace, cx| workspace.last_writes(cx));
     if answers.is_empty() {
         return;
     }
@@ -183,8 +152,8 @@ fn save_files(cx: &mut App) -> bool {
         return true;
     };
     workspace.update(cx, |workspace, cx| {
-        workspace.flush_files(cx);
-        workspace.file_saves.all_settled()
+        workspace.change_saves(SaveChange::Ending, cx);
+        workspace.state.file_saves().all_settled()
     })
 }
 
@@ -200,7 +169,9 @@ fn wait_then_leave(leave: Leave, cx: &mut App) {
                 .await;
             let saved = workspace.as_ref().is_none_or(|workspace| {
                 workspace
-                    .read_with(cx, |workspace, _| workspace.file_saves.all_settled())
+                    .read_with(cx, |workspace, _| {
+                        workspace.state.file_saves().all_settled()
+                    })
                     .unwrap_or(true)
             });
             if saved {
@@ -218,26 +189,65 @@ fn wait_then_leave(leave: Leave, cx: &mut App) {
     .detach();
 }
 
-/// Waits for the server's `answer` to the write of `revision`, the text
-/// marked `written`, of the file at `target`, and reports it.
-async fn report_write(
-    this: WeakEntity<Workspace>,
+/// Writes `contents` to the file at `target`. Where tern last saw it as `seen`, it is read
+/// first, and what it is now comes back instead if it changed since.
+///
+/// The first request goes out as this is called and not once the future runs: the
+/// connection can end with the update that asks, as when its server is removed.
+fn write(
+    backend: Backend,
     target: SaveTarget,
-    revision: u64,
-    written: u64,
-    answer: WriteAnswer,
-    cx: &mut AsyncApp,
-) {
-    let answer = answer.await;
-    let _ = this.update(cx, |this, cx| {
-        let result = match answer {
-            Ok(result) => result
-                .map(|_| written)
-                .map_err(|error| save_refusal(&error, cx)),
-            Err(_) => Err(RpcError::Interrupted.to_string()),
+    contents: String,
+    seen: Option<u64>,
+) -> impl Future<Output = Result<Option<Newer>, NotWritten>> {
+    enum First {
+        Read {
+            seen: u64,
+            contents: String,
+            answer: ReadAnswer,
+        },
+        Write(WriteAnswer),
+    }
+    let first = match seen {
+        Some(seen) => First::Read {
+            seen,
+            contents,
+            answer: backend.call(
+                READ_FILE,
+                ReadFileInput {
+                    cwd: target.cwd.clone(),
+                    relative_path: target.relative_path.clone(),
+                },
+            ),
+        },
+        None => First::Write(backend.call(WRITE_FILE, write_input(&target, contents))),
+    };
+    async move {
+        let answer = match first {
+            First::Write(answer) => answer,
+            First::Read {
+                seen,
+                contents,
+                answer,
+            } => {
+                let now = answer.await.unwrap_or(Err(RpcError::Interrupted));
+                let newer = changed_since(seen, now).map_err(NotWritten::Unread)?;
+                if newer.is_some() {
+                    return Ok(newer);
+                }
+                backend.call(WRITE_FILE, write_input(&target, contents))
+            }
         };
-        this.file_written(target, revision, result, cx)
-    });
+        let written = answer.await.unwrap_or(Err(RpcError::Interrupted));
+        written.map(|_| None).map_err(NotWritten::Refused)
+    }
+}
+
+/// Why a file was not written.
+enum NotWritten {
+    /// The read before the write got no answer.
+    Unread(RpcError),
+    Refused(RpcError),
 }
 
 impl Workspace {
@@ -245,7 +255,8 @@ impl Workspace {
     pub(super) fn file_saver(&self, cx: &mut Context<Self>) -> Saver {
         let this = cx.weak_entity();
         Rc::new(move |target: &SaveTarget, text: String, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.file_edited(target.clone(), text, cx));
+            let edited = SaveChange::Edited(target.clone(), text);
+            let _ = this.update(cx, |this, cx| this.change_saves(edited, cx));
         })
     }
 
@@ -266,16 +277,13 @@ impl Workspace {
             cwd: cwd.to_owned(),
         };
         let target = file_refresh::save_target(&source, &path, read);
-        if let Some(target) = &target
-            && self
-                .file_saves
-                .read(target, &read.contents, prefs::auto_save(cx))
-        {
-            self.mark_files(target);
+        if let Some(target) = &target {
+            let read = SaveChange::Read(target.clone(), read.contents.clone());
+            self.change_saves(read, cx);
         }
         let save = target
             .as_ref()
-            .map(|target| self.file_saves.standing(target))
+            .map(|target| self.state.file_saves().standing(target))
             .unwrap_or_default();
         let contents = save.unconfirmed.unwrap_or(&read.contents).to_owned();
         let failure = save.failure.map(str::to_owned);
@@ -323,69 +331,61 @@ impl Workspace {
         }
     }
 
-    /// The user changed the file at `target` to `text`. It is written back
-    /// by the server that read it, even after the window moved to another.
-    fn file_edited(&mut self, target: SaveTarget, text: String, cx: &mut Context<Self>) {
-        let (servers, runs) = (self.state.servers(), &self.runs);
-        let edited = self.file_saves.edited(&target, text, Instant::now(), || {
-            // Without the server, removed since, there is nowhere to write.
-            let server = servers.get(&ServerKey(target.server.clone()))?;
-            Some(Writer::new(runs.of(server)?.backend.clone()))
-        });
-        if edited {
-            self.pump_save(target, cx);
-        }
+    pub(super) fn change_saves(&mut self, change: SaveChange, cx: &mut Context<Self>) {
+        self.take(Input::Saves(change), cx);
     }
 
-    /// Writes what is left of the file at `target` without waiting, as its
-    /// tab closes, with auto save on. With it off, the edits wait for the
-    /// user, who was asked before the last tab of the file closed, and show
-    /// again when the file opens.
-    pub(super) fn flush_file(&mut self, target: Option<&SaveTarget>, cx: &mut Context<Self>) {
+    /// The same where the window holds the text that the change is about, and what it gives
+    /// says what to do with that.
+    fn decide(&mut self, change: SaveChange, cx: &mut Context<Self>) -> After {
+        let mut after = self.apply(Input::Saves(change), cx);
+        for effect in std::mem::take(&mut after.effects) {
+            self.carry_out(effect, cx);
+        }
+        cx.notify();
+        after
+    }
+
+    /// What a refresh that asked for the file at `target` at `asked` does with `read`.
+    pub(super) fn refreshed(
+        &mut self,
+        target: &SaveTarget,
+        asked: Asked,
+        read: &ReadFileResult,
+        cx: &mut Context<Self>,
+    ) -> Refreshed {
+        let refreshed = SaveChange::Refreshed {
+            target: target.clone(),
+            asked,
+            read: Box::new(read.clone()),
+        };
+        let refreshed = self.decide(refreshed, cx).refreshed;
+        // The state always says. What shows would stay as it is without.
+        refreshed.unwrap_or(Refreshed::KeepEdits)
+    }
+
+    /// Lets go of the file at `target` as a tab of it closes, or as another file takes its
+    /// place there.
+    pub(super) fn leave_file(&mut self, target: Option<&SaveTarget>, cx: &mut Context<Self>) {
         let Some(target) = target else {
             return;
         };
-        if prefs::auto_save(cx) {
-            self.save_file(target, cx);
-        }
-        self.forget_disk(target);
-    }
-
-    /// Writes the edits of the file at `target` now, as the user saves it,
-    /// with auto save on or off.
-    pub(super) fn save_file(&mut self, target: &SaveTarget, cx: &mut Context<Self>) {
-        if self.file_saves.flush(target) {
-            self.pump_save(target.clone(), cx);
-        }
-    }
-
-    /// Lets go of the edits of the file at `target`, as the user chose not
-    /// to save them.
-    pub(super) fn discard_file(&mut self, target: &SaveTarget, cx: &mut Context<Self>) {
-        if self.file_saves.discard(target) {
-            self.mark_files(target);
-            self.pump_save(target.clone(), cx);
-        }
+        self.change_saves(SaveChange::TabLeft(target.clone()), cx);
+        self.forget_disk(target, cx);
     }
 
     /// Saves the file in the tab that shows, as Cmd-S does.
     pub(super) fn save_active_file(&mut self, cx: &mut Context<Self>) {
         if let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() {
-            self.save_file(&target, cx);
+            self.change_saves(SaveChange::Save(target), cx);
         }
     }
 
     /// Writes the edits over the file in the tab that shows, which changed
     /// on disk since: the user chose to keep the edits.
     pub(super) fn overwrite_file(&mut self, cx: &mut Context<Self>) {
-        let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() else {
-            return;
-        };
-        if self.file_saves.overwrite(&target) {
-            // Marked after the save lets go of why the last one stopped, or
-            // that would show as a failure until the server answers.
-            self.save_file(&target, cx);
-            self.mark_files(&target);
+        if let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() {
+            self.change_saves(SaveChange::Overwrite(target), cx);
         }
     }
 
@@ -395,7 +395,8 @@ impl Workspace {
         let Some(target) = self.active_file().and_then(FilePanel::save_target).cloned() else {
             return;
         };
-        let Some(newer) = self.file_saves.reload(&target) else {
+        let reload = SaveChange::Reload(target.clone());
+        let Some(newer) = self.decide(reload, cx).reloaded else {
             return;
         };
         let Newer::Text(newer) = newer else {
@@ -405,8 +406,6 @@ impl Workspace {
                 .active_file()
                 .map(|file| file.path().to_string())
                 .unwrap_or_default();
-            self.mark_files(&target);
-            self.pump_save(target.clone(), cx);
             self.read_for_panel(target.cwd, path, None);
             return;
         };
@@ -417,78 +416,41 @@ impl Workspace {
         {
             open.show_text(newer.clone(), false, save.clone(), window, cx);
         }
-        self.mark_files(&target);
-        self.pump_save(target, cx);
-    }
-
-    /// Writes what is left of every file without waiting, as the app quits
-    /// or leaves a server, with auto save on.
-    pub(super) fn flush_files(&mut self, cx: &mut Context<Self>) {
-        for target in self.file_saves.targets() {
-            self.flush_file(Some(&target), cx);
-        }
-    }
-
-    /// Whether the edits of the file at `target` go through `backend`.
-    #[cfg(test)]
-    pub(super) fn saves_through(&mut self, target: &SaveTarget, backend: &Backend) -> bool {
-        self.file_saves
-            .writer_mut(target)
-            .is_some_and(|writer| writer.backend.same_backend(backend))
-    }
-
-    /// Whether an edit is on its way to the server, not waiting for the
-    /// user to pause.
-    #[cfg(test)]
-    pub(super) fn writing_files(&mut self) -> bool {
-        self.file_saves
-            .writers_mut()
-            .any(|(_, writer)| writer.timer.is_none())
     }
 
     /// Sends what is left of every file not being written now, for a quit
     /// that did not wait for [`quit_when_saved`]: the answers come on the
     /// backend's thread, so they can be awaited as the app stops.
-    fn last_writes(&mut self) -> Vec<WriteAnswer> {
-        self.file_saves
-            .last_writes(Instant::now())
-            .map(|(target, contents, writer)| {
-                let input = write_input(target, contents);
-                writer.backend.call(WRITE_FILE, input)
-            })
-            .collect()
+    fn last_writes(&mut self, cx: &App) -> Vec<WriteAnswer> {
+        let writes = self.state.last_writes(cx.background_executor().now());
+        let answers = writes.into_iter().filter_map(|(server, target, contents)| {
+            let backend = self.runs.backend(server)?;
+            Some(backend.call(WRITE_FILE, write_input(&target, contents)))
+        });
+        answers.collect()
     }
 
     /// Whether the file at `target` has edits not written yet.
     pub(super) fn file_pending(&self, target: Option<&SaveTarget>) -> bool {
-        target.is_some_and(|target| self.file_saves.pending(target))
-    }
-
-    /// Sends the edits waiting for the server at `key` through `backend`, its
-    /// new connection, as one paired again or added back after removal.
-    pub(super) fn rebind_file_saves(&mut self, key: &ServerKey, backend: &Backend) {
-        for (target, writer) in self.file_saves.writers_mut() {
-            if target.server == key.origin() {
-                writer.backend = backend.clone();
-            }
-        }
+        target.is_some_and(|target| self.state.file_saves().pending(target))
     }
 
     /// Forgets how the file at `target` was on disk, once no tab shows it
     /// and it has no edits on their way.
-    pub(super) fn forget_disk(&mut self, target: &SaveTarget) {
+    pub(super) fn forget_disk(&mut self, target: &SaveTarget, cx: &mut Context<Self>) {
         let shown = self
             .all_open_files()
             .any(|open| open.save_target() == Some(target));
         if !shown {
-            self.file_saves.forget(target);
+            let unseen = SaveChange::Unseen(target.clone());
+            self.take_quietly(Input::Saves(unseen), cx);
         }
     }
 
     /// Shows on every open panel of the file at `target` why its edits
     /// could not be saved, and whether it changed on disk since.
     pub(super) fn mark_files(&mut self, target: &SaveTarget) {
-        let save = self.file_saves.standing(target);
+        let save = self.state.file_saves().standing(target);
         // Not `all_open_files_mut`: the edits are borrowed too.
         let views = self.stage.panels.all_mut(self.state.panel().slot());
         let open = views
@@ -500,79 +462,59 @@ impl Workspace {
         }
     }
 
-    /// Does what the save of the file at `target` asks for now.
-    pub(super) fn pump_save(&mut self, target: SaveTarget, cx: &mut Context<Self>) {
-        let auto_save = prefs::auto_save(cx);
-        match self.file_saves.next(&target, Instant::now(), auto_save) {
-            None => return,
-            Some(Step::Idle) => {}
-            Some(Step::Done) => self.forget_disk(&target),
-            Some(Step::Wait(delay)) => {
-                let timer = cx.background_executor().timer(delay);
-                let waiting = target.clone();
-                let task = cx.spawn(async move |this, cx| {
-                    timer.await;
-                    let _ = this.update(cx, |this, cx| this.pump_save(waiting, cx));
-                });
-                if let Some(writer) = self.file_saves.writer_mut(&target) {
-                    writer.timer = Some(task);
-                }
-            }
-            Some(Step::Write(write)) => self.write_file(target, write, cx),
-        }
-        cx.notify();
-    }
-
-    /// Sends `write` for the file at `target`, once the file on disk is
-    /// still as tern last saw it when the write asks for that.
-    fn write_file(&mut self, target: SaveTarget, write: Write, cx: &mut Context<Self>) {
-        let Some(writer) = self.file_saves.writer_mut(&target) else {
-            return;
-        };
-        writer.timer = None;
-        let backend = writer.backend.clone();
-        let Write {
-            revision,
+    /// Writes a file as the state asks, and tells it how that went.
+    pub(super) fn write_file(&self, request: WriteRequest, cx: &mut Context<Self>) {
+        let WriteRequest {
+            server,
+            target,
             contents,
-            mark,
             seen,
-        } = write;
-        let Some(seen) = seen else {
-            let answer = backend.call(WRITE_FILE, write_input(&target, contents));
-            cx.spawn(async move |this, cx| {
-                report_write(this, target, revision, mark, answer, cx).await
-            })
-            .detach();
-            return;
-        };
-        let read: ReadAnswer = backend.call(
-            READ_FILE,
-            ReadFileInput {
-                cwd: target.cwd.clone(),
-                relative_path: target.relative_path.clone(),
-            },
-        );
+            ticket,
+        } = request;
+        let backend = self.runs.backend(server).cloned();
+        let written = backend.map(|backend| write(backend, target.clone(), contents, seen));
+        let door = self.door.clone();
         cx.spawn(async move |this, cx| {
-            let now = read.await.unwrap_or(Err(RpcError::Interrupted));
-            match changed_since(seen, now) {
-                Ok(None) => {}
-                Ok(Some(newer)) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.file_changed_on_disk(target, revision, newer, cx)
-                    });
-                    return;
-                }
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.file_written(target, revision, Err(error.to_string()), cx)
-                    });
-                    return;
-                }
-            }
-            let answer = backend.call(WRITE_FILE, write_input(&target, contents));
-            report_write(this, target, revision, mark, answer, cx).await
+            let result = match written {
+                Some(written) => written.await,
+                // Its server is gone.
+                None => Err(NotWritten::Refused(RpcError::Interrupted)),
+            };
+            door.enter(&this, cx, |this, cx| {
+                let answer = match result {
+                    Ok(None) => Ok(Wrote::Written),
+                    Ok(Some(newer)) => Ok(Wrote::Changed {
+                        newer,
+                        why: (conversation_text(cx).changed_on_disk)(target.file_name()),
+                    }),
+                    Err(NotWritten::Unread(error)) => Err(error.to_string()),
+                    Err(NotWritten::Refused(error)) => Err(save_refusal(&error, cx)),
+                };
+                let answered = SaveChange::Answered(target, ticket.answer(answer));
+                this.change_saves(answered, cx);
+            })
+            .await;
         })
         .detach();
+    }
+
+    /// Has the panels and who waits for a file follow as it is saved or not.
+    pub(super) fn follow_save(&mut self, effect: SaveEffect, cx: &mut Context<Self>) {
+        match effect {
+            SaveEffect::Marked(target) => self.mark_files(&target),
+            SaveEffect::Ended { target, written } => {
+                self.stage.panels.write_ended(&target);
+                self.mark_files(&target);
+                if written {
+                    // It is there as it shows, so a refresh that could not read
+                    // it says nothing more.
+                    self.all_open_files_mut()
+                        .filter(|open| open.save_target() == Some(&target))
+                        .for_each(FilePanel::forget_refresh_failure);
+                }
+            }
+            SaveEffect::Done(target) => self.forget_disk(&target, cx),
+        }
     }
 
     /// What ends as the write of the file at `target` that is on its way
@@ -581,61 +523,8 @@ impl Workspace {
         &mut self,
         target: &SaveTarget,
     ) -> Option<tokio::sync::oneshot::Receiver<()>> {
-        if !self.file_saves.writing(target) {
-            return None;
-        }
-        let (ends, ended) = tokio::sync::oneshot::channel();
-        self.file_saves.writer_mut(target)?.waiting.push(ends);
-        Some(ended)
-    }
-
-    /// Tells who waits for the write of the file at `target` that it ended.
-    fn write_ended(&mut self, target: &SaveTarget) {
-        if let Some(writer) = self.file_saves.writer_mut(target) {
-            writer.waiting.clear();
-        }
-    }
-
-    /// The save of `revision` of the file at `target` found it changed on
-    /// disk to `newer` since tern last saw it: the edits wait for the user
-    /// to overwrite it or reload it.
-    fn file_changed_on_disk(
-        &mut self,
-        target: SaveTarget,
-        revision: u64,
-        newer: Newer,
-        cx: &mut Context<Self>,
-    ) {
-        let why = (conversation_text(cx).changed_on_disk)(target.file_name());
-        if self.file_saves.changed(&target, revision, newer, why) {
-            self.write_ended(&target);
-            self.mark_files(&target);
-            self.pump_save(target, cx);
-        }
-    }
-
-    /// The write of `revision` of the file at `target` ended with `result`,
-    /// the mark of the text written when it was.
-    fn file_written(
-        &mut self,
-        target: SaveTarget,
-        revision: u64,
-        result: Result<u64, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let written = result.is_ok();
-        if self.file_saves.written(&target, revision, result) {
-            self.write_ended(&target);
-            self.mark_files(&target);
-            if written {
-                // It is there as it shows, so a refresh that could not read
-                // it says nothing more.
-                self.all_open_files_mut()
-                    .filter(|open| open.save_target() == Some(&target))
-                    .for_each(FilePanel::forget_refresh_failure);
-            }
-            self.pump_save(target, cx);
-        }
+        let is_writing = self.state.file_saves().writing(target);
+        is_writing.then(|| self.stage.panels.await_write(target))
     }
 
     /// Asks where to save a copy of the file in the tab that shows, in
@@ -679,8 +568,9 @@ mod tests {
     use gpui_kit::{AppContext as _, Decorations, Modifiers, TestAppContext, px, size};
     use tern_connections::{local_server, saved};
 
-    use super::{Backend, Instant, Links, SaveTarget, Workspace, Writer};
+    use super::{Backend, Links, SaveChange, SaveTarget, ServerKey, Workspace};
     use crate::prefs;
+    use crate::workspace::test_support::SERVER;
 
     #[test]
     fn close_button_waits_for_pending_file_edits() {
@@ -733,25 +623,20 @@ mod tests {
 
         // Hold the backend's reply so closing must leave the window open.
         let (backend, _requests) = Backend::record_dispatches();
-        let target = SaveTarget::of_read("fake", "/project", "file.txt", false, false).unwrap();
+        let target = SaveTarget::of_read(SERVER, "/project", "file.txt", false, false).unwrap();
         workspace.update(cx, |workspace, cx| {
-            let writer = Writer::new(backend);
-            let now = Instant::now();
-            assert!(
-                workspace
-                    .file_saves
-                    .edited(&target, "last edit".into(), now, || Some(writer))
-            );
-            workspace.pump_save(target.clone(), cx);
-            assert!(!workspace.writing_files());
+            workspace.add_server(&ServerKey(SERVER.into()), backend, Default::default(), cx);
+            let edited = SaveChange::Edited(target.clone(), "last edit".into());
+            workspace.change_saves(edited, cx);
+            assert!(!workspace.state.file_saves().writing(&target));
         });
         cx.simulate_click(close, Modifiers::default());
         assert!(cx.windows().contains(&window));
         workspace.update(cx, |workspace, _| {
-            assert!(workspace.writing_files());
-            let save = workspace.file_saves.standing(&target);
-            assert_eq!(save.unconfirmed, Some("last edit"));
-            assert!(!workspace.file_saves.all_settled());
+            let saves = workspace.state.file_saves();
+            assert!(saves.writing(&target));
+            assert_eq!(saves.standing(&target).unconfirmed, Some("last edit"));
+            assert!(!saves.all_settled());
         });
     }
 }

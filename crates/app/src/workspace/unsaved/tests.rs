@@ -9,9 +9,10 @@ use tern_connections::servers::ServerKey;
 use tern_conversation::file_save::SaveTarget;
 use tern_core::panel::PanelTab;
 use tern_protocol::ids::ThreadId;
-use tern_protocol::project::ReadFileResult;
+use tern_protocol::project::{READ_FILE, ReadFileResult};
 
 use crate::prefs;
+use crate::state::SaveChange;
 use crate::workspace::test_support::{self, FOLDER, SERVER};
 use crate::workspace::{Links, Workspace};
 
@@ -95,7 +96,7 @@ fn close_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 /// server answers none, so each save fails.
 fn state(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (Option<String>, bool) {
     workspace.read_with(cx, |this, _| {
-        let save = this.file_saves.standing(&target());
+        let save = this.state.file_saves().standing(&target());
         (save.unconfirmed.map(str::to_owned), save.failure.is_some())
     })
 }
@@ -198,16 +199,16 @@ fn save_in_scratch(cx: &mut TestAppContext) {
     workspace.update(cx, |this, cx| this.save_active_file(cx));
     draw(cx);
     assert!(state(&workspace, cx).1);
-    workspace.update(cx, |this, cx| this.discard_file(&target(), cx));
+    workspace.update(cx, |this, cx| {
+        this.change_saves(SaveChange::Discard(target()), cx)
+    });
 
     // Past the pause in typing, turning auto save on writes at once.
     edit(&workspace, "waiting", cx);
-    std::thread::sleep(tern_conversation::file_save::DEBOUNCE);
+    cx.executor()
+        .advance_clock(tern_conversation::file_save::DEBOUNCE);
     assert_eq!(state(&workspace, cx), (Some("waiting".into()), false));
-    cx.update(|_, cx| {
-        prefs::set_auto_save(true, cx);
-        crate::workspace::auto_save_changed(cx);
-    });
+    cx.update(|_, cx| prefs::set_auto_save(true, cx));
     draw(cx);
     assert!(state(&workspace, cx).1);
 }
@@ -275,13 +276,19 @@ fn pair_again_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(state(&workspace, cx), (Some("edited".into()), false));
 
     // The new connection carries the edits still waiting.
-    let backend = Backend::unconnected();
+    let (backend, mut calls) = Backend::record_calls();
     workspace.update(cx, |this, cx| {
-        let started = Ok((backend.clone(), tokio::sync::mpsc::unbounded_channel()));
+        let started = Ok((backend, tokio::sync::mpsc::unbounded_channel()));
         this.finish_start(ServerKey(SERVER.into()), "again".into(), started, cx);
-        assert!(this.saves_through(&target(), &backend));
     });
     assert_eq!(state(&workspace, cx), (Some("edited".into()), false));
+    calls();
+    workspace.update(cx, |this, cx| {
+        this.change_saves(SaveChange::Save(target()), cx)
+    });
+    // The save looks at the file first.
+    let asked: Vec<_> = calls().iter().map(|call| call.method).collect();
+    assert_eq!(asked, [READ_FILE]);
 }
 
 #[test]
@@ -295,7 +302,7 @@ fn disk_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_window(cx);
     let changed = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, _| {
-            this.file_saves.standing(&target()).changed_on_disk
+            this.state.file_saves().standing(&target()).changed_on_disk
         })
     };
     edit(&workspace, "edited", cx);

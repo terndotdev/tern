@@ -46,7 +46,8 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::Watch { .. }
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
-            | Request::Stash(_) => None,
+            | Request::Stash(_)
+            | Request::WriteFile(_) => None,
         });
     requests.collect()
 }

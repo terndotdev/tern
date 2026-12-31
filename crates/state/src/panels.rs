@@ -2,6 +2,8 @@
 //! new thread of each project. The panels of the server on screen stay while other
 //! threads show, until their thread or project is gone.
 
+use std::time::Instant;
+
 use tern_core::Unique;
 use tern_core::panel::owners::{Came, Keep, Owner};
 use tern_core::panel::{PanelMode, PanelTab, Tabs, ToolLayout, ToolTab};
@@ -253,8 +255,9 @@ impl State {
         panel.tabs.toggle_collapsed();
     }
 
-    /// Goes to `place` with its panel, whose owner may have none yet.
-    pub(super) fn go(&mut self, place: Place, out: &mut Out) {
+    /// Goes to `place` with its panel, whose owner may have none yet. The last edits of the
+    /// open files are written.
+    pub(super) fn go(&mut self, place: Place, now: Instant, out: &mut Out) {
         self.on_screen.go(place);
         self.note_stashes_may_show();
         let owner = match self.on_screen.place().name() {
@@ -268,6 +271,8 @@ impl State {
         if *panels.on_screen() == owner {
             return;
         }
+        self.save_all_left(now, out);
+        let panels = self.on_screen.panels_mut();
         let (left, was_shown) = (panels.shown().slot, panels.shown().tabs.is_shown());
         panels.shown_mut().mode = mode;
         let came = panels.show(owner.clone());

@@ -80,11 +80,9 @@ impl Workspace {
         self.stage.panels.all(self.panel().slot())
     }
 
-    /// Has the window follow as another panel comes on screen. The last edits of the open
-    /// files are written first.
+    /// Has the window follow as another panel comes on screen.
     pub(super) fn panel_came(&mut self, came: PanelCame, cx: &mut Context<Self>) {
         let PanelCame { left, mode } = came;
-        self.flush_files(cx);
         let left = self.stage.panels.views(left);
         for (_, preview, _) in left.iter().flat_map(|views| &views.previews) {
             // A page off the screen comes off the window.
@@ -165,16 +163,9 @@ impl Workspace {
     }
 
     /// Lets go of what went with the panels, as the window left the server they were
-    /// about. The last edits of their files still go to the server that read them,
-    /// with auto save on. With it off, they wait for the user, who was
-    /// asked before the server changed.
+    /// about.
     pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {
-        // The views went with the panels already. The edits are in `file_saves` alone, so
-        // none is lost with them.
-        self.flush_files(cx);
         self.panel_reads.clear();
-        // No tab shows a file now.
-        self.file_saves.forget_all();
         self.let_go_of_unused(cx);
     }
 

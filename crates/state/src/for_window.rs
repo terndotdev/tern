@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use tern_connections::form::{Form, Step};
+use tern_conversation::file_saves::FileSaves;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
@@ -15,6 +16,7 @@ use tern_providers::model_options::RememberedOptions;
 use super::accounts::{AccountPrefs, ClaudeAccounts};
 use super::claude_setup::{HeldMessages, Installing};
 use super::clock::{Clock, Counts};
+use super::file_saves::Writer;
 use super::notice::Notice;
 use super::panels::PanelPrefs;
 use super::watches::PanelAround;
@@ -29,6 +31,8 @@ pub struct Launch {
     pub thread_panel_open: bool,
     /// How the last quit left the panels.
     pub panel: PanelPrefs,
+    /// Whether edits of files are written by themselves.
+    pub auto_save: bool,
     /// The options the user last chose for each model.
     pub model_options: RememberedOptions,
     /// Where Claude's homes are on this computer, without the one that the user set for
@@ -50,6 +54,7 @@ impl Launch {
                 hidden: tern_core::panel::ToolLayout::default(),
                 mode: PanelMode::Collapsed,
             },
+            auto_save: true,
             model_options: RememberedOptions::default(),
             // No test may come to the homes of whoever runs it.
             claude_homes: Homes {
@@ -95,6 +100,10 @@ pub(super) struct ForWindow {
     /// The options the user last chose for each model, whichever server offers it, as the
     /// preferences keep them.
     model_options: RememberedOptions,
+    /// Whether edits of files are written by themselves, as the preferences say.
+    auto_save: bool,
+    /// The edits of files that are not written yet, whichever server they go to.
+    file_saves: FileSaves<Writer>,
     /// The files of messages that the user opened and whose bytes have not come, by the
     /// attachment. They wait on while another server is on screen.
     opening_files: HashMap<String, OpeningFile>,
@@ -135,6 +144,7 @@ impl ForWindow {
             drawer_was_open,
             thread_panel_open,
             panel,
+            auto_save,
             model_options,
             claude_homes,
             accounts,
@@ -151,6 +161,8 @@ impl ForWindow {
             panel_at_launch: Some(panel.mode).filter(|mode| *mode != PanelMode::Collapsed),
             close_tab_press: Press::default(),
             model_options,
+            auto_save,
+            file_saves: FileSaves::default(),
             opening_files: HashMap::new(),
             open_picker: None,
             notice: None,
@@ -164,6 +176,22 @@ impl ForWindow {
     /// Ends what is over by `now`, as the window wakes.
     pub(super) fn pass(&mut self, now: Instant) {
         self.clock.pass(now);
+    }
+
+    pub(super) fn auto_save(&self) -> bool {
+        self.auto_save
+    }
+
+    pub(super) fn set_auto_save(&mut self, on: bool) {
+        self.auto_save = on;
+    }
+
+    pub(super) fn file_saves(&self) -> &FileSaves<Writer> {
+        &self.file_saves
+    }
+
+    pub(super) fn file_saves_mut(&mut self) -> &mut FileSaves<Writer> {
+        &mut self.file_saves
     }
 
     pub(super) fn speak(&mut self, locale: Locale) {

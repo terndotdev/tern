@@ -71,6 +71,7 @@ impl Window {
             | Request::ClaudeSetup { .. }
             | Request::Watch { .. }
             | Request::Stash(_)
+            | Request::WriteFile(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
             | Request::Git { .. } => panic!("a visit is a command"),
@@ -186,7 +187,8 @@ impl Window {
                     | Effect::Accounts(_)
                     | Effect::HeldBack(_)
                     | Effect::Refocus(_)
-                    | Effect::Git(_)) => {
+                    | Effect::Git(_)
+                    | Effect::Save(_)) => {
                         panic!("{other:?}")
                     }
                 }
