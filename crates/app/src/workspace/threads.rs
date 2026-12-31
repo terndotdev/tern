@@ -265,7 +265,7 @@ impl Workspace {
             (None, None) => return,
         };
         let enabled = match picker {
-            Picker::Model => !self.models.is_empty(),
+            Picker::Model => !self.state.models().is_empty(),
             Picker::Mode => self.current_settings(&target).is_some(),
             Picker::Workspace => self.draft_offers_git(cx),
         };

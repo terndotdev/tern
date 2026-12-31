@@ -4,7 +4,6 @@
 # branch does not list, so the list only shrinks.
 
 Workspace.picked
-Workspace.models
 Workspace.draft_overrides
 Workspace.model_options
 Workspace.archive
@@ -73,7 +72,6 @@ Workspace.next_files
 Workspace.files_pane_dragged
 Workspace.docks
 Workspace.text_panes
-Workspace.no_rewind
 Workspace.device
 Workspace.device_setup
 Workspace.user_devices

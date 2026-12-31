@@ -53,6 +53,7 @@ use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
+use tern_providers::models::{ModelChoice, Models};
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
 use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_thread};
@@ -461,12 +462,13 @@ impl State {
 
     /// Asks for what the state calls for now and was not asked for yet.
     fn compare(&mut self, out: &mut Out) {
-        if let Some(server) = self.servers.active_mut()
-            && let Some(instances) = server.follow_setup()
-        {
-            let server = server.id();
-            out.requests
-                .push(Request::FollowSetup { server, instances });
+        if let Some(server) = self.servers.active_mut() {
+            server.work_out_models();
+            if let Some(instances) = server.follow_setup() {
+                let server = server.id();
+                out.requests
+                    .push(Request::FollowSetup { server, instances });
+            }
         }
         self.follow_git(out);
         self.follow_stashes();
@@ -1001,6 +1003,21 @@ impl State {
         let selected = self.selected()?;
         let mut rows = self.servers.active()?.shell().threads.iter();
         rows.find(|row| &row.id == selected)
+    }
+
+    /// The models that the server on screen can run a thread on.
+    pub fn models(&self) -> &[ModelChoice] {
+        let models = self.servers.active().and_then(Server::models);
+        models.map_or(&[], Models::choices)
+    }
+
+    /// Whether the provider of the thread on screen can rewind a conversation.
+    pub fn can_rewind(&self) -> bool {
+        let models = self.servers.active().and_then(Server::models);
+        let thread = self.selected_thread();
+        thread
+            .zip(models)
+            .is_none_or(|(thread, models)| models.can_rewind(&thread.model_selection))
     }
 
     /// The title of the thread on screen, if it was opened as one that the lists may

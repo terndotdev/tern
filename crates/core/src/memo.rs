@@ -98,6 +98,15 @@ impl<I: Inputs, V> Memo<I, V> {
             .get_or_insert_with(|| (now, (self.work_out)(inputs)));
         value
     }
+
+    /// What [`Self::of`] worked out from `inputs` as they are, for whoever may only
+    /// read. `None` where it was not asked since one of them changed: a result of
+    /// before is never lent.
+    pub fn known(&self, inputs: I::Refs<'_>) -> Option<&V> {
+        let now = I::revisions(&inputs);
+        let (_, value) = self.last.as_ref().filter(|(at, _)| *at == now)?;
+        Some(value)
+    }
 }
 
 #[cfg(test)]
@@ -135,5 +144,18 @@ mod tests {
         assert_eq!(*sum.of((&a, &b)), third);
         b = Kept::new(4);
         assert_ne!(sum.of((&a, &b)).1, third.1);
+    }
+
+    #[test]
+    fn a_memo_lends_only_what_it_worked_out_from_the_inputs_as_they_are() {
+        let mut a = Kept::new(1);
+        let mut double = Memo::<Kept<i32>, i32>::new(|a| a.get() * 2);
+        assert_eq!(double.known(&a), None);
+        double.of(&a);
+        assert_eq!(double.known(&a), Some(&2));
+        *a.change() = 2;
+        assert_eq!(double.known(&a), None);
+        assert_eq!(double.of(&a), &4);
+        assert_eq!(double.known(&Kept::new(2)), None);
     }
 }

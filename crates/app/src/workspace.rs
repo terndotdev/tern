@@ -266,8 +266,6 @@ pub struct Workspace {
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// The models the server can start a thread with.
-    models: Vec<ModelChoice>,
     /// What the user chose for the new thread.
     draft_overrides: new_thread::Overrides,
     /// The options the user last chose for each model, as the preferences
@@ -410,8 +408,6 @@ pub struct Workspace {
     docks: Docks,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
-    /// The provider instances that cannot rewind a conversation.
-    no_rewind: std::collections::HashSet<String>,
     /// The devices the selected thread shows, in the panel or apart from it.
     device: Vec<devices::ShownDevice>,
     /// The setup of the server's devices, while it is open.
@@ -692,7 +688,6 @@ impl Workspace {
             usage: None,
             focus_before_usage: None,
             usage_reset: None,
-            models: Vec::new(),
             draft_overrides: new_thread::Overrides::default(),
             model_options: prefs::get(cx).model_options,
             thread_view,
@@ -733,7 +728,6 @@ impl Workspace {
             files_pane_dragged: false,
             docks: Docks::default(),
             text_panes: Default::default(),
-            no_rewind: Default::default(),
             device: Vec::new(),
             device_setup: WeakEntity::new_invalid(),
             user_devices: Default::default(),
@@ -1187,8 +1181,6 @@ impl Workspace {
                 self.show_settings(settings, cx);
             }
             None => {
-                self.models.clear();
-                self.no_rewind.clear();
                 cx.set_global(ServerSettingsShown(None));
                 crate::set_menus(cx);
             }
@@ -1215,26 +1207,12 @@ impl Workspace {
         )
     }
 
-    /// Takes in the active server's providers: the models they offer and
-    /// whether they can rewind.
+    /// Shows what the active server's providers are now.
     fn apply_providers(&mut self, cx: &mut Context<Self>) {
-        let Some(config) = self
-            .state
-            .servers()
-            .active()
-            .and_then(|server| server.config())
-        else {
-            return;
-        };
-        self.models = models::choices(config);
-        self.no_rewind = config
-            .providers
-            .iter()
-            .filter(|provider| provider.supports_conversation_rollback == Some(false))
-            .map(|provider| provider.instance_id.clone())
-            .collect();
-        self.show_providers(cx);
-        self.sync_rewind(cx);
+        if self.server_config().is_some() {
+            self.show_providers(cx);
+            self.sync_rewind(cx);
+        }
     }
 
     /// Stops following the server at `key` and forgets what it sent.
@@ -1391,11 +1369,7 @@ impl Workspace {
     /// Tells the thread view whether the selected thread's provider can
     /// rewind.
     fn sync_rewind(&mut self, cx: &mut Context<Self>) {
-        let instance = self
-            .selected_thread()
-            .and_then(|thread| thread.model_selection.0.get("instanceId"))
-            .and_then(|id| id.as_str());
-        let supported = instance.is_none_or(|instance| !self.no_rewind.contains(instance));
+        let supported = self.state.can_rewind();
         self.thread_view
             .update(cx, |view, cx| view.set_rewind_supported(supported, cx));
     }
@@ -2017,7 +1991,7 @@ pub(crate) fn new_thread_settings(cx: &App) -> Option<(&ServerKey, &ServerConfig
     Some((
         workspace.servers().active_key()?,
         workspace.server_config()?,
-        &workspace.models,
+        workspace.state.models(),
     ))
 }
 

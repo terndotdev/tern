@@ -87,7 +87,7 @@ impl Workspace {
     fn step_agent_state(&self) -> ModelPickerState {
         let run = self.active_run();
         let takes = run.is_some_and(|run| run.old.workflows.can_pick_agent());
-        let models = self.models.iter().filter(|_| takes);
+        let models = self.state.models().iter().filter(|_| takes);
         ModelPickerState {
             enabled: run.is_some(),
             models: models.map(models::within_run_mode).collect(),

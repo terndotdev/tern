@@ -53,7 +53,7 @@ impl Workspace {
             selection: settings.as_ref().map(|(selection, _, _)| selection),
             conversation: view.read(cx).conversation_for(id),
             config: server.and_then(|server| server.config()),
-            models: &self.models,
+            models: self.state.models(),
             connected: server.is_some_and(|server| server.is_connected()),
         })
     }

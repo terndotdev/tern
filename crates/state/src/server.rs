@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_core::{Answer, Asked, Shell, Ticket, Unique};
+use tern_core::{Answer, Asked, Kept, Memo, Shell, Ticket, Unique};
 use tern_l10n::Locale;
 use tern_notifications::coordination::WorkerNotifier;
 use tern_notifications::workflows::{News, Waiting, WorkflowNotifier};
@@ -10,6 +10,7 @@ use tern_notifications::{Ask, Notifier};
 use tern_protocol::ids::ProjectId;
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ProjectShell, ShellStreamItem};
+use tern_providers::models::Models;
 use tern_providers::setup::{self, Progress, SetupState};
 use tern_providers::{model_picker, usage_limits};
 use tern_sidebar::no_project;
@@ -74,7 +75,9 @@ pub struct Server {
     /// Its projects and threads, which stay while the connection is down.
     shell: Shell,
     /// What it can run, once it said.
-    config: Option<ServerConfig>,
+    config: Kept<Option<ServerConfig>>,
+    /// What its providers offer, worked out from the config while it is on screen.
+    models: Memo<Kept<Option<ServerConfig>>, Models>,
     /// Another one each time its settings come, also the same ones again: a
     /// question about them that was open before counts no more.
     settings_revision: Unique,
@@ -115,7 +118,13 @@ impl Server {
             token,
             link: Link::Connecting,
             shell: Shell::default(),
-            config: None,
+            config: Kept::new(None),
+            models: Memo::new(|config| {
+                config
+                    .get()
+                    .as_ref()
+                    .map_or_else(Models::default, Models::of)
+            }),
             settings_revision: Unique::fresh(),
             notifier: Notifier::default(),
             workflow_notifier: WorkflowNotifier::default(),
@@ -149,7 +158,16 @@ impl Server {
     }
 
     pub fn config(&self) -> Option<&ServerConfig> {
-        self.config.as_ref()
+        self.config.get().as_ref()
+    }
+
+    pub(super) fn work_out_models(&mut self) {
+        self.models.of(&self.config);
+    }
+
+    /// What its providers offer, while it is the server on screen.
+    pub(super) fn models(&self) -> Option<&Models> {
+        self.models.known(&self.config)
     }
 
     pub fn settings_revision(&self) -> Unique {
@@ -277,7 +295,7 @@ impl Server {
     }
 
     pub(super) fn take_config(&mut self, config: ServerConfig, locale: Locale) {
-        self.config = Some(config);
+        *self.config.change() = Some(config);
         self.settings_revision = Unique::fresh();
         // The folder that tells the project may be new.
         self.name_no_project(locale);
@@ -285,7 +303,7 @@ impl Server {
 
     /// It names its providers in its config first.
     pub(super) fn take_providers(&mut self, providers: Vec<ServerProvider>) {
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             config.providers = providers;
         }
     }
@@ -369,7 +387,7 @@ impl Server {
 
     pub(super) fn take_settings(&mut self, settings: ServerSettings) {
         self.settings_revision = Unique::fresh();
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             config.settings = settings;
         }
     }
@@ -377,7 +395,7 @@ impl Server {
     /// Shows the usage windows whose reset time has come by `now` as reset, since
     /// the numbers they carry are no longer true.
     pub(super) fn pass_resets(&mut self, now: Timestamp) {
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             usage_limits::clear_passed_resets(&mut config.providers, now);
         }
     }
@@ -389,7 +407,7 @@ impl Server {
             model,
             favorite,
         } = change;
-        if let Some(config) = &mut self.config {
+        if let Some(config) = self.config.change() {
             let starred = config.settings.favorites.as_deref().unwrap_or_default();
             let starred = model_picker::set_favorite(starred, provider, model, *favorite);
             config.settings.favorites = Some(starred);
@@ -398,7 +416,7 @@ impl Server {
 
     /// Calls its No project what `locale` does.
     pub(super) fn name_no_project(&mut self, locale: Locale) {
-        let config = self.config.as_ref();
+        let config = self.config.get().as_ref();
         let folder = config.and_then(|config| config.scratch_workspace_root.as_deref());
         no_project::name_in(&mut self.shell.projects, folder, locale);
     }

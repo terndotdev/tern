@@ -32,7 +32,7 @@ impl Workspace {
                     root: project.workspace_root.clone(),
                 })
                 .collect(),
-            models: self.models.clone(),
+            models: self.state.models().to_vec(),
         }
     }
 

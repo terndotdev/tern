@@ -1,5 +1,7 @@
 //! The models a user can start a thread with.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 use serde_json::json;
 use tern_protocol::server::{OptionDescriptor, OptionKind, ServerConfig};
@@ -11,6 +13,39 @@ use tern_providers_interface::provider_status;
 /// The options that set an agent's own mode whatever its provider says of them:
 /// the name they go by now, and the former one that is still read.
 const SESSION_MODE_OPTIONS: [&str; 2] = ["_tern/session-mode", "_t3/session-mode"];
+
+/// What a server's providers offer a thread.
+#[derive(Default)]
+pub struct Models {
+    choices: Vec<ModelChoice>,
+    /// The provider instances that cannot rewind a conversation.
+    no_rewind: HashSet<String>,
+}
+
+impl Models {
+    pub fn of(config: &ServerConfig) -> Self {
+        let providers = config.providers.iter();
+        let no_rewind = providers
+            .filter(|provider| provider.supports_conversation_rollback == Some(false))
+            .map(|provider| provider.instance_id.clone());
+        Self {
+            choices: choices(config),
+            no_rewind: no_rewind.collect(),
+        }
+    }
+
+    /// Those a thread can start with.
+    pub fn choices(&self) -> &[ModelChoice] {
+        &self.choices
+    }
+
+    /// Whether a conversation on `model` can go back to an earlier message. Only a
+    /// provider that says so cannot.
+    pub fn can_rewind(&self, model: &ModelSelection) -> bool {
+        let instance = provider_status::instance_of(model);
+        instance.is_none_or(|instance| !self.no_rewind.contains(instance))
+    }
+}
 
 /// The models of every provider that can run now, in the server's order
 /// with the user's own order over it, without the models the user hid.

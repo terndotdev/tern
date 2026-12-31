@@ -55,7 +55,7 @@ impl Workspace {
             project,
             overrides,
             self.server_config(),
-            |model| self.model_options.restore(model, &self.models),
+            |model| self.model_options.restore(model, self.state.models()),
         )
     }
 
@@ -163,7 +163,7 @@ impl Workspace {
         let settings = self.current_settings(&target);
         let current = settings
             .as_ref()
-            .and_then(|(model, _, _)| self.models.iter().find(|choice| choice.is(model)));
+            .and_then(|(model, _, _)| self.state.models().iter().find(|choice| choice.is(model)));
         let plan = settings
             .as_ref()
             .is_some_and(|(_, _, interaction)| interaction == modes::PLAN_INTERACTION_MODE);
@@ -184,7 +184,7 @@ impl Workspace {
     /// supports.
     fn runtime_settings(&self, target: &Target) -> Option<Runtime> {
         let (model, current, _) = self.current_settings(target)?;
-        let choice = self.models.iter().find(|choice| choice.is(&model));
+        let choice = self.state.models().iter().find(|choice| choice.is(&model));
         let offered =
             modes::runtime_modes(choice.and_then(|choice| choice.runtime_modes.as_deref()));
         Some(Runtime { current, offered })
