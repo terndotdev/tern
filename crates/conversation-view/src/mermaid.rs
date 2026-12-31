@@ -322,13 +322,13 @@ fn surface(cx: &App) -> Div {
 }
 
 /// The theme's colors, as a diagram is drawn in them: on the code block's
-/// surface, its boxes filled and outlined as the cards of a workflow's diagram,
-/// which the user asked for. A group and a note are as what those cards lie on,
-/// so a box shows in a group.
+/// surface, its boxes filled and outlined as the cards of a workflow's diagram.
+/// A group and a note are as what those cards lie on, so a box shows in a group.
 pub(crate) fn palette(cx: &App) -> Palette {
     let theme = cx.theme();
-    let surface = look::code_surface(cx);
-    // Colors with some transparency are laid over what they show on.
+    // Colors with some transparency are laid over what they show on, which for
+    // a code block is the page.
+    let surface = theme.background.blend(look::code_surface(cx));
     let fill = surface.blend(theme.popover);
     let css = |color: Hsla| {
         let Rgba { r, g, b, .. } = Rgba::from(color);
@@ -357,7 +357,7 @@ pub(crate) fn key(source: &SharedString, palette: &Palette) -> Key {
 pub(crate) fn image(source: &SharedString, cx: &App) -> Task<Option<Arc<Image>>> {
     let (source, palette) = (source.clone(), palette(cx));
     cx.background_spawn(async move {
-        let svg = mermaid::render_on_background(&source, &palette)?;
+        let svg = mermaid::render(&source, &palette)?;
         Some(Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             svg.into_bytes(),

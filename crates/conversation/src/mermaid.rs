@@ -51,10 +51,21 @@ pub struct Palette {
     pub group: String,
 }
 
-/// The SVG `source` draws in `palette`'s colors, or `None` when it is not
-/// drawn and shows as its code instead: it is longer than [`MAX_SOURCE`],
-/// it is not Mermaid the renderer reads, or the renderer fails on it.
+/// The SVG `source` draws in `palette`'s colors, on its background, or `None`
+/// when it is not drawn and shows as its code instead: it is longer than
+/// [`MAX_SOURCE`], it is not Mermaid the renderer reads, or the renderer fails
+/// on it.
+///
+/// It has the background also where it shows on that color. With nothing
+/// behind it, the pixels beside a line or a label are see-through and black,
+/// and turn its edges darker once the window draws the picture smaller. And
+/// another app would show the light lines and text of a dark theme on white.
 pub fn render(source: &str, palette: &Palette) -> Option<String> {
+    drawn(source, palette).map(|svg| style::on_background(svg, &palette.background))
+}
+
+/// [`render`]'s drawing, with nothing behind it.
+fn drawn(source: &str, palette: &Palette) -> Option<String> {
     if source.len() > MAX_SOURCE || source.trim().is_empty() {
         return None;
     }
@@ -89,13 +100,6 @@ pub fn render(source: &str, palette: &Palette) -> Option<String> {
         Some(text::unspaced(&svg))
     }))
     .ok()?
-}
-
-/// [`render`]'s SVG with the palette's background behind it, for where the
-/// diagram shows or goes on its own. Without it, another app would show the
-/// light lines and text of a dark theme on white.
-pub fn render_on_background(source: &str, palette: &Palette) -> Option<String> {
-    render(source, palette).map(|svg| style::on_background(svg, &palette.background))
 }
 
 /// The renderer's theme for `palette`: Mermaid's own light or dark one for
@@ -300,7 +304,7 @@ graph TD
     #[test]
     fn every_kind_of_diagram_is_in_a_sans_serif_font_with_its_letters() {
         for source in KOREAN {
-            let Some(svg) = render_on_background(source, &palette(false)) else {
+            let Some(svg) = render(source, &palette(false)) else {
                 panic!("{source:?} draws");
             };
             let Some(fonts) = text::fonts(source) else {
