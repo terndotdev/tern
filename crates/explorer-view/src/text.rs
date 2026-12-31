@@ -72,7 +72,7 @@ static EN: Text = Text {
     more_matches: "More matches available. Refine your search.",
     retry: |error| format!("{error} Click to retry."),
     folder_missing: |folder| {
-        format!("The project's folder is not at {folder}. If you moved it, change its folder.")
+        format!("The project's folder is not at {folder}.\nIf you moved it, pick where it is now.")
     },
     change_folder: "Change Folder",
     dismiss: "Dismiss",
@@ -115,7 +115,7 @@ static KO: Text = Text {
     more_matches: "일치하는 파일이 더 있어요. 검색어를 더 구체적으로 입력하세요.",
     retry: |error| format!("{error} 클릭하면 다시 시도해요."),
     folder_missing: |folder| {
-        format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
+        format!("프로젝트 폴더가 없어요: {folder}\n폴더를 옮겼다면 새 위치를 선택해 주세요.")
     },
     change_folder: "폴더 변경",
     dismiss: "닫기",

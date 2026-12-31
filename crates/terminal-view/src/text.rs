@@ -49,7 +49,7 @@ static EN: Text = Text {
     terminal_n: |n| format!("Terminal {n}"),
     terminal_failed: "The terminal could not start",
     folder_missing: |folder| {
-        format!("The project's folder is not at {folder}. If you moved it, change its folder.")
+        format!("The project's folder is not at {folder}.\nIf you moved it, pick where it is now.")
     },
     change_folder: "Change Folder",
     find_in_terminal: "Find in terminal",
@@ -72,7 +72,7 @@ static KO: Text = Text {
     terminal_n: |n| format!("터미널 {n}"),
     terminal_failed: "터미널을 시작하지 못했어요",
     folder_missing: |folder| {
-        format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
+        format!("프로젝트 폴더가 없어요: {folder}\n폴더를 옮겼다면 새 위치를 선택해 주세요.")
     },
     change_folder: "폴더 변경",
     find_in_terminal: "터미널에서 찾기",

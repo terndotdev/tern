@@ -51,7 +51,7 @@ fn left(change: &FolderChange, worktrees: &str, memory: impl Fn(&MemoryLeft) -> 
 
 static EN: Text = Text {
     missing: |folder| {
-        format!("The project's folder is not at {folder}. If you moved it, change its folder.")
+        format!("The project's folder is not at {folder}.\nIf you moved it, pick where it is now.")
     },
     heading: "Change folder",
     help: |title, folder| {
@@ -132,13 +132,13 @@ static EN: Text = Text {
 
 static KO: Text = Text {
     missing: |folder| {
-        format!("{folder}에 프로젝트 폴더가 없어요. 폴더를 옮겼다면 새 위치로 변경하세요.")
+        format!("프로젝트 폴더가 없어요: {folder}\n폴더를 옮겼다면 새 위치를 선택해 주세요.")
     },
     heading: "폴더 변경",
     help: |title, folder| {
         format!(
-            "'{title}' 프로젝트의 폴더가 지금 있는 위치를 선택하세요. tern은 파일을 옮기지 않으니 폴더를 \
-             먼저 옮기세요.\n\n현재 폴더: {folder}"
+            "'{title}' 프로젝트의 폴더가 지금 있는 위치를 선택해 주세요.\n\
+             tern은 파일을 옮기지 않으니 폴더를 먼저 옮겨 주세요.\n\n현재 폴더: {folder}"
         )
     },
     choose: "폴더 선택…",
@@ -152,8 +152,8 @@ static KO: Text = Text {
             "새 폴더에서 Git이 찾지 못하는 워크트리예요.",
             |memory| match &memory.error {
                 Some(error) => format!(
-                    "Claude의 메모리를 복사하지 못했어요. {error}\n\n메모리는 {}에 그대로 있어요. 새 \
-                     폴더의 메모리 위치는 {}이에요.",
+                    "Claude의 메모리를 복사하지 못했어요: {error}\n\n\
+                     그대로 있는 메모리: {}\n새 폴더의 메모리 위치: {}",
                     memory.from, memory.to
                 ),
                 None => format!(
@@ -166,47 +166,54 @@ static KO: Text = Text {
     not_changed: "폴더를 변경하지 않았어요",
     refused: |refusal| match refusal {
         FolderRefusal::NotFound { path } => {
-            format!("{path}에 폴더가 없어요. 프로젝트 폴더를 먼저 옮긴 다음 선택하세요.")
+            format!("폴더가 없어요: {path}\n프로젝트 폴더를 먼저 옮긴 다음 선택해 주세요.")
         }
         FolderRefusal::NotFolder { path } => {
-            format!("{path}은(는) 폴더가 아니에요. 폴더를 선택하세요.")
+            format!("폴더가 아니에요: {path}\n폴더를 선택해 주세요.")
         }
         FolderRefusal::HoldsWorktrees { path } => {
-            format!("{path}에는 저장소의 워크트리만 있어요. 그중 하나를 선택하세요.")
+            format!("저장소의 워크트리만 있는 폴더예요: {path}\n그중 하나를 선택해 주세요.")
         }
         FolderRefusal::Taken { project } => format!(
-            "'{project}' 프로젝트가 이 폴더를 사용해요. 다른 폴더를 선택하거나 그 프로젝트를 먼저 제거하세요."
+            "'{project}' 프로젝트가 이 폴더를 사용해요.\n\
+             다른 폴더를 선택하거나 그 프로젝트를 먼저 제거해 주세요."
         ),
         FolderRefusal::ThreadRunning { thread } => {
             format!(
-                "'{thread}' 스레드가 실행 중이에요. 끝날 때까지 기다리거나 중지한 다음 다시 시도하세요."
+                "'{thread}' 스레드가 실행 중이에요.\n\
+                 끝날 때까지 기다리거나 중지한 다음 다시 시도해 주세요."
             )
         }
         FolderRefusal::StepRunning { run } => format!(
-            "'{run}' 워크플로우의 단계가 실행 중이에요. 끝날 때까지 기다리거나 일시정지한 다음 다시 시도하세요."
+            "'{run}' 워크플로우의 단계가 실행 중이에요.\n\
+             끝날 때까지 기다리거나 일시 중지한 다음 다시 시도해 주세요."
         ),
         FolderRefusal::TerminalOpen { thread } => match thread {
             Some(thread) => format!(
-                "'{thread}' 스레드의 터미널이 이전 폴더에 열려 있어요. 터미널을 닫고 다시 시도하세요."
+                "'{thread}' 스레드의 터미널이 이전 폴더에 열려 있어요.\n\
+                 터미널을 닫고 다시 시도해 주세요."
             ),
-            None => "이전 폴더에 터미널이 열려 있어요. 터미널을 닫고 다시 시도하세요.".to_owned(),
+            None => {
+                "이전 폴더에 터미널이 열려 있어요.\n터미널을 닫고 다시 시도해 주세요.".to_owned()
+            }
         },
         FolderRefusal::OtherRepository { .. } | FolderRefusal::Unknown => {
-            "서버가 이 폴더를 거절했어요. tern을 업데이트하면 이유를 볼 수 있어요.".to_owned()
+            "서버가 이 폴더를 거절했어요.\ntern을 업데이트하면 이유를 볼 수 있어요.".to_owned()
         }
     },
     failed: |error| format!("폴더를 변경하지 못했어요. {error}"),
-    old_server: "이 서버는 프로젝트의 폴더를 변경할 수 없어요. 서버를 업데이트한 다음 다시 시도하세요.",
+    old_server: "이 서버는 프로젝트의 폴더를 변경할 수 없어요.\n\
+                 서버를 업데이트한 다음 다시 시도해 주세요.",
     other_repository_title: "이 폴더를 사용할까요?",
     other_repository: |folder, is_repository| {
         let what = if is_repository {
-            "프로젝트와 다른 Git 저장소의 폴더예요"
+            format!("프로젝트와 다른 Git 저장소의 폴더예요: {folder}")
         } else {
-            "Git 저장소가 아니에요. 프로젝트의 폴더는 Git 저장소였어요"
+            format!("Git 저장소가 아닌 폴더예요: {folder}\n프로젝트의 폴더는 Git 저장소였어요.")
         };
         format!(
-            "{folder}은(는) {what}. 스레드는 이 폴더에서 이어지지만 이전에 만든 변경 사항과 Claude의 \
-             메모리는 이전 폴더에 남아요."
+            "{what}\n\n스레드는 이 폴더에서 이어져요.\n\
+             이전에 만든 변경 사항과 Claude의 메모리는 이전 폴더에 남아요."
         )
     },
 };
