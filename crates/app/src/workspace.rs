@@ -718,12 +718,14 @@ impl Workspace {
                 stream,
                 question,
                 step,
+                composed,
                 files,
             } => {
                 let files = this.stage.conversations.pictures.give(files.clone());
                 let leave = AnswerAsk::Step {
                     question: question.clone(),
                     step: *step,
+                    composed: composed.clone(),
                     files,
                 };
                 let (stream, ask) = (*stream, TalkAsk::Answer(leave));

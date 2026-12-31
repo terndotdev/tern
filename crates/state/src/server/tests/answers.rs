@@ -81,6 +81,7 @@ impl Window {
         let step = AnswerAsk::Step {
             question,
             step,
+            composed: None,
             files,
         };
         self.answers(Pane::Main, step)

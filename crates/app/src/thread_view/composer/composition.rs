@@ -36,6 +36,17 @@ impl ThreadView {
         })
     }
 
+    /// All the text of the composer while an input method composes in it, which the field
+    /// tells no one of until that is done.
+    pub(in crate::thread_view) fn text_composed(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.marked(window, cx)?;
+        Some(self.held.field.read(cx).value().to_string())
+    }
+
     /// Keeps the marked text in the composer as it is.
     pub(super) fn keep_marked(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.held.field.update(cx, |field, cx| {

@@ -231,6 +231,7 @@ pub enum ThreadViewEvent {
         stream: StreamId,
         question: QuestionKey,
         step: AnswerStep,
+        composed: Option<String>,
         files: Vec<Staged<attach::Preview>>,
     },
     /// A file that is no longer in the composer was read, or why not.

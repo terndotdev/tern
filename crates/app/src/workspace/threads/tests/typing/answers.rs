@@ -1,6 +1,9 @@
 //! Answers to the questions and approvals that the provider waits on: each goes once, whole,
 //! and to what it was given for.
 
+use gpui_kit::component::input::Enter;
+
+use super::composing::{compose, composes};
 use super::*;
 
 #[test]
@@ -160,6 +163,71 @@ fn choice_in_scratch(cx: &mut TestAppContext) {
     wait(&mut desk, 200);
     assert_eq!(desk.shows(&view).0, "Mine");
     assert_eq!(answers(&mut desk), []);
+}
+
+/// What the user does to leave a question.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Leave {
+    Next,
+    Enter,
+    Previous,
+    Pick,
+}
+
+#[test]
+fn a_syllable_still_composed_is_in_the_answer_however_the_question_is_left() {
+    run("answers::syllable_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn syllable_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    for leave in [Leave::Next, Leave::Enter, Leave::Previous, Leave::Pick] {
+        desk.hears("a", [snapshot("a", &asks(&["first", "second"]))]);
+        desk.type_in(&view, "One");
+        desk.press(&view, false);
+        desk.type_in(&view, "한");
+        compose(&mut desk, &view, "글");
+        let second = match leave {
+            Leave::Next => {
+                desk.press(&view, false);
+                "한글"
+            }
+            Leave::Enter => {
+                desk.cx.dispatch_action(Enter {
+                    secondary: false,
+                    shift: false,
+                });
+                "한글"
+            }
+            Leave::Previous => {
+                go_back(&mut desk, &view);
+                assert_eq!(desk.shows(&view).0, "One");
+                assert!(!composes(&mut desk, &view));
+                desk.press(&view, false);
+                assert_eq!(desk.shows(&view).0, "한글");
+                desk.press(&view, false);
+                "한글"
+            }
+            // It takes the place of all that was typed, the syllable too.
+            Leave::Pick => {
+                pick(&mut desk, &view, "yes");
+                assert_eq!(desk.shows(&view).0, "");
+                assert!(!composes(&mut desk, &view));
+                desk.press(&view, false);
+                "yes"
+            }
+        };
+        let answers = answers(&mut desk);
+        let given = json!({ "first": "One", "second": second });
+        assert_eq!(answers, [(given, Vec::new())], "{leave:?}");
+        assert_eq!(desk.shows(&view).0, "");
+        assert!(!composes(&mut desk, &view));
+        // The next asks anew.
+        desk.hears("a", [snapshot("a", &Told::default())]);
+    }
 }
 
 #[test]
