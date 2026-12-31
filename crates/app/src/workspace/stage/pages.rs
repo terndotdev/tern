@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::{App, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use gpui_kit::{App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
 use tern_core::Unique;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_scheduled::workflows::doing::FormAnswer;
-use tern_scheduled_view::workflows::{Link, WorkflowsPage};
+use tern_scheduled_view::workflows::{Content, Link, WorkflowsPage};
 use tern_sidebar_view::archive::ArchivePage;
 use tern_usage_view::page::UsagePage;
 use tokio::sync::oneshot;
@@ -23,8 +23,10 @@ pub(in crate::workspace) struct Pages {
     listing: Option<(LayerId, Listing)>,
     /// It is also here while a thread that it led to has its place.
     workflows: Option<(LayerId, Entity<WorkflowsPage>)>,
-    /// The way of that page and of the bar over a step to the workspace while the server it
-    /// names is on screen. Made as there is first something to show.
+    /// What that page and the bar over a step show.
+    pub(in crate::workspace) workflows_content: Entity<Content>,
+    /// Their way to it and to the workspace while the server it names is on screen. Made as
+    /// there is first something to show.
     pub(in crate::workspace) workflows_link: Option<Rc<Link>>,
     settings: Option<(LayerId, Entity<SettingsPage>, Subscription)>,
     usage: Option<(LayerId, Entity<UsagePage>)>,
@@ -106,12 +108,13 @@ impl<Page: Copy + PartialEq, Focus: Clone> Layers<Page, Focus> {
 }
 
 impl Pages {
-    pub(in crate::workspace) fn new() -> Self {
+    pub(in crate::workspace) fn new(cx: &mut App) -> Self {
         Self {
             layers: Layers::new(),
             archive: None,
             listing: None,
             workflows: None,
+            workflows_content: cx.new(|_| Content::default()),
             workflows_link: None,
             settings: None,
             usage: None,

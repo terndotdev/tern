@@ -118,9 +118,4 @@ impl Workspace {
         }
         true
     }
-
-    pub(super) fn render_step_agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        let picker = &self.stage.pickers.step_agent;
-        picker.read(cx).render_control(picker.clone(), cx)
-    }
 }

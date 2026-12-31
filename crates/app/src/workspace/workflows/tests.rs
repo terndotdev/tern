@@ -27,7 +27,6 @@ use tern_search_view::palette::Host as _;
 use tern_sidebar_view::footer::{Host as _, Page, Shown};
 use tern_ui::text::ChosenLocale;
 
-use super::are_on;
 use crate::state::WorkflowsChange;
 use crate::workspace::test_support::{
     self, SERVER, open_window, receive_workflows, turn_workflows,
@@ -577,11 +576,16 @@ fn the_page_is_offered_only_where_the_server_runs_workflows() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn offered_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_on_step(cx);
+    let is_on = |cx: &App| {
+        let shown = workspace.read(cx).state.shown_workflows();
+        shown.expect("the page shows").is_on
+    };
     cx.update(|window, cx| {
         assert_eq!(is_offered(&workspace, cx), [false; 2]);
         turn_workflows(true, &workspace, cx);
         assert_eq!(is_offered(&workspace, cx), [true; 2]);
-        assert!(are_on(cx));
+        workspace.update(cx, |this, cx| this.open_workflows(window, cx));
+        assert!(is_on(cx));
 
         // The other server has not said.
         workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
@@ -593,7 +597,7 @@ fn offered_in_scratch(cx: &mut TestAppContext) {
         turn_workflows(false, &workspace, cx);
         assert_eq!(is_offered(&workspace, cx), [false; 2]);
         workspace.update(cx, |this, cx| this.show_workflow_step(step(), window, cx));
-        assert!(!are_on(cx));
+        assert!(!is_on(cx));
         ask(&workspace, PageAsk::OpenSetting, window, cx);
         assert_eq!(workspace.read(cx).shown(), Shown::Settings);
     });

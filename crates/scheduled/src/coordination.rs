@@ -32,7 +32,7 @@ use crate::workflows::steps::StepState;
 use crate::workflows::{Failure, Group};
 
 /// One server's coordinators with their workers.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Coordination {
     standing: Standing,
     /// The environment all of this is from.

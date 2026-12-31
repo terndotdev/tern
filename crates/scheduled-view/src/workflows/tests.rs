@@ -9,14 +9,14 @@ use std::time::Duration;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Root};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global,
     InteractiveElement as _, IntoElement, KeyBinding, KeyUpEvent, Keystroke, Modifiers,
     ParentElement as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window,
     div, px, size,
 };
 use jiff::Timestamp;
 use tern_backend::{ConnectionStatus, WorkflowEvent};
-use tern_core::{Shell, Unique};
+use tern_core::{Shared, Shell, Unique};
 use tern_protocol::ids::{ProjectId, ThreadId, WorkflowRunId};
 use tern_protocol::server::WorkflowAutonomy;
 use tern_protocol::workflow::{WorkflowRunsSnapshot, WorkflowStartResult};
@@ -24,7 +24,7 @@ use tern_scheduled::coordination::Coordination;
 use tern_scheduled::testing;
 use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::Unready;
-use tern_scheduled::workflows::shown::WorkflowsOf;
+use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::AgentEditing;
 use tern_scheduled::workflows::state::{CommandId, Workflows};
@@ -34,7 +34,8 @@ use tern_ui::Sends;
 use tokio::sync::oneshot;
 
 use super::{
-    CONTEXT, CloseWorkflows, Host, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage,
+    Around, CONTEXT, CloseWorkflows, Content, Drawn, Link, ListPlace, PageAsk, Project,
+    WorkflowsPage,
 };
 
 mod agents;
@@ -130,6 +131,25 @@ impl Fake {
         Some(WorkflowsOf {
             followed: self.followed,
             environment: environment.map(str::to_owned),
+        })
+    }
+
+    fn shown(&self) -> Option<ShownWorkflows> {
+        let coordination = self.coordination.clone().unwrap_or_else(|| {
+            let mut none = Coordination::default();
+            none.config(&testing::coordination_config(false));
+            none
+        });
+        Some(ShownWorkflows {
+            of: self.of()?,
+            workflows: Shared::new(self.workflows.clone()?),
+            coordination: Shared::new(coordination),
+            steps: Shared::new(self.shell.clone()),
+            muted: Shared::new(self.muted.clone()),
+            is_on: self.on,
+            autonomy: self.autonomy,
+            thread: self.thread.clone(),
+            folds: self.folds.clone(),
         })
     }
 
@@ -263,94 +283,13 @@ impl Fake {
     }
 }
 
-/// What the page reads of the fake server.
-struct FakeHost(Entity<Fake>);
-
-impl Host for FakeHost {
-    fn of(&self, cx: &App) -> Option<WorkflowsOf> {
-        self.0.read(cx).of()
-    }
-
-    fn workflows<'a>(&self, cx: &'a App) -> Option<&'a Workflows> {
-        self.0.read(cx).workflows.as_ref()
-    }
-
-    fn shell<'a>(&self, cx: &'a App) -> Option<&'a Shell> {
-        Some(&self.0.read(cx).shell)
-    }
-
-    fn is_local(&self, _: &App) -> bool {
-        true
-    }
-
-    fn is_on(&self, cx: &App) -> bool {
-        self.0.read(cx).on
-    }
-
-    fn autonomy(&self, cx: &App) -> WorkflowAutonomy {
-        self.0.read(cx).autonomy
-    }
-
-    fn servers(&self, _: &App) -> Vec<ServerChoice> {
-        Vec::new()
-    }
-
-    fn list_place(&self, cx: &App) -> ListPlace {
-        self.0.read(cx).list
-    }
-
-    fn folds<'a>(&self, cx: &'a App) -> Option<&'a Folds> {
-        Some(&self.0.read(cx).folds)
-    }
-
-    fn projects(&self, _: &App) -> Vec<Project> {
-        vec![Project {
-            key: "sample".into(),
-            name: "Sample project".into(),
-            is_none: false,
-            ids: vec![ProjectId(testing::PROJECT.into())],
-        }]
-    }
-
-    fn badge(&self, _: &Project, _: &App) -> Option<AnyElement> {
-        None
-    }
-
-    fn shown_thread<'a>(&self, cx: &'a App) -> Option<&'a ThreadId> {
-        self.0.read(cx).thread.as_ref()
-    }
-
-    fn coordination<'a>(&self, cx: &'a App) -> Option<&'a Coordination> {
-        self.0.read(cx).coordination.as_ref()
-    }
-
-    fn is_muted(&self, run: &WorkflowRunId, cx: &App) -> bool {
-        self.0.read(cx).muted.contains(run)
-    }
-
-    fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
-        let fake = self.0.clone();
-        let button = Button::new("agent-picker")
-            .debug_selector(|| "agent-picker".into())
-            .label("Picker")
-            .disabled(!self.workflows(cx)?.can_pick_agent())
-            .on_click(move |_, _, cx| {
-                fake.update(cx, |fake, cx| {
-                    fake.open_picker(true);
-                    cx.notify();
-                });
-            });
-        Some(button.into_any_element())
-    }
-
-    fn current_project(&self, _: &App) -> Option<ProjectId> {
-        None
-    }
-}
-
-/// The way of the page and of the bar over a step to `fake`, while its server is the one of
-/// now.
-pub(super) fn link(fake: &Entity<Fake>, window: AnyWindowHandle, cx: &App) -> Rc<Link> {
+/// The way of the page and of the bar over a step to `fake` and to what they show of it.
+pub(super) fn link(
+    fake: &Entity<Fake>,
+    content: &Entity<Content>,
+    window: AnyWindowHandle,
+    cx: &App,
+) -> Rc<Link> {
     let of = fake.read(cx).of();
     let named = of.clone();
     let asks = Sends::new(
@@ -359,7 +298,47 @@ pub(super) fn link(fake: &Entity<Fake>, window: AnyWindowHandle, cx: &App) -> Rc
         move |ask| (named.clone(), ask),
         Fake::take,
     );
-    Rc::new(Link::new(of, Rc::new(FakeHost(fake.clone())), asks))
+    let picks = fake.clone();
+    let agent_picker = move |cx: &App| {
+        let fake = picks.clone();
+        let button = Button::new("agent-picker")
+            .debug_selector(|| "agent-picker".into())
+            .label("Picker")
+            .disabled(!fake.read(cx).workflows.as_ref()?.can_pick_agent())
+            .on_click(move |_, _, cx| {
+                fake.update(cx, |fake, cx| {
+                    fake.open_picker(true);
+                    cx.notify();
+                });
+            });
+        Some(button.into_any_element())
+    };
+    let drawn = Rc::new(Drawn {
+        agent_picker: Box::new(agent_picker),
+        badge: |_, _| None,
+    });
+    Rc::new(Link::new(of, content.clone(), asks, drawn))
+}
+
+/// Gives `content` what `fake` has now, as the app does after each change.
+pub(super) fn show(fake: &Entity<Fake>, content: &Entity<Content>, cx: &mut App) {
+    let fake = fake.read(cx);
+    let (shown, list_place) = (fake.shown(), fake.list);
+    content.update(cx, |content, cx| {
+        content.surround(Around {
+            is_local: true,
+            servers: Vec::new(),
+            list_place,
+            projects: vec![Project {
+                key: "sample".into(),
+                name: "Sample project".into(),
+                is_none: false,
+                ids: vec![ProjectId(testing::PROJECT.into())],
+            }],
+            current_project: None,
+        });
+        content.show(shown, cx);
+    });
 }
 
 /// How wide the app's right panel is, beside the page.
@@ -374,30 +353,25 @@ const SIDEBAR: f32 = 261.;
 struct Beside {
     page: Entity<WorkflowsPage>,
     fake: Entity<Fake>,
+    content: Entity<Content>,
 }
 
 impl Beside {
     /// Shows what `fake` has now, whose server can be another one.
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = link(&self.fake, window.window_handle(), cx);
-        self.page.update(cx, |page, cx| {
-            if page.app.of() != link.of() {
-                page.ask_by(&link, cx);
-            }
-            cx.notify();
-        });
+        show(&self.fake, &self.content, cx);
+        let link = link(&self.fake, &self.content, window.window_handle(), cx);
+        if self.page.read(cx).app.of() != link.of() {
+            self.page.update(cx, |page, cx| page.ask_by(&link, cx));
+        }
     }
 }
 
 impl Render for Beside {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // As in the app, no one else reads what the page gets here.
-        let panel = self.fake.update(cx, |fake, cx| {
-            let (workflows, coordination) = (fake.workflows.as_ref(), fake.coordination.as_ref());
-            self.page.update(cx, |page, cx| {
-                page.render_inspector(workflows, coordination, window, cx)
-            })
-        });
+        let panel = self
+            .page
+            .update(cx, |page, cx| page.render_inspector(window, cx));
         let in_sidebar = self.fake.read(cx).list == ListPlace::Sidebar;
         let aside = in_sidebar.then(|| {
             let aside = div().h_full().flex_none().w(px(SIDEBAR)).border_r_1();
@@ -464,18 +438,22 @@ impl<'a> Shown<'a> {
         let mut made = None;
         // The dialogs are drawn by the window's root.
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let link = link(&fake, window.window_handle(), cx);
+            let content = cx.new(|_| Content::default());
+            let link = link(&fake, &content, window.window_handle(), cx);
             let page = cx.new(|cx| WorkflowsPage::new(link, window, cx));
             page.read(cx).focus.clone().focus(window, cx);
             let beside = cx.new(|cx| {
+                let mut beside = Beside {
+                    page: page.clone(),
+                    fake: fake.clone(),
+                    content,
+                };
+                beside.show(window, cx);
                 cx.observe_in(&fake, window, |beside: &mut Beside, _, window, cx| {
                     beside.show(window, cx);
                 })
                 .detach();
-                Beside {
-                    page: page.clone(),
-                    fake: fake.clone(),
-                }
+                beside
             });
             made = Some((page, beside.clone()));
             Root::new(beside, window, cx)

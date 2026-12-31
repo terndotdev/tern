@@ -465,7 +465,7 @@ impl Workspace {
                     _beside_events: side_view_events,
                     _main_changes: thread_view_changes,
                 },
-                pages: stage::Pages::new(),
+                pages: stage::Pages::new(cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -1104,8 +1104,6 @@ impl Workspace {
     /// Keeps the server's settings where the menu bar reads them.
     fn show_settings(&mut self, settings: ServerSettings, cx: &mut Context<Self>) {
         cx.set_global(ServerSettingsShown(Some(settings)));
-        // Whether the server runs workflows is among them.
-        self.draw_workflows(cx);
         crate::set_menus(cx);
     }
 
@@ -1332,6 +1330,7 @@ impl Render for Workspace {
             cx.defer_in(window, move |this, _, _| this.place = place);
         }
         self.leave_hidden_sidebar(window, cx);
+        self.surround_workflows(cx);
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_performance(cx);

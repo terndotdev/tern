@@ -71,7 +71,7 @@ impl Standing {
 
 /// What a server sends whole each time it changes, and where tern stands with
 /// it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Followed<T> {
     standing: Standing,
     held: Option<T>,
@@ -221,7 +221,7 @@ impl Sent {
 }
 
 /// One server's workflows.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Workflows {
     standing: Standing,
     /// The environment all of this is from.
@@ -416,7 +416,7 @@ impl Workflows {
     }
 
     /// Every run tern has, those of the server before the older ones.
-    fn runs(&self) -> impl Iterator<Item = &WorkflowRun> {
+    pub fn runs(&self) -> impl Iterator<Item = &WorkflowRun> {
         self.runs
             .iter()
             .flat_map(|runs| &runs.runs)

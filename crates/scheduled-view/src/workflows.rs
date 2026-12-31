@@ -1,6 +1,6 @@
 //! The Workflows page, in place of the conversation: a server's workflow
 //! runs, as upstream's `WorkflowRunsView`, and the steps of the one that is
-//! open. The app shows it, gives it a [`Host`] to read and does what it asks for ([`PageAsk`]).
+//! open. The app shows it, gives it its [`Content`] and does what it asks for ([`PageAsk`]).
 //!
 //! The workflows there are to start runs from are in [`library`], and the
 //! schedules that start them by themselves in [`schedules`], on a server that
@@ -46,7 +46,7 @@ use tern_ui::room::in_room;
 pub use edits::rename;
 use inspector::{Inspector, Panel};
 use library::LibraryPane;
-pub use link::{Host, Link, ListPlace, PageAsk, Project, ServerChoice};
+pub use link::{Around, Content, Drawn, Link, ListPlace, PageAsk, Project, ServerChoice};
 use list::{Branch, Cover, LineId};
 use question::Decisions;
 pub use question::failure_note;
@@ -185,7 +185,7 @@ pub struct WorkflowsPage {
     list_clock: Option<Task<()>>,
     /// Where the page is drawn. Empty before the first frame.
     bounds: Bounds<Pixels>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 impl WorkflowsPage {
@@ -208,6 +208,7 @@ impl WorkflowsPage {
         let schedules = cx.new(|cx| SchedulesPane::new(app.clone(), cx));
         let (search, typed) = Self::search_field(window, cx);
         let subscriptions = [
+            cx.observe(app.content(), |_, _, cx| cx.notify()),
             focus_lost,
             typed,
             cx.subscribe_in(&library, window, |page, _, go, window, cx| {
@@ -277,17 +278,19 @@ impl WorkflowsPage {
     }
 
     /// What there is to know of what is open beside its flow, while the app's
-    /// right panel shows that. The app asks each time before it draws the page,
-    /// with what [`Host::workflows`] and [`Host::coordination`] have then: the
+    /// right panel shows that. The app asks each time before it draws the page: the
     /// panel takes its room from the page.
     pub fn render_inspector(
         &mut self,
-        workflows: Option<&Workflows>,
-        coordination: Option<&Coordination>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let open = workflows.and_then(|workflows| self.follow(workflows, coordination, cx));
+        let app = self.app.clone();
+        let held = app.held(cx);
+        let workflows = held.as_ref().map(|(workflows, _)| &**workflows);
+        let open = held
+            .as_ref()
+            .and_then(|(workflows, coordination)| self.follow(workflows, Some(coordination), cx));
         self.panel.follow(open);
         if !self.panel.shows() {
             if self.beside.contains_focused(window, cx) {
