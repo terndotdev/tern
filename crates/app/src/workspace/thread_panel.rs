@@ -1,23 +1,60 @@
 //! The thread panel: the thread's session in one card, as upstream's
 //! `ThreadDetailsPanel` holds it. `tern_thread_panel_view::card` draws the
-//! card and its features' crates draw its sections; the workspace keeps
-//! whether it is open and reads what each section shows.
+//! card and its features' crates draw its sections; the state knows whether
+//! it is open, and the workspace reads what each section shows.
 
 use tern_git_view::thread_panel as git_panel;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
-use tern_thread_panel::sections::{Section, SectionChoices};
-use tern_thread_panel_view::card;
-use tern_thread_panel_view::hover::Hover;
+use tern_thread_panel::sections::Section;
+use tern_thread_panel_view::card::{self, Card, Content, Filled, Left, Opened, Pin, Toggle};
+use tern_thread_panel_view::resources as resources_view;
 
 use super::*;
 
 mod agents;
-mod resources;
 #[cfg(test)]
 mod tests;
-pub(super) use resources::Resources;
+
+/// The panel's card, which asks the window. Which thread is on screen is none of its
+/// business, so what it asks is never dropped.
+pub(super) fn card(door: &Door, cx: &mut Context<Workspace>) -> Entity<Card> {
+    let asks = card::Asks::new(
+        door.sending(
+            |asked| asked,
+            |this, Toggle, _, cx| this.toggle_thread_panel(cx),
+            cx,
+        ),
+        door.sending(
+            |Opened(open)| open,
+            |this, open, _, cx| this.set_thread_panel_open(open, cx),
+            cx,
+        ),
+        door.sending(
+            |asked| asked,
+            |this, Left, _, cx| {
+                if this.thread_panel_flags(cx).transient() {
+                    this.set_thread_panel_open(false, cx);
+                }
+            },
+            cx,
+        ),
+        door.sending(
+            |Pin(pinned)| pinned,
+            |this, pinned, _, cx| this.set_thread_panel_pinned(pinned, cx),
+            cx,
+        ),
+        door.sending(
+            |choice| choice,
+            |_, choice, _, cx| {
+                prefs::update_thread_sections(cx, |sections| sections.choose(choice));
+            },
+            cx,
+        ),
+    );
+    cx.new(|cx| Card::new(asks, cx))
+}
 
 impl Workspace {
     /// Whether the screen shows a thread, or a new one, that the panel can
@@ -36,13 +73,13 @@ impl Workspace {
     /// is laid out, so the card comes and goes with the tab that leaves it
     /// room. Where one takes its place, it is as wide as it last was.
     fn room_for_pinned_card(&self) -> bool {
-        let last = f32::from(self.thread_panel_area.get().size.width);
+        let last = f32::from(self.stage.conversations.area.get().size.width);
         placement::has_room(self.docks.conversation_width().unwrap_or(last))
     }
 
     pub(super) fn thread_panel_flags(&self, cx: &App) -> PanelFlags {
         PanelFlags {
-            open: self.thread_panel_open,
+            open: self.state.thread_panel_open(),
             pinned: prefs::get(cx).thread_panel_pinned,
             available: self.thread_panel_available(),
             room: self.room_for_pinned_card(),
@@ -57,23 +94,21 @@ impl Workspace {
     /// Whether the card shows in either form, for the clock that keeps its
     /// times current.
     pub(super) fn thread_panel_shows(&self) -> bool {
-        self.thread_panel_open && self.thread_panel_available()
+        self.state.thread_panel_open() && self.thread_panel_available()
     }
 
     /// Opens or closes the panel, as the top bar's button and Cmd-Shift-B
     /// do.
     pub(super) fn toggle_thread_panel(&mut self, cx: &mut Context<Self>) {
-        self.set_thread_panel_open(!self.thread_panel_open, cx);
+        self.set_thread_panel_open(!self.state.thread_panel_open(), cx);
     }
 
     fn set_thread_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.thread_panel_hover.cancel();
-        if open && !self.thread_panel_open {
+        self.stay_with_thread_card(cx);
+        if open && !self.state.thread_panel_open() {
             self.limits_shown(cx);
-            self.refresh_git(cx);
         }
-        self.thread_panel_open = open;
-        cx.notify();
+        self.take(Input::ThreadPanel { open }, cx);
     }
 
     /// Closes the panel while it is a popover, as an action in it opens a
@@ -85,25 +120,70 @@ impl Workspace {
     }
 
     fn set_thread_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
-        self.thread_panel_hover.cancel();
-        self.thread_panel_open = self.thread_panel_flags(cx).pin(pinned).open;
+        self.stay_with_thread_card(cx);
+        let open = self.thread_panel_flags(cx).pin(pinned).open;
         prefs::set_thread_panel_pinned(pinned, cx);
-        cx.notify();
+        self.take(Input::ThreadPanel { open }, cx);
+    }
+
+    /// The popover no longer waits to close, as something else decides over it.
+    pub(super) fn stay_with_thread_card(&self, cx: &mut Context<Self>) {
+        self.stage
+            .chrome
+            .thread_card
+            .update(cx, |card, _| card.stay());
+    }
+
+    /// The pointer left the window, or the user did, which closes the popover in a moment.
+    pub(super) fn leave_thread_card(&self, window: &Window, cx: &mut Context<Self>) {
+        self.show_thread_card(cx);
+        let card = &self.stage.chrome.thread_card;
+        card.update(cx, |card, cx| card.leave(window, cx));
+    }
+
+    /// Tells the card where it shows now.
+    fn show_thread_card(&self, cx: &mut Context<Self>) {
+        let flags = self.thread_panel_flags(cx);
+        let card = &self.stage.chrome.thread_card;
+        card.update(cx, |card, _| card.show(flags));
     }
 
     /// The top bar's button, upstream's `PanelLayoutControls` toggle.
     pub(super) fn render_thread_panel_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        card::button(self, cx)
+        self.show_thread_card(cx);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the popover draws its sections once this update is over"
+        )]
+        let workspace = cx.weak_entity();
+        card::button(
+            &self.stage.chrome.thread_card,
+            tern_panel_view::top_bar::BAR_BUTTON,
+            &ToggleThreadPanel,
+            move |cx| {
+                workspace
+                    .update(cx, |this, cx| this.thread_card_content(cx))
+                    .ok()
+            },
+            cx,
+        )
     }
 
     /// The card pinned in the conversation's top right corner, when it
     /// shows there.
     pub(super) fn render_pinned_thread_card(
         &self,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        card::pinned_card(self, window, cx)
+        if !self.thread_panel_pinned_here(cx) {
+            return None;
+        }
+        self.show_thread_card(cx);
+        let content = self.thread_card_content(cx);
+        let height = f32::from(self.stage.conversations.area.get().size.height);
+        let card = &self.stage.chrome.thread_card;
+        Some(card::pinned_card(card, content, height, window, cx))
     }
 
     /// The room the conversation keeps on its right for the pinned card.
@@ -115,38 +195,47 @@ impl Workspace {
         }
     }
 
-    /// The sections that show and have something to show, in order, each
-    /// with the summary its heading carries when it has one.
-    fn thread_sections(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Vec<(Section, Option<String>, AnyElement)> {
+    /// The sections that show and have something to show.
+    fn thread_card_content(&self, cx: &mut Context<Self>) -> Content {
         let choices = prefs::get(cx).thread_sections;
-        Section::ALL
+        let sections = Section::ALL
             .into_iter()
             .filter(|section| choices.is_visible(*section))
             .filter_map(|section| {
-                let (body, summary) = match section {
+                let mut summary_tooltip = None;
+                let (rows, summary) = match section {
                     Section::Workspace => self.render_workspace_section(cx)?,
-                    Section::Resources => tern_thread_panel_view::resources::section(
-                        self.thread_resources.sample.as_ref()?,
-                        cx,
-                    )?,
+                    Section::Resources => {
+                        let sample = self.state.resources()?;
+                        summary_tooltip = resources_view::shared_tooltip(sample, cx);
+                        resources_view::section(sample, cx)?
+                    }
                     Section::Git => self.render_git_section(cx)?,
                     Section::Automations => self.render_automations_section(cx)?,
                     Section::Workflows => self.render_workflows_section(cx)?,
                     Section::Agents => {
-                        let (body, summary) =
+                        let (rows, summary) =
                             self.render_agents_section(choices.is_folded(section), cx)?;
-                        return Some((section, summary, body));
+                        return Some(Filled {
+                            section,
+                            summary,
+                            summary_tooltip,
+                            rows,
+                        });
                     }
                     Section::Tasks => self.render_tasks_section(cx)?,
                     Section::Limits => (self.render_limits(cx)?, String::new()),
                     Section::Context => self.render_context_section(cx)?,
                 };
-                Some((section, Some(summary), body))
+                Some(Filled {
+                    section,
+                    summary: Some(summary),
+                    summary_tooltip,
+                    rows,
+                })
             })
-            .collect()
+            .collect();
+        Content { sections, choices }
     }
 
     /// The machine the thread runs on and its folder.
@@ -222,64 +311,6 @@ impl Workspace {
     fn render_context_section(&self, cx: &App) -> Option<(AnyElement, String)> {
         let usage = self.stage.conversations.main.read(cx).context_usage()?;
         Some(tern_conversation_view::context_usage::section(usage, cx))
-    }
-}
-
-impl card::Host for Workspace {
-    const BUTTON_SIZE: f32 = tern_panel_view::top_bar::BAR_BUTTON;
-
-    fn toggle_action() -> Box<dyn Action> {
-        Box::new(ToggleThreadPanel)
-    }
-
-    fn panel_flags(&self, cx: &App) -> PanelFlags {
-        self.thread_panel_flags(cx)
-    }
-
-    fn panel_area(&self) -> Bounds<Pixels> {
-        self.thread_panel_area.get()
-    }
-
-    fn panel_hover(&self) -> &Hover {
-        &self.thread_panel_hover
-    }
-
-    fn panel_hover_mut(&mut self) -> &mut Hover {
-        &mut self.thread_panel_hover
-    }
-
-    fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)> {
-        self.thread_sections(cx)
-    }
-
-    fn summary_tooltip(&self, section: Section, cx: &App) -> Option<String> {
-        if section != Section::Resources {
-            return None;
-        }
-        tern_thread_panel_view::resources::shared_tooltip(
-            self.thread_resources.sample.as_ref()?,
-            cx,
-        )
-    }
-
-    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        self.toggle_thread_panel(cx);
-    }
-
-    fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.set_thread_panel_open(open, cx);
-    }
-
-    fn set_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
-        self.set_thread_panel_pinned(pinned, cx);
-    }
-
-    fn section_choices(cx: &App) -> SectionChoices {
-        prefs::get(cx).thread_sections
-    }
-
-    fn update_section_choices(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
-        prefs::update_thread_sections(cx, change);
     }
 }
 

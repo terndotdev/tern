@@ -58,7 +58,8 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, Ask, Failure, Input, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId, State,
+    self, Ask, Failure, Input, Launch, Link, OpeningFile, Picker, PlaceId, ProjectMoved, ServerId,
+    State,
 };
 use crate::thread_view::{
     CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
@@ -90,7 +91,6 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
-use tern_thread_panel_view::hover::{self, Hover};
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::on_release;
 use tern_ui::text;
@@ -167,6 +167,7 @@ mod threads;
 mod title_bar;
 mod unsaved;
 mod usage;
+mod watches;
 mod workflows;
 
 use dialogs::*;
@@ -325,16 +326,6 @@ pub struct Workspace {
     starting_subagents: Vec<new_subagent::Starting>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    /// Whether the thread panel is open, pinned beside the conversation or
-    /// as a popover under the top bar's button.
-    thread_panel_open: bool,
-    thread_panel_hover: Hover,
-    thread_resources: thread_panel::Resources,
-    host_pressure: performance::HostPressure,
-    subagents_fold: tern_thread_panel::agents::SubagentsFold,
-    /// Where the conversation and the pinned card beside it were last laid
-    /// out, in window coordinates, to tell whether the card fits.
-    thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The settings, while they show in place of the sidebar and the thread.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// Where focus was before the settings opened, to go back to.
@@ -574,7 +565,7 @@ impl Workspace {
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
-                hover::schedule_dismissal(this, window, cx);
+                this.leave_thread_card(window, cx);
             }
             if this.state.window_active() {
                 // X11 may say again that the window at the front has the
@@ -609,13 +600,15 @@ impl Workspace {
                 window.focus(&this.stage.chrome.focus_handle, cx);
             }
         });
-        let state = State::new(
+        let launch = Launch {
             locale,
-            window.is_window_active(),
-            saved_panels.terminal.mode != PanelMode::Collapsed,
-            prefs::get(cx).model_options,
-            cx.background_executor().now(),
-        );
+            active: window.is_window_active(),
+            drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
+            thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            model_options: prefs::get(cx).model_options,
+        };
+        let door = Door::new(window, cx);
+        let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
             place: state.place(),
@@ -626,6 +619,7 @@ impl Workspace {
                     focus_handle,
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
                     connect_fields,
+                    thread_card: thread_panel::card(&door, cx),
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
@@ -633,6 +627,7 @@ impl Workspace {
                 },
                 conversations: Conversations {
                     main: thread_view,
+                    area: Default::default(),
                     _main_events: thread_view_events,
                     _main_changes: thread_view_changes,
                 },
@@ -649,7 +644,7 @@ impl Workspace {
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
             },
-            door: Door::new(window, cx),
+            door,
             node_lock: None,
             runs: Runs::default(),
             picked: Selection::default(),
@@ -678,12 +673,6 @@ impl Workspace {
             focus_before_usage: None,
             usage_reset: None,
             sidebar_hidden: false,
-            thread_panel_open: prefs::get(cx).thread_panel_pinned,
-            thread_panel_hover: Hover::new(cx),
-            thread_resources: Default::default(),
-            host_pressure: Default::default(),
-            subagents_fold: Default::default(),
-            thread_panel_area: std::rc::Rc::default(),
             settings: None,
             focus_before_settings: None,
             shelves: Shelves::default(),
@@ -1571,7 +1560,6 @@ impl Render for Workspace {
         let show_workspace = !self.covers_thread();
         self.remember_panel_visibility(cx);
         self.follow_beside_tab(cx);
-        self.follow_thread_resources(cx);
         self.follow_performance(cx);
         if show_workspace {
             self.restore_terminal_drawer(cx);
@@ -1620,7 +1608,7 @@ impl Render for Workspace {
                 .conversations
                 .main
                 .update(cx, |view, _| view.card_room = card_room);
-            let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
+            let (area, workspace) = (self.stage.conversations.area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()
                 .flex()
@@ -1683,7 +1671,7 @@ impl Render for Workspace {
                 },
             ))
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
-                |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
+                |this, _, window, cx| this.leave_thread_card(window, cx),
             )))
             .child(self.stage.chrome.presence.pointer_listener())
             .child(self.text_panes.listener())

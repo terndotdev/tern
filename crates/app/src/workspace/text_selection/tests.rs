@@ -234,7 +234,7 @@ fn panes(
     cx: &mut VisualTestContext,
 ) -> [Bounds<Pixels>; 2] {
     workspace.update(cx, |this, cx| {
-        let chat = this.thread_panel_area.get();
+        let chat = this.stage.conversations.area.get();
         let (right, _) = this.docks.tools_right_and_width().unwrap();
         let file = match dock {
             Dock::Right => Bounds::from_corners(chat.top_right(), point(right, chat.bottom())),

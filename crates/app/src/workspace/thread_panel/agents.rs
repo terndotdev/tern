@@ -2,10 +2,10 @@
 //! reads of the thread on screen, and what a click in it does.
 //! `tern_thread_panel_view::agents` draws it.
 
-use tern_protocol::command::Command;
 use tern_protocol::server::ServerProvider;
-use tern_thread_panel::agents::{AgentGroups, SubagentsFold};
-use tern_thread_panel_view::agents::{self, Agents, Summary};
+use tern_providers_view::usage::provider_icon;
+use tern_thread_panel::agents::AgentGroups;
+use tern_thread_panel_view::agents::{self, Agents, Asks, ShowSubagent, StopSubagent, Summary};
 
 use super::*;
 
@@ -31,7 +31,10 @@ impl Workspace {
             && self.state.draft().is_none()
             && prefs::get(cx).thread_sections.is_visible(Section::Agents)
             && !prefs::get(cx).thread_sections.is_folded(Section::Agents)
-            && self.subagents_fold.is_open(true)
+            && self
+                .state
+                .agents_fold()
+                .is_some_and(|fold| fold.is_open(true))
             && self
                 .stage
                 .conversations
@@ -60,9 +63,34 @@ impl Workspace {
                 .map(|agent| (agent.driver, agent.name.into()))
                 .collect(),
             providers,
-            fold: &self.subagents_fold,
+            fold: self.state.agents_fold()?,
+            mark: provider_icon,
         };
-        agents::section(agents, folded, cx)
+        agents::section(agents, &self.agents_asks(cx), folded, cx)
+    }
+
+    /// What the section asks by, of the thread it is drawn for.
+    fn agents_asks(&self, cx: &Context<Self>) -> Asks {
+        let place = self.state.place();
+        Asks::new(
+            self.sending(
+                move |fold| Input::At(place, Ask::FoldAgents(fold)),
+                |this, input, _, cx| this.take(input, cx),
+                cx,
+            ),
+            self.on_click(
+                |this, ShowSubagent(child), window, cx| {
+                    this.close_thread_popover(cx);
+                    this.stage.chrome.focus_handle.focus(window, cx);
+                    this.open_subagent_tab(child, cx);
+                },
+                cx,
+            ),
+            self.on_click(
+                |this, StopSubagent(command), _, cx| this.send(command, Origin::Conversation, cx),
+                cx,
+            ),
+        )
     }
 
     /// The providers of the active server, which name the agents' drivers.
@@ -72,25 +100,5 @@ impl Workspace {
             .and_then(|server| server.config())
             .map(|config| config.providers.as_slice())
             .unwrap_or_default()
-    }
-}
-
-impl agents::Host for Workspace {
-    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
-        tern_providers_view::usage::provider_icon(driver, size, cx)
-    }
-
-    fn subagents_fold(&mut self) -> &mut SubagentsFold {
-        &mut self.subagents_fold
-    }
-
-    fn show_subagent(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_thread_popover(cx);
-        self.stage.chrome.focus_handle.focus(window, cx);
-        self.open_subagent_tab(child, cx);
-    }
-
-    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.send(command, Origin::Conversation, cx);
     }
 }

@@ -4,14 +4,22 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
 use tern_ui::look::Lucide;
 
 use crate::agents::{self, Summary};
 use crate::text::t;
 
-/// What the tabs ask of the app, beside what the agents section does.
-pub trait Host: agents::Host {
+/// What the tabs ask of the app.
+pub trait Host: Sized + 'static {
+    /// The logo of the provider `driver` names, or a neutral mark, `size`
+    /// pixels wide.
+    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement;
+
+    /// Sends `command`, which stops a subagent.
+    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>);
+
     /// Opens the subagent `child` in the main view, in the thread's place.
     fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>);
 

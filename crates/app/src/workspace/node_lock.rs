@@ -78,9 +78,9 @@ impl Workspace {
         }
         self.stage.pickers.focus_before = None;
         self.add_menu_open = false;
-        self.thread_panel_hover.cancel();
+        self.stay_with_thread_card(cx);
         if !prefs::get(cx).thread_panel_pinned {
-            self.thread_panel_open = false;
+            self.take(Input::ThreadPanel { open: false }, cx);
         }
         self.end_player_drag(cx);
         self.close_window(cx);
@@ -134,7 +134,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // What watched or drew over the window for the thread on screen stops.
-        self.follow_thread_resources(cx);
         self.follow_performance(cx);
         self.sync_previews(false, window, cx);
         self.report_previews(window, cx);

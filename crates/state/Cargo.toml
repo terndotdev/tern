@@ -24,6 +24,7 @@ tern-protocol.workspace = true
 tern-providers.workspace = true
 tern-sidebar.workspace = true
 tern-terminal.workspace = true
+tern-thread-panel.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

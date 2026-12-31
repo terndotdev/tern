@@ -80,6 +80,7 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::FollowConversation { .. }
+        | Request::Watch { .. }
         | Request::Stash(_)
         | Request::CloseTerminal { .. }
         | Request::LoadAttachment { .. } => None,
@@ -162,12 +163,22 @@ fn what_is_to_be_read_again_is_asked_for_once() {
     let (mut window, _, read) = window();
     window.read(&read, on("main"));
     assert_eq!(reads(&window.take(Input::Activated(false))), []);
-    for again in [|| Input::Activated(true), || Input::Git(GitChange::Reread)] {
-        let read = read_once(&window.take(again()), SCRATCH);
+    // Work outside tern shows as the window comes to the front, and so it does as the
+    // thread panel opens.
+    let panel = |open| Input::ThreadPanel { open };
+    for (again, then) in [
+        (Input::Activated(true), Input::Activated(false)),
+        (panel(true), panel(false)),
+    ] {
+        let read = read_once(&window.take(again), SCRATCH);
         assert_eq!(window.branch(), Some("main"));
         assert_eq!(reads(&window.take(Input::WentElsewhere)), []);
         assert_eq!(reads(&window.read(&read, on("main"))), []);
+        assert_eq!(reads(&window.take(then)), []);
     }
+    // One that is open is only seen again.
+    window.take(panel(true));
+    assert_eq!(reads(&window.take(panel(true))), []);
     // Without a thread there is nothing to read.
     window.take(Input::Select(None));
     assert_eq!(reads(&window.take(Input::Activated(true))), []);
@@ -176,7 +187,7 @@ fn what_is_to_be_read_again_is_asked_for_once() {
 #[test]
 fn only_the_last_read_answers() {
     let (mut window, _, first) = window();
-    let second = read_once(&window.git(GitChange::Reread), SCRATCH);
+    let second = read_once(&window.take(Input::Activated(true)), SCRATCH);
     window.read(&first, on("first"));
     assert_eq!(window.branch(), None);
     assert_eq!(window.state.git_unsettled(SCRATCH), Some(Reason::NoStatus));
@@ -184,7 +195,7 @@ fn only_the_last_read_answers() {
     window.read(&first, on("first"));
     assert_eq!(window.branch(), Some("second"));
     // One that fails leaves what was known, and says that it failed.
-    let third = read_once(&window.git(GitChange::Reread), SCRATCH);
+    let third = read_once(&window.take(Input::Activated(true)), SCRATCH);
     assert_eq!(reads(&window.read(&third, None)), []);
     assert_eq!(window.branch(), Some("second"));
     assert_eq!(
@@ -333,6 +344,7 @@ fn led(out: Out) -> Led {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. } => {}

@@ -21,6 +21,7 @@ use tern_protocol::shell::{ShellStreamItem, ThreadLocation};
 use tern_scheduled::testing::workflow_run;
 
 use crate::prefs;
+use crate::state::Input;
 use crate::workspace::listings::ListingKind;
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
@@ -657,8 +658,7 @@ fn pinned_card_in_scratch(cx: &mut TestAppContext) {
     let file = open_file(&workspace, "one.rs", false, cx);
     workspace.update(cx, |this, cx| {
         prefs::set_thread_panel_pinned(true, cx);
-        this.thread_panel_open = true;
-        cx.notify();
+        this.take(Input::ThreadPanel { open: true }, cx);
     });
     draw(cx);
     let card_room = |cx: &App| {

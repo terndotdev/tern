@@ -12,16 +12,13 @@ use gpui_kit::*;
 use tern_protocol::thread_resources::{Sample, SharedUsage, Usage};
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
 use tern_thread_panel::sections::{Section, SectionChoices};
-use tern_thread_panel_view::card::{self, Host, row};
-use tern_thread_panel_view::hover::Hover;
+use tern_thread_panel_view::card::{
+    self, Asks, Card, Content, Filled, Left, Opened, Pin, Toggle, row,
+};
 use tern_thread_panel_view::{resources, tasks};
+use tern_ui::Sends;
 use tern_ui::look::Lucide;
 use tern_ui::text;
-
-/// Which sections show and which are folded, as the app's prefs keep them.
-struct Choices(SectionChoices);
-
-impl Global for Choices {}
 
 actions!(example, [TogglePanel]);
 
@@ -30,18 +27,57 @@ actions!(example, [TogglePanel]);
 struct Example {
     open: bool,
     pinned: bool,
+    /// Which sections show and which are folded, as the app's prefs keep them.
+    choices: SectionChoices,
     area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
-    hover: Hover,
+    card: Entity<Card>,
 }
 
-impl Host for Example {
-    const BUTTON_SIZE: f32 = 28.;
+/// What the card asks for, which `act` does to the example once its click is over.
+fn asks<T: 'static>(act: fn(&mut Example, T), window: &Window, cx: &Context<Example>) -> Sends<T> {
+    Sends::new(
+        cx.weak_entity(),
+        window.window_handle(),
+        move |ask| (act, ask),
+        |this, (act, ask), _, cx| {
+            act(this, ask);
+            cx.notify();
+        },
+    )
+}
 
-    fn toggle_action() -> Box<dyn Action> {
-        Box::new(TogglePanel)
+impl Example {
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let asks = Asks::new(
+            asks(|this, Toggle| this.open = !this.open, window, cx),
+            asks(|this, Opened(open)| this.open = open, window, cx),
+            asks(
+                |this, Left| this.open &= !this.flags().transient(),
+                window,
+                cx,
+            ),
+            asks(
+                |this, Pin(pinned)| {
+                    this.open = this.flags().pin(pinned).open;
+                    this.pinned = pinned;
+                },
+                window,
+                cx,
+            ),
+            asks(|this, choice| this.choices.choose(choice), window, cx),
+        );
+        let mut choices = SectionChoices::default();
+        choices.set_visible(Section::Tasks, true);
+        Self {
+            open: true,
+            pinned: true,
+            choices,
+            area: Default::default(),
+            card: cx.new(|cx| Card::new(asks, cx)),
+        }
     }
 
-    fn panel_flags(&self, _: &App) -> PanelFlags {
+    fn flags(&self) -> PanelFlags {
         PanelFlags {
             open: self.open,
             pinned: self.pinned,
@@ -50,72 +86,37 @@ impl Host for Example {
         }
     }
 
-    fn panel_area(&self) -> Bounds<Pixels> {
-        self.area.get()
-    }
-
-    fn panel_hover(&self) -> &Hover {
-        &self.hover
-    }
-
-    fn panel_hover_mut(&mut self) -> &mut Hover {
-        &mut self.hover
-    }
-
-    fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)> {
-        let choices = Self::section_choices(cx);
-        let workspace = div()
-            .child(row(Lucide::Laptop.into(), "This Mac", cx))
-            .child(row(Lucide::Folder.into(), "greeter", cx))
-            .into_any_element();
-        let mut sections = vec![(Section::Workspace, Some("This Mac".to_owned()), workspace)];
-        if let Some((body, summary)) = resources::section(&resource_sample(), cx) {
-            sections.push((Section::Resources, Some(summary), body));
+    fn content(&self, cx: &App) -> Content {
+        let workspace = Filled {
+            section: Section::Workspace,
+            summary: Some("This Mac".to_owned()),
+            summary_tooltip: None,
+            rows: div()
+                .child(row(Lucide::Laptop.into(), "This Mac", cx))
+                .child(row(Lucide::Folder.into(), "greeter", cx))
+                .into_any_element(),
+        };
+        let sample = resource_sample();
+        let resources = resources::section(&sample, cx).map(|(rows, summary)| Filled {
+            section: Section::Resources,
+            summary: Some(summary),
+            summary_tooltip: resources::shared_tooltip(&sample, cx),
+            rows,
+        });
+        let tasks = tasks::section(tern_thread_panel::testing::task_list(), cx);
+        let tasks = tasks.map(|(rows, summary)| Filled {
+            section: Section::Tasks,
+            summary: Some(summary),
+            summary_tooltip: None,
+            rows,
+        });
+        let sections = [Some(workspace), resources, tasks].into_iter().flatten();
+        Content {
+            sections: sections
+                .filter(|filled| self.choices.is_visible(filled.section))
+                .collect(),
+            choices: self.choices.clone(),
         }
-        if let Some((body, summary)) = tasks::section(tern_thread_panel::testing::task_list(), cx) {
-            sections.push((Section::Tasks, Some(summary), body));
-        }
-        sections
-            .into_iter()
-            .filter(|(section, _, _)| choices.is_visible(*section))
-            .collect()
-    }
-
-    fn summary_tooltip(&self, section: Section, cx: &App) -> Option<String> {
-        (section == Section::Resources)
-            .then(|| resources::shared_tooltip(&resource_sample(), cx))
-            .flatten()
-    }
-
-    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        self.open = !self.open;
-        cx.notify();
-    }
-
-    fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.open = open;
-        cx.notify();
-    }
-
-    fn set_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
-        self.open = self.panel_flags(cx).pin(pinned).open;
-        self.pinned = pinned;
-        cx.notify();
-    }
-
-    fn section_choices(cx: &App) -> SectionChoices {
-        cx.try_global::<Choices>()
-            .map(|choices| choices.0.clone())
-            .unwrap_or_default()
-    }
-
-    fn update_section_choices(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
-        if let Some(choices) = cx.try_global::<Choices>() {
-            let mut choices = choices.0.clone();
-            change(&mut choices);
-            cx.set_global(Choices(choices));
-        }
-        cx.refresh_windows();
     }
 }
 
@@ -123,9 +124,16 @@ impl Render for Example {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (background, foreground, border) = (theme.background, theme.foreground, theme.border);
-        let button = card::button(self, cx);
-        let pinned = card::pinned_card(self, window, cx);
-        let room = if self.panel_flags(cx).pinned_here() {
+        let flags = self.flags();
+        self.card.update(cx, |card, _| card.show(flags));
+        let this = cx.weak_entity();
+        let content = move |cx: &mut App| this.update(cx, |this, cx| this.content(cx)).ok();
+        let button = card::button(&self.card, 28., &TogglePanel, content, cx);
+        let height = f32::from(self.area.get().size.height);
+        let pinned = flags
+            .pinned_here()
+            .then(|| card::pinned_card(&self.card, self.content(cx), height, window, cx));
+        let room = if flags.pinned_here() {
             CARD_WIDTH + GAP
         } else {
             0.
@@ -137,7 +145,11 @@ impl Render for Example {
             .flex_col()
             .bg(background)
             .text_color(foreground)
-            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.toggle_panel(cx)))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| {
+                this.open = !this.open;
+                this.card.update(cx, |card, _| card.stay());
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex()
@@ -191,9 +203,6 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
-            let mut choices = SectionChoices::default();
-            choices.set_visible(Section::Tasks, true);
-            cx.set_global(Choices(choices));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -209,12 +218,7 @@ fn main() {
                 } else {
                     Theme::sync_system_appearance(Some(window), cx);
                 }
-                cx.new(|cx| Example {
-                    open: true,
-                    pinned: true,
-                    area: Default::default(),
-                    hover: Hover::new(cx),
-                })
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

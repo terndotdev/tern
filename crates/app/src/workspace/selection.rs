@@ -51,7 +51,6 @@ impl Workspace {
     /// order: the panel is the new thread's before what its tabs show is looked at.
     pub(super) fn follow_selection(&mut self, cx: &mut Context<Self>) {
         self.show_own_panel(cx);
-        self.subagents_fold = Default::default();
         self.open_conversation(cx);
         self.track_visit(cx);
         self.sync_side_chats(cx);

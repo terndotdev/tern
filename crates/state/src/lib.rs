@@ -27,6 +27,7 @@ mod place;
 mod server;
 mod settings;
 mod terminals;
+mod watches;
 
 use std::time::Instant;
 
@@ -34,7 +35,7 @@ pub use clock::Counts;
 pub use conversation::Conversation;
 pub use failure::Failure;
 use for_window::ForWindow;
-pub use for_window::{OpeningFile, Picker};
+pub use for_window::{Launch, OpeningFile, Picker};
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
@@ -68,6 +69,8 @@ use tern_sidebar::command::{pin_thread, settle_thread, unpin_thread, unsettle_th
 use tern_sidebar::no_project::Refusal;
 use tern_sidebar::pin_order;
 use tern_sidebar::undo::{Action, Undo};
+use tern_thread_panel::agents::{Fold, SubagentsFold};
+pub use watches::{PanelAround, Said, Watch, WatchId};
 
 /// What the user asks of the thread on screen by a command that does not name it.
 /// What must not be lost, such as a title they typed, is an [`Input`] that says
@@ -80,6 +83,8 @@ pub enum Ask {
     /// To start on this model or in this mode, of a new thread. What a thread goes on
     /// with names it ([`Input::Set`]).
     StartOn(Setting),
+    /// To show more or less of its subagents in the thread panel.
+    FoldAgents(Fold),
     Terminals(TerminalAsk),
     Git(GitAsk),
 }
@@ -122,6 +127,12 @@ pub enum Input {
     ModelOptions(RememberedOptions),
     PickerOpened(Picker),
     PickerClosed(Picker),
+    /// The thread panel opens or closes.
+    ThreadPanel {
+        open: bool,
+    },
+    /// Something else shows around the thread panel now.
+    PanelAround(PanelAround),
     /// This thread starts on the server on screen for the user, and opens once that
     /// lists it.
     Starting(ThreadId),
@@ -274,6 +285,16 @@ pub enum Input {
     FailureGone,
     /// The window became the one the user works in, or no longer is.
     Activated(bool),
+    /// What a server streams said this.
+    Watched {
+        id: WatchId,
+        said: Said,
+    },
+    /// An update of the window is over, so what shows now stays. What a server streams only
+    /// while it shows follows here, and not with each input: a thread that the window passed
+    /// through is not asked about, and one that it came back to goes on. It comes where
+    /// [`State::watches_lag`].
+    UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
     /// The time [`Wakes`] named has come. This is what it is by the computer's
@@ -337,6 +358,8 @@ pub struct Open {
     /// The terminals that have a view, which keeps their screen while another
     /// thread or server shows. A shell is followed once its view is drawn.
     pub terminals: Vec<TerminalId>,
+    /// The streams that something still shows.
+    pub watches: Vec<WatchId>,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -381,6 +404,12 @@ pub enum Request {
         server: ServerId,
         thread: ThreadId,
         terminal: String,
+    },
+    /// To stream this, which comes as [`Input::Watched`], for as long as [`Open`] names it.
+    Watch {
+        server: ServerId,
+        id: WatchId,
+        watch: Watch,
     },
     /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
     LoadAttachment {
@@ -491,16 +520,9 @@ pub struct State {
 }
 
 impl State {
-    /// `drawer_was_open` says whether the last quit left the terminal drawer open.
-    pub fn new(
-        locale: Locale,
-        active: bool,
-        drawer_was_open: bool,
-        model_options: RememberedOptions,
-        now: Instant,
-    ) -> Self {
+    pub fn new(launch: Launch, now: Instant) -> Self {
         Self {
-            window: ForWindow::new(locale, active, drawer_was_open, model_options, now),
+            window: ForWindow::new(launch, now),
             servers: Servers::default(),
             on_screen: OnScreen::new(),
             selected_profiles: Default::default(),
@@ -574,6 +596,12 @@ impl State {
             Input::ModelOptions(options) => self.window.remember_options(options),
             Input::PickerOpened(picker) => self.window.picker_opened(picker),
             Input::PickerClosed(picker) => self.window.picker_closed(picker),
+            Input::ThreadPanel { open } => {
+                if open && !self.window.thread_panel_open() {
+                    self.reread_git();
+                }
+                self.window.open_thread_panel(open);
+            }
             Input::Starting(thread) => {
                 self.on_screen.openings_mut().await_thread(thread);
                 return self.open_started();
@@ -785,6 +813,13 @@ impl State {
                 }
             }
             Input::Counts(counts) => self.window.count(counts),
+            Input::PanelAround(around) => self.window.surround_panel(around),
+            Input::Watched { id, said } => {
+                if let Some(link) = self.on_screen.on_link_mut() {
+                    link.watches_mut().take(id, said);
+                }
+            }
+            Input::UpdateEnded => return self.follow_watches(),
             Input::Woke(time) => {
                 let mut out = Out::nothing();
                 self.window.pass(now);
@@ -853,6 +888,11 @@ impl State {
                 }
             }
             Ask::StartOn(setting) => self.start_on(setting),
+            Ask::FoldAgents(fold) => {
+                if let Some(on) = self.on_screen.place_mut().thread_mut() {
+                    on.fold_agents(fold);
+                }
+            }
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
             Ask::Git(ask) => return self.ask_of_git(ask),
         }
@@ -1034,6 +1074,22 @@ impl State {
         self.window.open_picker()
     }
 
+    /// Whether the thread panel is open. It shows only where there is a thread it can be
+    /// about.
+    pub fn thread_panel_open(&self) -> bool {
+        self.window.thread_panel_open()
+    }
+
+    /// What the window last told of what surrounds the thread panel.
+    pub fn panel_around(&self) -> PanelAround {
+        self.window.panel_around()
+    }
+
+    /// How much of the subagents of the thread on screen the thread panel shows.
+    pub fn agents_fold(&self) -> Option<&SubagentsFold> {
+        self.on_screen.place().thread().map(OnThread::agents_fold)
+    }
+
     /// The options the user last chose for each model.
     pub fn model_options(&self) -> &RememberedOptions {
         self.window.model_options()
@@ -1050,6 +1106,12 @@ impl State {
             connected: servers().map(Server::id).collect(),
             terminals: servers()
                 .flat_map(|server| server.shown_terminals().ids())
+                .collect(),
+            watches: self
+                .on_screen
+                .on_link()
+                .iter()
+                .flat_map(|link| link.watches().ids())
                 .collect(),
         }
     }
@@ -1200,10 +1262,7 @@ mod tests {
     /// A state, and when it began.
     fn state() -> (State, Instant) {
         let now = Instant::now();
-        (
-            State::new(Locale::English, true, false, Default::default(), now),
-            now,
-        )
+        (State::new(Launch::plain(), now), now)
     }
 
     #[test]
@@ -1224,7 +1283,13 @@ mod tests {
     #[test]
     fn the_window_keeps_its_language_until_another_is_chosen() {
         let now = Instant::now();
-        let mut state = State::new(Locale::Korean, true, false, Default::default(), now);
+        let mut state = State::new(
+            Launch {
+                locale: Locale::Korean,
+                ..Launch::plain()
+            },
+            now,
+        );
         assert_eq!(state.locale(), Locale::Korean);
         state.apply(Input::Language(Locale::English), now);
         assert_eq!(state.locale(), Locale::English);
@@ -1233,7 +1298,13 @@ mod tests {
     #[test]
     fn the_window_is_active_as_it_was_last_told() {
         let now = Instant::now();
-        let mut state = State::new(Locale::English, false, false, Default::default(), now);
+        let mut state = State::new(
+            Launch {
+                active: false,
+                ..Launch::plain()
+            },
+            now,
+        );
         assert!(!state.window_active());
         for active in [true, true, false] {
             state.apply(Input::Activated(active), now);

@@ -6,6 +6,7 @@
 //! `tern_thread_panel_view::subagent_tab` draws the tab's header.
 
 use tern_core::panel::PanelTab;
+use tern_protocol::command::Command;
 use tern_thread_panel_view::subagent_tab;
 
 use super::*;
@@ -143,6 +144,14 @@ impl Workspace {
 }
 
 impl subagent_tab::Host for Workspace {
+    fn provider_mark(driver: Option<&str>, size: f32, cx: &App) -> AnyElement {
+        tern_providers_view::usage::provider_icon(driver, size, cx)
+    }
+
+    fn stop_subagent(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.send(command, Origin::Conversation, cx);
+    }
+
     fn show_in_main_view(&mut self, child: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         self.stage.chrome.focus_handle.focus(window, cx);
         self.open_subagent_in_main_view(child, cx);

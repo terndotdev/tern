@@ -105,8 +105,7 @@ fn open_edges(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCon
     open_file(&workspace, "one.rs", true, cx);
     workspace.update(cx, |this, cx| {
         prefs::set_thread_panel_pinned(true, cx);
-        this.thread_panel_open = true;
-        cx.notify();
+        this.take(Input::ThreadPanel { open: true }, cx);
     });
     draw(cx);
     (workspace, cx)

@@ -28,6 +28,56 @@ impl Backend {
     }
 }
 
+/// The connection that a backend made with [`Backend::record_live`] has while its test
+/// says so, and what that is asked.
+#[cfg(feature = "testing")]
+pub struct RecordedLive {
+    sessions: watch::Sender<Option<Advertised>>,
+    received: mpsc::UnboundedReceiver<Request>,
+}
+
+#[cfg(feature = "testing")]
+impl RecordedLive {
+    /// Begins another connection, over which its config came.
+    pub fn connect(&self) {
+        self.sessions.send_replace(Some(Advertised {
+            id: Arc::new(()),
+            environment: None,
+        }));
+    }
+
+    pub fn disconnect(&self) {
+        self.sessions.send_replace(None);
+    }
+
+    /// How many streams and calls were asked for on a [`Session`] since the last time.
+    pub fn asked(&mut self) -> usize {
+        std::iter::from_fn(|| self.received.try_recv().ok())
+            .filter(|request| matches!(request, Request::CallOn(..)))
+            .count()
+    }
+}
+
+#[cfg(feature = "testing")]
+impl Backend {
+    /// A backend that records what is asked on its [`Session`], which it has as its test
+    /// says, without opening a connection.
+    pub fn record_live() -> (Self, RecordedLive) {
+        let (requests, received) = mpsc::unbounded_channel();
+        let (live, sessions) = watch::channel(None);
+        let backend = Self {
+            requests,
+            sessions,
+            ..Self::unconnected()
+        };
+        let recorded = RecordedLive {
+            sessions: live,
+            received,
+        };
+        (backend, recorded)
+    }
+}
+
 impl Session {
     pub fn same_connection(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.advertised.id, &other.advertised.id)

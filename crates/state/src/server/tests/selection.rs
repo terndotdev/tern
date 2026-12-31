@@ -2,7 +2,9 @@
 
 use tern_protocol::command::Command;
 use tern_protocol::ids::ThreadId;
+use tern_thread_panel::agents::Fold;
 
+use super::super::super::Ask;
 use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -63,6 +65,7 @@ impl Window {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::FollowConversation { .. }
+            | Request::Watch { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
             | Request::LoadAttachment { .. }
@@ -209,4 +212,25 @@ fn a_visit_that_was_held_back_ends_as_it_is_sent_or_the_thread_left() {
         window.take(left);
         assert!(window.visits_due(20).is_empty());
     }
+}
+
+#[test]
+fn how_much_shows_of_the_subagents_lasts_as_long_as_the_thread_is_on_screen() {
+    let (mut window, _) = window();
+    let shows = |window: &Window| window.state.agents_fold().map(|fold| fold.is_open(false));
+    assert_eq!(shows(&window), None);
+    window.take(Input::Select(Some(id("a"))));
+    let place = window.state.place();
+    let open = || Ask::FoldAgents(Fold::Toggle { working: false });
+    window.take(Input::At(place, open()));
+    assert_eq!(shows(&window), Some(true));
+    // The thread that is on screen anyway stays as it is.
+    window.take(Input::Select(Some(id("a"))));
+    assert_eq!(shows(&window), Some(true));
+    window.take(Input::Select(None));
+    window.take(Input::Select(Some(id("a"))));
+    assert_eq!(shows(&window), Some(false));
+    // What was asked of it as it was on screen before changes nothing.
+    window.take(Input::At(place, open()));
+    assert_eq!(shows(&window), Some(false));
 }

@@ -7,6 +7,33 @@ use tern_l10n::Locale;
 use tern_providers::model_options::RememberedOptions;
 
 use super::clock::{Clock, Counts};
+use super::watches::PanelAround;
+
+/// How the window is as it opens.
+pub struct Launch {
+    pub locale: Locale,
+    /// Whether it is the one the user works in.
+    pub active: bool,
+    /// Whether the last quit left the terminal drawer open.
+    pub drawer_was_open: bool,
+    pub thread_panel_open: bool,
+    /// The options the user last chose for each model.
+    pub model_options: RememberedOptions,
+}
+
+#[cfg(test)]
+impl Launch {
+    /// The window in front with nothing open and nothing remembered.
+    pub(super) fn plain() -> Self {
+        Self {
+            locale: Locale::English,
+            active: true,
+            drawer_was_open: false,
+            thread_panel_open: false,
+            model_options: RememberedOptions::default(),
+        }
+    }
+}
 
 /// What lasts until the window closes.
 pub(super) struct ForWindow {
@@ -21,6 +48,10 @@ pub(super) struct ForWindow {
     /// Whether the terminal drawer was open at the last quit and none has opened
     /// since.
     restores_drawer: bool,
+    /// Whether the thread panel is open, pinned beside the conversation or as a popover
+    /// under the top bar's button. It stays as it is from thread to thread.
+    thread_panel_open: bool,
+    panel_around: PanelAround,
     /// The options the user last chose for each model, whichever server offers it, as the
     /// preferences keep them.
     model_options: RememberedOptions,
@@ -49,19 +80,22 @@ pub struct OpeningFile {
 }
 
 impl ForWindow {
-    pub(super) fn new(
-        locale: Locale,
-        active: bool,
-        drawer_was_open: bool,
-        model_options: RememberedOptions,
-        now: Instant,
-    ) -> Self {
+    pub(super) fn new(launch: Launch, now: Instant) -> Self {
+        let Launch {
+            locale,
+            active,
+            drawer_was_open,
+            thread_panel_open,
+            model_options,
+        } = launch;
         Self {
             locale,
             active,
             clock: Clock::new(now),
             connect_form: Form::new(),
             restores_drawer: drawer_was_open,
+            thread_panel_open,
+            panel_around: PanelAround::UNTOLD,
             model_options,
             opening_files: HashMap::new(),
             open_picker: None,
@@ -107,6 +141,22 @@ impl ForWindow {
 
     pub(super) fn restores_drawer(&self) -> bool {
         self.restores_drawer
+    }
+
+    pub(super) fn open_thread_panel(&mut self, open: bool) {
+        self.thread_panel_open = open;
+    }
+
+    pub(super) fn thread_panel_open(&self) -> bool {
+        self.thread_panel_open
+    }
+
+    pub(super) fn surround_panel(&mut self, around: PanelAround) {
+        self.panel_around = around;
+    }
+
+    pub(super) fn panel_around(&self) -> PanelAround {
+        self.panel_around
     }
 
     pub(super) fn remember_options(&mut self, options: RememberedOptions) {

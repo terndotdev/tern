@@ -63,6 +63,17 @@ impl Section {
     }
 }
 
+/// What the user chooses about the sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// To show this one or to hide it.
+    Visible(Section, bool),
+    /// To fold it to its heading, or to open it again.
+    Folded(Section, bool),
+    /// To show the default ones again.
+    Reset,
+}
+
 /// Which sections the user showed or hid, and which they folded. Only
 /// choices that differ from a section's default are kept, so a later
 /// default reaches everyone who never chose.
@@ -115,6 +126,14 @@ impl SectionChoices {
 
     pub fn is_folded(&self, section: Section) -> bool {
         self.folded.contains(&section)
+    }
+
+    pub fn choose(&mut self, choice: Choice) {
+        match choice {
+            Choice::Visible(section, visible) => self.set_visible(section, visible),
+            Choice::Folded(section, folded) => self.set_folded(section, folded),
+            Choice::Reset => self.reset_visible(),
+        }
     }
 
     /// Shows or hides `section`, keeping the choice only where it differs
