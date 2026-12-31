@@ -3,7 +3,6 @@
 //! rows, each with its ×, and the card lit while files are dragged over the
 //! view. The thread view opens an image in the viewer, through [`Host`].
 
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -11,6 +10,7 @@ use tern_composer::attachments;
 use tern_composer::composer_attachments::{Kind, Staged, State};
 use tern_core::label_text::composed;
 use tern_l10n::Locale;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide, Spinner};
 use tern_ui::pictures::cover;
 
@@ -166,7 +166,7 @@ fn tile<V: Host>(
                 .bg(theme.background.opacity(0.85))
                 .text_color(theme.danger)
                 .child(Icon::new(Lucide::CircleAlert).size_3())
-                .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx)),
+                .live_tooltip(reason),
         )
     })
     .child(
@@ -201,7 +201,7 @@ fn remove_button<V: Host>(staged: &Staged<Preview>, cx: &mut Context<V>) -> impl
         .hover(|style| style.bg(theme.foreground.opacity(0.8)))
         .cursor_pointer()
         .child(Icon::new(Lucide::X).size_3())
-        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        .live_tooltip(label)
         .on_click(cx.listener(move |view: &mut V, _, window, cx| {
             cx.stop_propagation();
             intake::remove(view, &id, window, cx);
@@ -234,7 +234,7 @@ fn file<V: Host>(
             .id(SharedString::from(format!("file-error-{}", staged.id)))
             .text_color(theme.danger)
             .child(Icon::new(Lucide::CircleAlert).size_4())
-            .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+            .live_tooltip(reason)
             .into_any_element(),
         _ => Icon::new(Lucide::File)
             .size_4()

@@ -17,6 +17,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::*;
 
 use super::{Extras, NAME, draw, frame, parse};
+use crate::live_tooltip::LiveTooltip as _;
 use crate::look::Lucide;
 use crate::markdown_style::chat_style;
 
@@ -128,7 +129,7 @@ impl MarkdownPlugin for UnloadedImage {
                     .truncate()
                     .child(SharedString::from(node.as_text().to_owned())),
             )
-            .tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx));
+            .live_tooltip(address);
         Some(InlineElement::new(image))
     }
 }

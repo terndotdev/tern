@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+use gpui_kit::component::Theme;
 use gpui_kit::{
-    Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, point, px,
+    AnyView, AppContext as _, Background, Bounds, Context, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, StyleRefinement, Styled as _, TestAppContext,
+    VisualTestContext, Window, div, point, px, rgb, size,
 };
 
 use super::LiveTooltip as _;
@@ -89,4 +91,100 @@ fn rows_with_alike_parts_keep_their_own_text(cx: &mut TestAppContext) {
     change(&rows, vec!["first", "second, changed"], cx);
     assert!(cx.debug_bounds("first").is_some());
     assert!(cx.debug_bounds("second, changed").is_none());
+}
+
+/// The tooltip's fill, which nothing else in the window has.
+const FILL: u32 = 0x7a135e;
+
+/// A bordered control 40px square.
+struct Control;
+
+impl Render for Control {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("control")
+            .size(px(40.))
+            .border_1()
+            .live_tooltip("tip")
+    }
+}
+
+/// The control in the window's corner, drawn again only as it changes, and what
+/// covers a part of the window, as a menu or a dialog does.
+struct Covered {
+    control: Entity<Control>,
+    cover: Option<Bounds<Pixels>>,
+}
+
+impl Render for Covered {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cover = self.cover.map(|cover| {
+            div()
+                .absolute()
+                .left(cover.origin.x)
+                .top(cover.origin.y)
+                .w(cover.size.width)
+                .h(cover.size.height)
+                .occlude()
+        });
+        let control = AnyView::from(self.control.clone());
+        div()
+            .size_full()
+            .child(control.cached(StyleRefinement::default().size(px(40.))))
+            .children(cover)
+    }
+}
+
+/// Covers the window with `cover`, and says whether the next frame has the
+/// tooltip. The pointer does not move, and no timer runs.
+fn shows_under(
+    view: &Entity<Covered>,
+    cover: Option<Bounds<Pixels>>,
+    cx: &mut VisualTestContext,
+) -> bool {
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.cover = cover;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+        let fill: Background = rgb(FILL).into();
+        window
+            .painted_quads()
+            .iter()
+            .any(|quad| quad.background == fill)
+    })
+}
+
+// A tooltip stayed over the dialog, the menu or the image that opened on top
+// of its element, until the pointer left the place of the element under it.
+#[gpui_kit::test]
+fn a_tooltip_shows_only_while_nothing_covers_its_element_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::component::init(cx);
+        Theme::global_mut(cx).tokens.popover = Hsla::from(rgb(FILL)).into();
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| Covered {
+        control: cx.new(|_| Control),
+        cover: None,
+    });
+    draw(cx);
+    let half = |left: f32| Some(Bounds::new(point(px(left), px(0.)), size(px(20.), px(40.))));
+
+    // In the middle of the left half, and on the border.
+    for pointer in [point(px(10.), px(20.)), point(px(0.5), px(20.))] {
+        cx.simulate_mouse_move(pointer, None, Default::default());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(shows_under(&view, None, cx));
+        assert!(shows_under(&view, half(20.), cx));
+        assert!(!shows_under(&view, half(0.), cx));
+
+        // A press puts the tooltip away before the next round.
+        shows_under(&view, None, cx);
+        cx.simulate_click(pointer, Default::default());
+        cx.simulate_mouse_move(point(px(100.), px(100.)), None, Default::default());
+    }
 }

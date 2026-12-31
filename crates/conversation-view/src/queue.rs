@@ -7,13 +7,13 @@
 use std::collections::HashSet;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::user_message::{self, Attribution};
 use tern_conversation::{QueuedMessage, SentAttachment};
 use tern_protocol::ids::RunId;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::cover;
 
@@ -400,9 +400,7 @@ fn queued_images<V: ImageHost>(
                                     .size_full()
                                     .object_fit(ObjectFit::Cover),
                             )
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(tooltip.clone()).build(window, cx)
-                            });
+                            .live_tooltip(tooltip);
                         images::viewable(tile, &gallery, at, &view).into_any_element()
                     }
                     _ => tile.bg(muted.opacity(0.6)).into_any_element(),

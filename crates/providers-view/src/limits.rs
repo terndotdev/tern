@@ -10,7 +10,6 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationDelivery};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::server::ServerProvider;
@@ -19,6 +18,7 @@ use tern_protocol::usage_limits::{
 };
 use tern_providers::usage_access::Notice;
 use tern_providers::usage_limits::{self, LimitsState, ProviderChoices, ProviderLimits};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::{LimitsStrings, t};
@@ -225,7 +225,7 @@ fn provider_limits(
         .hover(|this| this.bg(cx.theme().accent).text_color(cx.theme().foreground))
         .child(Icon::new(Lucide::GripHorizontal).size_3p5())
         .cursor_grab()
-        .tooltip(|window, cx| Tooltip::new(t(cx).accounts.drag_to_reorder).build(window, cx))
+        .live_tooltip(t(cx).accounts.drag_to_reorder)
         .on_drag(dragged.clone(), |dragged, _, _, cx| {
             cx.new(|_| dragged.clone())
         });

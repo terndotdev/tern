@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{DownloadArc, Lucide};
 use tern_updater::{
     Action, CheckError, DownloadError, Failure, FetchError, InstallError, Phase, ReleaseError,
@@ -44,7 +44,7 @@ pub fn version_title(running: &'static str, cx: &App) -> impl IntoElement + use<
             .text_color(muted)
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
-            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .live_tooltip(tooltip)
             .on_click(move |_, window, cx| {
                 tern_ui::copy_feedback::copy_from_menu(
                     ClipboardItem::new_string(running.to_owned()),

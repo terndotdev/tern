@@ -4,6 +4,7 @@
 
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
 use crate::text::t;
@@ -45,10 +46,7 @@ pub fn card<V: Host>(
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
                 .hover(|style| style.bg(look::hover_fill(cx)).text_color(theme.foreground))
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(t(cx).show_changes_tooltip)
-                        .build(window, cx)
-                })
+                .live_tooltip(t(cx).show_changes_tooltip)
                 .child(Icon::new(Lucide::FileText).size_3p5())
                 .child((t(cx).files_changed)(files))
                 .child(V::counts(additions, deletions, cx))

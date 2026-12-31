@@ -13,7 +13,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -21,6 +20,7 @@ use tern_protocol::workflow::{WorkflowRunDetail, WorkflowThread};
 use tern_scheduled::workflows::layout::{self, Flow, Metrics, Node};
 use tern_scheduled::workflows::steps::{self, Step, StepState};
 use tern_scheduled::workflows::viewport::{Extent, Room, Viewport, Zoom};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::zoom::zoomed;
 
 use super::menus::{self, Press};
@@ -249,7 +249,7 @@ pub(super) fn frame(
         .border_color(border)
         .bg(fill)
         .focus_visible(move |style| style.shadow(vec![ring]))
-        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .live_tooltip(tooltip)
 }
 
 /// The first line of a card: an icon and the step's name in `color`.

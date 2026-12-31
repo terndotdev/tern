@@ -3,9 +3,9 @@
 use super::*;
 use crate::prefs::AccountOrderPrefs;
 use gpui_kit::component::notification::{Notification, NotificationDelivery};
-use gpui_kit::component::tooltip::Tooltip;
 use provider_accounts::order::{Card, DisplayOrders};
 use tern_protocol::provider_setup::SavedAccount;
+use tern_ui::live_tooltip::LiveTooltip as _;
 
 pub(super) fn cards(
     state: &ProvidersState,
@@ -197,7 +197,7 @@ impl Row {
             .focus_visible(|style| style.bg(cx.theme().muted))
             .role(Role::Button)
             .aria_label(format!("{name}. {hint}"))
-            .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+            .live_tooltip(hint)
             .on_drag(Dragged(self.clone()), move |_, _, _, cx| {
                 let _ = view.update(cx, |view, cx| {
                     view.drop_marker = None;

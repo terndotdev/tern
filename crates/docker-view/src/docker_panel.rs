@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -28,6 +27,7 @@ use tern_l10n::by_platform;
 use crate::prefs;
 use crate::text::{Text, t};
 use tern_ui::banner::{self, Banner, Tone as BannerTone};
+use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Spinner};
 
 /// Where Docker's own page says how to install Docker Desktop on this system.
@@ -936,7 +936,7 @@ fn port_chip(id: &str, port: &Port, cx: &App) -> AnyElement {
             chip.cursor_pointer()
                 .text_color(theme.link)
                 .hover(move |style| style.bg(hover))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .live_tooltip(tooltip)
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.open_url(&url)
