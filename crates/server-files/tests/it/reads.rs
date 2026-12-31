@@ -135,7 +135,6 @@ fn recorded(name: &str, world: &World) -> std::io::Result<Vec<Call>> {
 
 fn read_of(method: &str) -> std::io::Result<Read> {
     Ok(match method {
-        "server.getHostResources" => Read::HostResources,
         "filesystem.browse" => Read::Browse,
         "filesystem.getMetadata" => Read::Metadata,
         "projects.readFile" => Read::ReadFile,
@@ -169,62 +168,6 @@ fn check(name: &str) -> std::io::Result<()> {
         );
     }
     Ok(())
-}
-
-#[test]
-fn host_resources_carry_upstreams_fields() {
-    let world = World::new().unwrap();
-    let calls = recorded("reads-host-resources.jsonl", &world).unwrap();
-    let Outcome::Value(actual) = world
-        .answer(Read::HostResources, &calls[0].payload)
-        .unwrap()
-    else {
-        panic!("expected a sample");
-    };
-    let Outcome::Value(expected) = expected(&calls[0].exit) else {
-        panic!("expected a recorded sample");
-    };
-    let shape = |value: &Value| -> Vec<(String, bool)> {
-        value
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(key, value)| (key.clone(), value.is_number() || value.is_null()))
-            .collect()
-    };
-    assert_eq!(shape(&actual), shape(&expected));
-    let bytes = |field: &str| {
-        actual[field]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{field} is no byte count: {}", actual[field]))
-    };
-    // A host whose CPU times cannot be read reports no utilization.
-    let utilization = &actual["cpuUtilization"];
-    assert!(
-        utilization.is_null()
-            || utilization
-                .as_f64()
-                .is_some_and(|share| (0.0..=1.0).contains(&share)),
-        "cpuUtilization is {utilization}"
-    );
-    assert!(actual["cpuCount"].as_u64().unwrap() > 0);
-    assert!(bytes("availableMemoryBytes") <= bytes("totalMemoryBytes"));
-    // A disk that cannot be measured reports neither count.
-    if !(actual["diskFreeBytes"].is_null() && actual["diskTotalBytes"].is_null()) {
-        assert!(bytes("diskFreeBytes") <= bytes("diskTotalBytes"));
-    }
-}
-
-#[test]
-fn host_resources_are_not_answered_without_the_servers_folders() {
-    let reads = Reads::with_paths("/HOME", None);
-    let payload = RawValue::from_string("{}".to_owned()).unwrap();
-    let outcome = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(reads::answer(Read::HostResources, Some(&payload), &reads));
-    assert_eq!(outcome, Outcome::Unanswered);
 }
 
 #[test]

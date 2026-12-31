@@ -9,12 +9,13 @@
 //! `TERN_SEED_DIR=<dir> cargo test -p tern-server-files --test it -- --ignored reads::seed_for_recording`
 //! and point the recorder at it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 /// Text files, by path under the seed folder.
+#[cfg(unix)]
 const TEXT: &[(&str, &str)] = &[
     ("demo/.gitignore", "dist/\n*.log\nsecret.env\n.worktrees/\n"),
     ("demo/.ignore", "vendor/\n"),
@@ -67,11 +68,13 @@ const TEXT: &[(&str, &str)] = &[
 ];
 
 /// The first bytes of a PNG image.
+#[cfg(unix)]
 const PNG: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89";
 
-/// Builds the workspace under `root` and returns the `demo` folder.
-pub fn seed(root: &Path) -> io::Result<PathBuf> {
+/// Builds the workspace under `root`.
+#[cfg(unix)]
+pub fn seed(root: &Path) -> io::Result<()> {
     for (path, contents) in TEXT {
         write(root, path, contents.as_bytes())?;
     }
@@ -122,7 +125,7 @@ pub fn seed(root: &Path) -> io::Result<PathBuf> {
         "demo/.worktrees/feature/only-here/notes.md",
         b"hello\n",
     )?;
-    Ok(demo)
+    Ok(())
 }
 
 /// When every seeded file was last modified. fff ranks files that score alike newest first, so
@@ -144,6 +147,7 @@ fn write(root: &Path, path: &str, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn link(target: &str, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)?;
     Ok(())

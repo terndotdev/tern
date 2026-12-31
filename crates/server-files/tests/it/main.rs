@@ -1,12 +1,11 @@
 //! The crate's integration tests, in one binary so a change links them once. A new file here
 //! is a module below.
 //!
-//! They replay frames recorded from upstream on a Unix server, with POSIX paths and links in
-//! the seeded tree, so they run on Unix only; the crate's unit tests run on Windows too.
+//! They replay frames recorded from upstream on a Unix server.
 
+mod host;
+// Not on Windows: the recorded answers write paths and links to files as Unix does.
 #[cfg(unix)]
 mod reads;
-#[cfg(unix)]
 mod refs;
-#[cfg(unix)]
 mod support;
