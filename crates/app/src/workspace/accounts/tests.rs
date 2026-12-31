@@ -27,6 +27,8 @@ use super::{
 use crate::prefs;
 use crate::workspace::{Links, Workspace};
 
+mod window;
+
 /// The driver of Claude Code providers.
 const CLAUDE: &str = "claudeAgent";
 
