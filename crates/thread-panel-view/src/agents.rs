@@ -19,6 +19,13 @@ use tern_ui::look::{Lucide, thread_panel_row};
 use crate::card::{end_text, row};
 use crate::text::t;
 
+#[cfg(test)]
+mod tests;
+
+/// The most lines of a subagent's result, or of how far it is, that its hover
+/// card shows.
+const RESULT_LINES: usize = 6;
+
 /// What the agents section and a subagent's tab ask of the app.
 pub trait Host: Sized + 'static {
     /// The logo of the provider `driver` names, or a neutral mark, `size`
@@ -212,8 +219,12 @@ fn subagent_row<H: Host>(
                 if let Some(detail) = record.result.as_ref().or(record.progress.as_ref()) {
                     card = card.section(
                         div()
-                            .line_clamp(6)
-                            .child(SharedString::from(detail.clone())),
+                            .debug_selector(|| "subagent-result".into())
+                            .line_clamp(RESULT_LINES)
+                            .text_ellipsis()
+                            // A line break at the end would take a line of
+                            // the card, or add one to a card already full.
+                            .child(SharedString::from(detail.trim_end().to_owned())),
                     );
                 }
             }
