@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tern_server::own::access::{GRANT_SCOPES, STANDARD_SCOPES};
 use tern_server::own::{self, Own};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -38,9 +39,13 @@ pub struct Server {
 }
 
 pub async fn start(dir: &Path) -> TestResult<Server> {
+    start_with(dir, own::remote::bind("127.0.0.1:0").await?).await
+}
+
+/// A server that takes remote clients on `listener`.
+pub async fn start_with(dir: &Path, listener: TcpListener) -> TestResult<Server> {
     let own = Own::open(dir, dir)?;
     let local = serve_on_loopback(own.clone()).await?.port();
-    let listener = own::remote::bind("127.0.0.1:0").await?;
     let remote = listener.local_addr()?.port();
     let started = own.remote.serve(&own, listener).await;
     started.map_err(|error| format!("serve remote clients: {error:?}"))?;

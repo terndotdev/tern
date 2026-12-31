@@ -260,9 +260,10 @@ async fn a_pasted_redirect_reaches_agys_callback_as_the_browser_would_send_it() 
     let (port, _) = callback("500 Internal Server Error").await;
     let refused = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
     assert!(!deliver_antigravity_callback(&refused).await);
-    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = gone.local_addr().unwrap().port();
-    drop(gone);
+    // Bound without listening, so nobody else can be given the port and answer.
+    let silent = tokio::net::TcpSocket::new_v4().unwrap();
+    silent.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = silent.local_addr().unwrap().port();
     let nobody = url::Url::parse(&format!("http://127.0.0.1:{port}/?state=abc&code=x")).unwrap();
     assert!(!deliver_antigravity_callback(&nobody).await);
 }
