@@ -13,7 +13,7 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_ui::look::{self, Lucide};
-use tern_ui::resize::{NoDragImage, column_edge, row_edge};
+use tern_ui::resize::{DragUntilRelease as _, column_edge, row_edge};
 
 use crate::text::t;
 
@@ -265,7 +265,7 @@ fn edge<H: Host>(host: &H, split: Split, cx: &mut Context<H>) -> Stateful<Div> {
         split,
         sized_by: host.sized_by(),
     };
-    edge.on_drag(drag, |_, _, _, cx| cx.new(|_| NoDragImage))
+    edge.drag_until_release(drag)
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.click_count() == 2 {
                 this.docks_mut().dragged = None;
@@ -294,7 +294,8 @@ pub fn drag_edge<H: Host>(host: &mut H, event: &DragMoveEvent<DockResize>, cx: &
     }
 }
 
-/// Keeps the size a drag on a dock's edge left. One that began beside another
+/// Keeps the size a drag on a dock's edge left, once
+/// [`tern_ui::resize::on_release`] tells that it was let go. One that began beside another
 /// thread or page, or with another kind of tab showing, leaves every size as
 /// it was.
 pub fn end_drag<H: Host>(host: &mut H, drag: &DockResize, window: &Window, cx: &mut Context<H>) {

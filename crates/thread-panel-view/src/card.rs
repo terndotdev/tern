@@ -165,6 +165,7 @@ pub fn pinned_card<H: Host>(
     }
     let theme = cx.theme();
     let card = div()
+        .debug_selector(|| "pinned-thread-panel".into())
         .absolute()
         .top(px(GAP))
         .right(px(GAP))

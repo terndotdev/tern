@@ -10,6 +10,7 @@ use gpui_kit::*;
 use tern_explorer::testing;
 use tern_explorer_view::files_tab::{self, FilesPaneResize, ShownFile};
 use tern_explorer_view::panel::{FilesEvent, FilesPanel};
+use tern_ui::resize::on_release;
 use tern_ui::text;
 
 /// The number of the example's one Files tab.
@@ -141,6 +142,12 @@ impl Render for Example {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .child(on_release(cx.listener(
+                |this, _: &FilesPaneResize, _, cx| {
+                    this.dragged = false;
+                    cx.notify();
+                },
+            )))
             .child(div().flex_1().min_h_0().children(tab))
             .child(
                 div()
@@ -164,10 +171,6 @@ impl Render for Example {
                     cx.notify();
                 },
             ))
-            .on_drop(cx.listener(|this, _: &FilesPaneResize, _, cx| {
-                this.dragged = false;
-                cx.notify();
-            }))
     }
 }
 
