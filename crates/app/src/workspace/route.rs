@@ -19,7 +19,7 @@ use tern_terminal::server::TerminalEvent;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::TerminalChange;
+use crate::state::{GitChange, TerminalChange};
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -141,6 +141,32 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = command.and_then(|command| answered(command, None));
             (input, whole(event))
         }
+        // The state has these of the server on screen alone.
+        Event::GitStatus {
+            request,
+            cwd: folder,
+            local_only: branch_alone,
+            result,
+        } => {
+            let read = GitChange::StatusRead {
+                request,
+                folder,
+                branch_alone,
+                status: result.ok(),
+            };
+            (on_screen.then_some(Input::Git(read)), Left::Nothing)
+        }
+        Event::GitProgress(step) => {
+            let stepped = Input::Git(GitChange::Stepped(step));
+            (on_screen.then_some(stepped), Left::Nothing)
+        }
+        Event::GitActionEnded {
+            action_id: action,
+            error,
+        } => {
+            let ended = Input::Git(GitChange::StreamEnded { action, error });
+            (on_screen.then_some(ended), Left::Nothing)
+        }
         // Straight to the conversation.
         Event::Thread(..)
         | Event::ThreadClosed(..)
@@ -157,9 +183,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Entries { .. }
         | Event::ContentsFound { .. }
         | Event::TurnDiff { .. }
-        | Event::GitStatus { .. }
-        | Event::GitProgress(_)
-        | Event::GitActionEnded { .. }
         | Event::CheckedOut(_)
         | Event::AttachmentBytes(..)
         | Event::MediaBytes(..)

@@ -124,7 +124,7 @@ impl Workspace {
     }
 
     /// Works the rows out again when what they depend on changed.
-    fn sync_sidebar(&mut self, cx: &App) {
+    fn sync_sidebar(&mut self, cx: &mut Context<Self>) {
         let prefs = prefs::get(cx);
         let query = self.search.read(cx).value().to_string();
         let now = Timestamp::now();
@@ -147,7 +147,7 @@ impl Workspace {
             return;
         }
         if key.settings.shows_branches() {
-            self.read_sidebar_branches(Reread::Never);
+            self.read_sidebar_branches(Reread::Never, cx);
         }
         let servers: Vec<_> = self
             .servers()
@@ -535,7 +535,7 @@ impl list::Host for Workspace {
     }
 
     fn rest_on_thread(&mut self, thread: &ThreadId, cx: &mut Context<Self>) {
-        self.ask_folder_branch(thread);
+        self.ask_folder_branch(thread, cx);
         cx.notify();
     }
 

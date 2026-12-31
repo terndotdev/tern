@@ -1,7 +1,7 @@
 //! The Git status reads of the thread on screen and the checkouts the
 //! sidebar and the pages show: which folder is read, which answer is taken,
-//! and what each folder shows while it is read again. The workspace owns
-//! them, asks the server and hands each answer back.
+//! and what each folder shows while it is read again. The window's state
+//! owns them, asks the server and hands each answer back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,7 +92,7 @@ impl Head {
     }
 }
 
-/// What an answer the workspace took changed.
+/// What an answer that was taken changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Answered {
     /// What the folder shows as checked out changed.

@@ -3,9 +3,7 @@
 //! card and its features' crates draw its sections; the workspace keeps
 //! whether it is open and reads what each section shows.
 
-use tern_git::git_actions::Reason;
 use tern_git_view::thread_panel as git_panel;
-use tern_protocol::git::StackedAction;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_scheduled_view::host::ScheduledState;
 use tern_thread_panel::card::{self as placement, CARD_WIDTH, GAP, PanelFlags};
@@ -72,7 +70,7 @@ impl Workspace {
         self.thread_panel_hover.cancel();
         if open && !self.thread_panel_open {
             self.limits_shown(cx);
-            self.refresh_git();
+            self.refresh_git(cx);
         }
         self.thread_panel_open = open;
         cx.notify();
@@ -185,14 +183,14 @@ impl Workspace {
         let status = self.git_status().filter(|status| status.is_repo);
         let branch = tern_sidebar_view::hover_card::branch_label(thread, checkout, cx)?;
         let recorded = tern_sidebar_view::hover_card::branch_context(thread, checkout, cx);
-        let section = git_panel::GitSection {
+        let panel = git_panel::GitPanel {
             branch,
             recorded,
             status,
             pull_request: self.thread_pull_request().map(|(_, link)| link),
-            actions: self.render_git_actions(cx),
+            action: self.git_action_row(cx),
         };
-        Some(git_panel::git_section(section, cx))
+        Some(git_panel::git_section(panel, &self.git_asks(cx), cx))
     }
 
     /// The scheduled tasks whose runs go to the thread, each saying where
@@ -280,43 +278,6 @@ impl card::Host for Workspace {
 
     fn update_section_choices(cx: &mut App, change: impl FnOnce(&mut SectionChoices)) {
         prefs::update_thread_sections(cx, change);
-    }
-}
-
-impl git_panel::Host for Workspace {
-    fn show_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_pull_request(window, cx);
-    }
-
-    fn show_changes(&mut self, cx: &mut Context<Self>) {
-        self.open_changes(None, cx);
-    }
-
-    fn start_git_action(
-        &mut self,
-        action: StackedAction,
-        label: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        Workspace::start_git_action(self, action, label, window, cx);
-    }
-
-    fn git_click_unsettled(&mut self, reason: Reason, cx: &mut Context<Self>) {
-        self.unsettled_git_click(reason, cx);
-    }
-
-    fn show_git_notice(&mut self, notice: Option<SharedString>, cx: &mut Context<Self>) {
-        self.notice = notice;
-        cx.notify();
-    }
-
-    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_stash(window, cx);
-    }
-
-    fn show_stashes(&mut self, cx: &mut Context<Self>) {
-        self.open_source_control(cx);
     }
 }
 

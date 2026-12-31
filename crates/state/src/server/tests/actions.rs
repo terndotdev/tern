@@ -49,7 +49,8 @@ fn sent(out: Out) -> Vec<Command> {
         | Request::CheckProvider { .. }
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
-        | Request::CloseTerminal { .. } => panic!("only commands go"),
+        | Request::CloseTerminal { .. }
+        | Request::Git { .. } => panic!("only commands go"),
     });
     requests.collect()
 }
@@ -69,7 +70,8 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Moved
         | Effect::VisitDue
         | Effect::DrawerClosed
-        | Effect::Refocus(_) => panic!("nothing else goes on"),
+        | Effect::Refocus(_)
+        | Effect::Git(_) => panic!("nothing else goes on"),
     });
     effects.collect()
 }

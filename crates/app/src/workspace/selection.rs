@@ -61,7 +61,6 @@ impl Workspace {
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
         self.sync_stashes(cx);
-        self.sync_git();
         self.sync_panel_terminals();
     }
 

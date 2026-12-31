@@ -196,9 +196,6 @@ impl Workspace {
                 old.coordination.status(&status);
                 self.sidebar_epoch += 1;
                 if active {
-                    if !self.is_connected() {
-                        self.forget_git_reads();
-                    }
                     // Whether a change can reach the server shows on the AI services.
                     self.show_providers(cx);
                     if link_changed && let Some(listing) = &self.listing {
@@ -413,16 +410,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
                 return;
             }
-            Event::GitStatus {
-                request,
-                cwd,
-                local_only,
-                result,
-            } => self.receive_git_status(cwd, request, local_only, result, cx),
-            Event::GitProgress(step) => self.git_progress(step, cx),
-            Event::GitActionEnded { action_id, error } => {
-                self.git_action_ended(&action_id, error, cx)
-            }
             Event::CheckedOut(result) => self.checked_out(result, cx),
             // Moved into the state, which leaves something else of them.
             Event::Shell(_)
@@ -432,7 +419,10 @@ impl Workspace {
             | Event::Launched(_)
             | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
-            | Event::ProviderInstall(..) => return,
+            | Event::ProviderInstall(..)
+            | Event::GitStatus { .. }
+            | Event::GitProgress(_)
+            | Event::GitActionEnded { .. } => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::LimitsRefreshed(_)
@@ -516,7 +506,6 @@ impl Workspace {
             self.sync_project_search(cx);
             self.sync_files_tabs(cx);
             self.sync_stashes(cx);
-            self.sync_git();
             if changed {
                 self.drop_gone_panels(cx);
             }

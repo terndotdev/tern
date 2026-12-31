@@ -18,6 +18,8 @@ mod clock;
 mod connected;
 mod failure;
 mod for_window;
+mod git;
+mod on_link;
 mod on_screen;
 mod openings;
 mod place;
@@ -29,6 +31,7 @@ use std::time::Instant;
 pub use clock::Counts;
 pub use failure::Failure;
 use for_window::ForWindow;
+pub use git::{GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest, Threads};
 use jiff::Timestamp;
 use on_screen::OnScreen;
 pub use openings::Made;
@@ -62,6 +65,7 @@ pub enum Ask {
     TogglePin,
     RegenerateTitle,
     Terminals(TerminalAsk),
+    Git(GitAsk),
 }
 
 /// What reaches the window and changes what it knows.
@@ -223,6 +227,7 @@ pub enum Input {
     Starred(FavoriteChange),
     ConnectForm(Step),
     Terminals(TerminalChange),
+    Git(GitChange),
     /// Something failed that no conversation says, whichever server is on screen
     /// or none.
     Failed(Failure),
@@ -328,6 +333,10 @@ pub enum Request {
         thread: ThreadId,
         terminal: String,
     },
+    Git {
+        server: ServerId,
+        request: GitRequest,
+    },
 }
 
 /// Something the window does once.
@@ -344,7 +353,10 @@ pub enum Effect {
     /// show.
     Open(ThreadId),
     /// A new thread in this project opens, as [`Input::StartWithoutProject`] asked.
-    OpenDraft { project: ProjectId, carries: bool },
+    OpenDraft {
+        project: ProjectId,
+        carries: bool,
+    },
     /// The thread on screen is gone, so the window leaves it.
     LeaveGone,
     /// The server has no No project to start a thread without a project in.
@@ -367,6 +379,7 @@ pub enum Effect {
     DrawerClosed,
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
+    Git(GitEffect),
 }
 
 /// What the views draw that the window does not draw itself. A view draws again
@@ -387,6 +400,8 @@ pub struct Wakes {
     visit: Option<Instant>,
     /// As the latest actions can no longer be undone.
     undo: Option<Instant>,
+    /// As what the last Git action did no longer shows.
+    git_report: Option<Instant>,
 }
 
 impl Wakes {
@@ -396,8 +411,9 @@ impl Wakes {
             news,
             visit,
             undo,
+            git_report,
         } = self;
-        let others = news.into_iter().chain(visit).chain(undo);
+        let others = news.into_iter().chain(visit).chain(undo).chain(git_report);
         others.fold(clock, Instant::min)
     }
 }
@@ -430,6 +446,7 @@ impl State {
     /// it would put the wake off, and what is on screen would stay as it was.
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
         let mut out = self.change(input, now);
+        self.follow_link();
         self.compare(&mut out);
         out
     }
@@ -443,6 +460,7 @@ impl State {
             out.requests
                 .push(Request::FollowSetup { server, instances });
         }
+        self.follow_git(out);
     }
 
     fn change(&mut self, input: Input, now: Instant) -> Out {
@@ -664,14 +682,22 @@ impl State {
             }
             Input::ConnectForm(step) => self.window.step_form(step),
             Input::Terminals(change) => return self.change_terminals(change),
+            Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),
             Input::FailureGone => self.on_screen.fail(None),
-            Input::Activated(active) => self.window.activate(active),
+            Input::Activated(active) => {
+                self.window.activate(active);
+                if active {
+                    // Work outside tern shows, such as a commit in a terminal.
+                    self.reread_git();
+                }
+            }
             Input::Counts(counts) => self.window.count(counts),
             Input::Woke(time) => {
                 let mut out = Out::nothing();
                 self.window.pass(now);
                 self.on_screen.actions_mut().end_undos(now);
+                self.on_screen.git_mut().end_report(now);
                 let servers: Vec<ServerId> = self.open().connected;
                 for server in servers {
                     if let Some((key, server)) = self.keyed_mut(server)
@@ -735,6 +761,7 @@ impl State {
                 }
             }
             Ask::Terminals(ask) => return self.ask_of_terminals(ask),
+            Ask::Git(ask) => return self.ask_of_git(ask),
         }
         out
     }
@@ -944,6 +971,7 @@ impl State {
                 .thread()
                 .and_then(OnThread::visit_due),
             undo: self.on_screen.actions().undo_ends(),
+            git_report: self.on_screen.git().report_ends(),
         }
     }
 

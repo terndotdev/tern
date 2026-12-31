@@ -4,8 +4,13 @@
 
 use std::time::{Duration, Instant};
 
+use tern_core::RpcError;
+use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
+
 use super::*;
-use crate::state::{self, Counts, Effect, Open, Out, Request, Shown};
+use crate::state::{
+    self, Counts, Effect, GitChange, GitEffect, GitRequest, Open, Out, Request, Shown,
+};
 
 #[cfg(test)]
 mod tests;
@@ -166,6 +171,49 @@ impl Workspace {
                     tern_terminal::server::close(backend, thread, terminal);
                 }
             }
+            Request::Git { server, request } => match request {
+                GitRequest::ReadStatus {
+                    request,
+                    folder,
+                    branch_alone,
+                } => {
+                    if let Some(backend) = self.runs.backend(server) {
+                        backend.git_status(request, folder, branch_alone);
+                    }
+                }
+                GitRequest::CheckBranch { folder, ticket } => {
+                    let Some(backend) = self.runs.backend(server) else {
+                        return;
+                    };
+                    let answer = backend.call(
+                        VCS_REFRESH_STATUS,
+                        StatusInput {
+                            cwd: folder,
+                            local_only: true,
+                        },
+                    );
+                    let answer = async move {
+                        let answered = answer.await.unwrap_or(Err(RpcError::Interrupted));
+                        answered.map_err(|error| error.to_string())
+                    };
+                    let job = ticket.read(answer, |answer| {
+                        Input::Git(GitChange::BranchChecked(answer))
+                    });
+                    let door = self.door.clone();
+                    cx.spawn(async move |this, cx| {
+                        let Some(input) = job.0.await else {
+                            return;
+                        };
+                        door.enter(&this, cx, |this, cx| this.take(input, cx)).await;
+                    })
+                    .detach();
+                }
+                GitRequest::Run(input) => {
+                    if let Some(backend) = self.runs.backend(server) {
+                        backend.run_git_action(*input);
+                    }
+                }
+            },
         }
     }
 
@@ -192,6 +240,15 @@ impl Workspace {
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),
             Effect::DrawerClosed => Self::remember_drawer_closed(cx),
             Effect::Refocus(keys) => self.stage.terminals.refocus = Some(keys),
+            Effect::Git(effect) => match effect {
+                GitEffect::BranchMoved => self.branch_moved(cx),
+                GitEffect::Confirm(confirm) => self.confirm_git_action(*confirm, cx),
+                GitEffect::Explain(reason) => self.say_git_reason(reason, cx),
+                GitEffect::CheckoutChanged => {
+                    self.fail(tern_git_view::text::t(cx).git_checkout_changed, cx);
+                }
+                GitEffect::Failed(failed) => self.git_action_failed(failed, cx),
+            },
         }
     }
 

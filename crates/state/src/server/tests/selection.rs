@@ -62,7 +62,8 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
-            | Request::CloseTerminal { .. } => panic!("a visit is a command"),
+            | Request::CloseTerminal { .. }
+            | Request::Git { .. } => panic!("a visit is a command"),
         }
     }
 }
@@ -173,7 +174,8 @@ impl Window {
                     | Effect::ThreadDeleted(_)
                     | Effect::OpenAfter(_)
                     | Effect::DrawerClosed
-                    | Effect::Refocus(_)) => {
+                    | Effect::Refocus(_)
+                    | Effect::Git(_)) => {
                         panic!("{other:?}")
                     }
                 }
