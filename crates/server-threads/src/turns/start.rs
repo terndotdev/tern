@@ -1978,7 +1978,7 @@ mod tests {
                     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 }
             };
-            tokio::time::timeout(std::time::Duration::from_secs(10), found)
+            tokio::time::timeout(crate::PATIENCE, found)
                 .await
                 .expect("what is waited for happens")
         }

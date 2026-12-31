@@ -157,7 +157,7 @@ fn fixture(format: &str, scenario: &str) -> (String, bool) {
             .arg(BYTES.len().to_string())
             .arg(isolated(QUERY))
             .arg(isolated(UPGRADE)),
-        Duration::from_secs(10),
+        tool::PATIENCE,
     )
     .unwrap();
     let restart = !matches!(scenario, "slow" | "partial");

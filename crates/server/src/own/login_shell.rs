@@ -625,10 +625,11 @@ mod tests {
     #[test]
     fn a_program_that_leaves_its_output_open_is_not_waited_for() {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", "sleep 30 & echo started"]);
+        // What it leaves behind holds the output open for ten minutes.
+        command.args(["-c", "sleep 600 & echo started"]);
         let started = Instant::now();
         assert!(run_bounded(command, Duration::from_millis(500)).is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]

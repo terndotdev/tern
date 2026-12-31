@@ -91,6 +91,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// How long a program that ends gets: far more than a slow computer needs, and far less than
+    /// the program that is stopped would take.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     fn env() -> Map<String, Value> {
         let path = std::env::var("PATH").unwrap_or_default();
         json!({ "PATH": path, "ONLY": "this" })
@@ -116,7 +120,7 @@ mod tests {
                 cwd: dir.path(),
                 stdin: Some(b"hello\n"),
             },
-            Duration::from_secs(10),
+            PATIENCE,
         )
         .await
         .unwrap();
@@ -128,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn a_command_past_its_time_is_stopped() {
         let dir = tempfile::tempdir().unwrap();
-        let args = ["-c".to_owned(), "sleep 30".to_owned()];
+        let args = ["-c".to_owned(), "sleep 600".to_owned()];
         let started = std::time::Instant::now();
         let result = run(
             Spec {
@@ -142,6 +146,6 @@ mod tests {
         )
         .await;
         assert!(matches!(result, Err(Failure::TimedOut)));
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < PATIENCE);
     }
 }
