@@ -80,3 +80,32 @@ fn syllable_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(desk.shows(&view).0, "다");
     }
 }
+
+#[test]
+fn a_syllable_goes_with_the_question_of_a_side_chat() {
+    run("composing::aside_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn aside_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    for key in [false, true] {
+        desk.type_in(&view, "/side 정");
+        compose(&mut desk, &view, "말");
+        if key {
+            desk.cx.dispatch_action(Enter {
+                secondary: false,
+                shift: false,
+            });
+        } else {
+            desk.press(&view, false);
+        }
+        assert_eq!(desk.shows(&view).0, "", "by the key: {key}");
+        assert!(!composes(&mut desk, &view));
+        let side = desk.list_side_chat();
+        let said = desk.said_once();
+        assert_eq!((said.thread, said.text.as_str()), (side, "정말"));
+    }
+}

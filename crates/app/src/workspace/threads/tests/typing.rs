@@ -232,6 +232,16 @@ impl Desk<'_> {
         holds
     }
 
+    /// Has the server list the side chat that is on its way, which opens it, and gives it.
+    fn list_side_chat(&mut self) -> ThreadId {
+        self.update(|this, cx| {
+            let side = this.state.starting_side_chat().unwrap().clone();
+            let row = test_support::thread(&side.0);
+            this.change_shell(|shell| shell.threads.push(row), cx);
+            side
+        })
+    }
+
     fn failure(&mut self, view: &Entity<ThreadView>) -> Option<String> {
         view.read_with(self.cx, |view, cx| {
             view.failure(cx).map(|(_, reason)| reason)

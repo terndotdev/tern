@@ -1,6 +1,10 @@
 //! Where a message is once it was sent, and once it did not go.
 
+use gpui_kit::component::WindowExt as _;
+use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
+
 use super::*;
+use crate::state::ClaudeSetupChange;
 
 /// A composer the user sends from.
 type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<ThreadView>);
@@ -216,11 +220,7 @@ fn twice_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(forks.count(), 1);
     assert_eq!(desk.shows(&view).0, "");
-    desk.update(|this, cx| {
-        let side = this.state.starting_side_chat().unwrap().clone();
-        let row = test_support::thread(&side.0);
-        this.change_shell(|shell| shell.threads.push(row), cx);
-    });
+    desk.list_side_chat();
     assert_eq!(desk.said_once().text, "Is it so?");
 }
 
@@ -461,4 +461,99 @@ fn over_in_scratch(cx: &mut TestAppContext) {
         .update(|_, cx| view.update(cx, |view, cx| view.save_queued_edit(cx)));
     assert_eq!(desk.said(), []);
     assert_eq!(desk.shows(&view).0, "Mine");
+}
+
+#[test]
+fn a_question_that_its_side_chat_did_not_take_is_in_the_composer_there() {
+    run("messages::aside_refused_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn aside_refused_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let (main, beside) = (desk.main(), desk.beside());
+    desk.type_in(&main, "/side Is it so?");
+    desk.attach(&main, "shot.png");
+    desk.press(&main, false);
+    let side = desk.list_side_chat();
+    let said = desk.said_once();
+    assert_eq!(said.thread, side);
+    assert_eq!((said.text.as_str(), said.files.len()), ("Is it so?", 1));
+    assert_eq!(desk.shows(&beside), (String::new(), files(&[])));
+    // What is typed at the thread meanwhile is no matter of it.
+    desk.type_in(&main, "Mine");
+    desk.refuse(&said);
+    let question = ("Is it so?".to_owned(), files(&["shot.png"]));
+    assert_eq!(desk.shows(&beside), question);
+    assert_eq!(desk.failure(&beside).as_deref(), Some(REFUSED));
+    assert_eq!(desk.shows(&main), ("Mine".into(), files(&[])));
+    assert_eq!(desk.failure(&main), None);
+    // It goes again from there.
+    desk.press(&beside, false);
+    assert_eq!(desk.said_once().thread, side);
+}
+
+#[test]
+fn a_message_that_waits_for_the_sdk_goes_once_or_comes_back_however_often_it_is_sent() {
+    run("messages::waits_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn waits_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk(cx);
+    let view = desk.main();
+    let missing = json!({ "providers": [{
+        "instanceId": "codex", "displayName": "Claude", "driver": "claudeAgent",
+        "enabled": true, "installed": true, "status": "error", "message": CLAUDE_SDK_MISSING,
+        "setup": { "canAuthenticate": true, "canInstall": true }, "models": [],
+    }] });
+    let missing = serde_json::from_value(missing).unwrap();
+    desk.update(|this, cx| receive(this, Event::Config(missing), cx));
+    let install = |desk: &mut Desk<'_>, state: Value| {
+        let state = serde_json::from_value(state).unwrap();
+        let installed = Event::ProviderInstall("codex".into(), state);
+        desk.update(|this, cx| receive(this, installed, cx));
+    };
+    let hello = ("Hello".to_owned(), files(&["shot.png"]));
+    for goes in [false, true] {
+        install(&mut desk, json!({ "phase": "idle" }));
+        desk.type_in(&view, "Hello");
+        desk.attach(&view, "shot.png");
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                for _ in 0..2 {
+                    view.send_clicked(Modifiers::default(), window, cx);
+                }
+            });
+        });
+        desk.press(&view, false);
+        assert_eq!(desk.said(), [], "it waits");
+        assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        // The question about it is asked once.
+        desk.cx.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.close_dialog(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        if goes {
+            install(
+                &mut desk,
+                json!({ "phase": "succeeded", "installedVersion": "0.3.321" }),
+            );
+            let said = desk.said_once();
+            assert_eq!((said.text.as_str(), said.files.len()), ("Hello", 1));
+            assert_eq!(desk.shows(&view), (String::new(), files(&[])));
+        } else {
+            desk.update(|this, cx| {
+                let declined = ClaudeSetupChange::DeclineSdk(server(SERVER));
+                this.take(Input::ClaudeSetup(declined), cx);
+            });
+            assert_eq!(desk.said(), []);
+            assert_eq!(desk.shows(&view), hello);
+            assert!(desk.failure(&view).is_some());
+            view.update(desk.cx, |view, _| drop(view.attachments().take()));
+        }
+    }
 }
