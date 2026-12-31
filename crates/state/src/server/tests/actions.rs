@@ -89,7 +89,6 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::BesideMoved
         | Effect::SideChatEnded { .. }
         | Effect::AskForSdk { .. }
-        | Effect::SubagentNotStarted { .. }
         | Effect::DrawerClosed
         | Effect::Accounts(_)
         | Effect::HeldBack(_)

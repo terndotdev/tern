@@ -155,6 +155,66 @@ fn once_in_scratch(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn a_press_that_comes_twice_sends_once_whatever_the_composer_holds() {
+    run("messages::twice_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn twice_in_scratch(cx: &mut TestAppContext) {
+    let mut desk = desk_of_two(cx);
+    let twice = |desk: &mut Desk<'_>, view: &Entity<ThreadView>, alternate: bool| {
+        let modifiers = primary(alternate);
+        desk.cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                for _ in 0..2 {
+                    view.send_clicked(modifiers, window, cx);
+                }
+            });
+        });
+    };
+    // A syllable that is still composed, in each composer.
+    for (place, open) in [THREAD, NEW_THREAD, SUBAGENT, NEW_SUBAGENT] {
+        let view = open(&mut desk);
+        desk.type_in(&view, "한");
+        super::composing::compose(&mut desk, &view, "글");
+        twice(&mut desk, &view, false);
+        assert_eq!(desk.said_once().text, "한글", "{place}");
+        assert_eq!(desk.shows(&view).0, "", "{place}");
+    }
+
+    // The other key during a run.
+    let view = (THREAD.1)(&mut desk);
+    let told = Told {
+        runs: vec![("run", "running", "Go")],
+        ..Told::default()
+    };
+    desk.hears("a", [snapshot("a", &told)]);
+    desk.type_in(&view, "Now");
+    twice(&mut desk, &view, true);
+    assert_eq!(desk.said_once().text, "Now");
+
+    // One side chat starts, whose question goes once.
+    desk.type_in(&view, "/side Is it so?");
+    twice(&mut desk, &view, false);
+    desk.cx.run_until_parked();
+    let forks = (desk.sent)().into_iter().filter(|sent| {
+        let RecordedSaid::Dispatch { command, .. } = sent else {
+            return false;
+        };
+        matches!(command, Command::ThreadFork { .. })
+    });
+    assert_eq!(forks.count(), 1);
+    assert_eq!(desk.shows(&view).0, "");
+    desk.update(|this, cx| {
+        let side = this.state.starting_side_chat().unwrap().clone();
+        let row = test_support::thread(&side.0);
+        this.change_shell(|shell| shell.threads.push(row), cx);
+    });
+    assert_eq!(desk.said_once().text, "Is it so?");
+}
+
+#[test]
 fn nothing_goes_while_a_file_is_read() {
     run("messages::read_in_scratch");
 }

@@ -18,7 +18,7 @@ const CHANGES: PanelTab = PanelTab::Tool(ToolTab::Changes);
 fn ends(out: &Out) -> Vec<(String, SideChatEnd)> {
     let effects = out.effects.iter();
     let ends = effects.filter_map(|effect| {
-        let Effect::SideChatEnded { fork, end } = effect else {
+        let Effect::SideChatEnded { fork, end, .. } = effect else {
             return None;
         };
         Some((fork.side.0.clone(), end.clone()))

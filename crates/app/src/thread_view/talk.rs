@@ -154,8 +154,10 @@ impl ThreadView {
     ) {
         if let Some(files) = files {
             self.held.attachments = attach::Attachments::from_items(files);
+            self.attach_error = None;
         }
         if let Some(text) = text {
+            self.held.history.clear();
             self.held.put_text(text);
         }
         cx.notify();
@@ -197,9 +199,10 @@ impl ThreadView {
 
     /// What the composer says failed.
     #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<(Attempt, &str)> {
+    pub(crate) fn failure(&self, cx: &App) -> Option<(Attempt, String)> {
         match self.talk.failure()? {
-            TalkFailure::Of(attempt, reason) => Some((*attempt, reason)),
+            TalkFailure::Of(attempt, reason) => Some((*attempt, reason.clone())),
+            TalkFailure::Cannot(why) => Some((why.attempt(), sending::reason(*why, cx))),
             TalkFailure::NoFolder(_) => None,
         }
     }

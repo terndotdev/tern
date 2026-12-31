@@ -22,7 +22,6 @@ use tern_conversation::file_links::{self, OpenWith};
 use tern_conversation::file_open::{self, MediaKind};
 use tern_conversation_view::text::t as conversation_text;
 use tern_core::command::{Attempt, Refused};
-use tern_core::outgoing::Outgoing;
 use tern_core::shell::Shelves;
 use tern_core::{Endpoint, Shell, command};
 use tern_git::changes::Scope;
@@ -59,12 +58,11 @@ use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
     self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
-    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, SaveChange, ServerId, State,
-    SubagentChange, TalkAsk, TalkChange, TalkFailure, Target, ToSend,
+    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, SaveChange, SendAsk, ServerId,
+    State, SubagentChange, TalkAsk, TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
-    CommandCatalog, ComposerParts, GUTTER, SideChatDraft, ThreadView, ThreadViewEvent,
-    column_width, in_lane,
+    CommandCatalog, ComposerParts, GUTTER, ThreadView, ThreadViewEvent, column_width, in_lane,
 };
 use crate::{
     AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
@@ -612,16 +610,6 @@ impl Workspace {
     ) {
         let this = self;
         let side_pane = view == &this.stage.conversations.beside;
-        if let (ThreadViewEvent::StartThread(_, _, thread, _), Some(project)) =
-            (event, this.state.draft())
-        {
-            // What the new thread's panel holds goes with the thread.
-            let starts = PanelChange::Starts {
-                project: project.clone(),
-                thread: thread.clone(),
-            };
-            this.change_panels(starts, cx);
-        }
         match event {
             ThreadViewEvent::Ask(stream, ask) => {
                 let (stream, ask) = (*stream, ask.clone());
@@ -656,9 +644,8 @@ impl Workspace {
                     view.go_to_end(cx);
                 });
             }
-            ThreadViewEvent::EndEdit { stream, saves } => {
-                let ask = saves.clone().map_or(EditAsk::Cancel, EditAsk::Save);
-                let stream = *stream;
+            ThreadViewEvent::CancelEdit(stream) => {
+                let (stream, ask) = (*stream, EditAsk::Cancel);
                 this.take(Input::Talk(TalkChange::Edit { stream, ask }), cx);
                 view.update(cx, |view, cx| view.settle(window, cx));
             }
@@ -675,39 +662,28 @@ impl Workspace {
                 };
                 this.take(Input::Talk(read), cx);
             }
-            ThreadViewEvent::Leaves { typed, message } => {
-                let sent = TalkChange::Sent {
-                    pane: if side_pane { Pane::Beside } else { Pane::Main },
-                    typed: this.stage.conversations.pictures.give_draft(typed.clone()),
-                    message: message.clone(),
-                };
-                this.take(Input::Talk(sent), cx);
+            ThreadViewEvent::Send {
+                place,
+                question,
+                alternate,
+            } => {
+                let (held, mode, next) = view.read(cx).offer(*alternate, cx);
+                let composed = view.update(cx, |view, cx| view.text_composed(window, cx));
+                let ask = Box::new(SendAsk {
+                    place: place.clone(),
+                    question: question.clone(),
+                    held: this.stage.conversations.pictures.give_draft(held),
+                    composed,
+                    mode,
+                    next: next.map(Box::new),
+                    time: Timestamp::now(),
+                });
+                let pane = if side_pane { Pane::Beside } else { Pane::Main };
+                this.take(Input::Talk(TalkChange::Send { pane, ask }), cx);
+                view.update(cx, |view, cx| view.settle(window, cx));
             }
             ThreadViewEvent::Echoed(messages) => {
                 this.take(Input::Talk(TalkChange::Echoed(messages.clone())), cx);
-            }
-            ThreadViewEvent::Send(command, images) => {
-                let send = ToSend::Message {
-                    command: Box::new(command.clone()),
-                    attachments: images.clone(),
-                    before: Vec::new(),
-                };
-                this.take(Input::Talk(TalkChange::Goes(send)), cx);
-            }
-            ThreadViewEvent::StartThread(text, images, thread, message) => {
-                this.start_thread(text, images.clone(), thread.clone(), message.clone(), cx)
-            }
-            ThreadViewEvent::StartSubagent {
-                parent,
-                command,
-                text,
-            } => {
-                let start = SubagentChange::Start {
-                    parent: parent.clone(),
-                    command: command.clone(),
-                    text: text.clone(),
-                };
-                this.take(Input::Subagents(start), cx);
             }
             ThreadViewEvent::StartWithoutProject => this.new_thread_without_project(true, cx),
             ThreadViewEvent::LoadAttachment(id) => {
@@ -772,9 +748,6 @@ impl Workspace {
             }
             ThreadViewEvent::McpSignIn(target, notice_at) => {
                 this.open_mcp_sign_in(target.clone(), notice_at.clone(), window, cx)
-            }
-            ThreadViewEvent::SideChat(parent, message) => {
-                this.start_side_chat(parent.clone(), message.clone(), cx)
             }
         }
     }

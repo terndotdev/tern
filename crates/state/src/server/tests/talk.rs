@@ -76,7 +76,7 @@ impl Window {
         })
     }
 
-    fn fail(&mut self, pane: Pane, failure: TalkFailure) {
+    pub(super) fn fail(&mut self, pane: Pane, failure: TalkFailure) {
         self.take(Input::Talk(TalkChange::Failed { pane, failure }));
     }
 
@@ -169,8 +169,7 @@ fn a_stream_starts_over_only_as_the_connection_or_the_thread_does() {
 fn what_failed_stays_until_the_user_goes_on() {
     let (mut window, server) = window_of_two();
     let command = || Box::new(tern_core::command::delete_thread(id("a")));
-    let goes_on: [fn(Box<Command>) -> TalkAsk; 3] =
-        [TalkAsk::Send, |_| TalkAsk::GoOn, |_| TalkAsk::Attach];
+    let goes_on: [fn(Box<Command>) -> TalkAsk; 2] = [TalkAsk::Send, |_| TalkAsk::Attach];
     for pane in PANES {
         for ask in goes_on {
             window.fail(Pane::Main, failed());

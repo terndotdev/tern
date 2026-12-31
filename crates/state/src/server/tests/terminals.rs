@@ -387,7 +387,6 @@ impl Window {
                 | Effect::BesideMoved
                 | Effect::SideChatEnded { .. }
                 | Effect::AskForSdk { .. }
-                | Effect::SubagentNotStarted { .. }
                 | Effect::OpenAfter(_)
                 | Effect::TitleKept
                 | Effect::TitleFailed(_)

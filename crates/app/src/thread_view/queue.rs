@@ -74,19 +74,8 @@ impl ThreadView {
 
     /// Ends the edit and gives the composer back what it held before.
     pub(super) fn cancel_queued_edit(&mut self, cx: &mut Context<Self>) {
-        self.end_queued_edit(None, cx);
-    }
-
-    /// Saves the edit with the composer's text, as the composer's Update
-    /// queued message, and gives the composer back what it held before.
-    pub(super) fn save_queued_edit(&mut self, cx: &mut Context<Self>) {
-        let text = self.held.field.read(cx).value().to_string();
-        self.end_queued_edit(Some(text), cx);
-    }
-
-    fn end_queued_edit(&self, saves: Option<String>, cx: &mut Context<Self>) {
         if let Some(stream) = self.talk.stream() {
-            cx.emit(ThreadViewEvent::EndEdit { stream, saves });
+            cx.emit(ThreadViewEvent::CancelEdit(stream));
         }
     }
 
@@ -123,17 +112,17 @@ impl ThreadView {
         }
     }
 
-    /// Sends the first queued message now, as upstream's
+    /// What sends the first queued message now, as upstream's
     /// `thread.steerQueuedMessage` does, when it can go.
+    pub(super) fn first_queued_now(&self) -> Option<Command> {
+        let queued = self.conversation.thread.queued_messages();
+        command::send_queued_now(self.open.clone()?, queued.first()?)
+    }
+
     pub fn steer_next(&mut self, cx: &mut Context<Self>) {
-        let first = self
-            .conversation
-            .thread
-            .queued_messages()
-            .first()
-            .map(|message| message.run.clone());
-        if let Some(run) = first {
-            self.send_queued_now(&run, cx);
+        if let Some(command) = self.first_queued_now() {
+            self.dispatch(command, cx);
+            cx.notify();
         }
     }
 

@@ -1,39 +1,86 @@
-//! The messages on their way. Each is known here until its server has it or it is back where
-//! it was typed, whether it goes at once or waits for the Claude Agent SDK.
+//! What a message becomes that the user sends, and the ones on their way. Each is known here
+//! until its server has it or it is back where it was typed, whether it goes at once or waits
+//! for the Claude Agent SDK.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use jiff::Timestamp;
-use tern_composer::composer_attachments::{Kind, State as FileState};
+use tern_composer::command::send_message;
+use tern_composer::composer_attachments::{ComposerAttachments, Kind, State as FileState};
+use tern_composer::dispatch::DispatchMode;
 use tern_composer::drafts::Draft;
+use tern_composer::{new_thread, side_chat as aside};
+use tern_connections::servers::ServerProject;
 use tern_conversation::outbox::{Intent, LocalAttachment, Outbox, Sent};
+use tern_conversation::side_chat::{Blocked, Fork, blocked_on_screen};
+use tern_core::command::{Attempt, new_id};
 use tern_core::outgoing::Outgoing;
-use tern_protocol::command::Command;
-use tern_protocol::ids::{CommandId, MessageId, ThreadId};
+use tern_git::branches;
+use tern_protocol::command::{
+    Command, LaunchThread, started_subagent_message, started_subagent_thread,
+};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::shell::ModelSelection;
 use tern_providers::provider_settings::TurnSdk;
+use tern_sidebar::awaited::Origin;
 
-use super::answers::File;
+use super::answers::{AnswerAsk, File, QuestionKey, Step};
 use super::claude_setup::{HeldMessage, ToSend};
-use super::drafts::DraftPlace;
+use super::drafts::{DraftPlace, EditAsk};
 use super::pictures::PictureId;
-use super::talk::Pane;
-use super::{Effect, Out, Request, State, Target};
+use super::side_chats::{NoSideChat, Question};
+use super::talk::{Pane, TalkFailure};
+use super::{Effect, Out, PanelChange, Request, Server, State, Target};
 
-/// A message as it leaves its composer.
-#[derive(Clone)]
-pub struct Leaves {
-    /// Where it was typed.
+/// The user sends what a composer holds, as the key or the button was drawn.
+pub struct SendAsk {
     pub place: DraftPlace,
-    /// The thread it goes to, or the one it starts.
-    pub thread: ThreadId,
-    pub message: MessageId,
-    pub text: String,
-    pub attachments: Vec<Outgoing>,
-    pub intent: Intent,
-    /// The command whose answer is its own, or `None` where it starts a thread by a launch.
-    pub command: Option<CommandId>,
+    /// The question that showed, which this answers.
+    pub question: Option<QuestionKey>,
+    pub held: Draft<File>,
+    /// The text of that, where an input method still composes in it, which the question has
+    /// not heard of.
+    pub composed: Option<String>,
+    /// How it goes to a run under way.
+    pub mode: DispatchMode,
+    /// What sends the first message of the queue, where the keys do that for an empty
+    /// composer.
+    pub next: Option<Box<Command>>,
     pub time: Timestamp,
+}
+
+/// Why a message cannot go as it is. The composer keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotSend {
+    NotConnected,
+    /// The edit of a queued message, which stays in its thread.
+    SideChatNotQueued,
+    SideChatBlocked(Blocked),
+    SideChatNotStarted(NoSideChat),
+    /// A subagent starts from its text alone.
+    SubagentTakesNoFiles,
+    /// The server has no model to start a thread on.
+    NoModel,
+    /// The provider does not run in the mode that was picked.
+    ModeNotAllowed,
+    /// Nothing says where the worktree of a new thread starts from.
+    NoBaseBranch,
+}
+
+impl CannotSend {
+    pub fn attempt(self) -> Attempt {
+        match self {
+            Self::SideChatNotQueued => Attempt::Change,
+            Self::NotConnected
+            | Self::SideChatBlocked(_)
+            | Self::SideChatNotStarted(_)
+            | Self::SubagentTakesNoFiles
+            | Self::NoModel
+            | Self::ModeNotAllowed
+            | Self::NoBaseBranch => Attempt::Message,
+        }
+    }
 }
 
 /// The messages on their way, for as long as the window is open.
@@ -52,6 +99,18 @@ struct OnItsWay {
     previews: Vec<(String, Option<PictureId>)>,
     /// What the composer held, until the server has the message.
     typed: Option<Draft<File>>,
+}
+
+/// A message as it leaves its composer.
+struct Leaves {
+    pane: Pane,
+    place: DraftPlace,
+    typed: Draft<File>,
+    sent: Sent,
+    /// The provider instance that takes it.
+    instance: Option<String>,
+    command: Option<CommandId>,
+    send: ToSend,
 }
 
 impl Sending {
@@ -111,25 +170,274 @@ impl Sending {
 }
 
 impl State {
-    /// `message` leaves the composer of `pane`, which `typed` was in.
-    pub(super) fn message_leaves(&mut self, pane: Pane, typed: Draft<File>, message: Leaves) {
-        let Leaves {
-            place,
-            thread,
-            message,
-            text,
-            attachments,
-            intent,
-            command,
-            time,
-        } = message;
-        if !matches!(place, DraftPlace::Thread(_)) {
-            self.on_screen.talks_mut().of_mut(pane).launching = Some(thread.clone());
+    /// Does what sending comes to for what the composer of `pane` holds. The cases are in
+    /// this order, as each goes before those under it.
+    pub(super) fn send_held(&mut self, pane: Pane, ask: SendAsk, now: Instant) -> Out {
+        let mut out = Out::nothing();
+        // What was drawn for another place or question does nothing here.
+        let question = self.on_screen.talks().of(pane).question();
+        if self.draft_place(pane).as_ref() != Some(&ask.place) || question != ask.question {
+            return out;
         }
-        let sent = (thread, message, text);
+        let refused = self.send_as(pane, ask, now, &mut out);
+        if let Err(why) = refused {
+            self.on_screen.talks_mut().of_mut(pane).failure = Some(TalkFailure::Cannot(why));
+        }
+        out
+    }
+
+    fn send_as(
+        &mut self,
+        pane: Pane,
+        ask: SendAsk,
+        now: Instant,
+        out: &mut Out,
+    ) -> Result<(), CannotSend> {
+        let SendAsk {
+            place,
+            question,
+            held,
+            composed,
+            mode,
+            next,
+            time,
+        } = ask;
+        let is_ready = |file: &File| matches!(file.state, FileState::Ready(_));
+        let mut files = held.attachments.iter();
+        if files.clone().any(|file| file.state == FileState::Preparing) {
+            return Ok(());
+        }
+        let aside = aside::parse(&held.text).map(str::to_owned);
+        if self.editing(pane).is_some() {
+            if aside.is_some() {
+                return Err(CannotSend::SideChatNotQueued);
+            }
+            let command = self.edit_queued(pane, EditAsk::Save(held.text), out);
+            self.send_from(pane, command, now, out);
+            return Ok(());
+        }
+        // Even while a question waits, which stays for the thread.
+        if let Some(asked) = aside {
+            return self.ask_aside(pane, place, held, asked, (now, time), out);
+        }
+        if let Some(question) = question {
+            let answer = AnswerAsk::Step {
+                question,
+                step: Step::Next,
+                composed,
+                files: held.attachments,
+            };
+            let command = self.answer(pane, answer, now, out);
+            self.send_from(pane, command, now, out);
+            return Ok(());
+        }
+        if held.text.trim().is_empty() && !files.any(is_ready) {
+            self.send_from(pane, next.map(|next| *next), now, out);
+            return Ok(());
+        }
+        if self.servers.active().is_none() {
+            return Err(CannotSend::NotConnected);
+        }
+        let leaves = match place {
+            DraftPlace::Thread(thread) => self.message(pane, thread, held, mode, time).map(Ok),
+            DraftPlace::NewSubagent(parent) => Some(self.first_of_subagent(parent, held, time)),
+            DraftPlace::New(project) => Some(self.first_of_thread(project, held, time)),
+        };
+        if let Some(leaves) = leaves {
+            let leaves = leaves?;
+            let talk = self.on_screen.talks_mut().of_mut(pane);
+            talk.failure = None;
+            let thread = &leaves.sent.thread;
+            if !matches!(leaves.place, DraftPlace::Thread(_)) {
+                talk.launching = Some(thread.clone());
+            }
+            if let DraftPlace::New(project) = &leaves.place {
+                // What the new thread's panel holds goes with the thread.
+                let starts = PanelChange::Starts {
+                    project: project.id.clone(),
+                    thread: thread.clone(),
+                };
+                self.change_panels(starts, now);
+            }
+            out.effects.push(Effect::clear(pane));
+            self.set_off(leaves, out);
+        }
+        Ok(())
+    }
+
+    fn send_from(&mut self, pane: Pane, command: Option<Command>, now: Instant, out: &mut Out) {
+        if let Some(command) = command {
+            self.on_screen.talks_mut().of_mut(pane).failure = None;
+            self.send(command, Origin::Conversation, now, out);
+        }
+    }
+
+    /// The message to `thread` with what the composer of `pane` held. It goes after the
+    /// approvals that wait there are declined.
+    fn message(
+        &mut self,
+        pane: Pane,
+        thread: ThreadId,
+        typed: Draft<File>,
+        mode: DispatchMode,
+        time: Timestamp,
+    ) -> Option<Leaves> {
+        let (text, attachments) = outgoing(&typed, &typed.text);
+        self.message_of(pane, thread, typed, (text, attachments), mode, time)
+    }
+
+    fn message_of(
+        &mut self,
+        pane: Pane,
+        thread: ThreadId,
+        typed: Draft<File>,
+        (text, attachments): (String, Vec<Outgoing>),
+        mode: DispatchMode,
+        time: Timestamp,
+    ) -> Option<Leaves> {
+        let command = send_message(thread.clone(), &text, !attachments.is_empty(), mode)?;
+        let Command::MessageDispatch { message_id, .. } = &command else {
+            unreachable!("a message goes as a message dispatch");
+        };
+        let intent = match mode {
+            DispatchMode::Auto => Intent::Turn,
+            DispatchMode::Steer => Intent::Steer,
+            DispatchMode::Queue => Intent::Queue,
+        };
+        let sent = (thread.clone(), message_id.clone(), text);
         let sent = sent_message(sent, &typed, &attachments, intent, time);
+        let settings = self.settings_for(&Target::Thread(thread.clone()));
+        let before = self.on_screen.talks_mut().decline(&thread, &sent.message);
+        Some(Leaves {
+            pane,
+            place: DraftPlace::Thread(thread),
+            typed,
+            sent,
+            instance: settings.and_then(|(model, ..)| instance_of(&model)),
+            command: Some(command.id().clone()),
+            send: ToSend::Message {
+                command: Box::new(command),
+                attachments,
+                before,
+            },
+        })
+    }
+
+    /// The message that starts a subagent of `parent`, whose tab becomes the subagent's.
+    fn first_of_subagent(
+        &mut self,
+        parent: ThreadId,
+        typed: Draft<File>,
+        time: Timestamp,
+    ) -> Result<Leaves, CannotSend> {
+        if !typed.attachments.is_empty() {
+            return Err(CannotSend::SubagentTakesNoFiles);
+        }
+        // Chips left of files no longer attached go as their names, as in any message.
+        let (text, _) = outgoing(&typed, &typed.text);
+        let command = new_id();
+        let start = self.subagent_start(&parent, command.clone(), &text)?;
+        let Command::SubagentStart {
+            model_selection, ..
+        } = &start
+        else {
+            unreachable!("a subagent starts by its own command, not {start:?}");
+        };
+        let instance = instance_of(model_selection);
+        self.await_subagent(parent.clone(), &command);
+        let sent = (
+            started_subagent_thread(&command),
+            started_subagent_message(&command),
+            text,
+        );
+        let sent = sent_message(sent, &typed, &[], Intent::Turn, time);
+        Ok(Leaves {
+            pane: Pane::Beside,
+            place: DraftPlace::NewSubagent(parent),
+            typed,
+            sent,
+            instance,
+            command: Some(command),
+            send: ToSend::Message {
+                command: Box::new(start),
+                attachments: Vec::new(),
+                before: Vec::new(),
+            },
+        })
+    }
+
+    /// The message that starts a thread in `project`. It has its ids here, so that it shows
+    /// before the server starts the thread.
+    fn first_of_thread(
+        &self,
+        project: ServerProject,
+        typed: Draft<File>,
+        time: Timestamp,
+    ) -> Result<Leaves, CannotSend> {
+        let (text, attachments) = outgoing(&typed, &typed.text);
+        let launch = self.launch(project.id.clone(), &text, !attachments.is_empty())?;
+        let sent = (
+            launch.thread_id.clone(),
+            launch.initial_message.message_id.clone(),
+            text,
+        );
+        let sent = sent_message(sent, &typed, &attachments, Intent::Turn, time);
+        Ok(Leaves {
+            pane: Pane::Main,
+            place: DraftPlace::New(project),
+            typed,
+            sent,
+            instance: instance_of(&launch.model_selection),
+            command: None,
+            send: ToSend::Launch {
+                launch: Box::new(launch),
+                attachments,
+            },
+        })
+    }
+
+    /// What starts a thread in `project` with `text`, as the new thread on screen is set.
+    fn launch(
+        &self,
+        project: ProjectId,
+        text: &str,
+        has_files: bool,
+    ) -> Result<LaunchThread, CannotSend> {
+        let server = self.servers.active().ok_or(CannotSend::NotConnected)?;
+        let new = self.new_thread();
+        let workspace =
+            branches::strategy(new.choice(), new.refs()).ok_or(CannotSend::NoBaseBranch)?;
+        let settings = self.settings_for(&Target::Draft(project.clone()));
+        let (model, runtime, interaction) = settings.ok_or(CannotSend::NoModel)?;
+        let providers = server.config().map_or(&[][..], |config| &config.providers);
+        if !new_thread::permits_launch(&model, &runtime, providers) {
+            return Err(CannotSend::ModeNotAllowed);
+        }
+        let settings = (model, runtime, interaction);
+        // It says something, or it would not have come here.
+        new_thread::launch(project, settings, workspace, text, has_files).ok_or(CannotSend::NoModel)
+    }
+
+    /// Has a message go, or wait where the server has no SDK for its provider yet.
+    fn set_off(&mut self, leaves: Leaves, out: &mut Out) {
+        let on_screen = self.servers.active_key().zip(self.servers.active());
+        let Some((key, server)) = on_screen.map(|(key, server)| (key.clone(), server.id())) else {
+            unreachable!("a message was made for the server on screen");
+        };
+        let Leaves {
+            pane,
+            place,
+            typed,
+            sent,
+            instance,
+            command,
+            send,
+        } = leaves;
         let images = typed.attachments.iter();
         let images = images.filter(|file| file.kind == Kind::Image);
+        let (message, thread) = (sent.message.clone(), sent.thread.clone());
+        let waits = instance.map(|instance| (self.turn_sdk(&key, &instance), instance));
+        let waits = waits.filter(|(sdk, _)| *sdk != TurnSdk::Ready);
         self.window.sending_mut().sent.push(OnItsWay {
             pane,
             place,
@@ -138,52 +446,6 @@ impl State {
             previews: images.map(|file| (file.id.clone(), file.preview)).collect(),
             typed: Some(typed),
         });
-    }
-
-    /// Has the message of `send` go, which left its composer just now.
-    pub(super) fn message_goes(&mut self, mut send: ToSend, out: &mut Out) {
-        let (message, thread, model) = match &mut send {
-            ToSend::Message {
-                command, before, ..
-            } => {
-                let Command::MessageDispatch {
-                    message_id,
-                    thread_id,
-                    ..
-                } = &**command
-                else {
-                    unreachable!("a message goes as a message dispatch, not {command:?}");
-                };
-                let settings = self.settings_for(&Target::Thread(thread_id.clone()));
-                let model = settings.map(|(model, ..)| model);
-                *before = self.on_screen.talks_mut().decline(thread_id, message_id);
-                (message_id.clone(), thread_id.clone(), model)
-            }
-            ToSend::Launch { launch, .. } => (
-                launch.initial_message.message_id.clone(),
-                launch.thread_id.clone(),
-                Some(launch.model_selection.clone()),
-            ),
-        };
-        let instance = model.as_ref().and_then(instance_of);
-        self.set_off(message, thread, instance, send, out);
-    }
-
-    /// Has `message` go, or wait where the server has no SDK for its provider yet.
-    pub(super) fn set_off(
-        &mut self,
-        message: MessageId,
-        thread: ThreadId,
-        instance: Option<String>,
-        send: ToSend,
-        out: &mut Out,
-    ) {
-        let on_screen = self.servers.active_key().zip(self.servers.active());
-        let Some((key, server)) = on_screen.map(|(key, server)| (key.clone(), server.id())) else {
-            return;
-        };
-        let waits = instance.map(|instance| (self.turn_sdk(&key, &instance), instance));
-        let waits = waits.filter(|(sdk, _)| *sdk != TurnSdk::Ready);
         let Some((sdk, instance)) = waits else {
             out.requests.push(Request::Send { server, send });
             return;
@@ -198,6 +460,70 @@ impl State {
         if sdk == TurnSdk::Missing {
             let server = key;
             out.effects.push(Effect::AskForSdk { server, instance });
+        }
+    }
+
+    /// Asks `asked`, what followed `/side` or `/btw`, in a new side chat beside the thread on
+    /// screen.
+    fn ask_aside(
+        &mut self,
+        pane: Pane,
+        place: DraftPlace,
+        typed: Draft<File>,
+        asked: String,
+        at: (Instant, Timestamp),
+        out: &mut Out,
+    ) -> Result<(), CannotSend> {
+        let thread = match &place {
+            DraftPlace::Thread(thread) => Some(thread.clone()),
+            DraftPlace::New(_) | DraftPlace::NewSubagent(_) => None,
+        };
+        let row = thread.as_ref().and_then(|thread| self.row(thread));
+        let supported = self.servers.active().and_then(Server::forks_side_chats);
+        let blocked = blocked_on_screen(thread.as_ref(), row, pane == Pane::Beside, supported);
+        let (Some(parent), None) = (thread, blocked) else {
+            let why = blocked.unwrap_or(Blocked::NotStarted);
+            return Err(CannotSend::SideChatBlocked(why));
+        };
+        self.start_side_chat(Fork::of(parent), at.0, out)
+            .map_err(CannotSend::SideChatNotStarted)?;
+        self.on_screen.side_chats_mut().asks(Question {
+            place,
+            typed,
+            asked,
+            at,
+        });
+        self.on_screen.talks_mut().of_mut(pane).failure = None;
+        out.effects.push(Effect::clear(pane));
+        Ok(())
+    }
+
+    /// Sends the question of the side chat `side`, which is open, as its own first message.
+    /// One that the server refuses goes back to the side chat's composer. `/side` alone opens
+    /// it empty.
+    pub(super) fn say_aside(
+        &mut self,
+        side: ThreadId,
+        question: Question,
+        now: Instant,
+        out: &mut Out,
+    ) {
+        let Question {
+            place: _,
+            typed,
+            asked,
+            at: (asked_at, time),
+        } = question;
+        let since = now.saturating_duration_since(asked_at);
+        let time = time.checked_add(since).unwrap_or(time);
+        let message = outgoing(&typed, &asked);
+        let typed = Draft {
+            text: asked,
+            attachments: typed.attachments,
+        };
+        let mode = DispatchMode::Auto;
+        if let Some(leaves) = self.message_of(Pane::Beside, side, typed, message, mode, time) {
+            self.set_off(leaves, out);
         }
     }
 
@@ -245,6 +571,11 @@ impl State {
     }
 }
 
+/// What goes with `text` of what a composer held, and the text as it goes.
+fn outgoing(typed: &Draft<File>, text: &str) -> (String, Vec<Outgoing>) {
+    ComposerAttachments::from_items(typed.attachments.clone()).outgoing(text)
+}
+
 fn sent_message(
     (thread, message, text): (ThreadId, MessageId, String),
     typed: &Draft<File>,
@@ -271,6 +602,6 @@ fn sent_message(
 }
 
 /// The provider instance a model selection names.
-pub(super) fn instance_of(model: &ModelSelection) -> Option<String> {
+fn instance_of(model: &ModelSelection) -> Option<String> {
     model.0.get("instanceId")?.as_str().map(str::to_owned)
 }

@@ -7,11 +7,9 @@
 //! tern's own: upstream's subagents come only from the agent (#1171).
 
 use tern_core::panel::PanelTab;
-use tern_protocol::ids::MessageId;
 use tern_thread_panel_view::subagent_tab::{self, NewSubagentTab};
 
 use super::*;
-use crate::state::CannotStart;
 
 #[cfg(test)]
 mod tests;
@@ -30,23 +28,6 @@ impl Workspace {
             .beside
             .update(cx, |view, cx| view.focus_composer(window, cx));
         cx.notify();
-    }
-
-    /// Gives the first message of a subagent back to its composer, with why that cannot start.
-    pub(super) fn subagent_not_started(
-        &mut self,
-        message: &MessageId,
-        why: CannotStart,
-        cx: &mut Context<Self>,
-    ) {
-        let reason = match why {
-            CannotStart::NotConnected => t(cx).not_connected,
-            CannotStart::NoModel => t(cx).no_model_to_start_with,
-            CannotStart::ModeNotAllowed => {
-                crate::settings_page::new_thread_defaults::text(cx).unsupported_launch_permissions
-            }
-        };
-        self.send_failed(Pane::Beside, message, reason.into(), cx);
     }
 
     /// The new subagent's tab: a header that says what it starts from,

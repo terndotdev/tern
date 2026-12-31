@@ -38,7 +38,7 @@ impl ThreadView {
 
     /// All the text of the composer while an input method composes in it, which the field
     /// tells no one of until that is done.
-    pub(in crate::thread_view) fn text_composed(
+    pub(crate) fn text_composed(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,

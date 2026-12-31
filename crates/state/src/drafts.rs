@@ -308,6 +308,13 @@ impl State {
     }
 }
 
+impl Effect {
+    /// The composer of `pane` holds nothing now, as it was sent.
+    pub(super) fn clear(pane: Pane) -> Self {
+        compose(pane, Draft::nothing())
+    }
+}
+
 fn compose(pane: Pane, draft: Draft<File>) -> Effect {
     let Draft { text, attachments } = draft;
     Effect::Compose(Compose {

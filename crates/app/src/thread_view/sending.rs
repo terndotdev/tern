@@ -1,19 +1,12 @@
 //! A message shows the moment it is sent, as upstream's optimistic user
 //! messages do: in the conversation, or in the queue, with the thread
 //! working, until the server's copy takes its place. The state knows which
-//! are on their way, and gives back what one held that did not go.
+//! are on their way, and why one cannot go.
 
-use tern_conversation::outbox::Intent;
 use tern_conversation_view::sent_images::ratio;
 
 use super::*;
-
-/// What a message held in the composer, to give back if it is not sent.
-#[derive(Debug, Clone)]
-pub struct Restore {
-    pub place: DraftPlace,
-    pub draft: drafts::Draft<Staged<attach::Preview>>,
-}
+use crate::state::{CannotSend, NoSideChat};
 
 impl ThreadView {
     /// Whether the thread works, or a message just sent is about to make it.
@@ -84,20 +77,42 @@ impl ThreadView {
     }
 }
 
-/// How a message sent in `mode` shows until the server has it.
-pub(super) fn intent(mode: tern_composer::dispatch::DispatchMode) -> Intent {
-    match mode {
-        tern_composer::dispatch::DispatchMode::Auto => Intent::Turn,
-        tern_composer::dispatch::DispatchMode::Steer => Intent::Steer,
-        tern_composer::dispatch::DispatchMode::Queue => Intent::Queue,
+/// Why a message cannot go, in the user's language.
+pub(crate) fn reason(why: CannotSend, cx: &App) -> String {
+    let conversation = t(cx);
+    let app = crate::l10n::t(cx);
+    match why {
+        CannotSend::NotConnected => app.not_connected,
+        CannotSend::SideChatNotQueued => conversation.side_chat_not_queued,
+        CannotSend::SideChatBlocked(why) => conversation.side_chat_blocked(why),
+        CannotSend::SideChatNotStarted(NoSideChat::NotConnected) => {
+            conversation.side_chat_not_started
+        }
+        CannotSend::SideChatNotStarted(NoSideChat::AnotherStarts) => {
+            conversation.side_chat_already_starting
+        }
+        CannotSend::SubagentTakesNoFiles => conversation.subagent_without_attachments,
+        CannotSend::NoModel => app.no_model_to_start_with,
+        CannotSend::ModeNotAllowed => {
+            crate::settings_page::new_thread_defaults::text(cx).unsupported_launch_permissions
+        }
+        CannotSend::NoBaseBranch => tern_git_view::text::t(cx).no_base_branch,
     }
+    .to_owned()
 }
 
 #[cfg(test)]
 pub(super) mod testing {
+    use std::cell::RefCell;
+
+    use tern_composer::composer_attachments::ComposerAttachments;
     use tern_conversation::outbox::Sent;
+    use tern_protocol::command::DispatchMode;
 
     use super::*;
+
+    /// What a view sends: the text, how it goes and how many files.
+    pub(in crate::thread_view) type Said = Rc<RefCell<Vec<(String, DispatchMode, usize)>>>;
 
     /// Has `view` show these messages as on their way to its thread.
     pub(in crate::thread_view) fn show_sent(
@@ -110,5 +125,43 @@ pub(super) mod testing {
             ..state::ShownTalk::nothing()
         };
         view.show_talk(shown, Vec::new(), cx);
+    }
+
+    /// Takes what `view` sends, as the window does: its composer is empty after each.
+    pub(in crate::thread_view) fn record(
+        view: &Entity<ThreadView>,
+        cx: &mut gpui_kit::VisualTestContext,
+    ) -> Said {
+        let said = Said::default();
+        let sent = said.clone();
+        let take = move |view: Entity<ThreadView>,
+                         event: &ThreadViewEvent,
+                         window: &mut Window,
+                         cx: &mut App| {
+            let ThreadViewEvent::Send { alternate, .. } = event else {
+                return;
+            };
+            view.update(cx, |view, cx| {
+                let (held, mode, _) = view.offer(*alternate, cx);
+                let mut files = ComposerAttachments::from_items(held.attachments);
+                let (text, files) = files.outgoing(&held.text);
+                let thread = ThreadId("thread".into());
+                let command =
+                    tern_composer::command::send_message(thread, &text, !files.is_empty(), mode);
+                let Some(Command::MessageDispatch {
+                    text,
+                    dispatch_mode,
+                    ..
+                }) = command
+                else {
+                    return;
+                };
+                sent.borrow_mut().push((text, dispatch_mode, files.len()));
+                view.compose(Some(String::new()), Some(Vec::new()), cx);
+                view.settle(window, cx);
+            });
+        };
+        cx.update(|window, cx| window.subscribe(view, cx, take).detach());
+        said
     }
 }

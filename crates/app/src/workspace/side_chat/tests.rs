@@ -489,7 +489,7 @@ fn nobody_in_scratch(cx: &mut TestAppContext) {
             SideChatEnd::ParentGone,
             SideChatEnd::Left,
         ] {
-            this.side_chat_ended(Fork::of(id("a")), end, cx);
+            this.side_chat_ended(Fork::of(id("a")), end, false, cx);
         }
         assert!(this.state.failure().is_none());
         assert!(this.talk_shown(Pane::Main).failure.is_none());

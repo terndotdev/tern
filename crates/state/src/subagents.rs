@@ -13,9 +13,8 @@ use tern_protocol::command::{
 };
 use tern_protocol::ids::{CommandId, MessageId, ThreadId};
 
-use super::claude_setup::ToSend;
-use super::sending::instance_of;
-use super::{Effect, Out, Panel, State, TabChange, Target};
+use super::sending::CannotSend;
+use super::{Out, Panel, State, TabChange, Target};
 
 /// What the window knows of them by the thread each starts from, whichever server that is
 /// on. Leaving a server or removing it ends none of it.
@@ -66,27 +65,11 @@ pub enum SubagentChange {
     OpenNew,
     /// They pick this for the new one of a thread.
     Set { parent: ThreadId, setting: Setting },
-    /// Its first message starts one, by this command.
-    Start {
-        parent: ThreadId,
-        command: CommandId,
-        text: String,
-    },
-}
-
-/// Why a subagent cannot start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CannotStart {
-    NotConnected,
-    /// The server has no model to start it on.
-    NoModel,
-    /// The provider does not run in the mode that was picked.
-    ModeNotAllowed,
 }
 
 impl State {
     pub(super) fn change_subagents(&mut self, change: SubagentChange) -> Out {
-        let mut out = Out::nothing();
+        let out = Out::nothing();
         match change {
             SubagentChange::OpenNew => {
                 let Some(parent) = self.selected().cloned() else {
@@ -105,52 +88,23 @@ impl State {
                 let chosen = &mut self.window.subagents_mut().chosen;
                 chosen.entry(parent).or_default().set(setting);
             }
-            SubagentChange::Start {
-                parent,
-                command,
-                text,
-            } => match self.subagent_start(&parent, command.clone(), &text) {
-                Ok(start) => {
-                    self.await_subagent(parent, &command);
-                    let Command::SubagentStart {
-                        model_selection, ..
-                    } = &start
-                    else {
-                        unreachable!("a subagent starts by its own command, not {start:?}");
-                    };
-                    let instance = instance_of(model_selection);
-                    let message = started_subagent_message(&command);
-                    let thread = started_subagent_thread(&command);
-                    let send = ToSend::Message {
-                        command: Box::new(start),
-                        attachments: Vec::new(),
-                        before: Vec::new(),
-                    };
-                    self.set_off(message, thread, instance, send, &mut out);
-                }
-                Err(why) => {
-                    let message = started_subagent_message(&command);
-                    out.effects
-                        .push(Effect::SubagentNotStarted { message, why });
-                }
-            },
         }
         out
     }
 
     /// What starts a subagent of `parent` with its first message `text`, by `command`.
-    fn subagent_start(
+    pub(super) fn subagent_start(
         &self,
         parent: &ThreadId,
         command: CommandId,
         text: &str,
-    ) -> Result<Command, CannotStart> {
-        let server = self.servers.active().ok_or(CannotStart::NotConnected)?;
+    ) -> Result<Command, CannotSend> {
+        let server = self.servers.active().ok_or(CannotSend::NotConnected)?;
         let settings = self.settings_for(&Target::NewSubagent(parent.clone()));
-        let (model, runtime, interaction) = settings.ok_or(CannotStart::NoModel)?;
+        let (model, runtime, interaction) = settings.ok_or(CannotSend::NoModel)?;
         let providers = server.config().map_or(&[][..], |config| &config.providers);
         if !new_thread::permits_launch(&model, &runtime, providers) {
-            return Err(CannotStart::ModeNotAllowed);
+            return Err(CannotSend::ModeNotAllowed);
         }
         Ok(Command::SubagentStart {
             command_id: command,
@@ -166,7 +120,7 @@ impl State {
         })
     }
 
-    fn await_subagent(&mut self, parent: ThreadId, command: &CommandId) {
+    pub(super) fn await_subagent(&mut self, parent: ThreadId, command: &CommandId) {
         let panel = self.panel_of(&Owner::Thread(parent.clone()));
         let starting = Starting {
             tab: panel.and_then(Panel::new_subagent),
