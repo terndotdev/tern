@@ -10,6 +10,7 @@ use selkie::render::{RenderConfig, Theme, render_with_config};
 
 mod colors;
 mod flowchart;
+mod labels;
 mod style;
 mod text;
 
@@ -98,6 +99,7 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
             _ => render_with_config(&diagram, &config).ok(),
         }?;
         let svg = colors::finish(kind, svg, palette);
+        let svg = labels::clear(kind, svg, palette);
         let svg = style::font(svg, &config.theme.font_family);
         Some(text::unspaced(&svg))
     }))
@@ -105,13 +107,18 @@ fn drawn(source: &str, palette: &Palette) -> Option<String> {
 }
 
 /// The renderer's theme for `palette`: Mermaid's own light or dark one for
-/// charts, with the app's colors for everything else.
+/// most charts, with the app's colors for everything else.
 fn theme(palette: &Palette) -> Theme {
     let mut theme = if palette.dark {
         Theme::dark()
     } else {
         Theme::default()
     };
+    // In the dark one, these are black and grays that nobody can tell apart.
+    let light = Theme::default();
+    theme.pie_colors = light.pie_colors;
+    theme.pie_opacity = colors::slice_opacity(palette.dark).to_string();
+    theme.journey_fill_types = light.journey_fill_types;
     let Palette {
         text,
         line,

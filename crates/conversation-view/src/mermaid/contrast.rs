@@ -18,10 +18,11 @@ const ON_RED: &str = "light gantt \"Write it\"";
 
 /// The share of what is behind a text that may have less contrast with it, as
 /// a line that passes.
-const PASSING: f32 = 0.2;
+const PASSING: f32 = 0.1;
 
-/// Each kind the renderer draws, with every part of it that has text.
-const KINDS: [(&str, &str); 22] = [
+/// Each kind the renderer draws, with every part of it that has text, and those
+/// whose source can say what colors to draw it in.
+const KINDS: [(&str, &str); 25] = [
     (
         "flowchart",
         "flowchart LR
@@ -245,6 +246,40 @@ const KINDS: [(&str, &str); 22] = [
   Rel(s, p, \"asks\")",
     ),
     (
+        "flowchart with fills",
+        "flowchart LR
+  subgraph g[Team]
+    A[orange] --> B[pink]:::hot
+  end
+  B --> C((blue)) --> D{dark}
+  D --> E[own]
+  classDef hot fill:pink
+  style A fill:orange
+  style C fill:lightblue
+  style D fill:#112233
+  style E fill:#ffee01,color:navy",
+    ),
+    (
+        "block with fills",
+        "block-beta
+  columns 3
+  a[\"yellow\"] b((\"blue\")) c[\"plain\"]
+  style a fill:#ffee01
+  classDef hot fill:lightblue
+  class b hot",
+    ),
+    (
+        "treemap with fills",
+        "treemap-beta
+\"Sales\":::hot
+  \"Home\": 40
+  \"Away\": 20:::cold
+\"Cost\"
+  \"Rent\": 30
+classDef hot fill:#ffee01;
+classDef cold fill:#000000;",
+    ),
+    (
         "architecture",
         "architecture-beta
   group g(cloud)[Shop]
@@ -325,13 +360,12 @@ fn texts(group: &Group, opacity: f32, found: &mut Vec<Text>) {
     }
 }
 
-/// `svg` with no text in it.
+/// `svg` with the letters of its text see-through, but not what is drawn
+/// around them.
 fn without_text(svg: &str) -> String {
-    let mut parts = svg.split("<text");
-    let mut left = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        left.push_str(part.split_once("</text>").map_or("", |(_, after)| after));
-    }
+    let sheet = "text, tspan { fill-opacity: 0 !important; }\n</style>";
+    let left = svg.replacen("</style>", sheet, 1);
+    assert_ne!(left, svg, "it has a style sheet");
     left
 }
 
