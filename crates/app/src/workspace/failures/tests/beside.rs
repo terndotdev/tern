@@ -1,6 +1,9 @@
 //! With another thread's conversation in a tab beside the one on screen, each
 //! says what was refused of its own thread, and none of the other's.
 
+use gpui_kit::component::WindowExt as _;
+use tern_backend::Recorded;
+use tern_protocol::server::ServerConfig;
 use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
@@ -486,6 +489,17 @@ fn declined_in_scratch(cx: &mut TestAppContext) {
     });
 }
 
+/// The config of a server whose Claude cannot run until the user installs the SDK.
+fn without_claude_sdk() -> ServerConfig {
+    let config = serde_json::json!({ "providers": [{
+        "instanceId": "codex", "displayName": "Claude", "driver": "claudeAgent",
+        "enabled": true, "installed": true, "status": "error",
+        "message": CLAUDE_SDK_MISSING,
+        "setup": { "canAuthenticate": true, "canInstall": true }, "models": [],
+    }] });
+    serde_json::from_value(config).unwrap()
+}
+
 #[test]
 fn a_message_that_waited_for_the_claude_sdk_comes_back_to_its_own_conversation() {
     run("beside::claude_sdk_in_scratch");
@@ -495,15 +509,8 @@ fn a_message_that_waited_for_the_claude_sdk_comes_back_to_its_own_conversation()
 #[ignore = "runs in the subprocess with a scratch home"]
 fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_with_children(cx);
-    let without_sdk = serde_json::json!({ "providers": [{
-        "instanceId": "codex", "displayName": "Claude", "driver": "claudeAgent",
-        "enabled": true, "installed": true, "status": "error",
-        "message": CLAUDE_SDK_MISSING,
-        "setup": { "canAuthenticate": true, "canInstall": true }, "models": [],
-    }] });
-    let without_sdk = serde_json::from_value(without_sdk).unwrap();
     let (main, side) = workspace.update(cx, |this, cx| {
-        this.receive(&server(SERVER), Event::Config(without_sdk), cx);
+        this.receive(&server(SERVER), Event::Config(without_claude_sdk()), cx);
         this.select(Some(id("a")), cx);
         this.open_subagent_tab(id("child"), cx);
         (
@@ -525,4 +532,66 @@ fn claude_sdk_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(said(this, cx), Said::in_footer(Attempt::Message, cx));
         });
     });
+}
+
+#[test]
+fn messages_that_wait_for_the_claude_sdk_ask_once_and_go_or_come_back_once() {
+    run("beside::claude_sdk_question_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn claude_sdk_question_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_with_children(cx);
+    let (main, side, mut recorded) = workspace.update(cx, |this, cx| {
+        let (backend, recorded) = Backend::record_requests();
+        this.add_server(&server(SERVER), backend, this.shell().clone(), cx);
+        this.receive(&server(SERVER), Event::Config(without_claude_sdk()), cx);
+        this.select(Some(id("a")), cx);
+        this.open_subagent_tab(id("child"), cx);
+        let main = this.stage.conversations.main.clone();
+        (main, this.side_view.clone(), recorded)
+    });
+    let mut sent = || {
+        let sent = recorded()
+            .into_iter()
+            .filter_map(|recorded| match recorded {
+                Recorded::Dispatch(Command::MessageDispatch { text, .. }) => Some(text),
+                _ => None,
+            });
+        sent.collect::<Vec<_>>()
+    };
+    let asks = |cx: &mut VisualTestContext| cx.update(|window, cx| window.has_active_dialog(cx));
+
+    // Whoever does not want it gets the message back.
+    write(&main, "From the thread", cx);
+    assert!(asks(cx));
+    draw(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!asks(cx));
+    cx.update(|_, cx| assert_eq!(main.read(cx).typed(cx), "From the thread"));
+    assert!(sent().is_empty());
+
+    // It is asked once for both.
+    write(&main, "From the thread", cx);
+    write(&side, "From the tab", cx);
+    cx.update(|window, cx| window.close_dialog(cx));
+    assert!(!asks(cx));
+    let install = |state: serde_json::Value| {
+        Event::ProviderInstall("codex".into(), serde_json::from_value(state).unwrap())
+    };
+    let say = |state, cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            this.receive(&server(SERVER), install(state), cx)
+        });
+        cx.run_until_parked();
+    };
+    say(serde_json::json!({ "phase": "downloading" }), cx);
+    assert!(sent().is_empty());
+    let installed = || serde_json::json!({ "phase": "succeeded", "installedVersion": "0.3.321" });
+    say(installed(), cx);
+    assert_eq!(sent(), ["From the thread", "From the tab"]);
+    say(installed(), cx);
+    assert!(sent().is_empty());
 }
