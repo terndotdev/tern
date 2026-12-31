@@ -91,7 +91,6 @@ use tern_sidebar_view::text::t as sidebar_text;
 use tern_terminal_view::{
     CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
 };
-use tern_thread_panel_view::hover::{self, Hover};
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::on_release;
 use tern_ui::text;
@@ -326,12 +325,8 @@ pub struct Workspace {
     starting_subagents: Vec<new_subagent::Starting>,
     /// Whether the sidebar is put away, for more room.
     sidebar_hidden: bool,
-    thread_panel_hover: Hover,
     thread_resources: thread_panel::Resources,
     host_pressure: performance::HostPressure,
-    /// Where the conversation and the pinned card beside it were last laid
-    /// out, in window coordinates, to tell whether the card fits.
-    thread_panel_area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The settings, while they show in place of the sidebar and the thread.
     settings: Option<(Entity<SettingsPage>, Subscription)>,
     /// Where focus was before the settings opened, to go back to.
@@ -571,7 +566,7 @@ impl Workspace {
                 // A drag whose release went to another window ends here.
                 this.end_player_drag(cx);
                 tern_ui::hover_card::dismiss_window(window, cx);
-                hover::schedule_dismissal(this, window, cx);
+                this.leave_thread_card(window, cx);
             }
             if this.state.window_active() {
                 // X11 may say again that the window at the front has the
@@ -613,6 +608,7 @@ impl Workspace {
             thread_panel_open: prefs::get(cx).thread_panel_pinned,
             model_options: prefs::get(cx).model_options,
         };
+        let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
         let mut this = Self {
             shown: state.shown(),
@@ -624,6 +620,7 @@ impl Workspace {
                     focus_handle,
                     presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
                     connect_fields,
+                    thread_card: thread_panel::card(&door, cx),
                     _window_activation: window_activation,
                     _language_changes: language_changes,
                     _focus_lost: focus_lost,
@@ -631,6 +628,7 @@ impl Workspace {
                 },
                 conversations: Conversations {
                     main: thread_view,
+                    area: Default::default(),
                     _main_events: thread_view_events,
                     _main_changes: thread_view_changes,
                 },
@@ -647,7 +645,7 @@ impl Workspace {
                 terminals: stage::Terminals::new(),
                 git_cli: Default::default(),
             },
-            door: Door::new(window, cx),
+            door,
             node_lock: None,
             runs: Runs::default(),
             picked: Selection::default(),
@@ -676,10 +674,8 @@ impl Workspace {
             focus_before_usage: None,
             usage_reset: None,
             sidebar_hidden: false,
-            thread_panel_hover: Hover::new(cx),
             thread_resources: Default::default(),
             host_pressure: Default::default(),
-            thread_panel_area: std::rc::Rc::default(),
             settings: None,
             focus_before_settings: None,
             shelves: Shelves::default(),
@@ -1616,7 +1612,7 @@ impl Render for Workspace {
                 .conversations
                 .main
                 .update(cx, |view, _| view.card_room = card_room);
-            let (area, workspace) = (self.thread_panel_area.clone(), cx.entity_id());
+            let (area, workspace) = (self.stage.conversations.area.clone(), cx.entity_id());
             let conversation = div()
                 .relative()
                 .flex()
@@ -1679,7 +1675,7 @@ impl Render for Workspace {
                 },
             ))
             .child(tern_ui::hover_card::window_exit_listener(cx.listener(
-                |this, _, window, cx| hover::schedule_dismissal(this, window, cx),
+                |this, _, window, cx| this.leave_thread_card(window, cx),
             )))
             .child(self.stage.chrome.presence.pointer_listener())
             .child(self.text_panes.listener())

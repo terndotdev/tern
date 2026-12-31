@@ -4,6 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use tern_ui::Sends;
+
 use super::*;
 
 #[cfg(test)]
@@ -59,6 +61,21 @@ impl Door {
     /// The window itself, for code that has not moved to `tern-state` yet.
     pub(super) fn window(&self) -> AnyWindowHandle {
         self.window
+    }
+
+    /// [`Workspace::sending`], also for what is made before the workspace is.
+    pub(super) fn sending<T: 'static, I: 'static>(
+        &self,
+        wrap: impl Fn(T) -> I + 'static,
+        take: fn(&mut Workspace, I, &mut Window, &mut Context<Workspace>),
+        cx: &Context<Workspace>,
+    ) -> Sends<T> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it is used once the update that sends is over"
+        )]
+        let workspace = cx.weak_entity();
+        Sends::new(workspace, self.window, wrap, take)
     }
 
     /// Runs `take` on the workspace once the window is free. `None` once it is

@@ -4,10 +4,9 @@
 //! the conversation's top right corner, where there is room for both. Its
 //! sections fold to one line that sums them up.
 //!
-//! The view that holds the card, the workspace, reaches it through
-//! [`Host`]: where the card shows, the sections' rows, and what the
-//! controls ask of it. Whether the panel is open stays with the host, and
-//! [`crate::hover`] closes the popover as the pointer leaves it.
+//! The app holds a [`Card`], which has the popover's focus and closes it as the
+//! pointer leaves it ([`crate::hover`]). It says where the card shows, gives the
+//! sections their rows and does what the controls ask by [`Asks`].
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,92 +18,140 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_thread_panel::card::{CARD_WIDTH, GAP, PanelFlags, heading_summary};
-use tern_thread_panel::sections::{Section, SectionChoices};
+use tern_thread_panel::sections::{Choice, Section, SectionChoices};
+use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::{self, Lucide};
 
-use crate::hover::{self, Hover};
+use crate::hover::Hover;
 use crate::text::t;
 
-/// What the workspace gives the card and what the card asks of it.
-pub trait Host: Sized + 'static {
-    /// The size of the top bar's buttons, the panel's among them.
-    const BUTTON_SIZE: f32;
-    /// The action that opens and closes the panel, whose shortcut the
-    /// button's tooltip shows.
-    fn toggle_action() -> Box<dyn Action>;
-    /// What decides where the card shows now.
-    fn panel_flags(&self, cx: &App) -> PanelFlags;
-    /// The conversation's bounds, where the pinned card sits.
-    fn panel_area(&self) -> Bounds<Pixels>;
-    /// The card's focus and what the popover waits for before it closes.
-    fn panel_hover(&self) -> &Hover;
-    fn panel_hover_mut(&mut self) -> &mut Hover;
-    /// The sections that show and have something to show, in order, each
-    /// with its rows and the summary its heading carries when it has one.
-    fn panel_sections(&self, cx: &mut Context<Self>) -> Vec<(Section, Option<String>, AnyElement)>;
-    /// A description that follows the folded summary, if it needs one.
-    fn summary_tooltip(&self, _section: Section, _cx: &App) -> Option<String> {
-        None
-    }
-    /// Opens or closes the panel, as the button does.
-    fn toggle_panel(&mut self, cx: &mut Context<Self>);
-    /// Opens or closes the panel, as the popover asks.
-    fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>);
-    /// Turns the pin on or off.
-    fn set_panel_pinned(&mut self, pinned: bool, cx: &mut Context<Self>);
-    /// Which sections the user showed, hid and folded.
-    fn section_choices(cx: &App) -> SectionChoices;
-    /// Changes which sections the user showed, hid and folded.
-    fn update_section_choices(cx: &mut App, change: impl FnOnce(&mut SectionChoices));
+/// The user opens or closes the panel by its button.
+pub struct Toggle;
+/// The popover opens or closes, as by a click beside it.
+pub struct Opened(pub bool);
+/// The pointer left the popover a moment ago and nothing in it holds it open.
+pub struct Left;
+/// The user turns the pin on or off.
+pub struct Pin(pub bool);
+
+/// What the card asks of the app.
+pub struct Asks {
+    toggle: Sends<Toggle>,
+    opened: Sends<Opened>,
+    pub(crate) left: Sends<Left>,
+    pin: Sends<Pin>,
+    choose: Sends<Choice>,
 }
 
-/// The top bar's button, upstream's `PanelLayoutControls` toggle. While
-/// the card is not pinned beside the conversation, it anchors the popover.
-pub fn button<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
+impl Asks {
+    pub fn new(
+        toggle: Sends<Toggle>,
+        opened: Sends<Opened>,
+        left: Sends<Left>,
+        pin: Sends<Pin>,
+        choose: Sends<Choice>,
+    ) -> Self {
+        Self {
+            toggle,
+            opened,
+            left,
+            pin,
+            choose,
+        }
+    }
+}
+
+/// A section that has something to show.
+pub struct Filled {
+    pub section: Section,
+    /// What its heading says of it, when it has one.
+    pub summary: Option<String>,
+    /// What there is to say of the summary where the section is folded to it.
+    pub summary_tooltip: Option<String>,
+    pub rows: AnyElement,
+}
+
+/// What the card shows: the sections in order, and what the user chose about them.
+pub struct Content {
+    pub sections: Vec<Filled>,
+    pub choices: SectionChoices,
+}
+
+/// The card as the app holds it, for as long as the window is there.
+pub struct Card {
+    pub(crate) hover: Hover,
+    pub(crate) flags: PanelFlags,
+    pub(crate) asks: Asks,
+}
+
+impl Card {
+    pub fn new(asks: Asks, cx: &mut App) -> Self {
+        Self {
+            hover: Hover::new(cx),
+            flags: PanelFlags::NOTHING,
+            asks,
+        }
+    }
+
+    /// Says where the card shows as the window is drawn, which draws it with it.
+    pub fn show(&mut self, flags: PanelFlags) {
+        self.flags = flags;
+    }
+}
+
+/// The top bar's button, upstream's `PanelLayoutControls` toggle, `size` pixels wide, whose
+/// tooltip shows the shortcut of `action`. While the card is not pinned beside the
+/// conversation, it anchors the popover, which shows what `content` gives.
+pub fn button(
+    card: &Entity<Card>,
+    size: f32,
+    action: &dyn Action,
+    content: impl Fn(&mut App) -> Option<Content> + 'static,
+    cx: &App,
+) -> AnyElement {
     let t = t(cx);
-    let flags = host.panel_flags(cx);
+    let Card { hover, flags, asks } = card.read(cx);
+    let flags = *flags;
     let available = flags.available;
     let button = Button::new("toggle-thread-panel")
         .ghost()
         .small()
-        .size(px(H::BUTTON_SIZE))
+        .size(px(size))
         .icon(Lucide::SquareMenu)
         .selected(flags.open && available)
         .disabled(!available)
-        .tooltip_with_action(t.thread_panel, H::toggle_action().as_ref(), None);
+        .tooltip_with_action(t.thread_panel, action, None);
     if flags.pinned_here() || !available {
+        let toggle = asks.toggle.clone();
         return button
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)))
+            .on_click(move |_, _, cx| toggle.send(Toggle, cx))
             .into_any_element();
     }
-    let workspace = cx.weak_entity();
-    let changed = workspace.clone();
     let transient = flags.transient();
     let trigger_bounds = Rc::new(Cell::new(Bounds::default()));
     let measure_trigger = trigger_bounds.clone();
+    let (focus, opened) = (hover.focus.clone(), asks.opened.clone());
+    let card = card.clone();
     let popover = Popover::new("thread-panel")
         .anchor(Anchor::TopRight)
         .open(flags.popover_open())
-        .on_open_change(move |open, _, cx| {
-            let _ = changed.update(cx, |this, cx| this.set_panel_open(*open, cx));
-        })
+        .on_open_change(move |open, _, cx| opened.send(Opened(*open), cx))
         .trigger(button)
-        .track_focus(&host.panel_hover().focus)
+        .track_focus(&focus)
         .p_0()
         .rounded(px(look::RADIUS_XL))
         .content(move |_, window, cx| {
-            workspace
-                .update(cx, |this, cx| {
-                    div()
-                        .relative()
-                        .track_focus(&this.panel_hover().focus)
-                        .child(card(this, true, window, cx))
-                        .when(transient, |card| {
-                            card.child(pointer_listener(trigger_bounds.clone(), cx))
-                        })
+            let Some(content) = content(cx) else {
+                return div();
+            };
+            div()
+                .relative()
+                .track_focus(&focus)
+                .child(render_card(card.read(cx), content, None, window, cx))
+                .when(transient, |shown| {
+                    shown.child(pointer_listener(card.clone(), trigger_bounds.clone()))
                 })
-                .unwrap_or_else(|_| div())
         });
     div()
         .relative()
@@ -123,19 +170,9 @@ pub fn button<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
         .into_any_element()
 }
 
-fn pointer_listener<H: Host>(
-    trigger: Rc<Cell<Bounds<Pixels>>>,
-    cx: &Context<H>,
-) -> impl IntoElement {
+fn pointer_listener(card: Entity<Card>, trigger: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     // Use actual pointer events. A redraw after window exit can still see
     // the last pointer coordinates on the card.
-    let on_move = cx.listener(move |this, inside: &bool, window, cx| {
-        if *inside {
-            this.panel_hover_mut().cancel();
-        } else {
-            hover::schedule_dismissal(this, window, cx);
-        }
-    });
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
@@ -143,7 +180,10 @@ fn pointer_listener<H: Host>(
                 if phase == DispatchPhase::Capture && window.is_window_active() {
                     let inside =
                         bounds.contains(&event.position) || trigger.get().contains(&event.position);
-                    on_move(&inside, window, cx);
+                    card.update(cx, |card, cx| match inside {
+                        true => card.stay(),
+                        false => card.leave(window, cx),
+                    });
                 }
             });
         },
@@ -153,18 +193,20 @@ fn pointer_listener<H: Host>(
     .size_full()
 }
 
-/// The card pinned in the conversation's top right corner, when it shows
-/// there.
-pub fn pinned_card<H: Host>(
-    host: &H,
-    window: &mut Window,
-    cx: &mut Context<H>,
-) -> Option<AnyElement> {
-    if !host.panel_flags(cx).pinned_here() {
-        return None;
-    }
+/// The card pinned in the top right corner of the conversation, which is `height` pixels
+/// high or 0 before it is laid out. The app draws it only where it shows there
+/// ([`PanelFlags::pinned_here`]).
+pub fn pinned_card(
+    card: &Entity<Card>,
+    content: Content,
+    height: f32,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let height = Some(height).filter(|height| *height != 0.);
+    let shown = render_card(card.read(cx), content, height, window, cx);
     let theme = cx.theme();
-    let card = div()
+    div()
         .debug_selector(|| "pinned-thread-panel".into())
         .absolute()
         .top(px(GAP))
@@ -177,30 +219,35 @@ pub fn pinned_card<H: Host>(
         .rounded(px(look::RADIUS_XL))
         .shadow_lg()
         .overflow_hidden()
-        .child(self::card(host, false, window, cx));
-    Some(card.into_any_element())
+        .child(shown)
+        .into_any_element()
 }
 
-/// The card's header and its sections.
-fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<H>) -> AnyElement {
+/// The card's header and its sections, in a conversation this high or as a popover.
+fn render_card(
+    card: &Card,
+    content: Content,
+    conversation: Option<f32>,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     let t = t(cx);
     let theme = cx.theme();
     let (border, muted) = (theme.border, theme.muted_foreground);
-    let viewport = f32::from(window.viewport_size().height);
-    let area = f32::from(host.panel_area().size.height);
     // Upstream's popover stops 6.5rem short of the window; the pinned
     // card keeps its gap above and below in the conversation.
-    let max_height = if popover || area == 0. {
-        viewport - 104.
-    } else {
-        area - 2. * GAP
+    let max_height = match conversation {
+        Some(height) => height - 2. * GAP,
+        None => f32::from(window.viewport_size().height) - 104.,
     };
-    let pinned = host.panel_flags(cx).pinned;
+    let (asks, pinned) = (&card.asks, card.flags.pinned);
     let pin_tooltip = if pinned {
         t.unpin_thread_panel
     } else {
         t.pin_thread_panel
     };
+    let Content { sections, choices } = content;
+    let (pin, choose) = (asks.pin.clone(), asks.choose.clone());
     let header = h_flex()
         .flex_none()
         .h(px(40.))
@@ -220,7 +267,7 @@ fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<
         .child(
             look::icon_button("thread-panel-pin", Lucide::Pin, pin_tooltip)
                 .selected(pinned)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_panel_pinned(!pinned, cx))),
+                .on_click(move |_, _, cx| pin.send(Pin(!pinned), cx)),
         )
         .child(
             look::icon_button(
@@ -228,42 +275,29 @@ fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<
                 IconName::Ellipsis,
                 t.choose_thread_sections,
             )
-            .dropdown_menu(|menu, _, cx| sections_menu::<H>(menu, cx)),
+            .dropdown_menu({
+                let choices = choices.clone();
+                move |menu, _, cx| sections_menu(menu, &choices, &choose, cx)
+            }),
         );
-    let sections = host.panel_sections(cx);
-    let body =
-        if sections.is_empty() {
-            div()
-                .p_4()
-                .text_xs()
-                .text_color(muted)
-                .child(t.thread_panel_empty)
-                .into_any_element()
-        } else {
-            let folded = H::section_choices(cx);
-            v_flex()
-                .px(px(6.))
-                .pt_1()
-                .pb(px(6.))
-                .children(sections.into_iter().enumerate().map(
-                    |(index, (section, summary, body))| {
-                        let is_folded = folded.is_folded(section);
-                        let tooltip = is_folded
-                            .then(|| host.summary_tooltip(section, cx))
-                            .flatten();
-                        render_section::<H>(
-                            section,
-                            summary,
-                            body,
-                            is_folded,
-                            index > 0,
-                            tooltip,
-                            cx,
-                        )
-                    },
-                ))
-                .into_any_element()
-        };
+    let body = if sections.is_empty() {
+        div()
+            .p_4()
+            .text_xs()
+            .text_color(muted)
+            .child(t.thread_panel_empty)
+            .into_any_element()
+    } else {
+        v_flex()
+            .px(px(6.))
+            .pt_1()
+            .pb(px(6.))
+            .children(sections.into_iter().enumerate().map(|(index, filled)| {
+                let folded = choices.is_folded(filled.section);
+                render_section(filled, folded, index > 0, &asks.choose, cx)
+            }))
+            .into_any_element()
+    };
     v_flex()
         .id("thread-panel")
         .w(px(CARD_WIDTH))
@@ -282,15 +316,21 @@ fn card<H: Host>(host: &H, popover: bool, window: &mut Window, cx: &mut Context<
 
 /// A section: its heading, which folds it, and its rows below unless
 /// folded. The heading carries the summary where [`heading_summary`] lets it.
-fn render_section<H: Host>(
-    section: Section,
-    summary: Option<String>,
-    body: AnyElement,
+fn render_section(
+    filled: Filled,
     folded: bool,
     divided: bool,
-    tooltip: Option<String>,
+    choose: &Sends<Choice>,
     cx: &App,
 ) -> AnyElement {
+    let Filled {
+        section,
+        summary,
+        summary_tooltip,
+        rows,
+    } = filled;
+    let tooltip = summary_tooltip.filter(|_| folded);
+    let choose = choose.clone();
     let theme = cx.theme();
     let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.accent);
     let show_heading = summary.is_some();
@@ -334,9 +374,7 @@ fn render_section<H: Host>(
             },
         )
         .when_some(tooltip, |heading, tooltip| heading.live_tooltip(tooltip))
-        .on_click(move |_, _, cx| {
-            H::update_section_choices(cx, |sections| sections.set_folded(section, !folded))
-        });
+        .on_click(move |_, _, cx| choose.send(Choice::Folded(section, !folded), cx));
     v_flex()
         .pt_0p5()
         .pb_1()
@@ -344,7 +382,7 @@ fn render_section<H: Host>(
             this.border_t_1().border_color(border).pt_1()
         })
         .when(show_heading, |this| this.child(heading))
-        .when(!folded, |this| this.child(body))
+        .when(!folded, |this| this.child(rows))
         .into_any_element()
 }
 
@@ -377,26 +415,26 @@ fn section_title(section: Section, cx: &App) -> &'static str {
 
 /// The ⋯ menu: a checked item per section, as upstream's
 /// `ThreadDetailsItemsMenu`, and going back to the default.
-fn sections_menu<H: Host>(menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
-    let choices = H::section_choices(cx);
+fn sections_menu(
+    menu: PopupMenu,
+    choices: &SectionChoices,
+    choose: &Sends<Choice>,
+    cx: &App,
+) -> PopupMenu {
     let t = t(cx);
     let menu = Section::ALL.into_iter().fold(menu, |menu, section| {
         let visible = choices.is_visible(section);
+        let choose = choose.clone();
         menu.item(
             PopupMenuItem::new(section_title(section, cx))
                 .checked(visible)
-                .on_click(move |_, _, cx| {
-                    H::update_section_choices(cx, |sections| {
-                        sections.set_visible(section, !visible)
-                    })
-                }),
+                .on_click(move |_, _, cx| choose.send(Choice::Visible(section, !visible), cx)),
         )
     });
+    let choose = choose.clone();
     menu.separator().item(
         PopupMenuItem::new(t.reset_thread_sections)
             .disabled(choices.is_default())
-            .on_click(|_, _, cx| {
-                H::update_section_choices(cx, |sections| sections.reset_visible())
-            }),
+            .on_click(move |_, _, cx| choose.send(Choice::Reset, cx)),
     )
 }

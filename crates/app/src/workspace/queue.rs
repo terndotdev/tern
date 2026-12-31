@@ -114,12 +114,7 @@ impl Workspace {
         take: fn(&mut Self, I, &mut Window, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Sends<T> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "it is used once the update that sends is over"
-        )]
-        let workspace = cx.weak_entity();
-        Sends::new(workspace, self.door.window(), wrap, take)
+        self.door.sending(wrap, take, cx)
     }
 
     /// The same for a click on something that is not in the state yet. Like one that is,

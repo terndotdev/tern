@@ -20,7 +20,7 @@ pub fn has_room(width: f32) -> bool {
 
 /// What decides where the card shows, apart from the workspace so its
 /// rules can be checked on their own.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PanelFlags {
     /// Whether the user opened the panel.
     pub open: bool,
@@ -33,6 +33,14 @@ pub struct PanelFlags {
 }
 
 impl PanelFlags {
+    /// With no thread on screen and the panel closed.
+    pub const NOTHING: Self = Self {
+        open: false,
+        pinned: false,
+        available: false,
+        room: false,
+    };
+
     /// Whether the card shows pinned beside the conversation.
     pub fn pinned_here(self) -> bool {
         self.open && self.pinned && self.available && self.room
