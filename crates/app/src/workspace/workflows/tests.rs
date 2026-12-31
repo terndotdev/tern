@@ -5,7 +5,8 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    App, Bounds, Context, Entity, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext, Window,
+    App, Bounds, Context, Entity, MouseButton, OwnedMenuItem, Pixels, TestAppContext,
+    VisualTestContext, Window,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -77,6 +78,11 @@ fn open_at(this: &Workspace, key: &str) -> Option<(String, Option<String>)> {
     let server = this.servers().get(&ServerKey(key.into()))?;
     let open = server.workflows().open_run()?;
     Some((open.id().to_string(), open.step().map(str::to_owned)))
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 /// Asks this as the page of the server on screen does.
@@ -455,6 +461,66 @@ fn failed_in_scratch(cx: &mut TestAppContext) {
         workspace.update(cx, |this, cx| this.switch_to(&ServerKey(OTHER.into()), cx));
     });
     assert_eq!(told(cx), (3, 0));
+}
+
+#[test]
+fn a_question_that_outlasts_the_page_is_still_of_its_server() {
+    run("outlasts_in_scratch");
+}
+
+/// Both servers have the same runs.
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn outlasts_in_scratch(cx: &mut TestAppContext) {
+    const RUN: &str = "workflow-run-run-4";
+    let (workspace, cx) = open_on_step(cx);
+    let ended = WorkflowRunId("run-4".into());
+    cx.update(|_, cx| {
+        turn_workflows(true, &workspace, cx);
+        workspace.update(cx, |this, cx| {
+            receive_workflows(this, &ServerKey(OTHER.into()), cx);
+        });
+    });
+    // Asks whether to delete the run, and says so once `leave` had the page go.
+    let confirm_after = |leave: fn(&mut Workspace, &mut Context<Workspace>),
+                         cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            workspace.update(cx, |this, cx| {
+                this.open_workflow_run(ended.clone(), window, cx);
+            });
+        });
+        draw(cx);
+        let row = cx.debug_bounds(RUN).expect("the run is listed").center();
+        cx.simulate_mouse_down(row, MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(row, MouseButton::Right, Default::default());
+        draw(cx);
+        cx.update(|window, cx| {
+            let mut menu = window.within("popup-menu");
+            let mut items = (0..20usize).map_while(|at| Some((at, menu.try_find(at)?)));
+            let delete = items.find(|(_, item)| item.label().is_some_and(|it| it == "Delete…"));
+            let (delete, _) = delete.expect("the run can be deleted");
+            menu.click(delete, cx);
+        });
+        draw(cx);
+        workspace.update(cx, leave);
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        cx.update(|window, cx| {
+            assert!(!window.has_active_dialog(cx));
+            window.notifications(cx).len()
+        })
+    };
+    // The fake server has no connection, which the window says of what was sent to it.
+    let to_a_thread = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        this.select(Some(ThreadId("b".into())), cx);
+        assert!(this.stage.pages.workflows().is_none());
+    };
+    assert_eq!(confirm_after(to_a_thread, cx), 1);
+    let to_the_other = |this: &mut Workspace, cx: &mut Context<Workspace>| {
+        this.switch_to(&ServerKey(OTHER.into()), cx);
+    };
+    assert_eq!(confirm_after(to_the_other, cx), 1, "nothing more was sent");
 }
 
 #[test]

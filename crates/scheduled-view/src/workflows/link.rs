@@ -80,7 +80,7 @@ pub struct Content {
 }
 
 impl Content {
-    /// `None` without a server, and while nothing shows any of it.
+    /// `None` without a server.
     pub fn show(&mut self, shown: Option<ShownWorkflows>, cx: &mut Context<Self>) {
         self.shown = shown;
         cx.notify();

@@ -20,7 +20,7 @@ use tern_scheduled::workflows::server::{self, Answer, Answered};
 use tern_scheduled::workflows::shown::{ShownWorkflows, WorkflowsOf};
 use tern_scheduled::workflows::state::library::{Browsing, Sample};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
-use tern_scheduled::workflows::{ConnectionStatus, Done, Failure, Filter, WorkflowEvent, step_of};
+use tern_scheduled::workflows::{ConnectionStatus, Done, Failure, Filter, WorkflowEvent};
 
 use super::{
     Effect, Layer, Link, Out, PickedStep, Request, Server, ServerId, State, StepAgentPick,
@@ -65,8 +65,8 @@ pub(super) struct OfWorkflows {
     runs: Shared<Workflows>,
     /// The threads its agents started, and the coordinator of theirs that is open.
     workers: Shared<Coordination>,
-    /// The threads of the steps, as of these rows of the server. They are worked out while
-    /// something shows them, as the next is as of these runs and mutes.
+    /// The threads of the steps, as of these rows of the server, and what is muted, as of
+    /// these runs and mutes. They are worked out while the server is on screen.
     steps: Option<(Unique, Shared<Shell>)>,
     muted: Option<([Unique; 2], Shared<HashSet<WorkflowRunId>>)>,
     /// The forms that wait for what a workflow takes.
@@ -518,18 +518,8 @@ impl State {
         self.servers.active().map(Server::coordination)
     }
 
-    /// Whether something shows the workflows: their page, which can wait behind a thread, or
-    /// the bar over the conversation of a step.
-    fn shows_workflows(&self) -> bool {
-        let step = self.selected_thread().and_then(step_of);
-        self.workflows_page().is_some() || step.is_some()
-    }
-
     /// Works out what is large of [`Self::shown_workflows`], where it can be another one.
     pub(super) fn follow_shown_workflows(&mut self) {
-        if !self.shows_workflows() {
-            return;
-        }
         let mutes = self.window.muted();
         let Some((key, server)) = self.servers.active_key().cloned().and_then(|key| {
             let server = self.servers.get_mut(&key)?;
@@ -550,10 +540,10 @@ impl State {
         }
     }
 
-    /// What the page of the workflows and the bar over a step show of the server on screen.
-    /// `None` where neither is there.
+    /// What the page of the workflows and the bar over a step show of the server on screen,
+    /// also while neither is there: a dialog of theirs that is still open goes by it.
     pub fn shown_workflows(&self) -> Option<ShownWorkflows> {
-        let server = self.servers.active().filter(|_| self.shows_workflows())?;
+        let server = self.servers.active()?;
         let of = server.of_workflows();
         let settings = server.config().map(|config| &config.settings);
         let autonomy = settings.and_then(|settings| settings.workflow_autonomy);
