@@ -1,9 +1,8 @@
 //! The Source Control tab: the stashes of the thread's folder, with the
 //! controls to stash the working changes and to act on each stash.
 //!
-//! The view that holds the tab, the workspace, reaches it through [`Host`]:
-//! what the tab reads of it and what it asks of it. Running the local `git`
-//! stays with the host.
+//! The tab is drawn from a value, [`Tab`], and what its controls ask goes by
+//! [`Asks`]. Whoever draws it runs the local `git`.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -13,15 +12,16 @@ use gpui_kit::*;
 use jiff::Timestamp;
 use tern_core::timestamps::Ago;
 use tern_git::stash::{self, Action, Blocked, Done, Failure, Op, Stash};
+use tern_ui::Sends;
 use tern_ui::look::SkeletonShape::{Line, Pill};
 use tern_ui::look::{self, Lucide};
 
 use crate::stash as git_stash;
 use crate::text::t;
 
-/// What the tab shows of the host's stashes.
+/// What the tab shows.
 pub struct Tab<'a> {
-    /// Where the host stands to run stash commands on the thread's folder.
+    /// Where tern stands to run stash commands on the thread's folder.
     pub context: stash::Context<'a>,
     /// The folder the list is of.
     pub folder: Option<&'a str>,
@@ -33,32 +33,50 @@ pub struct Tab<'a> {
     pub running: Option<&'a Op>,
     /// How the last command ended, in the folder it ran in.
     pub report: Option<&'a (String, Op, Result<Done, Failure>)>,
+    /// The stash whose changes the Changes tab shows, by its commit.
+    pub shown: Option<String>,
 }
 
-/// What the workspace gives the tab and what the tab asks of it.
-pub trait Host: Sized + 'static {
-    /// The stashes as the tab shows them now.
-    fn stash_tab(&self, cx: &App) -> Tab<'_>;
-    /// The stash whose changes the Changes tab shows, if it shows one.
-    fn shown_stash(&self, cx: &App) -> Option<String>;
-    /// Asks for a message and whether to take the untracked files, then
-    /// stashes the working changes.
-    fn stash_changes(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    /// Forgets how the last command ended and reads the stashes and the
-    /// folder's state again.
-    fn reload_stashes(&mut self, cx: &mut Context<Self>);
-    /// Shows the changes of `picked` in the Changes tab.
-    fn open_stash(&mut self, picked: &Stash, cx: &mut Context<Self>);
-    /// Runs `action` on `picked`, asking first where it cannot be undone.
-    fn act_on_stash(
-        &mut self,
-        action: Action,
-        picked: &Stash,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-    /// Asks where the `git` CLI is, as the settings do.
-    fn choose_git_cli(cx: &mut App);
+/// To ask for a message and stash the working changes.
+pub struct StashChanges;
+/// To read the stashes and the folder's state again.
+pub struct Refresh;
+/// To show the changes of this one in the Changes tab.
+pub struct ShowChanges(pub Stash);
+/// To do this to a stash, asking first where it cannot be undone.
+pub struct Act {
+    pub action: Action,
+    pub stash: Stash,
+}
+/// To ask where the `git` CLI is, as the settings do.
+pub struct ChooseGit;
+
+/// What the tab can ask for.
+#[derive(Clone)]
+pub struct Asks {
+    stash_changes: Sends<StashChanges>,
+    refresh: Sends<Refresh>,
+    show_changes: Sends<ShowChanges>,
+    act: Sends<Act>,
+    choose_git: Sends<ChooseGit>,
+}
+
+impl Asks {
+    pub fn new(
+        stash_changes: Sends<StashChanges>,
+        refresh: Sends<Refresh>,
+        show_changes: Sends<ShowChanges>,
+        act: Sends<Act>,
+        choose_git: Sends<ChooseGit>,
+    ) -> Self {
+        Self {
+            stash_changes,
+            refresh,
+            show_changes,
+            act,
+            choose_git,
+        }
+    }
 }
 
 fn stash_rows_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
@@ -88,14 +106,20 @@ fn stash_rows_skeleton(label: &'static str, cx: &App) -> Stateful<Div> {
 
 /// What the Source Control tab shows: its stashes, with the controls to
 /// stash the working changes and to act on each.
-pub fn render<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
+pub fn render(tab: &Tab<'_>, asks: &Asks, cx: &App) -> AnyElement {
+    let Tab {
+        context,
+        folder,
+        list: read,
+        reading,
+        running,
+        report,
+        shown,
+    } = tab;
     let t = t(cx);
-    let tab = host.stash_tab(cx);
-    let context = tab.context;
     let blocked = context.entries_blocked();
     let push_blocked = context.push_blocked();
-    let running = tab.running;
-    let list = tab.list.and_then(|list| list.as_ref().ok());
+    let list = read.and_then(|list| list.as_ref().ok());
     let count = list.map(Vec::len);
     let push_tooltip = match push_blocked {
         Some(reason) if reason != Blocked::Busy => {
@@ -121,16 +145,22 @@ pub fn render<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
             look::icon_button("stash-changes", Lucide::Archive, push_tooltip)
                 .loading(matches!(running, Some(Op::Push { .. })))
                 .disabled(push_blocked.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.stash_changes(window, cx))),
+                .on_click({
+                    let stash = asks.stash_changes.clone();
+                    move |_, _, cx| stash.send(StashChanges, cx)
+                }),
         )
         .child(
             look::icon_button("refresh-stashes", Lucide::RefreshCw, t.refresh_stashes)
-                .loading(tab.list.is_some() && tab.reading)
+                .loading(read.is_some() && *reading)
                 .disabled(blocked.is_some_and(|reason| reason != Blocked::Busy))
-                .on_click(cx.listener(|this, _, _, cx| this.reload_stashes(cx))),
+                .on_click({
+                    let refresh = asks.refresh.clone();
+                    move |_, _, cx| refresh.send(Refresh, cx)
+                }),
         );
     let body = match blocked {
-        _ if tab.folder.is_none() && blocked != Some(Blocked::Remote) => {
+        _ if folder.is_none() && blocked != Some(Blocked::Remote) => {
             look::empty_state(Lucide::Archive, t.stash_no_thread, None, cx).into_any_element()
         }
         Some(Blocked::Remote) => look::empty_state(
@@ -146,13 +176,16 @@ pub fn render<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
                     .outline()
                     .small()
                     .label(t.choose_path_ellipsis)
-                    .on_click(|_, _, cx| H::choose_git_cli(cx)),
+                    .on_click({
+                        let choose = asks.choose_git.clone();
+                        move |_, _, cx| choose.send(ChooseGit, cx)
+                    }),
             )
             .into_any_element(),
         Some(Blocked::NotRepo) if context.status.is_some() => {
             look::empty_state(Lucide::Archive, t.stash_not_repo, None, cx).into_any_element()
         }
-        _ => match tab.list {
+        _ => match read {
             None => stash_rows_skeleton(t.loading_stashes, cx).into_any_element(),
             Some(Err(error)) => div()
                 .p_3()
@@ -167,21 +200,27 @@ pub fn render<H: Host>(host: &H, cx: &mut Context<H>) -> AnyElement {
                 cx,
             )
             .into_any_element(),
-            Some(Ok(list)) => render_stash_list(host, list, tab.running, blocked, cx),
+            Some(Ok(list)) => {
+                render_stash_list(list, shown.as_deref(), *running, blocked, asks, cx)
+            }
         },
     };
     v_flex()
         .size_full()
         .child(header)
-        .children(render_stash_report(&tab, cx))
+        .children(render_stash_report(*folder, *report, cx))
         .child(div().flex_1().min_h_0().child(body))
         .into_any_element()
 }
 
 /// The line saying how the last command in this folder ended.
-fn render_stash_report(tab: &Tab<'_>, cx: &App) -> Option<AnyElement> {
-    let (folder, op, result) = tab.report?;
-    if tab.folder != Some(folder.as_str()) {
+fn render_stash_report(
+    folder: Option<&str>,
+    report: Option<&(String, Op, Result<Done, Failure>)>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let (ran_in, op, result) = report?;
+    if folder != Some(ran_in.as_str()) {
         return None;
     }
     let theme = cx.theme();
@@ -200,26 +239,35 @@ fn render_stash_report(tab: &Tab<'_>, cx: &App) -> Option<AnyElement> {
     )
 }
 
-fn render_stash_list<H: Host>(
-    host: &H,
+fn render_stash_list(
     list: &[Stash],
+    shown: Option<&str>,
     running: Option<&Op>,
     blocked: Option<Blocked>,
-    cx: &mut Context<H>,
+    asks: &Asks,
+    cx: &App,
 ) -> AnyElement {
-    let shown = host.shown_stash(cx);
     let running = match running {
         Some(Op::Entry(action, oid)) => Some((*action, oid.clone())),
         _ => None,
     };
     let now = Timestamp::now();
     let rows = list.iter().enumerate().map(|(index, entry)| {
-        let selected = shown.as_deref() == Some(entry.oid.as_str());
+        let selected = shown == Some(entry.oid.as_str());
         let busy = running
             .as_ref()
             .filter(|(_, oid)| *oid == entry.oid)
             .map(|(action, _)| *action);
-        render_stash_row(index, entry, selected, busy, blocked.is_some(), now, cx)
+        render_stash_row(
+            index,
+            entry,
+            selected,
+            busy,
+            blocked.is_some(),
+            now,
+            asks,
+            cx,
+        )
     });
     v_flex()
         .id("stashes")
@@ -232,14 +280,15 @@ fn render_stash_list<H: Host>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_stash_row<H: Host>(
+fn render_stash_row(
     index: usize,
     entry: &Stash,
     selected: bool,
     busy: Option<Action>,
     disabled: bool,
     now: Timestamp,
-    cx: &mut Context<H>,
+    asks: &Asks,
+    cx: &App,
 ) -> AnyElement {
     let t = t(cx);
     let theme = cx.theme();
@@ -250,7 +299,7 @@ fn render_stash_row<H: Host>(
     meta.extend(entry.branch.clone());
     meta.extend(entry.created.map(|at| (t.ago)(Ago::between(at, now))));
     let action = |action: Action, icon: Lucide, tooltip: &'static str| {
-        let picked = entry.clone();
+        let (act, picked) = (asks.act.clone(), entry.clone());
         look::row_icon_button(
             SharedString::from(format!("stash-{index}-{action:?}")),
             icon,
@@ -258,10 +307,11 @@ fn render_stash_row<H: Host>(
         )
         .loading(busy == Some(action))
         .disabled(disabled)
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            this.act_on_stash(action, &picked, window, cx);
-        }))
+            let stash = picked.clone();
+            act.send(Act { action, stash }, cx);
+        })
     };
     let actions = h_flex()
         .flex_none()
@@ -280,7 +330,7 @@ fn render_stash_row<H: Host>(
         .child(action(Action::Pop, Lucide::ArchiveRestore, t.stash_pop))
         .child(action(Action::Drop, Lucide::Trash, t.stash_drop));
     let (click, menu) = (entry.clone(), entry.clone());
-    let workspace = cx.weak_entity();
+    let (show, asks) = (asks.show_changes.clone(), asks.clone());
     h_flex()
         .id(SharedString::from(format!("stash-{index}")))
         .group(group)
@@ -315,18 +365,19 @@ fn render_stash_row<H: Host>(
                 ),
         )
         .child(actions)
-        .on_click(cx.listener(move |this, _, _, cx| this.open_stash(&click, cx)))
+        .on_click(move |_, _, cx| show.send(ShowChanges(click.clone()), cx))
         .context_menu(move |popup, _, cx| {
             let t = crate::text::t(cx);
             let item = |label: &'static str, run: Option<Action>| {
-                let (workspace, picked) = (workspace.clone(), menu.clone());
+                let (asks, picked) = (asks.clone(), menu.clone());
                 PopupMenuItem::new(label)
                     .disabled(run.is_some() && disabled)
-                    .on_click(move |_, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| match run {
-                            Some(action) => this.act_on_stash(action, &picked, window, cx),
-                            None => this.open_stash(&picked, cx),
-                        });
+                    .on_click(move |_, _, cx| {
+                        let stash = picked.clone();
+                        match run {
+                            Some(action) => asks.act.send(Act { action, stash }, cx),
+                            None => asks.show_changes.send(ShowChanges(stash), cx),
+                        }
                     })
             };
             popup
