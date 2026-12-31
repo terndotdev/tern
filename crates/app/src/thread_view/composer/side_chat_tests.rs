@@ -43,7 +43,7 @@ fn view_on<'a>(
         view.open = Some(thread.clone());
         view.move_draft(cx);
         view.shell_thread = Some(shell(&thread.0));
-        view.set_side_chat_support(Some(true));
+        view.side_chat_support = Some(true);
         let seen = seen.clone();
         cx.subscribe_self(move |_, event: &ThreadViewEvent, _| match event {
             ThreadViewEvent::SideChat(_, draft) => seen.borrow_mut().0 = Some(draft.clone()),

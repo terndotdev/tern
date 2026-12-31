@@ -28,6 +28,10 @@ fn window() -> (Window, ServerId) {
 }
 
 impl Window {
+    fn rewinds(&self) -> bool {
+        self.state.shown().conversation.can_rewind
+    }
+
     fn models(&self) -> Vec<&str> {
         let models = self.state.models().iter();
         models.map(|choice| choice.slug.as_str()).collect()
@@ -68,16 +72,16 @@ fn the_models_are_those_of_the_server_on_screen_as_it_said_last() {
 #[test]
 fn a_conversation_rewinds_unless_the_provider_it_runs_on_cannot() {
     let (mut window, server) = window();
-    assert!(window.state.can_rewind(), "no thread is on screen");
+    assert!(window.rewinds(), "no thread is on screen");
     window.take(Input::Select(Some(ThreadId("a".into()))));
     for (rewinds, expected) in [(Some(false), false), (Some(true), true), (None, true)] {
         window.config(server, offers(&["one"], rewinds));
-        assert_eq!(window.state.can_rewind(), expected, "{rewinds:?}");
+        assert_eq!(window.rewinds(), expected, "{rewinds:?}");
     }
     window.config(server, offers(&["one"], Some(false)));
     // The user has the thread go on at another provider.
     let mut moved = rows("idle");
     moved["snapshot"]["threads"][0]["modelSelection"]["instanceId"] = json!("claude");
     window.shell(server, moved);
-    assert!(window.state.can_rewind());
+    assert!(window.rewinds());
 }

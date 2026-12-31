@@ -16,6 +16,7 @@
 mod actions;
 mod clock;
 mod connected;
+mod conversation;
 mod failure;
 mod for_window;
 mod git;
@@ -30,6 +31,7 @@ mod terminals;
 use std::time::Instant;
 
 pub use clock::Counts;
+pub use conversation::Conversation;
 pub use failure::Failure;
 use for_window::ForWindow;
 pub use for_window::OpeningFile;
@@ -364,6 +366,12 @@ pub enum Request {
         server: ServerId,
         instances: Vec<String>,
     },
+    /// To stream the items of this thread to the main conversation in place of the one
+    /// before, or of none.
+    FollowConversation {
+        server: ServerId,
+        thread: Option<ThreadId>,
+    },
     /// To end this terminal's shell, if it has not ended, and to no longer follow
     /// it.
     CloseTerminal {
@@ -429,12 +437,14 @@ pub enum Effect {
 
 /// What the views draw that the window does not draw itself. A view draws again
 /// when its part differs from the last one.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Shown {
     /// For the times ago on the Workflows page: another number each half minute.
     pub half_minutes: u64,
     /// The line under the composer of the new thread on screen, and the place it is of.
     pub toolbar: Option<(PlaceId, Toolbar)>,
+    /// What the main conversation is given besides the items of its thread.
+    pub conversation: Conversation,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -506,13 +516,10 @@ impl State {
 
     /// Asks for what the state calls for now and was not asked for yet.
     fn compare(&mut self, out: &mut Out) {
+        let thread = self.selected().cloned();
         if let Some(server) = self.servers.active_mut() {
             server.work_out_models();
-            if let Some(instances) = server.follow_setup() {
-                let server = server.id();
-                out.requests
-                    .push(Request::FollowSetup { server, instances });
-            }
+            server.follow(thread.as_ref(), out);
         }
         self.follow_git(out);
         self.follow_stashes();
@@ -1040,6 +1047,7 @@ impl State {
         Shown {
             half_minutes: self.window.clock().half_minutes(),
             toolbar: self.toolbar().map(|toolbar| (self.place(), toolbar)),
+            conversation: self.conversation(),
         }
     }
 
@@ -1081,15 +1089,6 @@ impl State {
     pub fn models(&self) -> &[ModelChoice] {
         let models = self.servers.active().and_then(Server::models);
         models.map_or(&[], Models::choices)
-    }
-
-    /// Whether the provider of the thread on screen can rewind a conversation.
-    pub fn can_rewind(&self) -> bool {
-        let models = self.servers.active().and_then(Server::models);
-        let thread = self.selected_thread();
-        thread
-            .zip(models)
-            .is_none_or(|(thread, models)| models.can_rewind(&thread.model_selection))
     }
 
     /// The title of the thread on screen, if it was opened as one that the lists may

@@ -485,7 +485,6 @@ impl Workspace {
                 self.read_archive(cx);
             }
             self.prune_picked();
-            self.sync_shell_thread(cx);
             // Nothing above selects, so the state decided by where the window is.
             debug_assert!(decided_at == Some(self.whereabouts()));
             for effect in opens {

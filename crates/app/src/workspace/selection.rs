@@ -57,8 +57,6 @@ impl Workspace {
         self.sync_side_chats(cx);
         self.leave_thread(cx);
         self.follow_devices(cx);
-        self.sync_rewind(cx);
-        self.sync_shell_thread(cx);
         self.sync_pull_request(cx);
         self.sync_docker(cx);
         self.sync_project_search(cx);
@@ -67,16 +65,14 @@ impl Workspace {
         self.sync_panel_terminals();
     }
 
-    /// Has the main view show the selected thread, and the server send it.
+    /// Has the main view show the selected thread, whose items the state has the server
+    /// send.
     fn open_conversation(&mut self, cx: &mut Context<Self>) {
         let (thread, folder) = (self.state.selected().cloned(), self.thread_folder());
         self.stage.conversations.main.update(cx, |view, cx| {
-            view.open(thread.clone(), cx);
+            view.open(thread, cx);
             view.set_folder(folder, cx);
         });
-        if let Some(backend) = self.backend() {
-            backend.open_thread(thread);
-        }
     }
 
     /// Records on the server that the user sees the selected thread, as its
