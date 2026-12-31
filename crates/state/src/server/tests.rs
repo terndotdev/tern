@@ -12,6 +12,7 @@ use super::super::{Effect, Failure, Input, Out, Request, State};
 use super::{Link, ProjectMoved, Server, ServerId};
 
 mod news;
+mod openings;
 mod providers;
 mod selection;
 

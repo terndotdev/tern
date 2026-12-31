@@ -14,60 +14,19 @@ use serde_json::json;
 use tern_core::RpcError;
 use tern_protocol::project::{ENSURE_SCRATCH, EnsureScratchResult};
 use tern_protocol::shell::ProjectShell;
-use tokio::sync::oneshot;
+use tern_sidebar::no_project::Refusal;
 
 use super::*;
-
-/// The No project a new thread waits for.
-pub(super) struct Opening {
-    /// The thread or new thread on screen as the user asked. Once they have
-    /// gone elsewhere, nothing opens over what they went to.
-    from: (Option<ThreadId>, Option<ProjectId>),
-    /// Whether what the new thread on screen holds comes along.
-    carries: bool,
-    /// The project, once the server said which. The new thread opens when the
-    /// shell lists it.
-    project: Option<ProjectId>,
-    _answer: Task<()>,
-}
-
-/// Why the server did not give its No project.
-#[derive(Debug, PartialEq, Eq)]
-enum Refusal {
-    /// It is from before it could.
-    TooOld,
-    Failed(String),
-}
-
-impl From<RpcError> for Refusal {
-    fn from(error: RpcError) -> Self {
-        let said = match &error {
-            // An unknown method ends the request this way.
-            RpcError::Defect(defect) if defect.to_string().contains(ENSURE_SCRATCH) => {
-                return Self::TooOld;
-            }
-            // The server words it for the user, with what to do about it.
-            RpcError::Failed(error) => error["message"].as_str(),
-            _ => None,
-        };
-        Self::Failed(said.map_or_else(|| error.to_string(), str::to_owned))
-    }
-}
+use crate::state::Made;
 
 /// Asks the server for its No project, which it makes unless it is there.
-fn ask(backend: &Backend) -> oneshot::Receiver<Result<ProjectId, Refusal>> {
-    let (reply, answer) = oneshot::channel();
-    backend.with_connection(move |_: &mut (), connection| {
-        let connection = connection.clone();
-        tokio::spawn(async move {
-            let made = connection
-                .call::<EnsureScratchResult>(ENSURE_SCRATCH, json!({}))
-                .await;
-            // The workspace may have stopped waiting.
-            let _ = reply.send(made.map(|made| made.project_id).map_err(Refusal::from));
-        });
-    });
-    answer
+pub(super) fn ask(backend: &Backend) -> impl Future<Output = Made> + use<> {
+    let answer = backend.call::<_, EnsureScratchResult>(ENSURE_SCRATCH, json!({}));
+    async move {
+        // A backend that stopped dropped the question.
+        let made = answer.await.unwrap_or(Err(RpcError::Interrupted));
+        made.map(|made| made.project_id).map_err(Refusal::from)
+    }
 }
 
 impl Workspace {
@@ -107,75 +66,16 @@ impl Workspace {
     /// project it belongs to. When it `carries`, it takes the place of the
     /// new thread on screen, with what was typed and chosen for that one.
     pub(super) fn new_thread_without_project(&mut self, carries: bool, cx: &mut Context<Self>) {
-        let listed = self
-            .shell()
-            .projects
-            .iter()
-            .find(|project| self.is_no_project_here(project))
-            .map(|project| project.id.clone());
-        if let Some(project) = listed {
-            self.open_draft(project, carries, cx);
-            return;
-        }
-        let Some(answer) = self.backend().map(ask) else {
-            return;
-        };
-        self.forget_failure(cx);
-        let answer = cx.spawn(async move |this, cx| {
-            // A backend that stopped dropped the question.
-            let made = answer
-                .await
-                .unwrap_or_else(|_| Err(RpcError::Interrupted.into()));
-            let _ = this.update(cx, |this, cx| this.no_project_answered(made, cx));
-        });
-        self.no_project = Some(Opening {
-            from: (self.state.selected().cloned(), self.state.draft().cloned()),
-            carries,
-            project: None,
-            _answer: answer,
-        });
-        cx.notify();
+        self.take(Input::StartWithoutProject { carries }, cx);
     }
 
-    fn no_project_answered(&mut self, made: Result<ProjectId, Refusal>, cx: &mut Context<Self>) {
-        match made {
-            Ok(project) => {
-                if let Some(opening) = &mut self.no_project {
-                    opening.project = Some(project);
-                }
-                self.open_no_project(cx);
-            }
-            Err(refusal) => {
-                self.no_project = None;
-                let t = t(cx);
-                let failure: Failure = match refusal {
-                    Refusal::TooOld => t.server_needs_projects.into(),
-                    Refusal::Failed(reason) => (t.could_not_start_without_project)(&reason).into(),
-                };
-                self.fail(failure, cx);
-            }
-        }
-    }
-
-    /// Opens the new thread that waits for the No project, once the server
-    /// made it and the shell lists it, whichever comes last.
-    pub(super) fn open_no_project(&mut self, cx: &mut Context<Self>) {
-        let Some(opening) = &self.no_project else {
-            return;
+    pub(super) fn say_no_project_refused(&mut self, refusal: Refusal, cx: &mut Context<Self>) {
+        let t = t(cx);
+        let failure: Failure = match refusal {
+            Refusal::TooOld => t.server_needs_projects.into(),
+            Refusal::Failed(reason) => (t.could_not_start_without_project)(&reason).into(),
         };
-        if opening.from != (self.state.selected().cloned(), self.state.draft().cloned()) {
-            self.no_project = None;
-            return;
-        }
-        let carries = opening.carries;
-        let made = opening.project.clone().filter(|made| {
-            let mut projects = self.shell().projects.iter();
-            projects.any(|project| &project.id == made)
-        });
-        if let Some(project) = made {
-            self.no_project = None;
-            self.open_draft(project, carries, cx);
-        }
+        self.fail(failure, cx);
     }
 
     /// What shows on a server without projects: the ways to start.
@@ -198,7 +98,7 @@ impl Workspace {
             .small()
             .icon(Icon::new(Lucide::MessageSquareDashed))
             .label(t.start_without_project)
-            .loading(self.no_project.is_some())
+            .loading(self.state.awaits_no_project())
             .tooltip_with_action(
                 t.menu_new_thread_without_project,
                 &NewThreadWithoutProject,

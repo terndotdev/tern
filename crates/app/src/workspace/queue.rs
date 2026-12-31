@@ -93,6 +93,21 @@ impl Workspace {
                     backend.dispatch(*command);
                 }
             }
+            Request::MakeNoProject { server, ticket } => {
+                let Some(backend) = self.runs.backend(server) else {
+                    return;
+                };
+                let made = no_project::ask(backend);
+                let job = ticket.read(async move { Ok(made.await) }, Input::NoProjectMade);
+                let door = self.door.clone();
+                cx.spawn(async move |this, cx| {
+                    let Some(input) = job.0.await else {
+                        return;
+                    };
+                    door.enter(&this, cx, |this, cx| this.take(input, cx)).await;
+                })
+                .detach();
+            }
             Request::CheckProvider {
                 server,
                 instance,
@@ -149,6 +164,10 @@ impl Workspace {
                     cx.notify();
                 }
             }
+            Effect::Open(thread) => self.select(Some(thread), cx),
+            Effect::OpenDraft { project, carries } => self.open_draft(project, carries, cx),
+            Effect::LeaveGone => self.select(None, cx),
+            Effect::NoProjectRefused(refusal) => self.say_no_project_refused(refusal, cx),
             Effect::Moved => self.follow_selection(cx),
             Effect::VisitDue => self.track_visit(cx),
             Effect::OpenAfter(settled) => self.open_after(&settled, cx),

@@ -7,8 +7,10 @@
 //! `upstream/packages/client-runtime/src/state/projects.ts`. Upstream shows
 //! the title the server made it with; tern says it in the user's language.
 
+use tern_core::RpcError;
 use tern_core::paths::key as folder_key;
 use tern_l10n::Locale;
+use tern_protocol::project::ENSURE_SCRATCH;
 use tern_protocol::shell::ProjectShell;
 
 /// The title a server gives it (`SCRATCH_TITLE` in `tern-server-projects`),
@@ -35,13 +37,38 @@ pub fn name_in(projects: &mut [ProjectShell], scratch: Option<&str>, locale: Loc
     }
 }
 
+/// Why a server did not give its No project.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// It is from before it could.
+    TooOld,
+    Failed(String),
+}
+
+impl From<RpcError> for Refusal {
+    fn from(error: RpcError) -> Self {
+        let said = match &error {
+            // An unknown method ends the request this way.
+            RpcError::Defect(defect) if defect.to_string().contains(ENSURE_SCRATCH) => {
+                return Self::TooOld;
+            }
+            // The server words it for the user, with what to do about it.
+            RpcError::Failed(error) => error["message"].as_str(),
+            _ => None,
+        };
+        Self::Failed(said.map_or_else(|| error.to_string(), str::to_owned))
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use tern_protocol::ids::ProjectId;
 
     fn project(title: &str, folder: &str) -> ProjectShell {
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "id": ProjectId(title.into()),
             "title": title,
             "workspaceRoot": folder,
@@ -87,5 +114,23 @@ mod tests {
         let mut renamed = [project("Questions", "/t/scratch")];
         name_in(&mut renamed, scratch, Locale::Korean);
         assert_eq!(titles(&renamed), ["Questions"]);
+    }
+
+    #[test]
+    fn a_refusal_tells_a_server_that_is_too_old_from_one_that_failed() {
+        let defect = |said: &str| Refusal::from(RpcError::Defect(json!(said)));
+        assert_eq!(
+            defect("Unknown request tag: projects.ensureScratch"),
+            Refusal::TooOld
+        );
+        assert!(matches!(defect("out of memory"), Refusal::Failed(_)));
+        let refused = RpcError::Failed(json!({
+            "_tag": "OrchestrationDispatchCommandError",
+            "message": "Threads without a project are off because …",
+        }));
+        assert_eq!(
+            Refusal::from(refused),
+            Refusal::Failed("Threads without a project are off because …".into())
+        );
     }
 }

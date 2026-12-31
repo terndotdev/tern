@@ -1,6 +1,7 @@
 //! What the backend reports, applied to the workspace.
 
 use super::*;
+use crate::state::Effect;
 use tern_devices::server::DeviceEvent;
 #[cfg(target_os = "macos")]
 use tern_devices::server::MacAppEvent;
@@ -47,7 +48,7 @@ impl Workspace {
         let on_screen = self.servers().is_active(&from);
         let (input, left) = route(server, incoming, on_screen);
         let After {
-            effects,
+            mut effects,
             refused,
             changed,
             moved,
@@ -61,7 +62,8 @@ impl Workspace {
         match left {
             Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
             Left::Shell { of_projects } => {
-                self.shell_came(&from, of_projects, changed, moved, cx);
+                let opens = std::mem::take(&mut effects);
+                self.shell_came(&from, of_projects, changed, moved, opens, cx);
             }
             Left::Config => self.config_came(&from, cx),
             Left::Providers => self.providers_came(&from, cx),
@@ -420,20 +422,6 @@ impl Workspace {
                 self.git_action_ended(&action_id, error, cx)
             }
             Event::CheckedOut(result) => self.checked_out(result, cx),
-            Event::Launched(thread) if self.moving_from.is_some() => {
-                // The work goes on in the new thread, so the old one is done.
-                if let (Some((source, _)), Some(backend)) =
-                    (self.moving_from.take(), self.backend())
-                {
-                    backend.dispatch(sidebar_command::settle_thread(source));
-                }
-                self.launched = Some(thread);
-                self.open_launched(cx);
-            }
-            Event::Launched(thread) => {
-                self.launched = Some(thread);
-                self.open_launched(cx);
-            }
             Event::CommandTaken(command, sequence) => {
                 self.command_taken(&command, sequence, cx);
                 return;
@@ -443,6 +431,7 @@ impl Workspace {
             | Event::Config(_)
             | Event::Providers(_)
             | Event::ProvidersRefreshed(_)
+            | Event::Launched(_)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..) => return,
             // Taken in above, whichever server sent them.
@@ -463,16 +452,21 @@ impl Workspace {
     }
 
     /// What follows once the state has a change of a server's rows. `changed` says
-    /// whether one is another now, and `moved` which projects have another folder.
+    /// whether one is another now, `moved` which projects have another folder, and
+    /// `opens` is what the state decided to open or leave by them. That has its place
+    /// among the rest: what comes before still goes by where the window was, such as
+    /// whether an alert shows.
     fn shell_came(
         &mut self,
         from: &ServerKey,
         of_projects: bool,
         changed: bool,
         moved: Vec<ProjectMoved>,
+        opens: Vec<Effect>,
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
+        let decided_at = cfg!(debug_assertions).then(|| self.whereabouts());
         let Some(server) = self.servers().get(from) else {
             return;
         };
@@ -510,8 +504,11 @@ impl Workspace {
             }
             self.prune_picked();
             self.sync_shell_thread(cx);
-            self.open_launched(cx);
-            self.open_no_project(cx);
+            // Nothing above selects, so the state decided by where the window is.
+            debug_assert!(decided_at == Some(self.whereabouts()));
+            for effect in opens {
+                self.carry_out(effect, cx);
+            }
             self.sync_started_subagents(cx);
             self.sync_side_chats(cx);
             self.settle_regenerations(cx);
@@ -522,16 +519,6 @@ impl Workspace {
             self.sync_files_tabs(cx);
             self.sync_stashes(cx);
             self.sync_git();
-            if let Some(selected) = self.state.selected()
-                && self.state.unlisted_title().is_none()
-                && !self
-                    .shell()
-                    .threads
-                    .iter()
-                    .any(|thread| &thread.id == selected)
-            {
-                self.select(None, cx);
-            }
             if changed {
                 self.drop_gone_panels(cx);
             }

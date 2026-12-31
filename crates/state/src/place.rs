@@ -15,7 +15,23 @@ pub(super) enum Place {
     Draft(Draft),
 }
 
+/// Which place that is, to tell later whether the window is there.
+#[derive(PartialEq, Eq)]
+pub(super) enum Where {
+    Nothing,
+    Thread(ThreadId),
+    Draft(ProjectId),
+}
+
 impl Place {
+    pub(super) fn name(&self) -> Where {
+        match self {
+            Self::Nothing => Where::Nothing,
+            Self::Thread(on) => Where::Thread(on.id.clone()),
+            Self::Draft(draft) => Where::Draft(draft.project.clone()),
+        }
+    }
+
     pub(super) fn thread(&self) -> Option<&OnThread> {
         match self {
             Self::Thread(thread) => Some(thread),

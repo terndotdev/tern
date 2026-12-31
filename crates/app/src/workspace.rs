@@ -267,11 +267,6 @@ pub struct Workspace {
     /// The active server's threads picked with Command-click and
     /// Shift-click, for one action on all of them.
     picked: Selection,
-    /// A thread the server started for us that the shell has not listed yet.
-    /// It opens once it is listed.
-    launched: Option<ThreadId>,
-    /// The new thread waiting for the server's No project.
-    no_project: Option<no_project::Opening>,
     /// The models the server can start a thread with.
     models: Vec<ModelChoice>,
     /// What the user chose for the new thread.
@@ -447,9 +442,6 @@ pub struct Workspace {
     /// The mirror of another Mac app's window, while its tab is open.
     #[cfg(target_os = "macos")]
     mac_app: Option<Entity<tern_devices_view::mac_app_panel::MacAppPanel>>,
-    /// The thread whose work a new thread is starting to carry on, and the
-    /// new one's first message.
-    moving_from: Option<(ThreadId, MessageId)>,
     /// What the server found in messages, and the query it ran.
     message_search: Option<(String, Vec<ThreadSearchMatch>)>,
     /// Waits for typing to pause before searching messages.
@@ -680,8 +672,6 @@ impl Workspace {
             node_lock: None,
             runs: Runs::default(),
             picked: Selection::default(),
-            launched: None,
-            no_project: None,
             notice: None,
             notice_email: None,
             file_notice: None,
@@ -767,7 +757,6 @@ impl Workspace {
             device_setup: WeakEntity::new_invalid(),
             user_devices: Default::default(),
             floating: Default::default(),
-            moving_from: None,
             _search_wait: None,
             file_picker: WeakEntity::new_invalid(),
             visit_query: None,
@@ -1174,9 +1163,6 @@ impl Workspace {
         self.git.reset();
         self.reset_git();
         self.stashes = stash::ThreadStashes::default();
-        self.launched = None;
-        self.no_project = None;
-        self.moving_from = None;
         self.undos.clear();
         self.take(Input::ServerLeft, cx);
         self.regenerating.clear();

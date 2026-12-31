@@ -115,6 +115,11 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let input = on_screen.then_some(Input::ProvidersChecked(result));
             (input, Left::Nothing)
         }
+        // What started belongs to the server on screen, as what waits for it does.
+        Event::Launched(thread) => {
+            let input = on_screen.then_some(Input::Launched(thread));
+            (input, Left::Nothing)
+        }
         Event::CommandTaken(ref command, _) => (answered(command, true), whole(event)),
         Event::CommandFailed(ref refused, _) => {
             let command = refused.command.as_ref();
@@ -129,7 +134,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::CommandOutput(..) => (None, whole(event)),
         // Not moved yet.
         Event::SendFailed(..)
-        | Event::Launched(_)
         | Event::LimitsRefreshed(_)
         | Event::ResetCreditUsed(_)
         | Event::PromptSuggestion(..)

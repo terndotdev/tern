@@ -18,6 +18,7 @@ mod connected;
 mod failure;
 mod for_window;
 mod on_screen;
+mod openings;
 mod place;
 mod server;
 
@@ -28,7 +29,8 @@ pub use failure::Failure;
 use for_window::ForWindow;
 use jiff::Timestamp;
 use on_screen::OnScreen;
-use place::{Draft, OnThread, Place};
+pub use openings::Made;
+use place::{Draft, OnThread, Place, Where};
 pub use server::{Link, ProjectMoved, Server, ServerId, is_of_projects};
 use tern_connections::form::{Form, Step};
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
@@ -37,12 +39,14 @@ use tern_l10n::Locale;
 use tern_notifications::Ask;
 use tern_notifications::workflows::{News, Waiting};
 use tern_protocol::command::Command;
-use tern_protocol::ids::{CommandId, ProjectId, ThreadId};
+use tern_protocol::ids::{CommandId, MessageId, ProjectId, ThreadId};
 use tern_protocol::server::{FavoriteChange, ServerConfig, ServerProvider, ServerSettings};
 use tern_protocol::shell::{ShellStreamItem, ThreadShell};
 use tern_protocol::usage_limits::RefreshProvidersInput;
 use tern_providers::setup::Progress;
 use tern_sidebar::awaited::{Awaited, Leaving, Origin};
+use tern_sidebar::command::settle_thread;
+use tern_sidebar::no_project::Refusal;
 
 /// What reaches the window and changes what it knows.
 pub enum Input {
@@ -64,6 +68,26 @@ pub enum Input {
     },
     /// It goes to a new thread in this project of the server on screen.
     Draft(ProjectId),
+    /// This thread starts on the server on screen for the user, and opens once that
+    /// lists it.
+    Starting(ThreadId),
+    /// The server on screen started a thread for the user.
+    Launched(ThreadId),
+    /// The work of a thread goes on in a new one, which starts with this message.
+    Moving {
+        from: ThreadId,
+        first: MessageId,
+    },
+    /// This message did not go to a server.
+    MessageRefused(MessageId),
+    /// The user wants a new thread without a project on the server on screen. When
+    /// it `carries`, it takes the place of the new thread there, with what was typed
+    /// and chosen for that one.
+    StartWithoutProject {
+        carries: bool,
+    },
+    /// The server answered [`Request::MakeNoProject`], or can no longer.
+    NoProjectMade(Answer<Made>),
     /// The user sees the thread on screen as it is now: no page covers it and they
     /// work in the window. For now the window says so, until the pages are in the
     /// state.
@@ -239,6 +263,11 @@ pub enum Request {
         server: ServerId,
         command: Box<Command>,
     },
+    /// To make its No project, unless that is there, and to say which one it is.
+    MakeNoProject {
+        server: ServerId,
+        ticket: Ticket<Made>,
+    },
     /// To check one provider instance, and to say so itself once that is done.
     CheckProvider {
         server: ServerId,
@@ -265,6 +294,19 @@ pub enum Effect {
     /// The window is on another thread, or on none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
+    /// The server lists the thread it started for the user, so that opens.
+    ///
+    /// What opens by itself, and what is left, goes back to the state as if the user
+    /// had chosen it, at the place that had in the old code of the event: what comes
+    /// before still sees where the window was, such as the choice of which alerts
+    /// show.
+    Open(ThreadId),
+    /// A new thread in this project opens, as [`Input::StartWithoutProject`] asked.
+    OpenDraft { project: ProjectId, carries: bool },
+    /// The thread on screen is gone, so the window leaves it.
+    LeaveGone,
+    /// The server has no No project to start a thread without a project in.
+    NoProjectRefused(Refusal),
     /// A visit that was held back is due, if the user still sees the thread.
     VisitDue,
     /// The server deleted this thread, so its side chat's tab closes.
@@ -368,6 +410,35 @@ impl State {
                 return out;
             }
             Input::Draft(project) => self.on_screen.go(Place::Draft(Draft::new(project))),
+            Input::Starting(thread) => {
+                self.on_screen.openings_mut().await_thread(thread);
+                return self.open_started();
+            }
+            Input::Launched(thread) => {
+                let openings = self.on_screen.openings_mut();
+                openings.await_thread(thread);
+                // The work goes on in the new thread, so the old one is done.
+                let settled = openings.end_move().map(settle_thread);
+                let mut out = self.open_started();
+                if let (Some(settle), Some(server)) = (settled, self.servers.active()) {
+                    let (server, command) = (server.id(), Box::new(settle));
+                    out.requests.push(Request::Dispatch { server, command });
+                }
+                return out;
+            }
+            Input::Moving { from, first } => self.on_screen.openings_mut().moves(from, first),
+            Input::MessageRefused(message) => self.on_screen.openings_mut().refuse(&message),
+            Input::StartWithoutProject { carries } => {
+                return self.start_without_project(carries);
+            }
+            Input::NoProjectMade(answer) => {
+                let mut out = Out::nothing();
+                let refusal = self.on_screen.openings_mut().take_no_project(answer);
+                out.effects.extend(refusal.map(Effect::NoProjectRefused));
+                let at = self.on_screen.place().name();
+                out.effects.extend(self.draft_due(&at));
+                return out;
+            }
             Input::Seen { query } => {
                 let mut out = Out::nothing();
                 out.requests.extend(self.see(query, now));
@@ -403,6 +474,9 @@ impl State {
                 for moved in &out.moved {
                     let project = ServerProject::new(key.clone(), moved.project.clone());
                     self.on_screen.folder_changed(&project);
+                }
+                if self.servers.is_active(&key) {
+                    out.effects = self.follow_rows();
                 }
                 return out;
             }
@@ -536,6 +610,60 @@ impl State {
         out
     }
 
+    /// Opens the thread that the server on screen started, once that lists it.
+    fn open_started(&mut self) -> Out {
+        let mut out = Out::nothing();
+        if let Some(server) = self.servers.active() {
+            let due = self.on_screen.openings_mut().thread_due(server.shell());
+            out.effects.extend(due.map(Effect::Open));
+        }
+        out
+    }
+
+    fn start_without_project(&mut self, carries: bool) -> Out {
+        let mut out = Out::nothing();
+        let Some(server) = self.servers.active() else {
+            return out;
+        };
+        if let Some(project) = server.no_project() {
+            let project = project.id.clone();
+            out.effects.push(Effect::OpenDraft { project, carries });
+            return out;
+        }
+        let from = self.on_screen.place().name();
+        let ticket = self.on_screen.openings_mut().ask_no_project(from, carries);
+        self.on_screen.fail(None);
+        let server = server.id();
+        out.requests.push(Request::MakeNoProject { server, ticket });
+        out
+    }
+
+    fn draft_due(&mut self, at: &Where) -> Option<Effect> {
+        let server = self.servers.active()?;
+        self.on_screen.openings_mut().draft_due(server.shell(), at)
+    }
+
+    /// What the rows of the server on screen have open or leave, in this order. A
+    /// thread that was started opens first: a new thread that waited since before
+    /// must not open over it. A thread that is not listed is gone, unless it was
+    /// opened as one that the lists may leave out.
+    fn follow_rows(&mut self) -> Vec<Effect> {
+        let mut effects = self.open_started().effects;
+        let at = match &effects[..] {
+            [Effect::Open(thread)] => Where::Thread(thread.clone()),
+            _ => self.on_screen.place().name(),
+        };
+        effects.extend(self.draft_due(&at));
+        if effects.is_empty()
+            && self.selected().is_some()
+            && self.selected_thread().is_none()
+            && self.unlisted_title().is_none()
+        {
+            effects.push(Effect::LeaveGone);
+        }
+        effects
+    }
+
     /// Tells the server that the user sees the thread on screen, if it lists that
     /// and there is something new to tell.
     fn see(&mut self, query: Option<String>, now: Instant) -> Option<Request> {
@@ -630,6 +758,11 @@ impl State {
     /// The project the new thread on screen would start in.
     pub fn draft(&self) -> Option<&ProjectId> {
         self.on_screen.place().draft().map(Draft::project)
+    }
+
+    /// Whether a new thread waits for the server on screen to make its No project.
+    pub fn awaits_no_project(&self) -> bool {
+        self.on_screen.openings().awaits_no_project()
     }
 
     /// Whether the server on screen checks its providers for the notice above a
@@ -898,7 +1031,13 @@ mod tests {
                 .into_iter()
                 .map(|effect| match effect {
                     Effect::ThreadDeleted(thread) => thread,
-                    other @ (Effect::Moved | Effect::VisitDue | Effect::OpenAfter(_)) => {
+                    other @ (Effect::Open(_)
+                    | Effect::OpenDraft { .. }
+                    | Effect::LeaveGone
+                    | Effect::NoProjectRefused(_)
+                    | Effect::Moved
+                    | Effect::VisitDue
+                    | Effect::OpenAfter(_)) => {
                         panic!("{other:?}")
                     }
                 })

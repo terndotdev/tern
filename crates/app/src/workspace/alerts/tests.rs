@@ -20,6 +20,7 @@ use tern_scheduled::workflows::Filter;
 use tern_sidebar_view::footer::Shown;
 
 use crate::prefs;
+use crate::state::Input;
 use crate::workspace::Workspace;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
@@ -281,9 +282,9 @@ fn next_in_scratch(cx: &mut TestAppContext) {
         draw(cx);
     };
     send([ShellThreadStatus::Running; 2], None, cx);
-    workspace.update(cx, |this, _| {
+    workspace.update(cx, |this, cx| {
         assert_eq!(this.state.selected(), Some(&ThreadId("a".into())));
-        this.launched = Some(ThreadId("c".into()));
+        this.take(Input::Starting(ThreadId("c".into())), cx);
     });
     send([ShellThreadStatus::Completed; 2], Some("c"), cx);
     workspace.read_with(cx, |this, _| {

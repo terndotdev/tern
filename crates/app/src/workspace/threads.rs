@@ -339,19 +339,7 @@ impl Workspace {
             .unwrap_or_default();
         let (target, fork) = tern_conversation::command::fork_thread(thread, run, &title);
         backend.dispatch(fork);
-        self.launched = Some(target);
-        self.open_launched(cx);
-    }
-
-    /// Opens the thread the server started, once the shell lists it.
-    pub(super) fn open_launched(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = &self.launched else {
-            return;
-        };
-        if self.shell().threads.iter().any(|row| &row.id == thread) {
-            let thread = self.launched.take();
-            self.select(thread, cx);
-        }
+        self.take(Input::Starting(target), cx);
     }
 
     /// Pins the thread on screen, or unpins it.
@@ -454,10 +442,9 @@ impl Workspace {
             self.take(sent, cx);
             backend.dispatch(command);
         }
-        if undo.reopen.is_some() {
+        if let Some(thread) = undo.reopen {
             // It opens once the shell lists it again.
-            self.launched = undo.reopen;
-            self.open_launched(cx);
+            self.take(Input::Starting(thread), cx);
         }
         cx.notify();
     }
@@ -527,7 +514,8 @@ impl Workspace {
         match relocate::move_thread(self.shell(), &thread, &project, self.environment()) {
             Some(launch) => {
                 let first = launch.initial_message.message_id.clone();
-                self.moving_from = Some((thread, first));
+                let from = thread;
+                self.take(Input::Moving { from, first }, cx);
                 backend.launch(launch, Vec::new());
             }
             None => {

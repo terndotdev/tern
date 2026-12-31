@@ -86,8 +86,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.subagent_refused(message);
-        // A move whose new thread failed to start leaves the old one as it was.
-        self.moving_from.take_if(|(_, first)| first == message);
+        self.take(Input::MessageRefused(message.clone()), cx);
         let reason = SharedString::from(reason);
         let sender = [&self.thread_view, &self.side_view]
             .into_iter()

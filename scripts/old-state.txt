@@ -4,8 +4,6 @@
 # branch does not list, so the list only shrinks.
 
 Workspace.picked
-Workspace.launched
-Workspace.no_project
 Workspace.models
 Workspace.draft_overrides
 Workspace.model_options
@@ -89,7 +87,6 @@ Workspace.device_setup
 Workspace.user_devices
 Workspace.floating
 Workspace.mac_app
-Workspace.moving_from
 Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
