@@ -326,7 +326,7 @@ pub(super) fn picker_opened(
                 // The popover gives focus back itself.
                 Picker::Model => return,
                 Picker::Mode => &this.mode_picker_focus,
-                Picker::Workspace => &this.git.workspace_focus,
+                Picker::Workspace => this.stage.pickers.branches.read(cx).workspace_focus(),
             };
             if let Some(before) = this.focus_before_picker.take()
                 && trigger.is_focused(window)

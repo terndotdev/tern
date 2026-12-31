@@ -505,6 +505,7 @@ impl Workspace {
     /// The folder the thread on screen works in, or the project's folder of
     /// the new thread, where the composer finds files to mention.
     pub(super) fn composer_folder(&self) -> Option<String> {
-        self.thread_folder().or_else(|| self.draft_root())
+        self.thread_folder()
+            .or_else(|| self.state.draft_root().map(str::to_owned))
     }
 }

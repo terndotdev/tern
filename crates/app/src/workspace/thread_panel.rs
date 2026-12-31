@@ -166,7 +166,9 @@ impl Workspace {
                 Some(path) => (Some(path.clone()), !self.is_without_project(thread)),
                 None => (self.thread_folder(), false),
             },
-            _ if self.state.draft().is_some() => (self.draft_root(), false),
+            _ if self.state.draft().is_some() => {
+                (self.state.draft_root().map(str::to_owned), false)
+            }
             _ => (
                 self.project_here()
                     .map(|project| project.workspace_root.clone()),

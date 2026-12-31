@@ -1,12 +1,13 @@
 //! What the window knows of Git on the server on screen: the status of the folder
 //! the thread there works in, the branches its other threads are on, the action the
-//! user runs, and the stashes of that folder.
+//! user runs, the stashes of that folder, and where a new thread works.
 
 use std::collections::HashSet;
 use std::time::Instant;
 
 use tern_core::menus::thread_folder;
 use tern_core::{Answer, Ticket};
+use tern_git::branches::Refs;
 use tern_git::git_actions::{Failed, Reason};
 use tern_git::status_reads::{Head, Reread, request_id};
 use tern_protocol::git::{ActionProgressEvent, RunStackedActionInput, StackedAction};
@@ -17,10 +18,13 @@ use super::on_link::OnLink;
 use super::{Effect, Out, Request, Server, State};
 
 mod actions;
+mod draft;
 mod stashes;
 
 pub(super) use actions::Running;
 pub use actions::{GitAction, GitConfirm};
+pub(super) use draft::NewThread;
+pub use draft::{DraftAsk, DraftChange};
 pub(super) use stashes::Stashes;
 pub use stashes::{StashChange, StashEnded, StashPlace, StashRequest};
 
@@ -57,9 +61,10 @@ pub enum GitChange {
         error: Option<String>,
     },
     Stashes(StashChange),
+    Draft(DraftChange),
 }
 
-/// What the user asks of the folder of the thread on screen.
+/// What the user asks of the folder of the thread on screen, or of the new thread there.
 pub enum GitAsk {
     /// To run this. `label` is what the control calls it, which the button that
     /// confirms it says too.
@@ -69,6 +74,7 @@ pub enum GitAsk {
     },
     /// Why nothing starts, by a click where nothing does.
     Explain(Reason),
+    Draft(DraftAsk),
 }
 
 /// The threads of the server on screen whose branches show somewhere.
@@ -94,6 +100,22 @@ pub enum GitRequest {
         ticket: Ticket<VcsStatus>,
     },
     Run(Box<RunStackedActionInput>),
+    /// The branches of a folder.
+    ReadRefs {
+        folder: String,
+        ticket: Ticket<Refs>,
+    },
+    /// To check a branch out. How that went comes as [`DraftChange::CheckedOut`], as for
+    /// the next.
+    CheckOut {
+        folder: String,
+        branch: String,
+    },
+    /// To make a branch and check it out.
+    CreateBranch {
+        folder: String,
+        branch: String,
+    },
 }
 
 /// What of Git the window does once.
@@ -117,6 +139,8 @@ pub enum GitEffect {
         changes: Result<String, String>,
     },
     StashEnded(Box<StashEnded>),
+    /// A branch could not be checked out for a new thread.
+    CheckoutFailed(String),
 }
 
 impl State {
@@ -162,6 +186,7 @@ impl State {
                 self.action_stream_ended(&action, error, now, &mut out);
             }
             GitChange::Stashes(change) => return self.change_stashes(change),
+            GitChange::Draft(change) => return self.change_draft(change),
         }
         out
     }
@@ -171,6 +196,7 @@ impl State {
         match ask {
             GitAsk::Run { kind, label } => self.start_action(kind, label, &mut out),
             GitAsk::Explain(reason) => self.explain(reason, &mut out),
+            GitAsk::Draft(ask) => return self.ask_of_draft(ask),
         }
         out
     }

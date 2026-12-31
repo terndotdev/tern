@@ -143,9 +143,6 @@ impl Workspace {
         if !carries {
             self.draft_overrides = new_thread::Overrides::default();
         }
-        self.git.reset();
-        self.apply_draft_workspace_default();
-        self.list_draft_refs(cx);
         self.sync_project_search(cx);
         self.sync_files_tabs(cx);
         self.thread_view.update(cx, |view, cx| {
@@ -191,8 +188,8 @@ impl Workspace {
         let (Some(project), Some(_)) = (self.state.draft().cloned(), self.backend()) else {
             return Err(t(cx).not_connected.into());
         };
-        let Some(workspace) = branches::strategy(self.git.draft.choice(), self.git.draft.refs())
-        else {
+        let new = self.state.new_thread();
+        let Some(workspace) = branches::strategy(new.choice(), new.refs()) else {
             return Err(tern_git_view::text::t(cx).no_base_branch.into());
         };
         let settings = self.draft_settings(&project, &self.draft_overrides);
@@ -270,7 +267,7 @@ impl Workspace {
         let enabled = match picker {
             Picker::Model => !self.models.is_empty(),
             Picker::Mode => self.current_settings(&target).is_some(),
-            Picker::Workspace => self.draft_offers_git(),
+            Picker::Workspace => self.draft_offers_git(cx),
         };
         if !enabled {
             return;
@@ -278,10 +275,11 @@ impl Workspace {
         let trigger = match picker {
             Picker::Model => return,
             Picker::Mode => &self.mode_picker_focus,
-            Picker::Workspace => &self.git.workspace_focus,
+            Picker::Workspace => self.stage.pickers.branches.read(cx).workspace_focus(),
         };
         // The picker's popover opens on Confirm from its trigger, as on Enter.
         self.focus_before_picker = window.focused(cx);
+        let trigger = trigger.clone();
         trigger.focus(window, cx);
         window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
     }

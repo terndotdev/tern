@@ -142,7 +142,9 @@ impl Workspace {
         if self.panel.files_tabs.is_empty() {
             return;
         }
-        let folder = self.thread_folder().or_else(|| self.draft_root());
+        let folder = self
+            .thread_folder()
+            .or_else(|| self.state.draft_root().map(str::to_owned));
         let name = self.files_root_name(folder.as_deref());
         let here = self.on_this_mac();
         let change = self.thread_view.read(cx).folder_change_key();

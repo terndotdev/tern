@@ -224,7 +224,6 @@ impl Workspace {
                     // Hidden models and the user's order are settings.
                     self.apply_providers(cx);
                     self.show_settings(settings, cx);
-                    self.apply_draft_workspace_default();
                     cx.notify();
                 }
                 // A provider's usage access is a setting, on any server the
@@ -410,7 +409,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
                 return;
             }
-            Event::CheckedOut(result) => self.checked_out(result, cx),
             // Moved into the state, which leaves something else of them.
             Event::Shell(_)
             | Event::Config(_)
@@ -422,7 +420,8 @@ impl Workspace {
             | Event::ProviderInstall(..)
             | Event::GitStatus { .. }
             | Event::GitProgress(_)
-            | Event::GitActionEnded { .. } => return,
+            | Event::GitActionEnded { .. }
+            | Event::CheckedOut(_) => return,
             // Taken in above, whichever server sent them.
             Event::Status(_)
             | Event::LimitsRefreshed(_)
@@ -479,8 +478,6 @@ impl Workspace {
         }
         if active {
             if changed && of_projects {
-                self.apply_draft_workspace_default();
-                self.sync_draft_refs(cx);
                 self.read_workflow(cx);
                 if let Some((page, _)) = &self.settings {
                     page.update(cx, SettingsPage::project_thread_defaults_changed);

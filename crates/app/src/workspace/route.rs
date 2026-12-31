@@ -19,7 +19,7 @@ use tern_terminal::server::TerminalEvent;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::state::{GitChange, TerminalChange};
+use crate::state::{DraftChange, GitChange, TerminalChange};
 
 /// What the old code gets of an event.
 pub(super) enum Left {
@@ -167,6 +167,10 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
             let ended = Input::Git(GitChange::StreamEnded { action, error });
             (on_screen.then_some(ended), Left::Nothing)
         }
+        Event::CheckedOut(result) => {
+            let ended = Input::Git(GitChange::Draft(DraftChange::CheckedOut(result)));
+            (on_screen.then_some(ended), Left::Nothing)
+        }
         // Straight to the conversation.
         Event::Thread(..)
         | Event::ThreadClosed(..)
@@ -183,7 +187,6 @@ fn backend(server: ServerId, event: Event, on_screen: bool) -> (Option<Input>, L
         | Event::Entries { .. }
         | Event::ContentsFound { .. }
         | Event::TurnDiff { .. }
-        | Event::CheckedOut(_)
         | Event::AttachmentBytes(..)
         | Event::MediaBytes(..)
         | Event::MediaUrl(..)
