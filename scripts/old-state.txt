@@ -19,7 +19,6 @@ Workspace.floating
 Workspace.message_search
 Workspace._search_wait
 Workspace.file_picker
-Workspace.visit_query
 Workspace._unseen_changes
 
 

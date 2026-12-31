@@ -25,6 +25,8 @@ use super::side_chats::SideChatsBeside;
 pub(super) struct OnScreen {
     place: Place,
     stay: PlaceId,
+    /// Where the user saw a thread as the last update of the window ended.
+    seen_at: Option<PlaceId>,
     openings: Openings,
     actions: Actions,
     /// What failed last. It is here also when it is no server's, as when a file
@@ -55,6 +57,7 @@ impl OnScreen {
         Self {
             place: Place::Nothing,
             stay: PlaceId::fresh(),
+            seen_at: None,
             openings: Openings::none(),
             actions: Actions::none(),
             failure: None,
@@ -91,6 +94,14 @@ impl OnScreen {
 
     pub(super) fn stay(&self) -> PlaceId {
         self.stay
+    }
+
+    pub(super) fn seen_at(&self) -> Option<PlaceId> {
+        self.seen_at
+    }
+
+    pub(super) fn see_at(&mut self, at: Option<PlaceId>) {
+        self.seen_at = at;
     }
 
     /// Goes to `place`, where the user stays: what would have opened after the

@@ -39,6 +39,7 @@ mod openings;
 mod pages;
 mod panels;
 mod place;
+mod seen;
 mod server;
 mod settings;
 mod setup_terminals;
@@ -83,7 +84,8 @@ pub use openings::Made;
 pub use pages::{Layer, LayerId, ListingKind, PageChange};
 pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use place::PlaceId;
-use place::{Draft, OnThread, Place, Where};
+use place::{Draft, OnThread, Place};
+pub use seen::{Tell, alert_key};
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
     is_of_projects,
@@ -94,7 +96,6 @@ pub use step_agents::{PickedStep, StepAgent, StepAgentPick};
 pub use subagents::{CannotStart, SubagentChange};
 pub use terminals::{Refocus, TerminalAct, TerminalAsk, TerminalChange, TerminalId};
 use tern_composer::command::Setting;
-use tern_composer::new_thread::Overrides;
 use tern_connections::form::{Form, Step};
 use tern_connections::node::NoNode;
 use tern_connections::servers::{ServerKey, ServerProject, Servers};
@@ -107,6 +108,7 @@ use tern_devices::DeviceKey;
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::mutes::Mutes;
+use tern_notifications::present::DismissToasts;
 use tern_notifications::workflows::News;
 use tern_protocol::command::Command;
 use tern_protocol::device::DeviceCloseInput;
@@ -162,6 +164,11 @@ pub enum Input {
     Language(Locale),
     /// The window goes to this thread of the server on screen, or to none.
     Select(Option<ThreadId>),
+    /// It goes to a thread that the user found in the palette by this query.
+    SelectFound {
+        thread: ThreadId,
+        query: Option<String>,
+    },
     /// It goes to a thread that the lists may leave out, under this title.
     SelectUnlisted {
         thread: ThreadId,
@@ -170,11 +177,12 @@ pub enum Input {
         /// leave it out.
         parent: Option<ThreadId>,
     },
-    /// It goes to a new thread in this project of the server on screen, which starts on
-    /// what was `chosen` for the one whose place it takes, if that carries on.
+    /// It goes to a new thread in this project of the server on screen, if that lists it.
+    /// When it `carries`, it takes the place of the new thread on screen, with what was
+    /// typed and chosen for that one.
     Draft {
         project: ProjectId,
-        chosen: Overrides,
+        carries: bool,
     },
     /// The user picks this for a thread, which need not be the one on screen: it can be
     /// that of the conversation beside it, or one that a dialog asked about.
@@ -218,12 +226,6 @@ pub enum Input {
     },
     /// The server answered [`Request::MakeNoProject`], or can no longer.
     NoProjectMade(Answer<Made>),
-    /// The user sees the thread on screen as it is now: no page covers it and they
-    /// work in the window. For now the window says so.
-    Seen {
-        /// What found the thread in the palette, if they opened it there just now.
-        query: Option<String>,
-    },
     /// The user did something on the server on screen, at this place in the window.
     Send(Box<Command>, Origin),
     /// The user settles these threads of the server on screen together. The one on
@@ -373,11 +375,11 @@ pub enum Input {
         said: Said,
     },
     /// An update of the window is over, so what shows now stays. What a server streams only
-    /// while it shows follows here, and the terminal in front in the panel gets its view,
-    /// and not with each input: a thread that the window passed through is not asked about,
-    /// and one that it came back to goes on. The servers hear then as well which browser tabs
-    /// there are. It comes where [`State::watches_lag`], [`State::panel_terminal_lags`] or
-    /// [`State::browsers_lag`].
+    /// while it shows follows here, and not with each input: a thread that the window passed
+    /// through is not asked about, and one that it came back to goes on. The terminal in front
+    /// in the panel or in the drawer gets its view, and the servers hear which browser tabs
+    /// there are and that the user sees a thread that a page covered. It comes where the state
+    /// [lags](State::lags).
     UpdateEnded,
     /// Something else on screen counts the seconds now.
     Counts(Counts),
@@ -388,10 +390,6 @@ pub enum Input {
 
 /// What an input leads to outside the state, for the window to carry out.
 pub struct Out {
-    /// What servers have to tell the user, on screen or not. The window chooses
-    /// how, by what is on screen before anything else follows from the input. For
-    /// now: that moves here with the selection and the pages.
-    pub news: Vec<(ServerKey, News)>,
     pub requests: Vec<Request>,
     pub effects: Vec<Effect>,
     /// Where the user did what the server refused, by which the window chooses
@@ -437,7 +435,6 @@ pub enum Reply {
 impl Out {
     pub fn nothing() -> Self {
         Self {
-            news: Vec::new(),
             requests: Vec::new(),
             effects: Vec::new(),
             refused: None,
@@ -454,9 +451,15 @@ impl Out {
         }
     }
 
+    /// Which of it the user saw come up follows once the input is taken in
+    /// ([`State::note_on_screen`]).
     fn tell(&mut self, server: &ServerKey, news: News) {
         if news != News::default() {
-            self.news.push((server.clone(), news));
+            self.effects.push(Effect::Tell(Tell {
+                server: server.clone(),
+                news,
+                on_screen: Vec::new(),
+            }));
         }
     }
 }
@@ -646,24 +649,15 @@ pub enum Effect {
     /// The Files tabs on screen show the tree of another folder. The trees are told before
     /// anything else comes in, as one lets go of its file as it is.
     TreesMoved,
-    /// The server lists the thread it started for the user, so that opens.
-    ///
-    /// What opens by itself, and what is left, goes back to the state as if the user
-    /// had chosen it, at the place that had in the old code of the event: what comes
-    /// before still sees where the window was, such as the choice of which alerts
-    /// show.
-    Open(ThreadId),
-    /// A new thread in this project opens, as [`Input::StartWithoutProject`] asked.
-    OpenDraft {
-        project: ProjectId,
+    /// A server has this to tell the user, on screen or not.
+    Tell(Tell),
+    /// The window went to a new thread. When it `carries`, that takes in what was typed for
+    /// the one whose place it took.
+    DraftOpened {
         carries: bool,
     },
-    /// The thread on screen is gone, so the window leaves it.
-    LeaveGone,
     /// The server has no No project to start a thread without a project in.
     NoProjectRefused(Refusal),
-    /// A visit that was held back is due, if the user still sees the thread.
-    VisitDue,
     /// The server kept a title it was asked to change: it fits already.
     TitleKept,
     /// The server made no title, with the reason if it said one.
@@ -725,6 +719,9 @@ pub struct Shown {
     pub step_agent: Option<StepAgent>,
     /// As of when the scheduled tasks of the server on screen are.
     pub scheduled: Option<(ServerId, Unique)>,
+    /// The alerts about what the user sees, which they need no longer. There are none while
+    /// the window is not the active one.
+    pub seen: Vec<DismissToasts>,
 }
 
 /// When the state wants to look again though nothing comes in. Each time is one
@@ -812,9 +809,20 @@ impl State {
     /// [`Wakes`] until then. The window draws nothing for some inputs: one that ended
     /// it would put the wake off, and what is on screen would stay as it was.
     pub fn apply(&mut self, input: Input, now: Instant) -> Out {
+        let (on_view, place) = (self.on_view(), self.place());
+        // The rows say when a thread was last changed, and by what the user saw of it.
+        let rows = matches!(&input, Input::Shell { server, .. } if self.on_screen_is(*server));
+        let mut found_by = None;
+        if let Input::SelectFound { query, .. } = &input {
+            found_by.clone_from(query);
+        }
         let mut out = self.change(input, now);
         self.follow_link();
         self.compare(now, &mut out);
+        if rows || self.place() != place {
+            self.visit(found_by, now, &mut out);
+        }
+        self.note_on_screen(&on_view, &mut out);
         out
     }
 
@@ -863,13 +871,24 @@ impl State {
                     Out::nothing()
                 };
             }
-            Input::Select(thread) => return self.select(thread, now),
+            Input::Select(thread) => {
+                let mut out = Out::nothing();
+                self.select(thread, now, &mut out);
+                return out;
+            }
+            // The query goes with the visit.
+            Input::SelectFound { thread, query: _ } => {
+                let mut out = Out::nothing();
+                self.select(Some(thread), now, &mut out);
+                return out;
+            }
             Input::SelectUnlisted {
                 thread,
                 title,
                 parent,
             } => {
-                let out = self.select(Some(thread), now);
+                let mut out = Out::nothing();
+                self.select(Some(thread), now, &mut out);
                 if let Some(on) = self.on_screen.place_mut().thread_mut() {
                     on.call(title);
                 }
@@ -878,10 +897,9 @@ impl State {
                 }
                 return out;
             }
-            Input::Draft { project, chosen } => {
+            Input::Draft { project, carries } => {
                 let mut out = Out::nothing();
-                self.leave_page(&mut out);
-                self.go(Place::Draft(Draft::new(project, chosen)), now, &mut out);
+                self.open_draft(project, carries, now, &mut out);
                 return out;
             }
             Input::Set { thread, setting } => return self.set_of(thread, setting),
@@ -898,15 +916,18 @@ impl State {
                 return out;
             }
             Input::Starting(thread) => {
+                let mut out = Out::nothing();
                 self.on_screen.openings_mut().await_thread(thread);
-                return self.open_started();
+                self.open_started(now, &mut out);
+                return out;
             }
             Input::Launched(thread) => {
                 let openings = self.on_screen.openings_mut();
                 openings.await_thread(thread);
                 // The work goes on in the new thread, so the old one is done.
                 let settled = openings.end_move().map(settle_thread);
-                let mut out = self.open_started();
+                let mut out = Out::nothing();
+                self.open_started(now, &mut out);
                 if let (Some(settle), Some(server)) = (settled, self.servers.active()) {
                     let (server, command) = (server.id(), Box::new(settle));
                     out.requests.push(Request::Dispatch { server, command });
@@ -919,19 +940,13 @@ impl State {
                 self.window.subagents_mut().refuse(&message);
             }
             Input::StartWithoutProject { carries } => {
-                return self.start_without_project(carries);
+                return self.start_without_project(carries, now);
             }
             Input::NoProjectMade(answer) => {
                 let mut out = Out::nothing();
                 let refusal = self.on_screen.openings_mut().take_no_project(answer);
                 out.effects.extend(refusal.map(Effect::NoProjectRefused));
-                let at = self.on_screen.place().name();
-                out.effects.extend(self.draft_due(&at));
-                return out;
-            }
-            Input::Seen { query } => {
-                let mut out = Out::nothing();
-                out.requests.extend(self.see(query, now));
+                self.open_draft_due(now, &mut out);
                 return out;
             }
             Input::Send(command, origin) => {
@@ -940,7 +955,7 @@ impl State {
                 return out;
             }
             Input::Settle { threads, origin } => return self.settle(threads, origin, now),
-            Input::Undo(time) => return self.undo(time),
+            Input::Undo(time) => return self.undo(time, now),
             Input::RegenerateTitle { thread, origin } => {
                 return self.regenerate_title(thread, origin);
             }
@@ -1039,7 +1054,10 @@ impl State {
                     for moved in &out.moved {
                         self.close_files_in(&moved.old);
                     }
-                    out.effects = self.follow_rows();
+                    self.follow_rows(now, &mut out);
+                    if out.changed {
+                        self.drop_gone_panels(&mut out);
+                    }
                     self.subagents_listed();
                     self.note_stashes_may_show();
                     if out.changed && of_projects {
@@ -1211,9 +1229,11 @@ impl State {
                 }
             }
             Input::UpdateEnded => {
+                self.show_drawer();
                 self.show_panel_terminal();
                 let mut out = self.follow_watches();
                 self.tell_browsers(&mut out);
+                self.follow_visit(now, &mut out);
                 return out;
             }
             Input::Woke(time) => {
@@ -1236,7 +1256,7 @@ impl State {
                 self.wake_accounts(now, time, &mut out);
                 let on = self.on_screen.place_mut().thread_mut();
                 if on.is_some_and(|on| on.end_wait(now)) {
-                    out.effects.push(Effect::VisitDue);
+                    self.visit(None, now, &mut out);
                 }
                 return out;
             }
@@ -1246,17 +1266,32 @@ impl State {
 
     /// Goes to `thread`, unless the window is there. A thread also takes the place of a page
     /// that is over it.
-    fn select(&mut self, thread: Option<ThreadId>, now: Instant) -> Out {
-        let mut out = Out::nothing();
+    fn select(&mut self, thread: Option<ThreadId>, now: Instant, out: &mut Out) {
         if thread.is_some() {
-            self.leave_page(&mut out);
+            self.leave_page(out);
         }
         if !self.on_screen.place().is_at(thread.as_ref()) {
             let on = thread.map(|thread| Place::Thread(OnThread::new(thread)));
-            self.go(on.unwrap_or(Place::Nothing), now, &mut out);
+            self.go(on.unwrap_or(Place::Nothing), now, out);
             out.effects.push(Effect::Moved);
         }
-        out
+    }
+
+    fn open_draft(&mut self, project: ProjectId, carries: bool, now: Instant, out: &mut Out) {
+        let server = self.servers.active();
+        let lists = |server: &Server| server.shell().projects.iter().any(|row| row.id == project);
+        if !server.is_some_and(lists) {
+            return;
+        }
+        let chosen = self.chosen().filter(|_| carries).cloned();
+        self.leave_page(out);
+        // What is on screen is left for the new thread, not taken along to it.
+        if !self.on_screen.place().is_at(None) {
+            self.go(Place::Nothing, now, out);
+        }
+        let draft = Draft::new(project, chosen.unwrap_or_default());
+        self.go(Place::Draft(draft), now, out);
+        out.effects.push(Effect::DraftOpened { carries });
     }
 
     fn ask(&mut self, ask: Ask, now: Instant) -> Out {
@@ -1343,7 +1378,7 @@ impl State {
         out
     }
 
-    fn undo(&mut self, time: Timestamp) -> Out {
+    fn undo(&mut self, time: Timestamp, now: Instant) -> Out {
         let undo = self.servers.active().and_then(|server| {
             let undo = self.on_screen.actions_mut().undo(server.shell(), time)?;
             Some((server.id(), undo))
@@ -1355,7 +1390,7 @@ impl State {
         let mut out = Out::nothing();
         if let Some(thread) = reopen {
             self.on_screen.openings_mut().await_thread(thread);
-            out = self.open_started();
+            self.open_started(now, &mut out);
         }
         let commands = commands.into_iter().map(Box::new);
         out.requests
@@ -1378,24 +1413,28 @@ impl State {
         out
     }
 
-    /// Opens the thread that the server on screen started, once that lists it.
-    fn open_started(&mut self) -> Out {
-        let mut out = Out::nothing();
-        if let Some(server) = self.servers.active() {
-            let due = self.on_screen.openings_mut().thread_due(server.shell());
-            out.effects.extend(due.map(Effect::Open));
+    /// Opens the thread that the server on screen started, once that lists it, and says
+    /// whether it did.
+    fn open_started(&mut self, now: Instant, out: &mut Out) -> bool {
+        let Some(server) = self.servers.active() else {
+            return false;
+        };
+        let due = self.on_screen.openings_mut().thread_due(server.shell());
+        let opens = due.is_some();
+        if opens {
+            self.select(due, now, out);
         }
-        out
+        opens
     }
 
-    fn start_without_project(&mut self, carries: bool) -> Out {
+    fn start_without_project(&mut self, carries: bool, now: Instant) -> Out {
         let mut out = Out::nothing();
         let Some(server) = self.servers.active() else {
             return out;
         };
         if let Some(project) = server.no_project() {
             let project = project.id.clone();
-            out.effects.push(Effect::OpenDraft { project, carries });
+            self.open_draft(project, carries, now, &mut out);
             return out;
         }
         let from = self.on_screen.place().name();
@@ -1406,46 +1445,56 @@ impl State {
         out
     }
 
-    fn draft_due(&mut self, at: &Where) -> Option<Effect> {
-        let server = self.servers.active()?;
-        self.on_screen.openings_mut().draft_due(server.shell(), at)
+    /// Opens the new thread that waits for the No project, if it is due, and says whether it
+    /// did.
+    fn open_draft_due(&mut self, now: Instant, out: &mut Out) -> bool {
+        let Some(server) = self.servers.active() else {
+            return false;
+        };
+        let at = self.on_screen.place().name();
+        let openings = self.on_screen.openings_mut();
+        let Some((project, carries)) = openings.draft_due(server.shell(), &at) else {
+            return false;
+        };
+        self.open_draft(project, carries, now, out);
+        true
     }
 
-    /// What the rows of the server on screen have open or leave, in this order. A
-    /// thread that was started opens first: a new thread that waited since before
-    /// must not open over it. A thread that is not listed is gone, unless it was
-    /// opened as one that the lists may leave out. The titles that ended with them say
-    /// so last.
-    fn follow_rows(&mut self) -> Vec<Effect> {
-        let mut effects = self.open_started().effects;
-        let at = match &effects[..] {
-            [Effect::Open(thread)] => Where::Thread(thread.clone()),
-            _ => self.on_screen.place().name(),
-        };
-        effects.extend(self.draft_due(&at));
-        if effects.is_empty()
+    /// Goes where the rows of the server on screen lead, in this order. A thread that was
+    /// started opens first: a new thread that waited since before must not open over it. A
+    /// thread that is not listed is gone and left, unless it was opened as one that the lists
+    /// may leave out. The titles that ended with them say so last.
+    fn follow_rows(&mut self, now: Instant, out: &mut Out) {
+        let opened = self.open_started(now, out);
+        let opened = self.open_draft_due(now, out) || opened;
+        if !opened
             && self.selected().is_some()
             && self.selected_thread().is_none()
             && self.unlisted_title().is_none()
         {
-            effects.push(Effect::LeaveGone);
+            self.select(None, now, out);
         }
         if let Some(server) = self.servers.active() {
-            effects.extend(self.on_screen.actions_mut().end_titles(server.shell()));
+            let ended = self.on_screen.actions_mut().end_titles(server.shell());
+            out.effects.extend(ended);
         }
-        effects
     }
 
-    /// Tells the server that the user sees the thread on screen, if it lists that
-    /// and there is something new to tell.
-    fn see(&mut self, query: Option<String>, now: Instant) -> Option<Request> {
-        let server = self.servers.active()?;
-        let on = self.on_screen.place_mut().thread_mut()?;
-        let mut rows = server.shell().threads.iter();
-        let row = rows.find(|row| &row.id == on.id())?;
-        let command = Box::new(on.see(row, query, now)?);
-        let server = server.id();
-        Some(Request::Dispatch { server, command })
+    /// Whether this is the server on screen.
+    fn on_screen_is(&self, id: ServerId) -> bool {
+        self.servers
+            .active()
+            .is_some_and(|server| server.id() == id)
+    }
+
+    /// Whether something waits for the update of the window to end
+    /// ([`Input::UpdateEnded`]).
+    pub fn lags(&self) -> bool {
+        self.watches_lag()
+            || self.panel_terminal_lags()
+            || self.browsers_lag()
+            || self.drawer_lags()
+            || self.visit_lags()
     }
 
     /// `None` for one the window no longer follows, whose last news came late.
@@ -1555,6 +1604,10 @@ impl State {
             workflows: self.shown_workflows(),
             step_agent: self.step_agent(),
             scheduled: self.servers.active().map(Server::scheduled_as_of),
+            seen: match self.window.active() {
+                true => self.alerts_on_screen(),
+                false => Vec::new(),
+            },
         }
     }
 
@@ -1776,7 +1829,7 @@ mod tests {
         for half_seconds in 1..=60 {
             let now = began + HALF_SECOND * half_seconds;
             let end = state.wakes().earliest();
-            state.apply(Input::Seen { query: None }, now);
+            state.apply(Input::UpdateEnded, now);
             assert_eq!(state.wakes().earliest(), end);
             // Awake a little late, as a busy window is.
             if end <= now {

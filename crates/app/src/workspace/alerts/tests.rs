@@ -165,8 +165,8 @@ fn click_in_scratch(cx: &mut TestAppContext) {
     workspace.read_with(cx, |this, _| {
         assert!(this.servers().is_active(&ServerKey(OTHER.into())));
         assert_eq!(this.shown(), Shown::Workflows);
-        let run = this.shown_workflow_run().unwrap();
-        assert_eq!(run.id.as_str(), "run-1");
+        let run = this.state.workflows().unwrap().open_run().unwrap();
+        assert_eq!(run.id().as_str(), "run-1");
     });
     let page = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {

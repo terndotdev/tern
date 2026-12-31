@@ -117,6 +117,11 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
+fn has_open_graph(this: &Workspace) -> bool {
+    let server = this.servers().active().unwrap();
+    server.coordination().open_graph().is_some()
+}
+
 fn titled(this: &Workspace) -> (Option<&str>, Option<&str>) {
     let title = this.state.unlisted_title();
     let parent = this.panel().opened_from();
@@ -142,8 +147,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
                 window,
                 cx,
             );
-            let coordination = workspace.read(cx).state.coordination().unwrap();
-            assert!(coordination.open_graph().is_some());
+            assert!(has_open_graph(workspace.read(cx)));
             let thread = WorkflowThread {
                 thread_id: ThreadId(id.into()),
                 environment_id: None,
@@ -153,8 +157,7 @@ fn page_in_scratch(cx: &mut TestAppContext) {
         // The page lets go of what was open on it.
         workspace.read_with(cx, |this, _| {
             assert_eq!(this.shown(), Shown::Thread);
-            let coordination = this.state.coordination().unwrap();
-            assert!(coordination.open_graph().is_none());
+            assert!(!has_open_graph(this));
         });
     };
 

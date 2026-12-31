@@ -1,7 +1,6 @@
 //! What a server has to tell the user, and when, whichever server is on screen.
 //! Which changes are news is `tern-notifications`' to test.
 
-use tern_notifications::workflows::News;
 use tern_notifications::{About, AlertKind};
 use tern_protocol::ids::ThreadId;
 
@@ -34,9 +33,9 @@ fn thread(status: &str, waits: bool) -> Value {
 impl Window {
     /// The threads that `input` tells of as done, each with its server.
     fn done(&mut self, input: Input) -> Vec<(String, About)> {
-        let news = self.take(input).news;
-        let alerts = news.into_iter().flat_map(|(server, News { alerts, .. })| {
-            alerts.into_iter().map(move |alert| {
+        let tells = tells(self.take(input)).into_iter();
+        let alerts = tells.flat_map(|Tell { server, news, .. }| {
+            news.alerts.into_iter().map(move |alert| {
                 assert_eq!(alert.kind, AlertKind::Completed);
                 (server.0.clone(), alert.about)
             })

@@ -450,10 +450,8 @@ impl Host for Workspace {
     fn open_picked_thread(&mut self, thread: ThreadId, query: &str, cx: &mut Context<Self>) {
         self.change_pages(PageChange::Close(Layer::Settings), cx);
         let picked = tern_search::palette::picked_query(query);
-        self.visit_query = (!picked.is_empty()).then_some(picked);
-        self.select(Some(thread), cx);
-        // A thread already open sends no new visit.
-        self.visit_query = None;
+        let query = (!picked.is_empty()).then_some(picked);
+        self.take(Input::SelectFound { thread, query }, cx);
     }
 
     fn open_picked_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {

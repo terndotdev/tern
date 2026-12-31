@@ -153,13 +153,6 @@ impl Workspace {
         opened_from.or_else(|| self.state.selected().cloned())
     }
 
-    /// Drops the panels of the active server's threads and projects that
-    /// are gone.
-    pub(super) fn drop_gone_panels(&mut self, cx: &mut Context<Self>) {
-        self.change_panels(PanelChange::RowsLeft, cx);
-        self.let_go_of_unused(cx);
-    }
-
     /// Lets go of what went with the panels, as the window left the server they were
     /// about.
     pub(super) fn close_panels(&mut self, cx: &mut Context<Self>) {

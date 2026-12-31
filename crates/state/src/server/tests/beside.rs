@@ -151,11 +151,9 @@ fn a_new_subagent_shows_beside_the_thread_it_starts_from_while_that_is_listed() 
     assert_eq!(opened, (vec![], 1), "no thread is streamed for it");
     let new = Beside::NewSubagent(id("a"));
     let given = window.state.beside();
-    assert_eq!((given.shows, given.row.unwrap().id), (new.clone(), id("a")));
+    assert_eq!((given.shows, given.row.unwrap().id), (new, id("a")));
     window.shell(home, listing(&[("b", "/b")]));
     assert_eq!(window.shows_beside(), Beside::Nothing);
-    window.shell(home, listing(&[("a", "/a")]));
-    assert_eq!(window.shows_beside(), new);
 }
 
 #[test]

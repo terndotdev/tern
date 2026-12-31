@@ -113,11 +113,6 @@ impl Workspace {
                     self.contents_found(slot, ticket, result, cx);
                 }
             }
-            Left::Terminals => {
-                if on_screen {
-                    self.terminals_listed(cx);
-                }
-            }
             Left::Devices => self.devices_came(&from, on_screen, cx),
             Left::Device(event) => self.receive_device(on_screen, event, cx),
             #[cfg(target_os = "macos")]
@@ -398,9 +393,8 @@ impl Workspace {
 
     /// What follows once the state has a change of a server's rows. `changed` says
     /// whether one is another now, `moved` which projects have another folder, and
-    /// `effects` what the state decided by them. What it opens or leaves has its place
-    /// among the rest: what comes before still goes by where the window was, such as
-    /// whether an alert shows.
+    /// `effects` what the state decided by them. Where the window went by them it is
+    /// already.
     fn shell_came(
         &mut self,
         from: &ServerKey,
@@ -411,7 +405,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let active = self.servers().is_active(from);
-        let decided_at = cfg!(debug_assertions).then(|| self.whereabouts());
         let Some(server) = self.servers().get(from) else {
             return;
         };
@@ -427,10 +420,10 @@ impl Workspace {
             .then(|| shell.threads.iter().map(|row| row.id.clone()).collect());
         self.follow_project_folders(from, moved, cx);
         self.sidebar_epoch += 1;
-        // A server off screen has some of these too, as it stops at the same limit.
-        let of_accounts = |effect: &Effect| matches!(effect, Effect::Accounts(_));
-        let (accounts, opens): (Vec<_>, Vec<_>) = effects.into_iter().partition(of_accounts);
-        for effect in accounts {
+        // A server off screen has some of these too: it has news, and stops at the same limit.
+        let is_early = |effect: &Effect| matches!(effect, Effect::Tell(_) | Effect::Accounts(_));
+        let (early, rest): (Vec<_>, Vec<_>) = effects.into_iter().partition(is_early);
+        for effect in early {
             self.carry_out(effect, cx);
         }
         if let Some(present) = &present {
@@ -444,21 +437,18 @@ impl Workspace {
                 page.update(cx, SettingsPage::project_thread_defaults_changed);
             }
             self.prune_picked();
-            // Nothing above selects, so the state decided by where the window is.
-            debug_assert!(decided_at == Some(self.whereabouts()));
-            for effect in opens {
+            for effect in rest {
                 self.carry_out(effect, cx);
             }
             // An item of its thread can come next, which is drawn by them.
             self.show_beside(cx);
-            self.track_visit(cx);
             self.sync_pull_request(cx);
             self.sync_project_search(cx);
             // Rows that come before the conversation does, as after a connection that was
             // back at once, have the trees read again with it.
             self.sync_files_changes(cx);
             if changed {
-                self.drop_gone_panels(cx);
+                self.let_go_of_unused(cx);
             }
         }
         // Once a gone thread is off the screen.

@@ -212,19 +212,14 @@ fn a_panel_goes_with_its_thread_once_the_list_is_whole() {
     window.open_tab_of(CHANGES);
     window.take(select("b"));
     let count = |window: &Window| window.state.panels().count();
-    let left = |window: &mut Window| {
-        window.take(Input::Panel(PanelChange::RowsLeft));
-        window.state.panels().count()
-    };
-    window.shell(server, listing(&["b"]));
-    assert_eq!(left(&mut window), 3);
-    window.shell(server, listing(&["a", "b"]));
-    window.shell(server, json!({ "kind": "synchronized" }));
-    assert_eq!(left(&mut window), 3);
-    let views = window.kept();
     window.shell(server, listing(&["b"]));
     assert_eq!(count(&window), 3);
-    assert_eq!(left(&mut window), 1);
+    window.shell(server, listing(&["a", "b"]));
+    window.shell(server, json!({ "kind": "synchronized" }));
+    assert_eq!(count(&window), 3);
+    let views = window.kept();
+    window.shell(server, listing(&["b"]));
+    assert_eq!(count(&window), 1);
     // What their tabs show goes with them.
     assert_eq!(window.kept(), views[..1]);
 }
