@@ -14,7 +14,7 @@ mod cut;
 mod listening;
 
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hyper::body::Incoming;
 use hyper::header::HeaderValue;
@@ -52,10 +52,33 @@ pub async fn bind(address: &str) -> Result<TcpListener, String> {
     })
 }
 
+/// Who must wait before trying again, and the clock their waits run on.
+struct Attempts {
+    limits: Limits,
+    clock: Mutex<fn() -> i64>,
+}
+
+impl Default for Attempts {
+    fn default() -> Self {
+        Self {
+            limits: Limits::default(),
+            clock: Mutex::new(now_ms),
+        }
+    }
+}
+
+impl Attempts {
+    fn now_ms(&self) -> i64 {
+        // Only a whole clock is ever put there, so one that panicked meanwhile left it good.
+        let clock = *self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        clock()
+    }
+}
+
 async fn answer(
     mut request: Request<Incoming>,
     own: Arc<Own>,
-    limits: &Limits,
+    attempts: &Attempts,
     peer: IpAddr,
 ) -> Response<Body> {
     // Clients reach the server over TLS, and a DPoP proof names the address they used.
@@ -74,13 +97,14 @@ async fn answer(
     }
     let source = source(request.headers(), peer);
     if request.uri().path() == access::http::TOKEN_ROUTE {
-        return pair(request, own, limits, source).await;
+        return pair(request, own, attempts, source).await;
     }
     let ticket = access::http::issues_tickets(request.uri().path());
     let response = route(request, own, peer).await;
+    let limits = &attempts.limits;
     let limited = match response.status() {
-        StatusCode::UNAUTHORIZED => limits.credential_failed(source, now_ms()),
-        StatusCode::OK if ticket => limits.ticket(source, now_ms()).err(),
+        StatusCode::UNAUTHORIZED => limits.credential_failed(source, attempts.now_ms()),
+        StatusCode::OK if ticket => limits.ticket(source, attempts.now_ms()).err(),
         _ => None,
     };
     limited.map_or(response, refuse)
@@ -90,16 +114,17 @@ async fn answer(
 async fn pair(
     request: Request<Incoming>,
     own: Arc<Own>,
-    limits: &Limits,
+    attempts: &Attempts,
     source: IpAddr,
 ) -> Response<Body> {
-    if let Err(limited) = limits.pair(source, now_ms()) {
+    let limits = &attempts.limits;
+    if let Err(limited) = limits.pair(source, attempts.now_ms()) {
         return refuse(limited);
     }
     let response = http::auth_route(request, own, source, Reach::Remote).await;
     match response.status() {
-        StatusCode::UNAUTHORIZED => limits.pairing_failed(source, now_ms()),
-        StatusCode::OK => limits.paired(source, now_ms()),
+        StatusCode::UNAUTHORIZED => limits.pairing_failed(source, attempts.now_ms()),
+        StatusCode::OK => limits.paired(source, attempts.now_ms()),
         _ => {}
     }
     response
