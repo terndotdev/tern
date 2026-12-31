@@ -52,6 +52,7 @@ impl Workspace {
             refused,
             changed,
             moved,
+            opening,
         } = match input {
             Some(input) => {
                 cx.notify();
@@ -91,6 +92,11 @@ impl Workspace {
                 folder,
                 message,
             } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
+            Left::Attachment { id, bytes } => {
+                if on_screen {
+                    self.attachment_came(id, bytes, opening, cx);
+                }
+            }
             Left::Terminals => {
                 if on_screen {
                     self.terminals_listed(cx);
@@ -389,21 +395,6 @@ impl Workspace {
                 view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
                 return;
             }
-            Event::AttachmentBytes(id, result) => {
-                if let Some((name, owner)) = self.opening_attachments.remove(&id) {
-                    self.attachment_opened(name, result, owner, cx);
-                } else {
-                    // Either conversation may show the image.
-                    if self.side_view.read(cx).open_thread().is_some() {
-                        self.side_view.update(cx, |view, cx| {
-                            view.attachment_bytes(id.clone(), result.clone(), cx)
-                        });
-                    }
-                    self.thread_view
-                        .update(cx, |view, cx| view.attachment_bytes(id, result, cx));
-                    return;
-                }
-            }
             Event::TurnItem(thread, item) => {
                 let view = self.view_of(&thread, cx);
                 view.update(cx, |view, cx| view.fetched(&thread, *item, cx));
@@ -415,6 +406,7 @@ impl Workspace {
             | Event::Providers(_)
             | Event::ProvidersRefreshed(_)
             | Event::Launched(_)
+            | Event::AttachmentBytes(..)
             | Event::CommandTaken(..)
             | Event::ProviderAuth(..)
             | Event::ProviderInstall(..)

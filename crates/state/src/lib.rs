@@ -32,6 +32,7 @@ use std::time::Instant;
 pub use clock::Counts;
 pub use failure::Failure;
 use for_window::ForWindow;
+pub use for_window::OpeningFile;
 pub use git::{
     DraftAsk, DraftChange, GitAction, GitAsk, GitChange, GitConfirm, GitEffect, GitRequest,
     StashChange, StashEnded, StashPlace, StashRequest, Threads,
@@ -251,6 +252,14 @@ pub enum Input {
     /// The user starred a model of the server on screen, or no longer does.
     Starred(FavoriteChange),
     ConnectForm(Step),
+    /// The user opens a file that a message on the server on screen carries.
+    OpenAttachment {
+        attachment: String,
+        opening: OpeningFile,
+    },
+    /// The server on screen sent the bytes of this attachment, or could not. It is one
+    /// that the user opens or an image that a conversation shows.
+    AttachmentCame(String),
     Terminals(TerminalChange),
     Git(GitChange),
     /// Something failed that no conversation says, whichever server is on screen
@@ -284,6 +293,9 @@ pub struct Out {
     /// The projects that have another folder since [`Input::Shell`]. The old code
     /// takes along what it keeps by the folder.
     pub moved: Vec<ProjectMoved>,
+    /// Who opened the attachment of [`Input::AttachmentCame`], if the user did. Its bytes
+    /// do not go through the state.
+    pub opening: Option<OpeningFile>,
 }
 
 impl Out {
@@ -295,6 +307,7 @@ impl Out {
             refused: None,
             changed: false,
             moved: Vec::new(),
+            opening: None,
         }
     }
 
@@ -357,6 +370,11 @@ pub enum Request {
         server: ServerId,
         thread: ThreadId,
         terminal: String,
+    },
+    /// To send the bytes of an attachment, which come as [`Input::AttachmentCame`].
+    LoadAttachment {
+        server: ServerId,
+        attachment: String,
     },
     Git {
         server: ServerId,
@@ -723,6 +741,24 @@ impl State {
                 }
             }
             Input::ConnectForm(step) => self.window.step_form(step),
+            Input::OpenAttachment {
+                attachment,
+                opening,
+            } => {
+                let mut out = Out::nothing();
+                if let Some(server) = self.servers.active() {
+                    self.window.open_file(attachment.clone(), opening);
+                    let server = server.id();
+                    out.requests
+                        .push(Request::LoadAttachment { server, attachment });
+                }
+                return out;
+            }
+            Input::AttachmentCame(attachment) => {
+                let mut out = Out::nothing();
+                out.opening = self.window.file_came(&attachment);
+                return out;
+            }
             Input::Terminals(change) => return self.change_terminals(change),
             Input::Git(change) => return self.change_git(change, now),
             Input::Failed(failure) => self.on_screen.fail(Some(failure)),

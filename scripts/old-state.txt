@@ -25,7 +25,6 @@ Workspace._search_changes
 Workspace.notice
 Workspace.notice_email
 Workspace.file_notice
-Workspace.opening_attachments
 Workspace.model_picker
 Workspace.side_model_picker
 Workspace.step_agent_picker

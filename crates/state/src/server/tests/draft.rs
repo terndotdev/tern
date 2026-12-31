@@ -40,6 +40,7 @@ fn requests(out: Out) -> Vec<GitRequest> {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Stash(_) => None,
         });
     requests.collect()

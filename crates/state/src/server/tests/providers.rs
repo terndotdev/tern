@@ -22,6 +22,7 @@ impl Window {
             | Request::FollowSetup { .. }
             | Request::Stash(_)
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. } => {
                 panic!("a card's refresh asks for its own check alone")
             }
@@ -53,6 +54,7 @@ impl Window {
             | Request::CheckProvider { .. }
             | Request::CheckProviders { .. }
             | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. }
             | Request::Git { .. }
             | Request::Stash(_) => {
                 panic!("nobody asked for a check")

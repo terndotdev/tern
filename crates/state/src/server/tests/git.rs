@@ -80,7 +80,8 @@ fn reads(out: &Out) -> Vec<Read> {
         | Request::CheckProviders { .. }
         | Request::FollowSetup { .. }
         | Request::Stash(_)
-        | Request::CloseTerminal { .. } => None,
+        | Request::CloseTerminal { .. }
+        | Request::LoadAttachment { .. } => None,
     });
     reads.collect()
 }
@@ -331,7 +332,8 @@ fn led(out: Out) -> Led {
             | Request::CheckProviders { .. }
             | Request::FollowSetup { .. }
             | Request::Stash(_)
-            | Request::CloseTerminal { .. } => {}
+            | Request::CloseTerminal { .. }
+            | Request::LoadAttachment { .. } => {}
         }
     }
     for effect in out.effects {
