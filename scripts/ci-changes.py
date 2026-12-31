@@ -170,6 +170,10 @@ RULES = [
             # Try a browser on a test site of tern's own, which no job does either.
             "scripts/sign-in-site*",
             "scripts/measure-sign-ins*",
+            # Uses the installed app, which ci-installed-app.yml and a release do.
+            "scripts/check-macos-installation.sh",
+            "scripts/installed-app/*",
+            "scripts/smoke-installed-app.mjs",
             ".claude/*",
         ),
         (LINT,),
@@ -212,6 +216,7 @@ RULES = [
             ".github/workflows/ci-benchmark-label.yml",
             ".github/workflows/ci-benchmark-tries.yml",
             ".github/workflows/ci-benchmarks.yml",
+            ".github/workflows/ci-installed-app.yml",
             ".github/workflows/ci-windows-package.yml",
             ".github/workflows/release.yml",
             ".github/workflows/release-*.yml",

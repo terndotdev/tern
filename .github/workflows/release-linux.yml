@@ -87,8 +87,18 @@ jobs:
           ./scripts/ci-gpui-packages.sh wait
       - name: Build Ubuntu binaries, pack the adapter and make the .deb
         run: ./scripts/bundle-linux.sh "$RUNNER_TEMP/linux-packages"
+      # Ends with the same ten steps on each system as on macOS and Windows
+      # (docs/ci.md, "The installed app scenario").
       - name: Build the Arch package and test both installed packages
         run: ./scripts/check-linux-packages.sh "$RUNNER_TEMP/linux-packages"
+      - name: Keep the logs of the installed app
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-app-logs-linux-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-packages/logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Record the tested package digests
         if: inputs.upload-artifacts
         id: hash

@@ -378,6 +378,7 @@ class Selection(unittest.TestCase):
             "ci-benchmark-label.yml",
             "ci-benchmark-tries.yml",
             "ci-benchmarks.yml",
+            "ci-installed-app.yml",
             "ci-windows-package.yml",
             "release.yml",
             "release-cut.yml",
@@ -590,6 +591,14 @@ class Workspace(unittest.TestCase):
 
     def test_the_windows_zip_is_checked_by_its_own_workflow(self):
         for path in ("scripts/bundle-windows.sh", "scripts/smoke-windows.py"):
+            self.assertEqual(ci_changes.job_names(self.select(path)), ["common-lint"], path)
+
+    def test_the_installed_app_scenario_is_run_by_its_own_workflow(self):
+        for path in (
+            "scripts/check-macos-installation.sh",
+            "scripts/installed-app/scenario.mjs",
+            "scripts/smoke-installed-app.mjs",
+        ):
             self.assertEqual(ci_changes.job_names(self.select(path)), ["common-lint"], path)
 
     def test_the_windows_skip_list_selects_every_crate_on_windows_only(self):

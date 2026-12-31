@@ -271,7 +271,6 @@ class PlatformContract(unittest.TestCase):
         handoff = build.index("        id: handoff")
         self.assertLess(build.index("        run: ./scripts/check-windows-installer.ps1"), handoff)
         self.assertEqual(build[handoff - 1], "        if: inputs.upload-artifacts")
-        self.assertEqual(producer.count("actions/upload-artifact@"), 1)
         sign = job_lines(WORKFLOW, "release-windows")
         self.assertIn("    if: github.event_name == 'push' && github.ref_type == 'tag' && "
                       "contains(fromJSON(needs.validate.outputs.platforms), 'windows')", sign)
@@ -286,6 +285,46 @@ class PlatformContract(unittest.TestCase):
         self.assertEqual([line.strip() for line in sign if "secrets." in line], [
             "RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}",
         ])
+
+    def test_every_platform_uses_the_installed_app_before_it_hands_anything_over(self):
+        runs = {
+            MACOS_WORKFLOW: ("        run: ./scripts/bundle-macos-zip.sh", "          ./scripts/check-macos-installation.sh"),
+            LINUX_WORKFLOW: ("        run: ./scripts/bundle-linux.sh", "        run: ./scripts/check-linux-packages.sh"),
+            WINDOWS_WORKFLOW: ("        run: ./scripts/check-windows-installer.ps1",
+                               "          node scripts/smoke-installed-app.mjs"),
+        }
+        for workflow, steps in runs.items():
+            with self.subTest(workflow=workflow.name):
+                build = job_lines(workflow, "build")
+                packs, uses = ([line.startswith(step) for line in build].index(True) for step in steps)
+                logs = build.index("      - name: Keep the logs of the installed app")
+                handoff = build.index("        if: inputs.upload-artifacts")
+                self.assertEqual(sorted([packs, uses, logs, handoff]), [packs, uses, logs, handoff])
+                self.assertNotIn("continue-on-error", "\n".join(build))
+                # A manual run hands nothing over, and a run that fails only its logs.
+                uploads = [i for i, line in enumerate(build) if "actions/upload-artifact@" in line]
+                self.assertEqual(len(uploads), 2)
+                self.assertEqual(build[uploads[0] - 1], "        if: failure()")
+                self.assertRegex(build[uploads[0] + 3], r"/(installed-app-logs|linux-packages/logs)/$")
+                self.assertEqual(build[uploads[1] - 2:uploads[1]],
+                                 ["        if: inputs.upload-artifacts", "        id: handoff"])
+        self.assertIn("/check/scripts/smoke-installed-app.mjs", (ROOT / "scripts/check-linux-installation.sh").read_text())
+        self.assertIn("smoke-installed-app.mjs", (ROOT / "scripts/check-macos-installation.sh").read_text())
+
+    def test_the_daily_check_builds_as_a_release_does_without_handing_anything_over(self):
+        daily = ROOT / ".github/workflows/ci-installed-app.yml"
+        text = daily.read_text()
+        for word in ("secrets", "environment:", ": write", "upload-artifacts"):
+            self.assertNotIn(word, text)
+        for platform in json.loads(TABLE.read_text())["platforms"]:
+            self.assertEqual(job_lines(daily, platform["id"]), [
+                "    needs: plan",
+                "    if: needs.plan.outputs.due == 'true'",
+                f"    uses: ./.github/workflows/{platform['producer']}",
+                "    with:",
+                "      ref: ${{ github.sha }}",
+                "      version: ${{ needs.plan.outputs.version }}",
+            ])
 
     def test_windows_pc_artifacts_are_separate_from_the_release_handoff(self):
         workflow = ROOT / ".github/workflows/ci-windows-package.yml"

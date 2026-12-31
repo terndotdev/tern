@@ -6,10 +6,14 @@
 // - FAKE_CLAUDE_EXIT=<code>: writes to stderr and exits with that code before any output.
 // - A prompt whose text contains "ask" asks the host's canUseTool about a Bash call first, and
 //   the reply says what the host decided.
+// - A prompt whose text contains "which folder" gets the folder it runs in, and one that contains
+//   "never finish" a first message and then nothing, until the host interrupts it
+//   (scripts/installed-app).
 // - `fake-usage.json` in its Claude home (CLAUDE_CONFIG_DIR, or .claude in HOME): the account and
 //   usage limits of that home's sign-in, `{ email, rateLimits, delayMs, exit }`. The usage comes
 //   after `delayMs`, or with `exit` it exits instead. What it does is a line each in `fake-log`
 //   there: `start`, `answered` with the usage, and `end` as it exits on its own.
+import { randomUUID } from "node:crypto";
 import * as Fs from "node:fs";
 import * as Path from "node:path";
 import * as Readline from "node:readline";
@@ -50,21 +54,27 @@ const ask = (request) =>
 const answer = (requestId, response) =>
   write({ type: "control_response", response: { subtype: "success", request_id: requestId, response } });
 
-let turn = 0;
-const uuid = (suffix) => `00000000-0000-4000-8000-${String(turn).padStart(4, "0")}${suffix}`;
+const say = (text) =>
+  write({
+    type: "assistant",
+    session_id: sessionId,
+    uuid: randomUUID(),
+    parent_tool_use_id: null,
+    message: { role: "assistant", model: "fake-model", content: [{ type: "text", text }] },
+  });
 
 async function run(text) {
-  turn += 1;
   write({
     type: "system",
     subtype: "init",
     session_id: sessionId,
-    uuid: uuid("000000a1"),
+    uuid: randomUUID(),
     model: "fake-model",
     tools: ["Bash"],
     cwd: process.cwd(),
   });
-  let reply = `echo: ${text}`;
+  if (text.includes("never finish")) return say("working on it");
+  let reply = text.includes("which folder") ? `folder: ${process.cwd()}` : `echo: ${text}`;
   if (text.includes("ask")) {
     const decision = await ask({
       subtype: "can_use_tool",
@@ -74,18 +84,12 @@ async function run(text) {
     });
     reply = `decision: ${decision.behavior}`;
   }
-  write({
-    type: "assistant",
-    session_id: sessionId,
-    uuid: uuid("000000a2"),
-    parent_tool_use_id: null,
-    message: { role: "assistant", model: "fake-model", content: [{ type: "text", text: reply }] },
-  });
+  say(reply);
   write({
     type: "result",
     subtype: "success",
     session_id: sessionId,
-    uuid: uuid("000000a3"),
+    uuid: randomUUID(),
     is_error: false,
     result: reply,
     num_turns: 1,

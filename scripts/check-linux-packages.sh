@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Build the Arch package and install each package in a disposable container.
 # Run on an amd64 machine with Docker and the modern Node used by smoke-server.mjs.
+# A failure of the installed app scenario leaves the app's and the server's logs
+# in <bundle-linux output>/logs, in a folder for each system.
 # usage: scripts/check-linux-packages.sh <bundle-linux output>
 set -euo pipefail
 
@@ -20,6 +22,8 @@ install -Dm755 "$root/scripts/smoke-linux-installed.sh" "$scratch/scripts/smoke-
 install -Dm755 "$root/scripts/install-linux.sh" "$scratch/scripts/install-linux.sh"
 install -Dm755 "$root/scripts/check-linux-installation.sh" "$scratch/scripts/check-linux-installation.sh"
 install -Dm644 "$root/scripts/smoke-server.mjs" "$scratch/scripts/smoke-server.mjs"
+install -Dm644 "$root/scripts/smoke-installed-app.mjs" "$scratch/scripts/smoke-installed-app.mjs"
+install -Dm644 -t "$scratch/scripts/installed-app" "$root"/scripts/installed-app/*.mjs
 install -Dm644 "$root/bridge/test/fixtures/fake-claude.mjs" "$scratch/bridge/test/fixtures/fake-claude.mjs"
 # The packages ship no Claude Agent SDK; the container is offline, so the
 # smoke checks get the pinned one here and put it where tern-server installs it.
@@ -49,10 +53,14 @@ docker run --rm --init \
 
 check_package() {
 	local image="$1" package="$2" previous="$3" version="$4"
+	local logs="$out/logs/${image//:/-}"
+	mkdir -p "$logs"
+	chmod 777 "$logs" # The container's user is not this one.
 	container="$(docker create --init --network bridge \
 		--mount "type=bind,src=$package,dst=/package/${package##*/},readonly" \
 		--mount "type=bind,src=$previous,dst=/package/${previous##*/},readonly" \
-		--mount "type=bind,src=$scratch,dst=/check,readonly" "$image" sleep infinity)"
+		--mount "type=bind,src=$scratch,dst=/check,readonly" \
+		--mount "type=bind,src=$logs,dst=/logs" "$image" sleep infinity)"
 	docker start "$container" >/dev/null
 	docker exec "$container" bash -euc '
 		case "$1" in
@@ -73,7 +81,8 @@ check_package() {
 		useradd -m -d /tmp/package-test -s /bin/bash package-test
 	' setup "/package/${previous##*/}"
 	docker network disconnect bridge "$container"
-	docker exec "$container" /check/scripts/check-linux-installation.sh "/package/${package##*/}" "$version"
+	docker exec "$container" /check/scripts/check-linux-installation.sh "/package/${package##*/}" \
+		"$version" "/package/${previous##*/}"
 	docker rm -f "$container" >/dev/null
 	container=
 }

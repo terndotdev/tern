@@ -391,6 +391,8 @@ def run(args):
         check_shortcut_contents(shortcut, foreign)
         if registration(winreg.HKEY_CURRENT_USER, winreg.KEY_WOW64_64KEY):
             raise RuntimeError("leaving the user's shortcut prevented the installer from being removed")
+        # The installed app scenario runs after this, and starts without one.
+        shortcut.unlink()
 
 
 def main():

@@ -88,6 +88,29 @@ jobs:
         run: ./scripts/check-windows-installer.ps1
         env:
           PYTHONUTF8: "1"
+      # tern ships no Claude Agent SDK. The next step gets the pinned one from
+      # npm, as a person's install does.
+      - run: ./scripts/stage-claude-sdk.sh "$RUNNER_TEMP/claude-agent-sdk"
+      # The same ten steps on every system (docs/ci.md, "The installed app
+      # scenario"), with the installers the step before made. The older one
+      # holds the same programs.
+      - name: Install the app and use it as a person does
+        timeout-minutes: 20
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node scripts/smoke-installed-app.mjs --disposable-computer --version "$VERSION" \
+            --package "$RUNNER_TEMP/windows-installer/tern-windows-x86_64.exe" \
+            --older "$RUNNER_TEMP/baseline/tern-windows-x86_64.exe" \
+            --sdk "$RUNNER_TEMP/claude-agent-sdk" --logs "$RUNNER_TEMP/installed-app-logs"
+      - name: Keep the logs of the installed app
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-app-logs-windows-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/installed-app-logs/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Record the tested installer digest
         if: inputs.upload-artifacts
         id: hash
