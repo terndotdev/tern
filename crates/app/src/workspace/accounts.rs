@@ -288,27 +288,35 @@ impl Workspace {
     pub(super) fn ask_of_accounts(&mut self, request: AccountRequest, cx: &mut Context<Self>) {
         match request {
             AccountRequest::Step { list, step, ticket } => {
-                let step = cx.background_spawn(async move { Ok(store::step(*list, step)) });
+                let step = move || Ok(store::step(*list, step));
+                let step = cx.background_spawn(self.runs.account_writes.in_turn(step));
                 let job = ticket.write(step, |answer| input(AccountChange::StepEnded(answer)));
                 self.run_job(job, cx);
             }
             AccountRequest::Save(Save::List(list)) => {
-                cx.background_spawn(async move {
+                let save = move || {
                     if let Err(error) = store::save(&list) {
                         switch_log::write(&format!("saving the accounts failed: {error:?}"));
                     }
-                })
-                .detach();
+                };
+                let save = self.runs.account_writes.in_turn(save);
+                cx.background_spawn(save).detach();
             }
             AccountRequest::Save(Save::Reading { signed_in, what }) => {
-                let save = cx.background_spawn(async move {
-                    let saved = match what {
-                        Reading::Plan(list) => store::save(&list),
-                        Reading::Limits(account) => store::save_usage(&account),
-                    };
-                    let failed = saved.is_err();
+                let saved = match what {
+                    Reading::Plan(list) => {
+                        let save = move || store::save(&list);
+                        cx.background_spawn(self.runs.account_writes.in_turn(save))
+                    }
+                    // It is put into the list that is saved by then.
+                    Reading::Limits(account) => {
+                        cx.background_spawn(async move { store::save_usage(&account) })
+                    }
+                };
+                let save = async move {
+                    let failed = saved.await.is_err();
                     Some(input(AccountChange::Saved { signed_in, failed }))
-                });
+                };
                 self.run_job(Job(Box::pin(save)), cx);
             }
             AccountRequest::Check {

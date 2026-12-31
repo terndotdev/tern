@@ -16,7 +16,7 @@ use super::super::{
     sign_in_claude_again,
 };
 use super::*;
-use crate::state::Input;
+use crate::state::{AccountRequest, AccountStep, Input, Reading, Save};
 use crate::workspace::test_support::snapshot;
 
 const HERE: &str = "ws://127.0.0.1:3774";
@@ -701,5 +701,58 @@ fn look_in_scratch(cx: &mut TestAppContext) {
             .update(desk.cx, |this, cx| this.take_again(says, cx));
         desk.cx.run_until_parked();
         assert!(drawn.take() > 0);
+    }
+}
+
+#[test]
+fn a_list_that_takes_long_to_write_does_not_undo_the_ones_after_it() {
+    run("writes_in_scratch");
+}
+
+#[gpui_kit::test]
+#[ignore = "runs in the subprocess with a scratch home"]
+fn writes_in_scratch(cx: &mut TestAppContext) {
+    let desk = desk(&[("one", 10.), ("two", 10.)], false, cx);
+    let old = store::load();
+    let named = || store::load().get("two").unwrap().name().to_owned();
+    let mut new = old.clone();
+    new.rename("two", "Work");
+    let (step, list, plan) = (Box::new(old.clone()), Box::new(new.clone()), Box::new(new));
+    let (_asked, ticket) = tern_core::Asked::new();
+    let rename = AccountStep::Rename {
+        account: "two".into(),
+        label: "Work".into(),
+    };
+    let plan = Reading::Plan(plan);
+    for request in [
+        AccountRequest::Step {
+            list: step,
+            step: rename,
+            ticket,
+        },
+        Save::List(list).into(),
+        Save::Reading {
+            signed_in: None,
+            what: plan,
+        }
+        .into(),
+    ] {
+        let write = {
+            let old = old.clone();
+            move || store::save(&old).unwrap()
+        };
+        let slow = desk.cx.update(|_, cx| {
+            desk.workspace.update(cx, |this, cx| {
+                let slow = this.runs.account_writes.in_turn(write);
+                this.ask_of_accounts(request, cx);
+                slow
+            })
+        });
+        desk.cx.run_until_parked();
+        assert_ne!(named(), "Work", "it waits for the list before it");
+        desk.cx.executor().spawn(slow).detach();
+        desk.cx.run_until_parked();
+        assert_eq!(named(), "Work");
+        store::save(&old).unwrap();
     }
 }
