@@ -107,14 +107,6 @@ jobs:
       ref: ${{ github.sha }}
       version: ${{ needs.plan.outputs.version }}
 
-  # TEMPORARY: the code of 1.20261231.0, which #1793 is in.
-  windows-1-20261231-0:
-    needs: plan
-    uses: ./.github/workflows/release-windows.yml
-    with:
-      ref: 44e274cdf85ab6048865639240291d768b6e173a
-      version: 1.20261231.0
-
   windows:
     needs: plan
     if: needs.plan.outputs.due == 'true'
