@@ -95,6 +95,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.due == 'true'
     uses: ./.github/workflows/release-macos.yml
+    # The most a job in there may ask for. The ones that build get `contents: read`
+    # alone.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ github.sha }}
       version: ${{ needs.plan.outputs.version }}
@@ -103,6 +109,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.due == 'true'
     uses: ./.github/workflows/release-linux.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ github.sha }}
       version: ${{ needs.plan.outputs.version }}
@@ -111,6 +121,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.due == 'true'
     uses: ./.github/workflows/release-windows.yml
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     with:
       ref: ${{ github.sha }}
       version: ${{ needs.plan.outputs.version }}

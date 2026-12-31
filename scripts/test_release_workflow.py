@@ -1,10 +1,13 @@
 """Exercise the release workflows' inline code and the release scripts without credentials or GitHub."""
 
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -12,6 +15,9 @@ import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
+
+import test_ci_benchmarks_retry as answers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +28,11 @@ MACOS_WORKFLOW = ROOT / ".github/workflows/release-macos.yml"
 CUT_WORKFLOW = ROOT / ".github/workflows/release-cut.yml"
 TAG_WORKFLOW = ROOT / ".github/workflows/release-tag.yml"
 TABLE = ROOT / ".github/release-platforms.json"
+# Each platform's producer, and the name its tries give the system.
+PRODUCERS = {MACOS_WORKFLOW: "macOS", LINUX_WORKFLOW: "Linux", WINDOWS_WORKFLOW: "Windows"}
+RETRY = runpy.run_path(str(ROOT / "scripts/release-retry.py"))
+TRIES = range(1, RETRY["TRIES"] + 1)
+READ_THE_RUN = ["      actions: read", "      checks: read", "      contents: read"]
 VERSION = "1.20261212.0"
 TAG = f"v{VERSION}"
 COMMIT = "a" * 40
@@ -67,6 +78,26 @@ def job_lines(workflow, name):
         if line.strip():
             lines.append(line)
     return lines
+
+
+def job_names(workflow):
+    return re.findall(r"^  ([\w-]+):$", workflow.read_text().split("\njobs:\n", 1)[1], flags=re.MULTILINE)
+
+
+def from_the_try_that_ran(output):
+    """What a producer returns: only the try that got a runner has any output."""
+    return "        value: ${{ " + " || ".join(f"jobs.try-{number}.outputs.{output}" for number in TRIES) + " }}\n"
+
+
+def sign_condition(platform):
+    """When a platform is signed: on a release tag that ships it, once a try of its build handed over what it tested."""
+    return [
+        "    if: >-",
+        "      !cancelled() && needs.validate.result == 'success' &&",
+        "      github.event_name == 'push' && github.ref_type == 'tag' &&",
+        f"      contains(fromJSON(needs.validate.outputs.platforms), '{platform}') &&",
+        f"      needs.build-{platform}.outputs.handoff-id != ''",
+    ]
 
 
 def table(fingerprint=FINGERPRINT, **changes):
@@ -232,17 +263,24 @@ class PlatformContract(unittest.TestCase):
         self.assertCountEqual(job_lines(WORKFLOW, "build-macos"), [
             "    needs: validate",
             "    uses: ./.github/workflows/release-macos.yml",
+            "    # The most a job in there may ask for: what says why a try has no result reads the",
+            "    # run. The ones that build get `contents: read` alone.",
+            "    permissions:",
+            *READ_THE_RUN,
             "    with:",
             "      ref: ${{ needs.validate.outputs.ref }}",
             "      version: ${{ needs.validate.outputs.version }}",
             "      upload-artifacts: ${{ contains(fromJSON(needs.validate.outputs.platforms), 'macos') }}",
         ])
-        self.assertIn("    needs: [validate, release-macos, release-linux, release-windows]", job_lines(WORKFLOW, "publish"))
+        self.assertIn("    needs: [validate, release-macos, release-macos-try-2, release-macos-try-3, "
+                      "release-linux, release-windows]", job_lines(WORKFLOW, "publish"))
 
     def test_build_linux_job_uses_validated_inputs_and_no_secrets(self):
         self.assertCountEqual(job_lines(WORKFLOW, "build-linux"), [
             "    needs: validate",
             "    uses: ./.github/workflows/release-linux.yml",
+            "    permissions:",
+            *READ_THE_RUN,
             "    with:",
             "      ref: ${{ needs.validate.outputs.ref }}",
             "      version: ${{ needs.validate.outputs.version }}",
@@ -250,10 +288,10 @@ class PlatformContract(unittest.TestCase):
         ])
         workflow = LINUX_WORKFLOW.read_text()
         for output in ("handoff-id", "deb-sha256", "arch-sha256"):
-            self.assertIn("value: ${{ jobs.build.outputs." + output + " }}", workflow)
+            self.assertIn(from_the_try_that_ran(output), workflow)
         self.assertNotIn("secrets.", workflow)
         self.assertNotIn("environment:", workflow)
-        build = job_lines(LINUX_WORKFLOW, "build")
+        build = job_lines(LINUX_WORKFLOW, "try-1")
         self.assertEqual(build[build.index("        id: handoff") - 1], "        if: inputs.upload-artifacts")
 
     def test_windows_manual_runs_test_without_upload_or_signing(self):
@@ -267,13 +305,13 @@ class PlatformContract(unittest.TestCase):
         self.assertNotIn("environment:", producer)
         self.assertIn("  contents: read", producer)
         self.assertNotIn(": write", producer)
-        build = job_lines(WINDOWS_WORKFLOW, "build")
+        build = job_lines(WINDOWS_WORKFLOW, "try-1")
         handoff = build.index("        id: handoff")
         self.assertLess(build.index("        run: ./scripts/check-windows-installer.ps1"), handoff)
         self.assertEqual(build[handoff - 1], "        if: inputs.upload-artifacts")
         sign = job_lines(WORKFLOW, "release-windows")
-        self.assertIn("    if: github.event_name == 'push' && github.ref_type == 'tag' && "
-                      "contains(fromJSON(needs.validate.outputs.platforms), 'windows')", sign)
+        start = sign.index("    if: >-")
+        self.assertEqual(sign[start:start + 5], sign_condition("windows"))
         self.assertIn("    environment: release", sign)
         self.assertIn("    needs: [validate, build-windows]", sign)
         self.assertIn("      artifact-id: ${{ steps.upload.outputs.artifact-id }}", sign)
@@ -295,7 +333,7 @@ class PlatformContract(unittest.TestCase):
         }
         for workflow, steps in runs.items():
             with self.subTest(workflow=workflow.name):
-                build = job_lines(workflow, "build")
+                build = job_lines(workflow, "try-1")
                 packs, uses = ([line.startswith(step) for line in build].index(True) for step in steps)
                 logs = build.index("      - name: Keep the logs of the installed app")
                 handoff = build.index("        if: inputs.upload-artifacts")
@@ -317,10 +355,13 @@ class PlatformContract(unittest.TestCase):
         for word in ("secrets", "environment:", ": write", "upload-artifacts"):
             self.assertNotIn(word, text)
         for platform in json.loads(TABLE.read_text())["platforms"]:
-            self.assertEqual(job_lines(daily, platform["id"]), [
+            job = [line for line in job_lines(daily, platform["id"]) if not line.startswith("    #")]
+            self.assertEqual(job, [
                 "    needs: plan",
                 "    if: needs.plan.outputs.due == 'true'",
                 f"    uses: ./.github/workflows/{platform['producer']}",
+                "    permissions:",
+                *READ_THE_RUN,
                 "    with:",
                 "      ref: ${{ github.sha }}",
                 "      version: ${{ needs.plan.outputs.version }}",
@@ -369,8 +410,7 @@ class PlatformContract(unittest.TestCase):
         sign = job_lines(WORKFLOW, "release-linux")
         for line in [
             "    needs: [validate, build-linux]",
-            "    if: github.event_name == 'push' && github.ref_type == 'tag' && "
-            "contains(fromJSON(needs.validate.outputs.platforms), 'linux')",
+            *sign_condition("linux"),
             "    environment: release",
             "      artifact-id: ${{ steps.upload.outputs.artifact-id }}",
             "          HANDOFF_ID: ${{ needs.build-linux.outputs.handoff-id }}",
@@ -392,15 +432,14 @@ class PlatformContract(unittest.TestCase):
         for name in ["ref:", "version:", "upload-artifacts:"]:
             self.assertIn(name, header)
         for output in ["handoff-id", "app-sha256"]:
-            self.assertIn("value: ${{ jobs.build.outputs." + output + " }}", header)
+            self.assertIn(from_the_try_that_ran(output), header)
         self.assertNotIn("secrets", header)
-        self.assertNotIn("secrets.", "\n".join(job_lines(MACOS_WORKFLOW, "build")))
+        self.assertNotIn("secrets.", "\n".join(job_lines(MACOS_WORKFLOW, "try-1")))
         self.assertNotIn("environment:", workflow)
         sign = job_lines(WORKFLOW, "release-macos")
         for line in [
             "    needs: [validate, build-macos]",
-            "    if: github.event_name == 'push' && github.ref_type == 'tag' && "
-            "contains(fromJSON(needs.validate.outputs.platforms), 'macos')",
+            *sign_condition("macos"),
             "    environment: release",
             "      artifact-id: ${{ steps.upload.outputs.artifact-id }}",
             "          HANDOFF_ID: ${{ needs.build-macos.outputs.handoff-id }}",
@@ -409,11 +448,13 @@ class PlatformContract(unittest.TestCase):
             "          name: macos-release",
         ]:
             self.assertIn(line, sign)
-        self.assertEqual(WORKFLOW.read_text().count("environment: release"), 3)
+        # One for each platform, and macOS's two later tries.
+        self.assertEqual(WORKFLOW.read_text().count("    environment: release\n"), 5)
         self.assertNotIn("contents: write", "\n".join(sign))
         self.assertIn("        if: always()", sign)
         self.assertIn("          ref: ${{ needs.validate.outputs.ref }}", sign)
-        for job in ["validate", "publish", "build-linux", "build-windows", "milestone"]:
+        for job in ["validate", "publish", "build-macos", "build-linux", "build-windows", "milestone",
+                    *(f"release-macos-why-{number}" for number in TRIES)]:
             body = "\n".join(job_lines(WORKFLOW, job))
             self.assertNotIn("environment:", body)
             self.assertNotIn("secrets.", body)
@@ -421,12 +462,14 @@ class PlatformContract(unittest.TestCase):
     def test_publish_requires_success_from_each_enabled_signer(self):
         publish = job_lines(WORKFLOW, "publish")
         start = publish.index("    if: >-") + 1
-        self.assertEqual(publish[start:start + 6], [
-            "      !cancelled() && !failure() && needs.validate.result == 'success' &&",
+        self.assertEqual(publish[start:start + 7], [
+            "      !cancelled() && needs.validate.result == 'success' &&",
             "      github.event_name == 'push' && github.ref_type == 'tag' &&",
             "      needs.validate.outputs.platforms != '[]' &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'macos') || "
-            "needs.release-macos.result == 'success') &&",
+            "needs.release-macos.result == 'success' ||",
+            "      needs.release-macos-try-2.result == 'success' || "
+            "needs.release-macos-try-3.result == 'success') &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'linux') || "
             "needs.release-linux.result == 'success') &&",
             "      (!contains(fromJSON(needs.validate.outputs.platforms), 'windows') || "
@@ -473,6 +516,215 @@ class TestedArtifacts(unittest.TestCase):
                         self.require([platform, other], jobs)
         with self.assertRaisesRegex(ValueError, "No tested macos artifact"):
             self.require(["macos"], {})
+
+    def test_the_try_that_signed_hands_over_the_artifact(self):
+        def tries(*results):
+            names = ("release-macos", "release-macos-try-2", "release-macos-try-3")
+            return {name: {"result": result, "outputs": {"artifact-id": artifact_id} if artifact_id else {}}
+                    for name, (result, artifact_id) in zip(names, results, strict=True)}
+
+        signed, unused = ("success", "123"), ("skipped", "")
+        for missed in ("abandoned", "cancelled"):
+            for jobs in [tries(signed, unused, unused), tries((missed, ""), signed, unused),
+                         tries((missed, ""), (missed, ""), signed)]:
+                with self.subTest(jobs=jobs):
+                    self.assertEqual(self.require(["macos"], jobs), "ids=123\n")
+            # None of them, a later one that failed, and two that cannot both be the one.
+            for jobs in [tries(*[(missed, "")] * 3), tries((missed, ""), ("failure", "123"), unused),
+                         tries(signed, ("success", "456"), unused)]:
+                with self.subTest(jobs=jobs), self.assertRaisesRegex(ValueError, "No tested macos artifact"):
+                    self.require(["macos"], jobs)
+
+
+
+class Tries(unittest.TestCase):
+    """Which tries of a build or a signing start again. GitHub's answers are stand-ins, as
+    scripts/test_ci_benchmarks_retry.py writes them."""
+
+    def decide(self, stage, number, jobs, reasons=None, system="macOS"):
+        """Whether the next try starts, and what the run's summary says. `jobs` is what GitHub lists, or an error,
+        and `reasons` what it wrote on this try."""
+        said = {answers.JOBS: jobs if isinstance(jobs, Exception) else {"jobs": jobs},
+                answers.annotations(number): reasons}
+
+        def answer(request, timeout):
+            found = said[request.full_url]
+            if found is None or isinstance(found, Exception):
+                raise found or AssertionError("asked for the reason of a job that needs none")
+            return contextlib.nullcontext(io.StringIO(json.dumps(found)))
+
+        with tempfile.TemporaryDirectory() as folder:
+            output, summary = Path(folder, "output"), Path(folder, "summary")
+            output.touch()
+            env = {"GITHUB_REPOSITORY": "example/tern", "GITHUB_RUN_ID": "56", "GITHUB_RUN_ATTEMPT": "1",
+                   "GITHUB_TOKEN": "a-token", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                   "STAGE": stage, "SYSTEM": system, "TRY": str(number)}
+            with (patch.dict(os.environ, env), patch("urllib.request.urlopen", side_effect=answer),
+                  contextlib.redirect_stdout(io.StringIO())):
+                code = RETRY["main"]()
+            again = output.read_text(encoding="utf-8") == "again=true\n"
+            # It fails the job unless a next try follows.
+            self.assertEqual(code, 0 if again else 1)
+            text = summary.read_text(encoding="utf-8")
+            self.assertTrue(text.startswith(f"**{RETRY['job_name'](stage, system, number)}:** "), text)
+            return again, text
+
+    def test_a_try_that_got_no_runner_starts_again_until_the_third(self):
+        reasons = answers.reasons(answers.NOT_ACQUIRED)
+        # The other systems' builds of the run got theirs, and why an earlier try ended is a job as well.
+        others = [{**answers.ran(1, "success"), "name": f"build-{system.lower()} / try 1 on {system}"}
+                  for system in ("Linux", "Windows")]
+        others += [{"name": "build-macos / Why try 1 on macOS has no result"}, {"name": "Why release-macos has no result"}]
+        for stage, names in [
+            ("build", [f"build-macos / try {number} on macOS" for number in TRIES]),
+            # CI: Installed app calls the same workflow under another name.
+            ("build", [f"macos / try {number} on macOS" for number in TRIES]),
+            ("sign", ["release-macos", "release-macos-try-2", "release-macos-try-3"]),
+        ]:
+            jobs = list(others)
+            for number, name in zip(TRIES, names, strict=True):
+                jobs.append(answers.job(number, name=name))
+                with self.subTest(name=name):
+                    again, summary = self.decide(stage, number, jobs, reasons)
+                    self.assertEqual(again, number < 3)
+                    if again:
+                        self.assertIn(f"GitHub had no macOS runner for it, so try {number + 1} of 3 ", summary)
+                        self.assertEqual("asks for an approval of its own now" in summary, stage == "sign")
+                        self.assertIn("marks the whole run as failed", summary)
+                        self.assertIn("`gh run rerun 56 --job <its ID>`", summary)
+                    else:
+                        self.assertIn("GitHub had no macOS runner for any of the 3 tries", summary)
+                        self.assertIn("`gh run rerun 56 --failed`", summary)
+
+    def test_every_system_goes_by_the_same_rule(self):
+        for system in PRODUCERS.values():
+            with self.subTest(system=system):
+                jobs = [answers.job(1, name=f"build / try 1 on {system}")]
+                again, summary = self.decide("build", 1, jobs, answers.reasons(answers.NOT_ACQUIRED), system)
+                self.assertTrue(again)
+                self.assertIn(f"GitHub had no {system} runner for it", summary)
+
+    def test_a_try_that_got_its_runner_is_never_started_again(self):
+        # A build, test, signature or notarization that failed, and a job out of time, which GitHub cancels.
+        for stage, name in [("build", "build-macos / try 1 on macOS"), ("sign", "release-macos")]:
+            for conclusion in ("failure", "cancelled"):
+                with self.subTest(stage=stage, conclusion=conclusion):
+                    again, summary = self.decide(stage, 1, [{**answers.ran(1, conclusion), "name": name}])
+                    self.assertFalse(again)
+                    self.assertIn("does not say that it had no runner", summary)
+
+    def test_a_run_a_person_cancelled_and_an_unclear_answer_start_nothing(self):
+        name = "release-macos"
+        missed = answers.job(1, name=name)
+        gone = HTTPError(answers.JOBS, 502, "Bad Gateway", None, None)
+        no_runner = answers.reasons(answers.NOT_ACQUIRED)
+        for jobs, reasons, said in [
+            ([missed], answers.reasons("The run was canceled by @someone."), "does not say that it had no runner"),
+            ([missed], [], "does not say that it had no runner"),
+            ([missed], [*no_runner, no_runner[0]], "does not say that it had no runner"),
+            ([missed], gone, "Bad Gateway"),
+            (gone, no_runner, "Bad Gateway"),
+            ([], no_runner, "the run has 0 jobs named release-macos"),
+            ([missed, missed], no_runner, "the run has 2 jobs named release-macos"),
+            ([{"name": name}], no_runner, "KeyError"),
+        ]:
+            with self.subTest(said=said, reasons=reasons):
+                again, summary = self.decide("sign", 1, jobs, reasons)
+                self.assertFalse(again)
+                self.assertIn(said, summary)
+
+
+class TryJobs(unittest.TestCase):
+    """That the workflows hold the tries scripts/release-retry.py decides on, and what each job may do."""
+
+    def check(self, workflow, stage, system, tried, why):
+        """Checks the tries of one job, whose IDs `tried` and `why` give for a number."""
+        parts = re.compile(r"^    ([\w-]+): ([&*])([\w-]+)")
+
+        def shared(number, mark):
+            found = [parts.match(line) for line in job_lines(workflow, tried(number))]
+            return [match.group(1, 3) for match in found if match and match[2] == mark]
+
+        plain = """fromJSON('["success", "failure", "skipped"]')"""
+        first = job_lines(workflow, tried(1))
+        # Everything the first try is, the others are, but for when they start.
+        given = {re.match(r"    ([\w-]+):", line)[1] for line in first if re.match(r"    [\w-]", line)}
+        self.assertEqual({part for part, _ in shared(1, "&")}, given - {"name", "needs", "if", "environment"})
+        for number in TRIES:
+            with self.subTest(workflow=workflow.name, number=number):
+                job, asks = job_lines(workflow, tried(number)), job_lines(workflow, why(number))
+                name = RETRY["job_name"](stage, system, number)
+                self.assertIn(f"    name: {name}" if stage == "build" else f"    environment: release", job)
+                self.assertEqual(name if stage == "sign" else f"try-{number}", tried(number))
+                if number > 1:
+                    self.assertEqual(shared(number, "*"), shared(1, "&"))
+                    self.assertIn(f"    if: ${{{{ !cancelled() && needs.{why(number - 1)}.outputs.again == 'true' }}}}", job)
+                    self.assertTrue(any(line.startswith("    needs: ") and why(number - 1) in line for line in job))
+                    self.assertFalse([line for line in job if line.startswith("     ")])
+                self.assertIn(f"    needs: {tried(number)}", asks)
+                self.assertIn(f"    if: ${{{{ !cancelled() && !contains({plain}, needs.{tried(number)}.result) }}}}", asks)
+                self.assertIn(f"    permissions: {'&' if number == 1 else '*'}read-the-run", asks)
+                for line in (f"      STAGE: {stage}", f"      SYSTEM: {system}", f"      TRY: {number}"):
+                    self.assertIn(line, asks)
+                self.assertIn(f"    steps: {'&' if number == 1 else '*'}why", asks)
+        asks = job_lines(workflow, why(1))
+        permissions = asks.index("    permissions: &read-the-run") + 1
+        self.assertEqual(asks[permissions:permissions + 4], [*READ_THE_RUN, "    outputs: &again"])
+        self.assertIn("        run: python3 -I scripts/release-retry.py", asks)
+
+    def test_each_build_has_three_tries_of_the_same_job(self):
+        for workflow, system in PRODUCERS.items():
+            self.check(workflow, "build", system, "try-{}".format, "why-{}".format)
+            self.assertEqual(job_names(workflow), [f"{kind}-{number}" for number in TRIES for kind in ("try", "why")])
+
+    def test_macos_signing_has_three_tries_of_the_same_job(self):
+        def tried(number):
+            return RETRY["job_name"]("sign", "macOS", number)
+
+        self.check(WORKFLOW, "sign", "macOS", tried, "release-macos-why-{}".format)
+        for number in (2, 3):
+            self.assertIn(f"    needs: [validate, build-macos, release-macos-why-{number - 1}]",
+                          job_lines(WORKFLOW, tried(number)))
+
+    def test_a_release_keeps_its_jobs(self):
+        platforms = ("macos", "linux", "windows")
+        jobs = [name for name in job_names(WORKFLOW) if not re.search(r"-(why|try)-[123]$", name)]
+        self.assertEqual(jobs, ["validate", *(f"{kind}-{platform}" for platform in platforms
+                                              for kind in ("build", "release")), "publish", "milestone"])
+
+    def test_only_what_asks_why_a_try_ended_reads_the_run(self):
+        for workflow in (WORKFLOW, *PRODUCERS):
+            self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", workflow.read_text())
+            for name in job_names(workflow):
+                job = job_lines(workflow, name)
+                granted = [line for line in job if re.match(r"    permissions:|      [\w-]+: (read|write)$", line)]
+                with self.subTest(workflow=workflow.name, job=name):
+                    if "why-" in name:
+                        # It runs the script of the release's own commit, with no secret.
+                        self.assertNotIn("ref:", "\n".join(job))
+                        self.assertNotIn("environment:", "\n".join(job))
+                        self.assertNotIn("secrets.", "\n".join(job))
+                        self.assertEqual(granted[1:], READ_THE_RUN if name.endswith("-1") else [])
+                    elif name.startswith("build-"):
+                        self.assertEqual(granted, ["    permissions:", *READ_THE_RUN])
+                        self.assertTrue(any(line.startswith("    uses: ") for line in job))
+                    elif name not in ("publish", "milestone"):
+                        self.assertEqual(granted, [])
+
+    def test_a_try_hands_its_files_over_last_and_under_a_name_of_its_attempt(self):
+        # What is returned is a try's whose every check passed, since nothing but the cleanup comes after.
+        for workflow in PRODUCERS:
+            with self.subTest(workflow=workflow.name):
+                job = job_lines(workflow, "try-1")
+                after = job[job.index("        id: handoff"):]
+                self.assertRegex("\n".join(after), r"\n          name: [\w-]+-unsigned-\$\{\{ github\.run_attempt \}\}\n")
+                steps = [index for index, line in enumerate(after) if line.startswith("      - ")]
+                if steps:
+                    self.assertEqual(after[steps[0]:], [
+                        "      - name: Remove the package build directory",
+                        "        if: always()",
+                        '        run: rm -rf -- "$RUNNER_TEMP/linux-packages"',
+                    ])
 
 
 class FakeGitHub:

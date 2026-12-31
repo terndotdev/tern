@@ -308,6 +308,7 @@ class Rules(unittest.TestCase):
             "scripts/test_ci_benchmarks_comment.py",
             "scripts/ci-benchmarks-retry.py",
             "scripts/test_ci_benchmarks_retry.py",
+            "scripts/release-retry.py",
             "scripts/sign-in-site.mjs",
             "scripts/sign-in-site/page/steps.mjs",
             "scripts/measure-sign-ins.mjs",
